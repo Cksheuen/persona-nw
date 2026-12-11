@@ -440,7 +440,7 @@ func TestEvaShadowLoopbackOnly(t *testing.T) {
 		"http://127.0.0.1:0":                      false,
 		"http://127.0.0.1.outside.example:8788":   false,
 		"http://127.0.0.1:8788/v1?x=1":            false,
-		"http://10.0.0.1:8788":                    false,
+		"http://203.0.113.5:8788":                 false,
 		"http://localhost:8788#frag":              false,
 		"http://127.0.0.1:8788/../../etc":         false,
 		"http://localhost:99999":                  false,
