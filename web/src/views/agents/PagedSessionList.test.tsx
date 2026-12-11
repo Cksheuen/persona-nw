@@ -308,3 +308,56 @@ describe("paged grouping controls", () => {
     expect(html).toContain("data-session-group");
   });
 });
+
+describe("Show less", () => {
+  const many = Array.from({ length: 60 }, (_, i) => ({ id: `r${String(i).padStart(2, "0")}` }));
+  const pageMock = () => {
+    vi.mocked(api).mockImplementation((path) => {
+      const url = new URL(path, "https://example.com");
+      if (url.searchParams.has("counts")) return Promise.resolve(counts());
+      if (url.searchParams.get("cursor") === "c2") {
+        return Promise.resolve({ sessions: many.slice(50), remove: [], has_more: false, revision: "r", total: 60 });
+      }
+      return Promise.resolve({ sessions: many.slice(0, 50), remove: [], has_more: true, next_cursor: "c2", revision: "r", total: 60 });
+    });
+  };
+  const button = (label: string) => [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label);
+
+  it("collapses every loaded page back to the first and returns the scroller to the top", async () => {
+    pageMock();
+    // jsdom lays nothing out: make the test host the scroll parent the component walks up to
+    host.style.overflowY = "auto";
+    const scrollTo = vi.fn();
+    host.scrollTo = scrollTo as unknown as typeof host.scrollTo;
+
+    list = new SessionList<Row>("/sessions", identity, compare);
+    await list.load();
+    await act(async () => root.render(<PagedSessionList root={list} path="/sessions" identity={identity} compare={compare}
+      event="sessions_list" renderRow={(row) => <span>{row.id}</span>} />));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+    // exactly one page (50 rows): no Show less yet
+    expect(list.getSnapshot().rows).toHaveLength(50);
+    expect(button(t("sidebar.show_less"))).toBeUndefined();
+
+    await act(async () => button(t("paged-agents.more"))!.click());
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(list.getSnapshot().rows).toHaveLength(60);
+    const less = button(t("sidebar.show_less"))!;
+    expect(less).toBeTruthy();
+
+    vi.mocked(api).mockClear();
+    await act(async () => less.click());
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+    // the transport is back to the first page: a fresh non-cursor read and 50 rows
+    expect(list.getSnapshot().rows).toHaveLength(50);
+    expect(button(t("sidebar.show_less"))).toBeUndefined();
+    const firstReads = vi.mocked(api).mock.calls.filter(([path]) => {
+      const q = new URL(path as string, "https://example.com").searchParams;
+      return !q.has("counts") && !q.has("cursor");
+    });
+    expect(firstReads.length).toBeGreaterThan(0);
+    expect(scrollTo).toHaveBeenCalledWith({ top: 0 });
+  });
+});

@@ -269,12 +269,13 @@ func TestNewRecurringTasksDefaultToPushAsked(t *testing.T) {
 		t.Fatalf("cron routine without push: %+v", got)
 	}
 
-	// One-shot follow-up without push keeps every-run push.
+	// One-shot follow-up without push keeps every-run push. Since 2.2 a one-off created from the main
+	// conversation is isolated too, so it no longer carries the main session: it runs in its own conversation.
 	out = tool("main", "schedule_followup", map[string]any{"title": "once-default", "prompt": "提醒开会", "at": "30m"})
 	if strings.Contains(out, "notify_user") {
 		t.Fatalf("one-shot without push should push every run: %q", out)
 	}
-	if got := byTitle("once-default"); got.Repeat != schedule.RepeatOnce || got.Push != schedule.PushEvery || got.SessionID != "main" {
+	if got := byTitle("once-default"); got.Repeat != schedule.RepeatOnce || got.Push != schedule.PushEvery || got.SessionID != "" {
 		t.Fatalf("one-shot without push: %+v", got)
 	}
 

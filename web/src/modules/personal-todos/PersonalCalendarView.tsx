@@ -2,17 +2,20 @@
 // Chinese calendar's days, dragging to another time or day, ticks with Undo, a click on an empty slot to add), over the
 // module's calendar (GET /api/v1/modules/personal-todos/calendar) for the range it draws, as the iPhone has it since
 // #24944. Writes are the page's, through the module: a move sets the due date, a tick done, a slot opens the quick add.
+// In day view the top half is "Today's work" (date-only and undated open to-dos) and the axis is timed only; dragging a
+// row onto the axis sets its time with a default-length end (owner calendar request 5).
 // A schedule-only entry (a task with a personal schedule) moves here and opens rather than ticks: its completion is the
 // task's. The mode and the day are in the address (/personal-todos/calendar?mode=…&date=…).
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { errorText } from "../../lib/api";
 import { useShownManager } from "../../lib/manager-choice";
-import { calendarRange, dayKey, type CalendarMode, type DuePatch, weekStartDay } from "../../lib/todo-calendar";
+import { calendarRange, dayKey, schedulePatch, startOfDay, type AxisPlan, type CalendarMode, type DuePatch, weekStartDay } from "../../lib/todo-calendar";
 import type { SessionLookup, Todo } from "../../lib/todos";
 import { Button } from "../../ui/atoms";
 import { t } from "../../i18n";
-import { TodoCalendar, type CalendarSlot } from "../../views/TodoCalendar";
-import { fetchPersonalCalendar, type PersonalCalendarEntry } from "./api";
+import { TodoCalendar, type CalendarSlot, type ExternalDrop } from "../../views/TodoCalendar";
+import { fetchPersonalCalendar, isItemReminding, type PersonalCalendarEntry, type PersonalTodo } from "./api";
+import { ListDragGhost, TodayWorkList, selectTodayWork, useListAxisDrag } from "./TodayWorkList";
 
 /** No Agents on a personal to-do: the calendar's state lookup finds none. */
 const noSessions: SessionLookup = () => undefined;
@@ -27,6 +30,7 @@ export function entryTodo(entry: PersonalCalendarEntry, manager?: string): Todo 
     updated_at: "",
     due_at: at,
     due_date: at ? null : entry.day,
+    end_at: at && entry.end_at ? entry.end_at : null,
     done_at: entry.done ? entry.due_at || `${entry.day}T00:00:00Z` : null,
     remind_at: entry.reminding ? entry.due_at || `${entry.day}T00:00:00Z` : null,
     item_type: "personal",
@@ -34,10 +38,34 @@ export function entryTodo(entry: PersonalCalendarEntry, manager?: string): Todo 
   };
 }
 
-/** An entry moved as `patch` says: due at a moment, or all day on a day. */
+/** An entry moved as `patch` says: due at a moment (with its block end when carried), or all day on a day. */
 export function movedEntry(entry: PersonalCalendarEntry, patch: DuePatch): PersonalCalendarEntry {
-  if (patch.due_at) return { ...entry, due_at: patch.due_at, all_day: false, day: dayKey(Date.parse(patch.due_at)) };
-  return { ...entry, due_at: null, all_day: true, day: patch.due_date ?? entry.day };
+  if (patch.due_at) {
+    return {
+      ...entry,
+      due_at: patch.due_at,
+      all_day: false,
+      day: dayKey(Date.parse(patch.due_at)),
+      ...(patch.end_at !== undefined ? { end_at: patch.end_at ?? null } : {}),
+    };
+  }
+  return { ...entry, due_at: null, end_at: null, all_day: true, day: patch.due_date ?? entry.day };
+}
+
+/** A list item as a calendar entry for the page's open/tick/move handlers (they resolve the full item by id). */
+export function itemToCalendarEntry(item: PersonalTodo, day: number): PersonalCalendarEntry {
+  const timed = item.due_at && !Number.isNaN(Date.parse(item.due_at)) ? item.due_at : null;
+  return {
+    id: item.id,
+    title: item.title,
+    day: item.due_date ?? dayKey(day),
+    due_at: timed,
+    end_at: timed ? item.end_at ?? null : null,
+    all_day: !timed,
+    done: Boolean(item.done_at),
+    reminding: isItemReminding(item),
+    schedule_only: item.schedule_only,
+  };
 }
 
 export function PersonalCalendarView({
@@ -46,6 +74,7 @@ export function PersonalCalendarView({
   mode,
   anchor,
   selectedId,
+  items,
   onMode,
   onAnchor,
   onOpen,
@@ -59,6 +88,8 @@ export function PersonalCalendarView({
   mode: CalendarMode;
   anchor: number;
   selectedId?: string;
+  /** The page's loaded to-dos, for the day split's "Today's work" list (date-only and undated open ones). */
+  items?: readonly PersonalTodo[];
   onMode: (mode: CalendarMode, day?: number) => void;
   onAnchor: (day: number) => void;
   onOpen: (entry: PersonalCalendarEntry) => void;
@@ -115,6 +146,37 @@ export function PersonalCalendarView({
   const byId = useMemo(() => new Map(entries.map((e) => [e.id, e])), [entries]);
   const todos = useMemo(() => entries.map((e) => entryTodo(e, manager)), [entries, manager]);
 
+  // Day view splits into "Today's work" on top and the timed-only axis below (owner request 5).
+  const split = mode === "day";
+  const anchorDay = useMemo(() => startOfDay(anchor), [anchor]);
+  const work = useMemo(() => selectTodayWork(items ?? [], anchorDay), [items, anchorDay]);
+  const axisPlanRef = useRef<AxisPlan | null>(null);
+
+  // A row dropped on the axis: schedule a default-length block and add it to the drawn entries at once.
+  const scheduleItem = useCallback(
+    async (item: PersonalTodo, at: number) => {
+      const patch = schedulePatch(at);
+      const entry = itemToCalendarEntry(item, anchorDay);
+      const ok = await onMove(entry, patch);
+      if (!ok) return;
+      const scheduled: PersonalCalendarEntry = {
+        ...entry,
+        due_at: patch.due_at ?? null,
+        end_at: patch.end_at ?? null,
+        all_day: false,
+        day: dayKey(at),
+      };
+      setEntries((list) => [...list.filter((e) => e.id !== item.id), scheduled]);
+    },
+    [anchorDay, onMove],
+  );
+  const listDrag = useListAxisDrag(axisPlanRef, scheduleItem);
+  const openItem = useCallback((item: PersonalTodo) => onOpen(itemToCalendarEntry(item, anchorDay)), [anchorDay, onOpen]);
+  const toggleItem = useCallback(
+    (item: PersonalTodo, done: boolean) => onToggleDone(itemToCalendarEntry(item, anchorDay), done),
+    [anchorDay, onToggleDone],
+  );
+
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2" data-testid="personal-calendar">
       {error && (
@@ -125,6 +187,16 @@ export function PersonalCalendarView({
           </Button>
         </div>
       )}
+      {split && items && (
+        <TodayWorkList
+          dated={work.dated}
+          undated={work.undated}
+          draggingId={listDrag.ghost?.item.id}
+          onOpen={openItem}
+          onToggleDone={toggleItem}
+          onRowPointerDown={listDrag.start}
+        />
+      )}
       {/* the calendar draws its own card: none around it (#27121) */}
       <div className="flex min-h-0 flex-1 flex-col">
         <TodoCalendar
@@ -134,6 +206,9 @@ export function PersonalCalendarView({
           anchor={anchor}
           showDone={showDone}
           selectedId={selectedId}
+          timedOnly={split}
+          axisPlanRef={split ? axisPlanRef : undefined}
+          externalDrop={(split ? listDrag.hover : null) as ExternalDrop | null}
           onMode={onMode}
           onAnchor={onAnchor}
           onShowDone={setShowDone}
@@ -158,6 +233,7 @@ export function PersonalCalendarView({
           }}
         />
       </div>
+      <ListDragGhost ghost={listDrag.ghost} />
     </div>
   );
 }

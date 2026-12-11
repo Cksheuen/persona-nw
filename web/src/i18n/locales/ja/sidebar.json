@@ -1,5 +1,7 @@
 {
   "unseen_result": "完了した返信は未読です",
+  "source_from": "{name} から",
+  "source_another": "別の会話",
   "labs_unseen": "新しい試験機能があります",
   "nav_home": "概要",
   "nav_home_short": "概要",
@@ -47,7 +49,6 @@
   "filter_empty": "「{filter}」のエージェントはありません",
   "show_all": "すべて表示",
   "pinned_section": "ピン留め",
-  "machine_tabs_all": "すべてのコンピューター",
   "directions": "常駐",
   "task_agents": "{name}のエージェント",
   "open_task_agent": "{name}のエージェントのチャットを開く",

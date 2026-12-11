@@ -6,7 +6,6 @@ import { t } from "../i18n";
 import { seedAgentsDisplay } from "../lib/agents-display";
 import { resetAgentListFilters } from "../lib/agent-list-filters";
 import { setSidebarTerminals } from "../lib/sidebar-terminals";
-import { stateName } from "../lib/state-labels";
 import { connect, reset } from "../lib/store";
 import type { PanesResponse } from "../lib/terminals";
 import type { Machine, Session } from "../lib/types";
@@ -107,6 +106,8 @@ beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   localStorage.setItem("persona.agentGrouping", "machine");
+  // Shell sections are part of the retained grouped list, reached only with the explicit chat-list opt-out.
+  localStorage.setItem("persona.agentChatList", "0");
   // Settings › Show terminals in sidebar: plain shells with no Agent are listed only with it on
   setSidebarTerminals(true);
   reset();
@@ -204,28 +205,36 @@ describe("Sidebar unified active shell tabs", () => {
     expect(host.querySelector('a[data-shell-row="term:mac/pane:w2:p1"]')).toBeTruthy();
   });
 
-  it("shows plain shells in All, and an In a tab filter chosen before counts only Agents", async () => {
-    // In a tab is no longer offered (2026-12-02); a browser that chose it before keeps it until it chooses another
-    localStorage.setItem("persona.agentFilter", "terminal");
-    await mountSidebar();
-
+  it("shows plain shells in All, and a persisted In a tab / Working filter counts only Agents", async () => {
     const shell = () => host.querySelector('a[data-shell-row="term:mac/pane:w1:p2"]');
     const otherShell = () => host.querySelector('a[data-shell-row="term:mac/pane:w2:p1"]');
-    const filterButton = (label: string) => [...host.querySelectorAll<HTMLButtonElement>('[role="radiogroup"] [role="radio"]')]
-      .find((button) => button.getAttribute("aria-label") === label);
-    expect(filterButton(`${t("lib-agent-filter.terminal")} 1`)!.getAttribute("aria-checked")).toBe("true");
-    expect(host.querySelector('a[href*="/t/mac/w1/w1%3At1"]')).toBeTruthy();
+    const agentTabLink = () => host.querySelector('a[href*="/t/mac/w1/w1%3At1"]');
+    // The quick-filter strip (FilterBar) left the simplified sidebar; the persisted filter still shapes the list.
+    const quickFilterBar = () => host.querySelector(`[role="radiogroup"][aria-label="${t("sidebar.quick_filters")}"]`);
+
+    // In a tab is no longer offered (2026-12-02); a browser that chose it before keeps it until it chooses another.
+    localStorage.setItem("persona.agentFilter", "terminal");
+    await mountSidebar();
+    expect(quickFilterBar()).toBeNull();
+    expect(agentTabLink()).toBeTruthy();
     expect(shell()).toBeNull();
     expect(otherShell()).toBeNull();
 
-    await act(async () => filterButton(t("lib-agent-filter.all"))!.click());
-    await flush();
+    // All: the filter clears and plain shells surface alongside the Agent.
+    localStorage.setItem("persona.agentFilter", "all");
+    act(() => root.unmount());
+    root = createRoot(host);
+    await mountSidebar();
+    expect(agentTabLink()).toBeTruthy();
     expect(shell()).toBeTruthy();
     expect(otherShell()).toBeTruthy();
-    expect(filterButton(`${t("lib-agent-filter.terminal")} 1`)).toBeUndefined(); // gone once another is chosen
 
-    await act(async () => filterButton(`${stateName("working")} 1`)!.click());
-    await flush();
+    // Working keeps only Agents: shell rows are not Agents and leave the workspace groups.
+    localStorage.setItem("persona.agentFilter", "working");
+    act(() => root.unmount());
+    root = createRoot(host);
+    await mountSidebar();
+    expect(agentTabLink()).toBeTruthy();
     expect(shell()).toBeNull();
     expect(otherShell()).toBeNull();
   });

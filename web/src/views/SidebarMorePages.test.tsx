@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 // The pages put away in Settings › General › Sidebar pages wait under More (docs/web/web.md "The sidebar's pages"): a
 // fold at the end of the page list, folded until opened and kept open while one of its pages is open. The pages used
-// now and then (Scheduled tasks, Knowledge, Machines, Settings) wait there too until the user puts them in the list (the
-// owner, 2026-12-01). The rail and the settings list follow the same choices; the rail and a phone's grid keep a More menu.
+// now and then (Knowledge, Machines, Settings) wait there too until the user puts them in the list (the owner,
+// 2026-12-01; Scheduled tasks joined the top pages on 2026-12-11). The rail and the settings list follow the same
+// choices; the rail and a phone's grid keep a More menu.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -100,7 +101,7 @@ describe("更多 in the sidebar", () => {
     expect(pageLinks()).not.toContain("待办");
     act(() => more.click());
     expect(more.getAttribute("aria-expanded")).toBe("true");
-    expect(moreRows()).toEqual(["收件箱", "待办", "外部评审", "定时任务", "知识库", "资源", "设置"]);
+    expect(moreRows()).toEqual(["收件箱", "待办", "外部评审", "知识库", "资源", "设置"]);
     expect(localStorage.getItem("fold:pages:more")).toBe("0");
     // the head's assistant menu lists no pages, only its own Settings row
     const head = await headMenuRows();
@@ -164,8 +165,8 @@ describe("更多 in the sidebar", () => {
     const labels = [...host.querySelectorAll("nav a")].map((a) => a.getAttribute("aria-label"));
     expect(labels).not.toContain("收件箱");
     const more = host.querySelector<HTMLButtonElement>('nav button[aria-haspopup="menu"]')!;
-    // Inbox, put away, and the pages used now and then
-    expect(more.getAttribute("aria-label")).toBe("更多（6 个页面）");
+    // Inbox, put away, and the pages used now and then (Scheduled tasks is a top page now)
+    expect(more.getAttribute("aria-label")).toBe("更多（5 个页面）");
     act(() => more.click());
     await flush();
     expect(menuRows()).toContain("收件箱");
@@ -194,14 +195,14 @@ describe("设置 › 通用 › 侧栏", () => {
     act(() => root.render(<><Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} /><SidebarPagesGroup /></>));
     await flush();
     // default top pages are on in Settings and drawn at the top of the sidebar
-    for (const [label, key] of [["总览", "home"], ["收件箱", "inbox"], ["待办", "todos"]] as const) {
+    for (const [label, key] of [["总览", "home"], ["收件箱", "inbox"], ["待办", "todos"], ["定时任务", "routines"]] as const) {
       expect(sw(label).getAttribute("aria-checked"), label).toBe("true");
       expect(rowText(key), label).toContain("显示在侧边栏");
     }
-    expect(topPageLinks()).toEqual(["总览", "收件箱", "待办"]);
+    expect(topPageLinks()).toEqual(["总览", "收件箱", "待办", "定时任务"]);
 
     // pages tucked under More by default appear switched off in Settings, including Settings itself (never locked)
-    for (const [label, key] of [["外部评审", "review-center"], ["定时任务", "routines"], ["知识库", "kb"], ["资源", "machines"], ["设置", "settings"]] as const) {
+    for (const [label, key] of [["外部评审", "review-center"], ["知识库", "kb"], ["资源", "machines"], ["设置", "settings"]] as const) {
       expect(sw(label).getAttribute("aria-checked"), label).toBe("false");
       expect(sw(label).disabled, label).toBe(false);
       expect(rowText(key), label).toContain("位于「更多」中");
@@ -218,14 +219,14 @@ describe("设置 › 通用 › 侧栏", () => {
     expect(rowText("kb")).toContain("显示在侧边栏");
     expect(sw("设置").getAttribute("aria-checked")).toBe("true");
     expect(rowText("settings")).toContain("显示在侧边栏");
-    expect(topPageLinks()).toEqual(["总览", "收件箱", "待办", "知识库", "设置"]);
+    expect(topPageLinks()).toEqual(["总览", "收件箱", "待办", "定时任务", "知识库", "设置"]);
 
     // turning Settings back off returns it to More, while Settings stays reachable in More and in the head assistant menu
     act(() => sw("设置").click());
     await flush();
     expect(sw("设置").getAttribute("aria-checked")).toBe("false");
     expect(rowText("settings")).toContain("位于「更多」中");
-    expect(topPageLinks()).toEqual(["总览", "收件箱", "待办", "知识库"]);
+    expect(topPageLinks()).toEqual(["总览", "收件箱", "待办", "定时任务", "知识库"]);
     act(() => moreButton()!.click());
     await flush();
     expect(moreRows()).toContain("设置");

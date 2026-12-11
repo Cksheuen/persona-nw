@@ -266,8 +266,16 @@ func TestScheduledRunWaitsForTheOwner(t *testing.T) {
 	waitFor(t, "the owner's hold to end", func() bool { return len(s.ownersPresent(time.Now())) == 0 })
 	s.schedule().RunDue(ctx, time.Now())
 	s.schedule().SchedState().Inflight.Wait()
-	if task, _ := taskByID(s, "fu_1"); task.Enabled || f.sentTo("conv1") != 1 {
-		t.Fatalf("after the hold: %+v, %d sent", task, f.sentTo("conv1"))
+	heldTask, _ := taskByID(s, "fu_1")
+	// The hold delayed the run until the owner went quiet; the one-off then ran once and disabled itself.
+	if heldTask.Enabled || f.sentTo("conv1") != 0 {
+		t.Fatalf("after the hold: enabled=%v sent-to-source-conv1=%d", heldTask.Enabled, f.sentTo("conv1"))
+	}
+	// 2.2 isolates a one-off even when the main conversation is not known (mayBeMain fails closed): the single send
+	// opens its own conversation (the fake mints s1 for a missing session_id) instead of going to conv1.
+	if heldTask.LastSessionID == "" || heldTask.LastSessionID == "conv1" || f.sent() != 1 || f.sentTo("conv1") != 0 {
+		t.Fatalf("isolated one-off ran in %q with sent=%d conv1=%d, want exactly one send to a fresh conversation away from conv1",
+			heldTask.LastSessionID, f.sent(), f.sentTo("conv1"))
 	}
 
 	// The hold itself, at the real times.

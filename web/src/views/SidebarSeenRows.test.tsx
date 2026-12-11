@@ -18,9 +18,9 @@ import { navigate } from "../lib/router";
 import { resetSeenVisit } from "../lib/seen-rows";
 import { stateName } from "../lib/state-labels";
 import { connect, markSeenLocally, refresh, reset, upsertSession, viewSession } from "../lib/store";
+import { setAgentGrouping } from "../lib/sidebar-api";
 import type { Machine, Session } from "../lib/types";
 import { Sidebar } from "./Sidebar";
-import { listMenuButton, openGroupingMenu } from "./sidebar-grouping.testkit";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -75,13 +75,12 @@ const sectionByTitle = (title: string) =>
     return btn?.textContent?.trim() === title;
   });
 const clearSeenBtn = (container: ParentNode = host) => container.querySelector<HTMLButtonElement>('[data-testid="agents-clear-seen"]');
-const filterChip = (labelPrefix: string) =>
-  [...agentsRoot().querySelectorAll<HTMLButtonElement>(`[role="radiogroup"][aria-label="${t("sidebar.quick_filters")}"] [role="radio"]`)]
-    .find((b) => b.getAttribute("aria-label")?.startsWith(labelPrefix));
 
 beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
+  // Seen-row grouping coverage runs against the retained grouped list, not the default chronological chat list.
+  localStorage.setItem("persona.agentChatList", "0");
   reset();
   resetSeenVisit();
   resetAgentListFilters();
@@ -128,7 +127,6 @@ describe("Web Agents seen rows (complete list)", () => {
       row("old", "idle", { updated_at: "2026-01-01T00:03:00Z" }),
     ]);
 
-    const unreadTitle = stateName("unread");
     expect(sectionByTitle(stateName("done"))?.textContent).toContain("Agent a");
     expect(sectionByTitle(stateName("done"))?.textContent).toContain("Agent b");
     expect(clearSeenBtn()).toBeNull();
@@ -148,8 +146,8 @@ describe("Web Agents seen rows (complete list)", () => {
     // Section count leaves out the held-seen row (only Agent b is still unread = 1).
     const countLabel = unreadSec.querySelector("[data-sidebar-group-heading] .sr-only")?.textContent;
     expect(countLabel).toBe(t("sidebar.agent_count", { count: 1 }));
-    // Quick filter Unread count is also 1.
-    expect(filterChip(unreadTitle)?.getAttribute("aria-label")).toBe(`${unreadTitle} 1`);
+    // The quick-filter chip strip (FilterBar) left the simplified sidebar; its count surface is the section heading.
+    expect(agentsRoot().querySelector(`[role="radiogroup"][aria-label="${t("sidebar.quick_filters")}"]`)).toBeNull();
     // Clear seen (1) button is shown in the Unread section header.
     expect(clearSeenBtn(unreadSec)?.textContent).toBe(t("seen-rows.clear_seen", { count: 1 }));
     // Clicking Clear seen (1) moves Agent a out of Unread into Seen.
@@ -181,13 +179,13 @@ describe("Web Agents seen rows (complete list)", () => {
 
   it("Unread filter takes in rows that become unread later and Clear seen drops read ones from the filter", async () => {
     localStorage.setItem("persona.agentGrouping", "state");
+    // The quick-filter chip strip is gone from the sidebar; the saved filter pref is the retained way to choose Unread.
+    localStorage.setItem("persona.agentFilter", "unread");
     await mountLegacy([
       row("a", "unread", { updated_at: "2026-01-01T00:05:00Z" }),
       row("later", "working", { updated_at: "2026-01-01T00:04:00Z" }),
     ]);
 
-    const unreadTitle = stateName("unread");
-    await act(async () => { filterChip(unreadTitle)!.click(); });
     await flush();
     expect(agentsRoot().textContent).toContain("Agent a");
     expect(agentsRoot().textContent).not.toContain("Agent later");
@@ -372,13 +370,13 @@ describe("Web Agents seen rows (complete list)", () => {
 
   it("Mark all as seen under the Unread filter lets already-read held rows go with the unread ones", async () => {
     localStorage.setItem("persona.agentGrouping", "state");
+    // The removed chip strip is replaced by the saved Unread filter pref.
+    localStorage.setItem("persona.agentFilter", "unread");
     await mountLegacy([
       row("a", "unread", { updated_at: "2026-01-01T00:05:00Z" }),
       row("b", "unread", { updated_at: "2026-01-01T00:04:00Z" }),
     ]);
 
-    const unreadTitle = stateName("unread");
-    await act(async () => { filterChip(unreadTitle)!.click(); });
     await flush();
 
     // Read Agent a first so it is held in place as Seen.
@@ -603,11 +601,10 @@ describe("Web Agents seen rows (paged list / BoundedAgentsBlock)", () => {
     expect(sectionByTitle("Work Mac")?.textContent).toContain("Agent p1");
 
     // 2. Switch grouping to By project (multi-computer catalog byComputer spaces): Work Mac -> Alpha -> Agent p1 renders!
-    // the grouping is a section of the title row's ⋯ since #22669
-    expect(listMenuButton(agentsRoot())).not.toBeNull();
-    const spaceItem = (await openGroupingMenu(agentsRoot())).find((el) => el.textContent?.trim() === t("lib-agent-groups.by_project"));
-    expect(spaceItem).toBeDefined();
-    await act(async () => { spaceItem!.click(); });
+    // The title-row ⋯ that owned the grouping menu is gone from the simplified sidebar; the retained grouping choice is
+    // the stored pref, applied live through the same sidebar-api the menu used.
+    expect(agentsRoot().querySelector('[data-testid="agents-list-menu"]')).toBeNull();
+    await act(async () => { setAgentGrouping("space"); });
     await flush();
     expect(agentsRoot().textContent).toContain("Work Mac");
     expect(agentsRoot().textContent).toContain("Alpha");

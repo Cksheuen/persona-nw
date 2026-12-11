@@ -292,7 +292,8 @@ describe("direction_sessions filed rows and details link (#24314)", () => {
 describe("the main chat's task disclosure in Labs (#22401)", () => {
   const expectPlainMainChat = () => {
     const pinned = mainChatRow().parentElement!;
-    expect(pinned.className).toBe("mb-1");
+    // The main chat moved from the pinned first row (mb-1) to the section's last row (mt-0.5), owner 2026-12-11.
+    expect(pinned.className).toBe("mt-0.5");
     expect([...pinned.children]).toEqual([mainChatRow()]);
     expect(pinned.querySelector("button[aria-expanded]")).toBeNull();
     expect(direction("main")).toBeNull();

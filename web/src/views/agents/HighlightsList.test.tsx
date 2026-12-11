@@ -16,9 +16,10 @@ vi.hoisted(() => {
 import { t } from "../../i18n";
 import { setToken } from "../../lib/api";
 import { resetHighlightsCacheForTest, type AgentsHighlights, type HighlightsItem } from "../../lib/agent-highlights";
+import { setAgentGrouping } from "../../lib/sidebar-api";
 import { patchAssistant, refresh, reset } from "../../lib/store";
 import { resetHighlightsUnsupportedForTest, setHighlightsLoaderForTest, Sidebar } from "../Sidebar";
-import { checkedGrouping, groupingRadios, listMenuButton, offeredGroupings } from "../sidebar-grouping.testkit";
+import { offeredGroupings } from "../sidebar-grouping.testkit";
 
 let host: HTMLDivElement;
 let root: Root;
@@ -69,6 +70,7 @@ function stubHub(opts: {
   highlightsStatus?: number;
   highlightsBody?: () => AgentsHighlights;
   onHighlightsFetch?: () => void;
+  sessions?: unknown[];
 }) {
   vi.stubGlobal("fetch", vi.fn((url: string) => {
     const path = new URL(url, "http://fixture").pathname;
@@ -98,7 +100,7 @@ function stubHub(opts: {
       }), { headers: { "Content-Type": "application/json" } }));
     }
     if (path.endsWith("/sessions")) {
-      return Promise.resolve(new Response(JSON.stringify({ sessions: [] }), { headers: { "Content-Type": "application/json" } }));
+      return Promise.resolve(new Response(JSON.stringify({ sessions: opts.sessions ?? [] }), { headers: { "Content-Type": "application/json" } }));
     }
     if (path.endsWith("/todos")) {
       return Promise.resolve(new Response(JSON.stringify({ todos: [] }), { headers: { "Content-Type": "application/json" } }));
@@ -110,6 +112,8 @@ function stubHub(opts: {
 beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
+  // The fallback/grouping coverage exercises the retained grouped list rather than the default chronological chat list.
+  localStorage.setItem("persona.agentChatList", "0");
   reset();
   resetHighlightsCacheForTest();
   resetHighlightsUnsupportedForTest();
@@ -133,57 +137,64 @@ afterEach(() => {
 });
 
 describe("Agents Highlights tab in Sidebar", () => {
-  it("keeps the grouping menu unchanged (5 groupings) when agents_highlights is off, and never auto-switches when turned on", async () => {
-    stubHub({ agentsHighlights: false });
+  it("keeps the ordinary header without the old ⋯/sort, never auto-switches when Highlights is enabled, and keeps the catalog in the Highlights block menu", async () => {
+    const fallbackSession = {
+      machine_id: "m1", session_id: "s1", title: "Release notes", cwd: "/workspace/app",
+      status: "idle", state: "idle", updated_at: "2026-11-30T11:55:00Z",
+    };
+    stubHub({ agentsHighlights: false, sessions: [fallbackSession] });
     localStorage.setItem("persona.agentGrouping", "machine");
+    // The lossless fallback target after Highlights is switched off: the ordinary grouping chosen before it.
+    localStorage.setItem("persona.agentPreviousGrouping", "machine");
     await act(() => refresh());
     act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
 
-    // the groupings are a radio set in the Agents title row's ⋯ since #22669 (a button of their own before), the
-    // current one checked
-    const openGroupings = async () => {
-      if (listMenuButton(host)!.getAttribute("aria-expanded") !== "true") act(() => listMenuButton(host)!.click());
-      await flush();
-      return groupingRadios();
+    const agentsBlock = () => host.querySelector<HTMLElement>("[data-sidebar-agents]")!;
+    // The simplified ordinary title row dropped the grouping ⋯ and the sort switch (owner 2026-12-11); the catalog and
+    // sort live on the full Agents page now, while these grouped code paths stay reachable via chatList="0".
+    const assertOrdinaryHeaderSimplified = () => {
+      expect(agentsBlock().querySelector('[data-testid="agents-list-menu"]')).toBeNull();
+      expect(agentsBlock().querySelector("[data-sidebar-sort-btn]")).toBeNull();
+      expect(host.querySelector(`button[aria-label="${t("sidebar.list_menu")}"]`)).toBeNull();
     };
-    const closeGroupings = async () => {
-      if (listMenuButton(host)!.getAttribute("aria-expanded") === "true") act(() => listMenuButton(host)!.click());
-      await flush();
-    };
-    expect(await checkedGrouping(host)).toBe(t("lib-agent-groups.by_machine"));
-    const radiosOff = await openGroupings();
-    expect(radiosOff.map((r) => r.textContent)).toEqual([
-      t("lib-agent-groups.by_todo"), t("lib-agent-groups.by_machine"), t("lib-agent-groups.by_repo"), t("lib-agent-groups.by_project"), t("lib-agent-groups.by_state"),
-    ]);
-    expect(radiosOff.find((r) => r.getAttribute("aria-checked") === "true")?.textContent).toBe(t("lib-agent-groups.by_machine"));
-    await closeGroupings();
 
-    // Enabling the Labs toggle puts Highlights first in the menu, without switching away from "machine".
+    // Highlights off: the stored choice is machine and the removed menu is absent; the machine tree draws the row.
+    expect(localStorage.getItem("persona.agentGrouping")).toBe("machine");
+    assertOrdinaryHeaderSimplified();
+    await waitUntil(() => agentsBlock().textContent?.includes("Release notes") === true);
+
+    // Enabling the Labs toggle adds Highlights to the catalog without switching away from "machine" or bringing the
+    // ordinary header menu back.
     act(() => patchAssistant({ agents_highlights: true }));
     await flush();
-    const radiosOn = await openGroupings();
-    expect(radiosOn).toHaveLength(6);
-    expect(radiosOn[0].textContent).toBe(t("lib-agent-groups.by_highlights"));
-    // the checked radio is what the title row's button named
-    expect(radiosOn.find((r) => r.getAttribute("aria-checked") === "true")?.textContent).toBe(t("lib-agent-groups.by_machine"));
     expect(localStorage.getItem("persona.agentGrouping")).toBe("machine");
+    assertOrdinaryHeaderSimplified();
 
-    // Choosing Highlights remembers the choice and loads the lazy view.
-    act(() => radiosOn[0].click());
+    // Choosing Highlights through the retained grouping state (the full Agents page writes the same key and bus)
+    // remembers the choice and loads the lazy view.
+    act(() => setAgentGrouping("highlights"));
     await waitUntil(() => host.querySelector("[data-agents-highlights]") !== null);
     expect(localStorage.getItem("persona.agentGrouping")).toBe("highlights");
-    // the Highlights block's own ⋯ holds the grouping too (it was a bar under its title), Highlights checked
-    expect(await checkedGrouping(host)).toBe(t("lib-agent-groups.by_highlights"));
 
-    // Turning off Labs hides Highlights and falls back losslessly to previous ordinary grouping.
+    // The Highlights block keeps its own ⋯: its radio catalog lists Highlights first and checks Highlights.
+    const offered = await offeredGroupings(host);
+    expect(offered.labels).toEqual([
+      t("lib-agent-groups.by_highlights"),
+      t("lib-agent-groups.by_todo"),
+      t("lib-agent-groups.by_machine"),
+      t("lib-agent-groups.by_repo"),
+      t("lib-agent-groups.by_project"),
+      t("lib-agent-groups.by_state"),
+    ]);
+    expect(offered.checked).toBe(t("lib-agent-groups.by_highlights"));
+
+    // Turning off Labs hides Highlights and falls back losslessly to the previous ordinary grouping (the machine tree).
     act(() => patchAssistant({ agents_highlights: false }));
+    await waitUntil(() => host.querySelector("[data-agents-highlights]") === null);
     await flush();
-    expect(host.querySelector("[data-agents-highlights]")).toBeNull();
-    const radiosAfter = await openGroupings();
-    expect(radiosAfter).toHaveLength(5);
-    expect(radiosAfter.map((r) => r.textContent)).not.toContain(t("lib-agent-groups.by_highlights"));
-    await closeGroupings();
+    expect(agentsBlock().textContent).toContain("Release notes");
+    assertOrdinaryHeaderSimplified();
   });
 
   it("renders three tiers, caps Focused at 10 with Show more/fewer, folds Recent quiet by default, and locks order on hover", async () => {
@@ -297,11 +308,13 @@ describe("Agents Highlights tab in Sidebar", () => {
 
     expect(host.querySelector("[data-agents-highlights]")).toBeNull();
     expect(localStorage.getItem("persona.agentGrouping")).toBe("machine");
-    // the groupings are the ⋯'s since #22669 (no radio group under the title): the older hub's come without
-    // Highlights
-    expect(await offeredGroupings(host)).toEqual({
-      labels: [t("lib-agent-groups.by_todo"), t("lib-agent-groups.by_machine"), t("lib-agent-groups.by_repo"), t("lib-agent-groups.by_project"), t("lib-agent-groups.by_state")],
-      checked: t("lib-agent-groups.by_machine"),
-    });
+    expect(localStorage.getItem("persona.agentPreviousGrouping")).toBe("machine");
+    // The fallback is an ordinary grouping, but the simplified sidebar's ordinary header no longer hosts the ⋯ catalog
+    // (owner 2026-12-11); the older hub's no-Highlights catalog is now reached from the full Agents page, so here the
+    // removed menu and sort stay absent while the stored fallback is machine.
+    const fallbackBlock = host.querySelector<HTMLElement>("[data-sidebar-agents]")!;
+    expect(fallbackBlock.querySelector('[data-testid="agents-list-menu"]')).toBeNull();
+    expect(fallbackBlock.querySelector("[data-sidebar-sort-btn]")).toBeNull();
+    expect(host.querySelector(`button[aria-label="${t("sidebar.list_menu")}"]`)).toBeNull();
   });
 });

@@ -1,5 +1,7 @@
 {
   "unseen_result": "Unread result",
+  "source_from": "from {name}",
+  "source_another": "Another conversation",
   "labs_unseen": "New Labs experiments",
   "nav_home": "Overview",
   "nav_home_short": "Home",
@@ -48,7 +50,6 @@
   "filter_empty": "No agents in \"{filter}\"",
   "show_all": "Show all",
   "pinned_section": "Pinned",
-  "machine_tabs_all": "All computers",
   "directions": "Pinned",
   "task_agents": "Agents of {name}",
   "open_task_agent": "Open Agent chat for {name}",

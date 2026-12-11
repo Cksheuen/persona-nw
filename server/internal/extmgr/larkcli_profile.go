@@ -308,6 +308,12 @@ func (h *Manager) newLarkCLIConnector(profile string) cliport.Connector {
 			}
 			return current, nil
 		}})
+	// Apply the configured Inbox poll period through the connector's setter too. The constructor
+	// already receives it in cliwire.Config, and both paths clamp the same way (a one-minute floor,
+	// the two-minute default); the setter is the live tuning entry point the config key drives.
+	if tuned, ok := lc.(interface{ SetPollInterval(time.Duration) }); ok {
+		tuned.SetPollInterval(cli.InboxPoll())
+	}
 	if visibility := h.cfg.Inbox.Visibility; visibility.AppliesTo(cliwire.ConnectorID) {
 		if err := lc.SetManagedInboxVisibility(visibility.Chats, visibility.DirectChats); err != nil {
 			h.logf("lark-cli: invalid central inbox visibility; source reads fail closed: %v", err)

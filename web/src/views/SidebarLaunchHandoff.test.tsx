@@ -66,6 +66,8 @@ beforeEach(() => {
   (globalThis as unknown as { __socks: Sock[] }).__socks.length = 0;
   localStorage.clear();
   localStorage.setItem("persona.token", "tok");
+  // The handoff counts are asserted on the retained By-to-do tree's todo:none branch.
+  localStorage.setItem("persona.agentChatList", "0");
   reset();
   host = document.createElement("div");
   document.body.append(host);

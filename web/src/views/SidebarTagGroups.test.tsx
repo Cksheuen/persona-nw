@@ -66,6 +66,8 @@ const setInput = (input: HTMLInputElement, value: string) => {
 
 beforeEach(async () => {
   localStorage.clear();
+  // The code-projects conversation tree and its fold reveal are the retained grouped view, not the default chat list.
+  localStorage.setItem("persona.agentChatList", "0");
   setRecentCount(5);
   await initI18n("zh-Hans");
   writes = [];

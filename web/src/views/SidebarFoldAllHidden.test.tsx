@@ -9,9 +9,10 @@ vi.hoisted(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
+import { t } from "../i18n";
 import { resetFoldAll } from "../lib/fold-all";
 import { setSidebarCollapsed } from "../lib/layout";
-import { setAllFolded } from "../lib/sidebar-api";
+import { setAgentsFolded, setAllFolded } from "../lib/sidebar-api";
 import { refresh, reset } from "../lib/store";
 import type { Session } from "../lib/types";
 import { Sidebar } from "./Sidebar";
@@ -34,6 +35,8 @@ beforeEach(async () => {
   setSidebarCollapsed(false);
   history.replaceState(null, "", "/");
   localStorage.setItem("persona.agentGrouping", "state");
+  // The fold-all coverage needs the retained grouped list, not the flat chronological chat list.
+  localStorage.setItem("persona.agentChatList", "0");
   const agents: Session[] = [
     { machine_id: "mac", session_id: "s1", title: "Release script", cwd: "/code/a", status: "working", state: "working" },
     { machine_id: "mac", session_id: "s2", title: "Read the logs", cwd: "/code/b", status: "idle", state: "idle" },
@@ -56,7 +59,9 @@ afterEach(() => {
 });
 
 describe("Expand all on a list folded under the Agents title", () => {
-  for (const how of ["the title row's ⋯", "the keyboard shortcut"] as const) {
+  // The title-row ⋯ that carried Expand all left the simplified header (owner 2026-12-11); its action survives on
+  // the fold-all bus, which is what the ⋯ row called. The keyboard shortcut calls the same bus globally.
+  for (const how of ["the Agents-scoped fold-all bus the title-row ⋯ called", "the keyboard shortcut"] as const) {
     it(`opens every group in it, from ${how}`, async () => {
       act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
       await flush();
@@ -72,12 +77,15 @@ describe("Expand all on a list folded under the Agents title", () => {
       await act(async () => { await new Promise((r) => setTimeout(r, 600)); });
       await flush();
       expect(groupHeads()).toHaveLength(0);
-      if (how === "the title row's ⋯") {
-        // Expand all is a row of the ⋯ (2026-12-02)
-        act(() => host.querySelector<HTMLButtonElement>("[data-sidebar-agents-controls] [data-testid=agents-list-menu]")!.click());
-        await flush();
-        const row = [...document.body.querySelectorAll<HTMLButtonElement>('[role="menu"] [role="menuitem"]')].find((r) => r.textContent === "全部展开" || r.textContent === "Expand all")!;
-        act(() => row.click());
+      if (how.startsWith("the Agents-scoped")) {
+        // The simplified header dropped the ⋯ and sort switch; the removed ⋯ row's open-block action was the title
+        // toggle plus the Agents-scoped Expand-all bus, so drive exactly that retained sequence.
+        const controls = host.querySelector<HTMLElement>("[data-sidebar-agents-controls]")!;
+        expect(controls.querySelector('[data-testid="agents-list-menu"]')).toBeNull();
+        expect(controls.querySelector("[data-sidebar-sort-btn]")).toBeNull();
+        expect(host.querySelector(`button[aria-label="${t("sidebar.list_menu")}"]`)).toBeNull();
+        act(() => agentsTitle().click());
+        act(() => setAgentsFolded(false));
       } else {
         act(() => setAllFolded(false));
         act(() => agentsTitle().click());

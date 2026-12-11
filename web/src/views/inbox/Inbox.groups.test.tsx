@@ -127,13 +127,19 @@ afterEach(() => {
 
 describe("inbox groups (#2059)", () => {
   it("by source: in the chips' order, titles with counts; FYI with one group draws no title", async () => {
+    // 3.3: the flat All stream has no source groups; the titled source groups are the action tier's
+    await click(host.querySelector<HTMLButtonElement>('[data-bar-choice="action"]'));
     expect(groups("action")).toEqual(["lark", "mail:acc1"]);
     expect(head("action", "lark").textContent).toContain("飞书2");
     expect(head("action", "mail:acc1").textContent).toContain("邮件 · me@example.com2");
+    // FYI has a single source group, so it draws no group wrapper/title even under its own choice
+    await click(host.querySelector<HTMLButtonElement>('[data-bar-choice="fyi"]'));
     expect(groups("fyi")).toEqual([]);
   });
 
   it("by time: today, yesterday, each date; the switch, in the section bar's grouping menu, is kept on this device", async () => {
+    // 3.3: grouping controls the tier sections, not the flat All stream; open the action tier first
+    await click(host.querySelector<HTMLButtonElement>('[data-bar-choice="action"]'));
     await click(host.querySelector('[data-inbox-bar] button[aria-label="分组方式"]'));
     expect([...document.querySelectorAll('[role="menuitemradio"]')].map((el) => [el.textContent, el.getAttribute("aria-checked")])).toEqual([["按来源", "true"], ["按时间", "false"]]);
     await click([...document.querySelectorAll('[role="menuitemradio"]')].find((el) => el.textContent === "按时间"));
@@ -143,6 +149,7 @@ describe("inbox groups (#2059)", () => {
   });
 
   it("a group folds to its title and count, and its fold is kept on this device", async () => {
+    await click(host.querySelector<HTMLButtonElement>('[data-bar-choice="action"]'));
     await click(toggle("action", "mail:acc1"));
     expect(toggle("action", "mail:acc1").getAttribute("aria-expanded")).toBe("false");
     expect(head("action", "mail:acc1").querySelector("[inert]")).not.toBeNull();
@@ -165,7 +172,10 @@ describe("inbox groups (#2059)", () => {
 
     calls.items.push(lark(folded.id, { manager: "assistant", title: "Newer list title" }));
     await act(() => reloadInbox());
-    expect(rows().map((row) => row.closest("[data-section]")?.getAttribute("data-section"))).toEqual(["action"]);
+    // 3.3: the reopened copy is the single row in the flat chronological All stream, not an action section
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0]!.closest("[data-inbox-open-list]")).not.toBeNull();
+    expect(rows()[0]!.closest("[data-section]")).toBeNull();
     expect(rows()[0].textContent).toContain("Newer list title");
     await act(async () => root.render(<Inbox id={folded.id} onToggleSidebar={() => {}} />));
     expect(host.querySelector("[data-item-title]")?.textContent).toContain("Newer list title");
@@ -216,12 +226,16 @@ describe("inbox groups (#2059)", () => {
     root = createRoot(host);
     act(() => root.render(<Inbox onToggleSidebar={() => {}} />));
     await flush();
+    // 3.3: the flat All list draws waiting Agents as leading rows; the "Agents" group header is the action tier's
+    await click(host.querySelector<HTMLButtonElement>('[data-bar-choice="action"]'));
     expect(groups("action")[0]).toBe("agents");
     expect(head("action", "agents").textContent).toContain(`${t("lib-inbox-groups.group_agents")}1`);
     Object.assign(getState(), { interactions: [] });
   });
 
   it("selecting: a group's tick picks all of it, folded or not; Select All picks what is in sight; the bar counts the folded ones", async () => {
+    // 3.3: group ticks live in a tier choice; run this within Needs you, whose source groups are Lark and mail
+    await click(host.querySelector<HTMLButtonElement>('[data-bar-choice="action"]'));
     await click(toggle("action", "mail:acc1"));
     await click(button("选择"));
     // the folded mail group's tick picks both of its items
@@ -232,15 +246,15 @@ describe("inbox groups (#2059)", () => {
     // one of the Lark group: "some"
     await click(host.querySelector('[data-item="l1"] [role="checkbox"]'));
     expect(tick("action", "lark")?.getAttribute("aria-checked")).toBe("mixed");
-    // Select all: the items in sight (Lark l1, l2 and FYI f1), not the folded mail ones again
+    // Select all adds the open groups' items in sight (Lark l1, l2); the folded mail pair stays picked but inert
     await click(button("全选"));
-    expect(rowsInSight().sort()).toEqual(["f1", "l1", "l2"]);
-    expect(host.querySelector("[data-pick-bar]")?.textContent).toContain("已选 5 项（其中 2 项位于已折叠分组）");
-    // Done and the history can't be picked
-    expect(tick("done", "week")).toBeNull();
+    expect(rowsInSight().sort()).toEqual(["l1", "l2"]);
+    expect(host.querySelector("[data-pick-bar]")?.textContent).toContain("已选 4 项（其中 2 项位于已折叠分组）");
+    // Done is not part of the Needs-you choice, and done rows offer no tick anywhere
+    expect(host.querySelector('[data-section="done"]')).toBeNull();
     await click(button("标为已处理"));
     const bulk = calls.list.filter((c) => c.path === "/inbox/bulk");
-    expect((bulk[0].json as { items: { id: string }[] }).items.map((x) => x.id).sort()).toEqual(["f1", "l1", "l2", "m1", "m2"]);
+    expect((bulk[0].json as { items: { id: string }[] }).items.map((x) => x.id).sort()).toEqual(["l1", "l2", "m1", "m2"]);
   });
 });
 

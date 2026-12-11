@@ -83,8 +83,14 @@ describe("Monochrome (the default)", () => {
       expect(box.hasAttribute("style"), label).toBe(false);
     }
     expect(hues()).toEqual([]);
-    // the pages used now and then, under More (open) with the others
-    for (const label of Object.keys(MENU_PAGES)) {
+    // Routines joined the always-visible top pages (TOP_PAGES), so its quiet icon draws with the daily pages and is not
+    // under More; the other occasional pages still wait under the open More group.
+    const routinesBox = iconBox("定时任务");
+    expect(routinesBox.closest("[data-page-list]"), "定时任务").not.toBeNull();
+    expect(routinesBox.closest('[data-page-group="more"]'), "定时任务").toBeNull();
+    expect(routinesBox.className, "定时任务").toBe("text-ink-3");
+    expect(routinesBox.hasAttribute("style"), "定时任务").toBe(false);
+    for (const label of ["知识库", "资源", "设置"]) {
       expect(iconBox(label).closest('[data-page-group="more"]'), label).not.toBeNull();
       expect(iconBox(label).hasAttribute("style"), label).toBe(false);
     }

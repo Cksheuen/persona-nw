@@ -34,6 +34,8 @@ beforeEach(() => {
   localStorage.clear();
   localStorage.setItem("persona.token", "token");
   localStorage.setItem("persona.agentGrouping", "machine");
+  // The snapshot's cached rows are asserted on the retained grouped list (SessionRow), not the lazy chat-list rows.
+  localStorage.setItem("persona.agentChatList", "0");
   resetAgentsSnapshot();
   keepAgentsSnapshot([mac], [agent("old", "Last time's agent")], Date.parse("2026-12-01T09:30:00Z"));
   window.dispatchEvent(new Event("pagehide"));

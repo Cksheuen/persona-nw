@@ -48,6 +48,7 @@ export interface PersonalTodo {
   updated_at: string;
   done_at?: string | null;
   due_at?: string | null;
+  end_at?: string | null;
   due_date?: string;
   remind_at?: string | null;
   reminded_at?: string | null;
@@ -63,6 +64,7 @@ export interface PersonalTodo {
 
 export interface PersonalTodoPlanInput {
   due_at?: string | null;
+  end_at?: string | null;
   due_date?: string | null;
   remind_at?: string | null;
   priority?: string;
@@ -104,6 +106,7 @@ export interface PersonalCalendarEntry {
   title: string;
   day: string;
   due_at?: string | null;
+  end_at?: string | null;
   all_day: boolean;
   done: boolean;
   reminding: boolean;

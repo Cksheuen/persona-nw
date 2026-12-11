@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
-// Settings › Agents: "Sort Agents by recent activity". The list keeps the stable order of #11801 until the sort is on;
-// on, it orders by activity but holds still while the pointer is over the sidebar. The compact Filter is always available
-// on the complete and paged lists, even when an older hub sends show_filter: false. A choice the hub's paged read cannot
-// express is answered by the complete list. The ⋯ menu carries activity sort directly (#14398).
+// task-sidebar.md (2026-12-11): the sidebar Agents title row keeps only the fold title, the pinned quick chip and +; the
+// ⋯ list menu and the quick sort button left the sidebar (they stay on the full Agents page, views/agents/LocalAgentsTab,
+// and on Highlights). The sidebar defaults to one chronological chat list fixed to newest updated-at first, with no
+// FilterBar and no machine tabs. The grouped/paged implementations stay in source and are covered here with
+// persona.agentChatList="0"; filter facets are driven through the shared filter store, the same state the removed menu
+// wrote. The hover/focus hold of the retained grouped order (#11801) is kept verbatim.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,17 +12,15 @@ vi.hoisted(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
-import { t } from "../i18n";
 import { seedAgentsDisplay } from "../lib/agents-display";
-import { resetAgentListFilters, filterAgentList, getAgentListFilters } from "../lib/agent-list-filters";
+import { DEFAULT_DIMENSION_FILTERS, filterAgentList, getAgentListFilters, resetAgentListFilters, setAgentListFilters } from "../lib/agent-list-filters";
 import { connect, refresh, reset, upsertSession } from "../lib/store";
 import type { Session } from "../lib/types";
 import { Sidebar } from "./Sidebar";
-import { checkedGrouping } from "./sidebar-grouping.testkit";
-import { preloadAgentFilterMenu } from "./agents/AgentFilterEntry";
+import { chatListParts } from "./agents/AgentFilterEntry";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-beforeAll(async () => { await preloadAgentFilterMenu(); });
+beforeAll(async () => { await chatListParts.load(); });
 class FakeSocket {
   static all: FakeSocket[] = [];
   readyState = 0;
@@ -37,17 +37,9 @@ const flush = async () => { for (let i = 0; i < 10; i++) await act(async () => {
 let host: HTMLDivElement, root: Root;
 const sidebar = () => <Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />;
 const agentsText = () => host.querySelector("[data-sidebar-agents]")?.textContent ?? "";
-// the Filter is a row of the title row's ⋯ (2026-12-02; it was a button of its own), which carries its count
+// the removed title-row ⋯; kept as an absence assertion in every case
 const listMenu = () => host.querySelector<HTMLButtonElement>('[data-sidebar-agents] [data-testid="agents-list-menu"]');
-const menuRow = (label: string) => [...document.querySelectorAll<HTMLElement>('[role^="menuitem"]')].find((el) => el.textContent?.includes(label));
 const click = async (el: Element | null | undefined) => { await act(async () => { (el as HTMLElement).click(); }); await flush(); };
-/** The ⋯ opened and its Filter row chosen: the Filter's menu opens at the ⋯, once its code is in (its own chunk, which
- *  `flush`'s microtasks do not wait for: a case run first or alone found it still on its way). */
-const openFilter = async () => {
-  await click(listMenu());
-  await click(menuRow(t("lib-agent-filter.filter")));
-  await vi.waitFor(() => expect(menuRow(t("lib-agent-filter.search_in"))).toBeDefined());
-};
 const display = (patch: { sort_by_activity?: boolean; show_filter?: boolean }) => seedAgentsDisplay({ show_botmux: true, configured: true, ...patch });
 
 beforeEach(() => {
@@ -70,7 +62,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("the complete list's order", () => {
+describe("the retained grouped list's order", () => {
+  beforeEach(() => { localStorage.setItem("persona.agentChatList", "0"); });
   const agent = (machine: string, id: string, title: string, at: string): Session => ({ machine_id: machine, session_id: id, title, cwd: `/code/${id}`, status: "idle", state: "idle", updated_at: at });
   const hub = async (sessions: Session[]) => {
     vi.stubGlobal("fetch", vi.fn((url: string) => {
@@ -128,8 +121,11 @@ describe("the complete list's order", () => {
   });
 });
 
-describe("Filter availability", () => {
-  const sessions: Session[] = [{ machine_id: "mac", session_id: "a", title: "旧会话", cwd: "/code/a", status: "idle", state: "idle", updated_at: "2026-01-01T01:00:00Z" }];
+describe("the simplified sidebar's filter surface", () => {
+  const sessions: Session[] = [
+    { machine_id: "mac", session_id: "a", title: "旧会话", cwd: "/code/a", status: "idle", state: "idle", updated_at: "2026-01-01T01:00:00Z" },
+    { machine_id: "mac", session_id: "b", title: "新会话", cwd: "/code/b", status: "idle", state: "idle", updated_at: "2026-01-02T01:00:00Z" },
+  ];
   const setup = async () => {
     vi.stubGlobal("fetch", vi.fn((url: string) => {
       const path = new URL(url, "http://x").pathname;
@@ -140,58 +136,40 @@ describe("Filter availability", () => {
     await flush();
   };
 
-  it("keeps the Filter in the ⋯, lit with its count, and applies filters while the legacy display flag is off", async () => {
+  it("has no ⋯ or sort button; a ⌘K query still narrows the default chat list and shows its chip", async () => {
     display({ show_filter: false });
     filterAgentList("旧会话");
     await setup();
-    // the query ⌘K put on the list is one filter: the ⋯ says so, lit, as the Filter button it took in did
-    expect(listMenu()!.textContent).toBe("1");
-    expect(listMenu()!.className).toContain("text-accent");
-    expect(listMenu()!.className).toContain("font-semibold");
-    expect(listMenu()!.getAttribute("aria-label")).toBe(`${t("sidebar.list_menu")}, ${t("lib-agent-filter.filter")} (1)`);
-    await click(listMenu());
-    expect(menuRow(t("lib-agent-filter.filter"))?.textContent).toBe(`${t("lib-agent-filter.filter")}1`);
-    await click(listMenu());
-    // the chip is drawn by the chat list's controls, their own chunk (chatListParts)
+    // the removed chrome is gone from the sidebar title row
+    expect(listMenu()).toBeNull();
+    expect(host.querySelector("[data-sidebar-agents] [data-sidebar-sort-btn]")).toBeNull();
+    expect(host.querySelector("[data-machine-tabs]")).toBeNull();
+    // the query chip is drawn once its chunk is in
     await vi.waitFor(() => expect(host.querySelector('[data-chip="query"]')?.textContent).toContain("旧会话"));
     expect(getAgentListFilters().query).toBe("旧会话");
-    expect(agentsText()).toContain("旧会话");
-    // the grouping is unaffected (this "全部" once matched the fold-all button's hidden tooltip, 全部折叠, not a quick filter);
-    // it is the ⋯'s checked grouping since #22669, no chip on the title row
-    expect(await checkedGrouping(host)).toBe(t("lib-agent-groups.by_todo"));
+    // the default fixed-order chat list is narrowed to the one match
+    const rows = () => [...host.querySelectorAll<HTMLElement>('[data-testid="agent-chatlist-row"]')];
+    await vi.waitFor(() => expect(rows().length).toBe(1));
+    expect(rows()[0]!.textContent).toContain("旧会话");
+    // the hub's display flag never re-adds the menu
     display({ show_filter: true });
     await flush();
+    expect(listMenu()).toBeNull();
     expect(getAgentListFilters().query).toBe("旧会话");
   });
 
-  it("is available on a hub that pre-dates the display flag, the ⋯ unlit with nothing on", async () => {
+  it("draws the list with no title menu on a hub that predates the display flag", async () => {
     seedAgentsDisplay({ show_botmux: true, configured: true });
     await setup();
-    expect(listMenu()!.textContent).toBe("");
-    expect(listMenu()!.className).toContain("text-ink-3");
-    expect(listMenu()!.className).not.toContain("text-accent");
-    expect(listMenu()!.getAttribute("aria-label")).toBe(t("sidebar.list_menu"));
-    await click(listMenu());
-    expect(menuRow(t("lib-agent-filter.filter"))).toBeDefined();
-  });
-
-  it("opens the Filter at the ⋯, which closes it again without opening its own menu", async () => {
-    await setup();
-    await openFilter();
-    // the Filter's menu, not the ⋯'s: its scope row, no order rows
-    expect(menuRow(t("lib-agent-filter.search_in"))).toBeDefined();
-    expect(menuRow(t("sidebar.sort_priority"))).toBeUndefined();
-    expect(listMenu()!.getAttribute("aria-expanded")).toBe("true");
-    await click(listMenu());
-    expect(document.querySelector('[role="menu"]')).toBeNull();
-    expect(listMenu()!.getAttribute("aria-expanded")).toBe("false");
-    // and the next press opens the ⋯'s own menu
-    await click(listMenu());
-    expect(menuRow(t("sidebar.sort_priority"))).toBeDefined();
+    expect(listMenu()).toBeNull();
+    expect(host.querySelector("[data-sidebar-agents] [data-sidebar-sort-btn]")).toBeNull();
+    await vi.waitFor(() => expect(host.querySelector('[data-testid="agent-chatlist-section"]')).not.toBeNull());
+    expect(agentsText()).toContain("旧会话");
   });
 });
 
-describe("the paged list's Filter", () => {
+describe("the paged list's filters on the retained grouped path", () => {
+  beforeEach(() => { localStorage.setItem("persona.agentChatList", "0"); });
   const row = (id: string, machine: string): Session => ({ machine_id: machine, session_id: id, title: id, cwd: "/code/demo", status: "idle", state: "idle", updated_at: id === "beta" ? "2026-01-02T00:00:00Z" : "2026-01-01T00:00:00Z" });
   let urls: string[];
   const setup = async (newestFirst = false, extraFeatures: string[] = []) => {
@@ -221,43 +199,45 @@ describe("the paged list's Filter", () => {
     act(() => root.render(sidebar()));
     await flush();
   };
-  it("is in the title row's ⋯ and narrows the paged read by the computer it names, with its chip", async () => {
+  const setMachineFacet = async (machine: string) => {
+    await act(async () => { setAgentListFilters({ ...DEFAULT_DIMENSION_FILTERS, machines: [machine] }); await Promise.resolve(); });
+    await flush();
+  };
+
+  it("has no title menu, narrows the paged read by the computer from the filter store, and shows its chip", async () => {
     localStorage.setItem("persona.agentGrouping", "machine");
     display({ show_filter: true });
     await setup();
     expect(host.querySelector("[data-paged-sessions]")).not.toBeNull();
-    await openFilter();
-    await click(menuRow(t("lib-agent-filter.filter_machine")));
-    expect(menuRow("第二台")).toBeDefined();
-    await click(menuRow("第二台"));
-    expect(urls.some((u) => u.includes("machine_id=two"))).toBe(true);
-    expect(host.querySelector('[data-chip="machines:two"]')?.textContent).toContain("第二台");
-    expect(listMenu()!.textContent).toBe("1"); // the paged list's ⋯ carries the count too
+    expect(listMenu()).toBeNull();
+    await setMachineFacet("two");
+    await vi.waitFor(() => expect(urls.some((u) => u.includes("machine_id=two"))).toBe(true));
+    await vi.waitFor(() => expect(host.querySelector('[data-chip="machines:two"]')?.textContent).toContain("第二台"));
     expect(host.querySelector("[data-paged-sessions]")).not.toBeNull(); // still the paged list
     await click(host.querySelector('[data-testid="scoped-filter-reset"]'));
-    expect(host.querySelector('[data-chip="machines:two"]')).toBeNull();
+    await vi.waitFor(() => expect(host.querySelector('[data-chip="machines:two"]')).toBeNull());
+    expect(getAgentListFilters().machines).toEqual([]);
   });
 
-  it("falls back to the complete list with agent_view only for a choice the hub cannot express, and back when cleared", async () => {
+  it("falls back to the complete list with agent_view for a choice the hub cannot express, and back when cleared", async () => {
     localStorage.setItem("persona.agentGrouping", "machine");
     display({ show_filter: false });
     await setup(false, ["agent_view"]);
     expect(host.querySelector("[data-paged-sessions]")).not.toBeNull();
-    await openFilter();
-    await click(menuRow(t("lib-agent-filter.filter_pinned")));
+    await act(async () => { setAgentListFilters({ ...DEFAULT_DIMENSION_FILTERS, pinnedOnly: true }); await Promise.resolve(); });
+    await flush();
     expect(host.querySelector("[data-paged-sessions]")).toBeNull();
-    expect(host.querySelector('[data-chip="pinned"]')).not.toBeNull();
+    await vi.waitFor(() => expect(host.querySelector('[data-chip="pinned"]')).not.toBeNull());
     await click(host.querySelector('[data-testid="scoped-filter-reset"]'));
-    expect(host.querySelector("[data-paged-sessions]")).not.toBeNull();
+    await vi.waitFor(() => expect(host.querySelector("[data-paged-sessions]")).not.toBeNull());
   });
 
-  it("keeps the Filter and paged list with agent_view while the legacy display flag is off", async () => {
+  it("keeps the paged list with agent_view while the legacy display flag is off, without a sidebar menu", async () => {
     localStorage.setItem("persona.agentGrouping", "machine");
     display({ show_filter: false });
     await setup(false, ["agent_view"]);
     expect(host.querySelector("[data-paged-sessions]")).not.toBeNull();
-    await click(listMenu());
-    expect(menuRow(t("lib-agent-filter.filter"))).toBeDefined();
+    expect(listMenu()).toBeNull();
   });
 
   const names = () => { const text = agentsText(); return text.indexOf("第一台") < text.indexOf("第二台") ? "first computer first" : "second computer first"; };
@@ -285,80 +265,5 @@ describe("the paged list's Filter", () => {
     await flush();
     await drawn();
     expect(names()).toBe("second computer first");
-  });
-});
-
-describe("the ⋯ menu's activity sort (#14398)", () => {
-  const sessions: Session[] = [{ machine_id: "mac", session_id: "a", title: "旧会话", cwd: "/code/a", status: "idle", state: "idle", updated_at: "2026-01-01T01:00:00Z" }];
-  const hub = (settings: { sort_by_activity?: boolean; show_filter?: boolean; sort?: string; grouping?: string }) => vi.fn((url: string, init?: RequestInit) => {
-    const path = new URL(url, "http://x").pathname;
-    if (path === "/api/v1/agents/display-settings") return json({ show_botmux: true, configured: true, ...settings, ...(init?.body ? JSON.parse(String(init.body)) : {}) });
-    return json(path === "/api/v1/sessions" ? { sessions } : { machines: [{ id: "mac", name: "工作电脑", online: true }] });
-  });
-  const setup = async (fetched: ReturnType<typeof vi.fn>) => {
-    vi.stubGlobal("fetch", fetched);
-    await act(async () => { await refresh(); });
-    act(() => root.render(sidebar()));
-    await flush();
-  };
-  const openMenu = async () => {
-    const button = host.querySelector<HTMLButtonElement>('button[aria-label="Agent 列表选项"]')!;
-    await act(async () => button.click());
-    await flush();
-  };
-  const puts = (fetched: ReturnType<typeof vi.fn>) => fetched.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === "PUT");
-
-  const radio = (label: string) => menuRow(label)?.getAttribute("aria-checked") === "true";
-  const lastPut = (fetched: ReturnType<typeof vi.fn>) => JSON.parse(String((puts(fetched).at(-1)?.[1] as RequestInit).body));
-
-  it("offers the orders without the removed Filter lock, checked as they are, and writes the hub setting on a click", async () => {
-    const fetched = hub({ sort_by_activity: false, show_filter: false });
-    await setup(fetched);
-    await openMenu();
-    // nobody chose an order: priority, as the iPhone sorts
-    expect(radio(t("sidebar.sort_priority"))).toBe(true);
-    expect(radio(t("sidebar.sort_structural"))).toBe(false);
-    expect(radio(t("sidebar.sort_updated"))).toBe(false);
-    // the Filter is always there (#19163), a row of the ⋯ itself: no switch for it in the ⋯
-    expect(menuRow("显示筛选")).toBeUndefined();
-    expect(menuRow(t("lib-agent-filter.filter"))).toBeDefined();
-
-    // a hub without `sort` keeps the order in its activity switch
-    await act(async () => menuRow(t("sidebar.sort_updated"))!.click());
-    await flush();
-    expect(lastPut(fetched)).toEqual({ sort_by_activity: true });
-    expect(radio(t("sidebar.sort_updated"))).toBe(true); // the menu stays open
-    expect(puts(fetched).some(([, init]) => "show_filter" in JSON.parse(String((init as RequestInit).body)))).toBe(false);
-  });
-
-  it("saves the order on a hub that keeps one, so every device follows it (#18750)", async () => {
-    const fetched = hub({ sort_by_activity: false, show_filter: false, sort: "", grouping: "" });
-    await setup(fetched);
-    await openMenu();
-    await act(async () => menuRow(t("sidebar.sort_priority"))!.click());
-    await flush();
-    expect(lastPut(fetched)).toEqual({ sort: "priority" });
-    expect(radio(t("sidebar.sort_priority"))).toBe(true);
-  });
-
-  it("keeps the order in this browser on a hub that does not have the fields, and offers no Filter", async () => {
-    const fetched = vi.fn((url: string) => {
-      const path = new URL(url, "http://x").pathname;
-      if (path === "/api/v1/agents/display-settings") return json({ show_botmux: true, configured: true });
-      return json(path === "/api/v1/sessions" ? { sessions } : { machines: [{ id: "mac", name: "工作电脑", online: true }] });
-    });
-    await setup(fetched);
-    const menu = host.querySelector<HTMLButtonElement>('button[aria-label="Agent 列表选项"]');
-    if (menu) {
-      await openMenu();
-      expect(radio(t("sidebar.sort_priority"))).toBe(true);
-      await act(async () => menuRow(t("sidebar.sort_structural"))!.click());
-      await flush();
-      expect(puts(fetched)).toEqual([]);
-      expect(localStorage.getItem("persona.agentSort")).toBe("structural");
-      expect(menuRow("显示筛选")).toBeUndefined();
-      expect(menuRow(t("lib-agent-filter.filter"))).toBeDefined();
-    }
-    expect(listMenu()).not.toBeNull();
   });
 });

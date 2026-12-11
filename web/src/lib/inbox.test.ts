@@ -10,7 +10,7 @@ vi.mock("./store", () => ({
 }));
 vi.mock("../ui/atoms", () => ({ toast: vi.fn() }));
 
-import { applyInboxDelta, badgeCount, bulkMessage, connectorReference, conversationRoute, fromLine, getInbox, interactionAsk, interactionAskLine, interactionMuted, interactionTitle, itemPath, kindLabel, loadOlderDone, loadRoutedItem, mergeMessages, moveToFolder, needFullInbox, refreshInbox, reloadInbox, resetInboxForTests, sections, sendReply, setAllDone, setDocStatus, setDone, shortTime, triage, muteCovers, muteItem, unsentReplies, waitingAgents, withToken, type InboxFilter, type InboxItem, type InboxTriage, type LarkMessage } from "./inbox";
+import { applyInboxDelta, badgeCount, bulkMessage, connectorReference, conversationRoute, fromLine, getInbox, interactionAsk, interactionAskLine, interactionMuted, interactionTitle, itemPath, kindLabel, loadOlderDone, loadRoutedItem, mergeMessages, moveToFolder, needFullInbox, openList, refreshInbox, reloadInbox, resetInboxForTests, sections, sendReply, setAllDone, setDocStatus, setDone, shortTime, triage, muteCovers, muteItem, unsentReplies, waitingAgents, withToken, type InboxFilter, type InboxItem, type InboxTriage, type LarkMessage } from "./inbox";
 import { labelIsUrgent } from "./inbox-page";
 import { bulkScope, bulkScopeName, canDraft, cardText, connectorSources, contextXML, sourceLine, docChangeLine, emojiLabel, mailAccounts, openTitle, openURL, repeatsSummary, handOffMessage, momentText, nextLarkPosition, partRuns, replyLarkMessage, sendLarkMessage, triageBanner, TRIAGE_REASONS, TRIAGE_SETTINGS, listInboxMutes, muteLine, muteShortName, muteTitle, unmuteInbox } from "./inbox-page";
 import { lineSummary, markdownBody, markdownInSummary, withoutMarks } from "./inbox-markdown";
@@ -101,6 +101,61 @@ describe("筛选和分段", () => {
     expect(ids(s.tiers.action)).toEqual([dm.id, doc.id, comment.id, mail.id, mention.id]);
     expect(ids(s.tiers.fyi)).toEqual([group.id, atAll.id, moment.id]);
     expect(ids(s.tiers.noise)).toEqual([bot.id, mail2.id]);
+    expect(ids(s.done)).toEqual([doneLater.id, done.id]);
+  });
+
+  it("默认的一条开放列表跨非噪声档位按 updated_at 倒序；noise 档留在折叠的 Collapsed 段（ui-fix1）", () => {
+    // 输入故意打乱档位与时间，确认 openList 是全局时间序而非先档位后时间；noise 不进默认流。
+    const mixed = [
+      item("a-action-old", { tier: "action", updated_at: at(40) }),
+      item("b-fyi-new", { tier: "fyi", updated_at: at(4) }),
+      item("c-noise-mid", { tier: "noise", updated_at: at(20) }),
+      item("d-working-newest", { status: "working", updated_at: at(1) }),
+      item("e-action-mid", { tier: "action", updated_at: at(12) }),
+    ];
+    expect(ids(openList(mixed, all))).toEqual(["d-working-newest", "b-fyi-new", "e-action-mid", "a-action-old"]);
+    // the noise item is still sectioned for the folded Collapsed section and its explicit bar choice
+    expect(ids(sections(mixed, all).tiers.noise)).toEqual(["c-noise-mid"]);
+  });
+
+  it("openList excludes the noise tier even when it is the newest item", () => {
+    const rows = [
+      item("noise-newest", { tier: "noise", updated_at: at(1) }),
+      item("action-old", { tier: "action", updated_at: at(30) }),
+    ];
+    expect(ids(openList(rows, all))).toEqual(["action-old"]);
+  });
+
+  it("状态/档位变化后仍按同一个 updated_at 键重排（3.3）", () => {
+    const before = [
+      item("x", { tier: "fyi", updated_at: at(30) }),
+      item("y", { tier: "action", updated_at: at(10) }),
+    ];
+    expect(ids(openList(before, all))).toEqual(["y", "x"]);
+    // y 有了新活动、状态变为进行中：它回到最前，而不是留在 action 段的旧位置。
+    const after = before.map((it) => it.id === "y" ? { ...it, status: "working" as const, updated_at: at(2) } : it);
+    expect(ids(openList(after, all))).toEqual(["y", "x"]);
+    // x 又有更新后反超。
+    const later = after.map((it) => it.id === "x" ? { ...it, updated_at: at(1) } : it);
+    expect(ids(openList(later, all))).toEqual(["x", "y"]);
+  });
+
+  it("openList 排除已处理项并应用来源/关键词筛选；同时间按 id 升序", () => {
+    const rows = [
+      item("z", { tier: "action", updated_at: at(5), done_at: at(1), done_by: "user" }),
+      item("b", { tier: "fyi", updated_at: at(5) }),
+      item("a", { tier: "noise", updated_at: at(5) }),
+      item("c", { tier: "action", updated_at: at(5), title: "周五发布" }),
+    ];
+    // the noise row ("a") is held out of the default stream and lives in the Collapsed section
+    expect(ids(openList(rows, all))).toEqual(["b", "c"]);
+    expect(ids(sections(rows, all).tiers.noise)).toEqual(["a"]);
+    expect(ids(openList(rows, { ...all, query: "周五" }))).toEqual(["c"]);
+    expect(openList([done, doneLater], all)).toEqual([]);
+  });
+
+  it("已处理列表按 done_at 倒序（3.3），与输入顺序无关", () => {
+    const s = sections([done, doneLater], all);
     expect(ids(s.done)).toEqual([doneLater.id, done.id]);
   });
 

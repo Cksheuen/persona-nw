@@ -57,6 +57,8 @@ const render = async () => {
 beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
+  // Idle-row folding lives in the retained By-machine tree, not the flat chronological chat list.
+  localStorage.setItem("persona.agentChatList", "0");
   reset();
   // Settings › Agents: the Filter is on for these tests (it is off until the hub says so)
   seedAgentsDisplay({ show_botmux: true, configured: true, show_filter: true });

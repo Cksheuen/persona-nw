@@ -3,7 +3,6 @@
 // agent under No to-do and moving it, and a hub without todos hides To-dos and shows By machine while keeping the choice.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { seedAgentsDisplay } from "../lib/agents-display";
 const v2TreeLoaded = vi.hoisted(() => vi.fn());
@@ -21,9 +20,9 @@ import { filterAgentList, resetAgentListFilters } from "../lib/agent-list-filter
 import { connect, getState, patchAssistant, refresh, reset, upsertSession } from "../lib/store";
 import type { Todo } from "../lib/todos";
 import type { Machine, Session } from "../lib/types";
-import { Icon, type IconName } from "../ui/icons";
+import { agentGrouping, type AgentGrouping } from "../lib/agent-groups";
+import { setAgentsFolded, setAgentGrouping } from "../lib/sidebar-api";
 import { Sidebar } from "./Sidebar";
-import { checkedGrouping, chooseGroupingFromMenu, listMenuButton, offeredGroupings } from "./sidebar-grouping.testkit";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -70,49 +69,46 @@ const flush = async () => {
   await act(async () => { await vi.dynamicImportSettled(); });
   for (let i = 0; i < 5; i++) await act(async () => { await Promise.resolve(); });
 };
-// the grouping is a section of the Agents title row's ⋯ since #22669 (a button naming it before): its radios, the
-// current one checked
-const checked = () => checkedGrouping(host);
-/** The groupings the ⋯ offers and the one it checks, the menu closed again. */
-const offered = async () => {
-  const shown = await offeredGroupings(host);
-  expect(document.querySelector('[role="menuitemradio"]')).toBeNull();
-  return shown;
+// The title-row ⋯ that carried the grouping radios and the fold-all rows left the simplified sidebar; grouping is the
+// stored pref and the fold-all action is the same sidebar-api event bus the removed menu rows invoked.
+const GROUP_LABELS: Record<AgentGrouping, string> = {
+  todo: "按待办",
+  machine: "按机器",
+  repo: "按仓库",
+  space: "按项目",
+  state: "按状态",
+  highlights: "按亮点",
 };
+const LABEL_GROUPS = Object.fromEntries(Object.entries(GROUP_LABELS).map(([key, label]) => [label, key])) as Record<string, AgentGrouping>;
+const checked = () => GROUP_LABELS[agentGrouping(localStorage.getItem("persona.agentGrouping"))];
 const choose = async (label: string) => {
-  await chooseGroupingFromMenu(label, host);
+  await act(async () => {
+    setAgentGrouping(LABEL_GROUPS[label]!);
+    await Promise.resolve();
+  });
   await flush();
 };
-// the Agents block's body: the segments, the quick filter and the groups (the personal agents' Loading... is elsewhere)
-const agentsBlock = () => listMenuButton(host)!.closest<HTMLElement>("[data-sidebar-agents]")!;
+// the Agents block's body: the groups (the personal agents' Loading... is elsewhere)
+const agentsBlock = () => host.querySelector<HTMLElement>("[data-sidebar-agents]")!;
 const render = async () => {
   act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
   await flush();
 };
-// Collapse all / Expand all is a row of the title row's ⋯ (2026-12-02; it was a button beside it)
-const listMenu = () => agentsBlock().querySelector<HTMLButtonElement>("[data-sidebar-agents-controls] [data-testid=agents-list-menu]");
-const menuOpen = () => document.body.querySelector('[role="menu"]') !== null;
-const isFoldRow = (r: Element) => r.textContent === t("sidebar.fold_all") || r.textContent === t("sidebar.open_all");
-/** The ⋯'s fold rows, the ⋯ opened for them (left open). */
-const foldRows = async () => {
-  if (!menuOpen()) await act(async () => listMenu()!.click());
-  return [...document.body.querySelectorAll<HTMLButtonElement>('[role="menu"] [role="menuitem"]')].filter(isFoldRow);
+/** Collapse all / Expand all through the fold-all bus the removed ⋯ rows called. */
+const foldAll = async () => {
+  await act(async () => { setAgentsFolded(true); await Promise.resolve(); });
+  await flush();
 };
-const foldRow = async () => (await foldRows())[0] ?? null;
-const closeMenu = async () => {
-  if (menuOpen()) await act(async () => listMenu()!.click());
-  expect(menuOpen()).toBe(false);
-};
-/** Chooses the ⋯'s fold row, which must say `label`. */
-const chooseFold = async (label: string) => {
-  const row = (await foldRow())!;
-  expect(row.textContent).toBe(label);
-  await act(async () => { row.click(); await Promise.resolve(); });
+const openAll = async () => {
+  await act(async () => { setAgentsFolded(false); await Promise.resolve(); });
+  await flush();
 };
 
 beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
+  // The grouping/fold machinery is the retained grouped list, reached only with the explicit chat-list opt-out.
+  localStorage.setItem("persona.agentChatList", "0");
   reset();
   // Settings › Agents: the Filter is on for these tests (it is off until the hub says so)
   seedAgentsDisplay({ show_botmux: true, configured: true, show_filter: true });
@@ -227,32 +223,34 @@ describe("group controls in every Agents view", () => {
     await render();
     const disclosures = () => [...agentsBlock().querySelectorAll<HTMLButtonElement>("[data-sidebar-group-heading] button[aria-expanded]")].filter((b) => !b.closest("[data-sidebar-agents-controls]"));
     expect(disclosures().length).toBeGreaterThan(0);
-    expect(await foldRows()).toHaveLength(1);
-    await chooseFold("全部折叠");
+    // the simplified header no longer carries the ⋯ or the sort button; the fold-all action is driven through the bus
+    expect(host.querySelector('[data-testid="agents-list-menu"]')).toBeNull();
+    expect(host.querySelector("[data-sidebar-sort-btn]")).toBeNull();
+    await foldAll();
     expect(disclosures().every((b) => b.getAttribute("aria-expanded") === "false")).toBe(true);
-    // the grouping lives in the ⋯ since #22669: it stays out of any inert box
-    expect(listMenu()!.closest("[inert]")).toBeNull();
+    // the Agents title/controls stay out of any inert box while the groups fold
+    expect(agentsBlock().querySelector("[data-sidebar-agents-controls]")!.closest("[inert]")).toBeNull();
     await flush();
-    await chooseFold("全部展开");
+    await openAll();
     expect(disclosures().every((b) => b.getAttribute("aria-expanded") === "true")).toBe(true);
     await flush();
     const first = disclosures()[0]!;
-    await chooseFold("全部折叠");
+    await foldAll();
     await flush();
     await act(async () => { first.click(); await Promise.resolve(); });
     await flush();
     expect(first.getAttribute("aria-expanded")).toBe("true");
-    // one group open again: the row offers to fold
-    await chooseFold("全部折叠");
+    // one group open again: the fold-all action folds it
+    await foldAll();
     expect(first.getAttribute("aria-expanded")).toBe("false");
   });
 });
 
-// Collapse all / Expand all act on the list under the controls only (#6447): the grouping, the quick filters and the
-// title row's ⋯ (holding the Filter since 2026-12-02 and the grouping since #22669; #6589: the list has no search
-// field of its own) stay on screen while every group folds to its heading; the chat-list view has no groups to fold
-// to, so the ⋯ has no fold row (a first fix folded the whole block there, the controls with it).
-describe("the ⋯'s fold-all row keeps the Agents controls", () => {
+// Collapse all / Expand all act on the list under the controls only (#6447): the Agents title, its fold button and the
+// New agent action stay on screen while every group folds to its heading. The simplified sidebar removed the title-row
+// ⋯ (grouping radios, quick-filter strip and fold rows) and the sort button; the chat-list view has no groups to fold
+// to, so fold-all leaves its flat rows intact.
+describe("fold-all keeps the Agents controls", () => {
   /** On screen: not inside an inert box or a closed Collapse (0fr), the two ways the sidebar folds. */
   const onScreen = (el: Element | null | undefined) => {
     for (let e: Element | null = el ?? null; e; e = e.parentElement) {
@@ -260,13 +258,18 @@ describe("the ⋯'s fold-all row keeps the Agents controls", () => {
     }
     return Boolean(el);
   };
-  const controls = async () => ({
-    // the grouping lives in the ⋯ since #22669: on screen with it and still offered there
-    grouping: onScreen(listMenu()) && (await offeredGroupings(agentsBlock())).labels.length > 1,
-    filters: onScreen(agentsBlock().querySelector(`[role="radiogroup"][aria-label="${t("sidebar.quick_filters")}"]`)),
-    menu: onScreen(listMenu()),
+  /** The controls the simplified Agents header keeps: its title fold toggle and the New agent action. */
+  const retainedControls = () => ({
+    titleFold: onScreen(agentsBlock().querySelector("[data-sidebar-agents-controls] button[aria-expanded]")),
+    add: onScreen(agentsBlock().querySelector<HTMLButtonElement>(`[aria-label="${t("sidebar.new_agent")}"]`)),
   });
-  const everyControl = { grouping: true, filters: true, menu: true };
+  const everyControl = { titleFold: true, add: true };
+  /** Chrome the simplified header no longer renders in the sidebar. */
+  const removedChrome = () => ({
+    menu: agentsBlock().querySelector("[data-testid=agents-list-menu]"),
+    sort: agentsBlock().querySelector("[data-sidebar-sort-btn]"),
+    filters: agentsBlock().querySelector(`[role="radiogroup"][aria-label="${t("sidebar.quick_filters")}"]`),
+  });
   /** The agent's title, wherever the grouping draws it. */
   const agentShown = () => {
     const walk = document.createTreeWalker(agentsBlock(), NodeFilter.SHOW_TEXT);
@@ -275,27 +278,18 @@ describe("the ⋯'s fold-all row keeps the Agents controls", () => {
   };
   const headings = () => [...agentsBlock().querySelectorAll<HTMLButtonElement>("[data-sidebar-group-heading] button[aria-expanded]")]
     .filter((b) => !b.closest("[data-sidebar-agents-controls]") && onScreen(b));
-  /** The glyph an icon draws, and the one the row shows: corners in (Collapse all) or out (Expand all). */
-  const glyph = (name: IconName) => renderToStaticMarkup(<Icon name={name} />).match(/ d="([^"]+)"/)?.[1];
-  /** The ⋯ opened: the fold row's label and icon, then the row chosen. */
-  const press = async (label: string, icon: IconName) => {
-    const row = (await foldRow())!;
-    expect(row.textContent).toBe(label);
-    expect(row.querySelector("path")?.getAttribute("d")).toBe(glyph(icon));
-    await act(async () => { row.click(); await Promise.resolve(); });
-    await flush();
-  };
 
   it.each(["todo", "machine", "repo", "space", "state"])("folds %s to its group headings and opens it again, the controls staying", async (mode) => {
     localStorage.setItem("persona.agentGrouping", mode);
     vi.stubGlobal("fetch", hub(() => json({ todos: [todo] })));
     await refresh();
     await render();
-    expect(await controls()).toEqual(everyControl);
+    expect(retainedControls()).toEqual(everyControl);
+    expect(removedChrome()).toEqual({ menu: null, sort: null, filters: null });
     expect(agentShown()).toBe(true);
 
-    await press("全部折叠", "foldToggle");
-    expect(await controls()).toEqual(everyControl);
+    await foldAll();
+    expect(retainedControls()).toEqual(everyControl);
     expect(headings().length).toBeGreaterThan(0);
     expect(headings().every((b) => b.getAttribute("aria-expanded") === "false")).toBe(true);
     expect(agentShown()).toBe(false);
@@ -303,24 +297,28 @@ describe("the ⋯'s fold-all row keeps the Agents controls", () => {
     if (mode === "todo") expect(agentsBlock().querySelector('[data-tree-branch="todo:td1"] [data-tree-branch-row]')?.textContent).toContain(todo.title);
     if (mode === "todo") expect(onScreen(agentsBlock().querySelector('[data-tree-branch="todo:td1"] [data-tree-branch-row]'))).toBe(true);
 
-    await press("全部展开", "unfoldToggle");
-    expect(await controls()).toEqual(everyControl);
+    await openAll();
+    expect(retainedControls()).toEqual(everyControl);
     expect(headings().every((b) => b.getAttribute("aria-expanded") === "true")).toBe(true);
     expect(agentShown()).toBe(true);
-    expect((await foldRow())?.textContent).toBe("全部折叠");
-    await closeMenu();
+    // the fold-all action is still armed after expanding: folding again collapses every group
+    await foldAll();
+    expect(headings().every((b) => b.getAttribute("aria-expanded") === "false")).toBe(true);
   });
 
-  it("has no fold row in the chat-list view, whose rows stay under the controls", async () => {
+  it("keeps the chat-list view's rows under the controls when fold-all is dispatched", async () => {
     localStorage.setItem("persona.agentGrouping", "machine");
     localStorage.setItem("persona.agentChatList", "1");
     vi.stubGlobal("fetch", hub(() => json({ todos: [todo] })));
     await refresh();
     await render();
     expect(host.querySelector("[data-testid=agent-chatlist-section]")).not.toBeNull();
-    expect(await foldRows()).toHaveLength(0);
-    await closeMenu();
-    expect(await controls()).toEqual(everyControl);
+    // the chat list has no fold rows and the title-row ⋯ is gone from the simplified header
+    expect(host.querySelector('[data-testid="agents-list-menu"]')).toBeNull();
+    expect(retainedControls()).toEqual(everyControl);
+    expect(agentShown()).toBe(true);
+    await foldAll();
+    expect(retainedControls()).toEqual(everyControl);
     expect(agentShown()).toBe(true);
   });
 });
@@ -364,11 +362,13 @@ describe("a hub without todos (GET /todos 404)", () => {
     vi.stubGlobal("fetch", hub(() => json({ error: "not found" }, 404)));
     await refresh();
     await render();
-    expect(await offered()).toEqual({ labels: ["按机器", "按仓库", "按项目", "按状态"], checked: "按机器" });
-    expect(await checked()).toBe("按机器");
+    // the fallback is the machine grouping: its content renders, the removed menu offers no radios
+    expect(host.querySelector('[data-testid="agents-list-menu"]')).toBeNull();
+    expect(host.querySelector("[data-sidebar-sort-btn]")).toBeNull();
+    expect(localStorage.getItem("persona.agentGrouping")).toBeNull();
     expect(agentsBlock().textContent).toContain("工作电脑");
     expect(agentsBlock().textContent).not.toContain("加载中…");
-    expect(localStorage.getItem("persona.agentGrouping")).toBeNull();
+    expect(agentsBlock().textContent).not.toContain("天气 App 发 1.3 版");
   });
 
   it("keeps a 按待办 chosen before and shows it again once the hub has todos", async () => {
@@ -376,14 +376,14 @@ describe("a hub without todos (GET /todos 404)", () => {
     vi.stubGlobal("fetch", hub(() => json({ error: "not found" }, 404)));
     await refresh();
     await render();
-    expect(await checked()).toBe("按机器");
+    // with no todos endpoint the effective grouping falls back to machine while the stored choice is kept
+    expect(agentsBlock().textContent).toContain("工作电脑");
     expect(localStorage.getItem("persona.agentGrouping")).toBe("todo");
 
     vi.stubGlobal("fetch", hub(() => json({ todos: [todo] })));
     await act(async () => { await refresh(); });
     await flush();
-    expect((await offered()).labels[0]).toBe("按待办");
-    expect(await checked()).toBe("按待办");
+    expect(checked()).toBe("按待办");
     expect(agentsBlock().textContent).toContain("天气 App 发 1.3 版");
   });
 });

@@ -22,7 +22,7 @@ export interface CalendarEntry {
   dueDate?: string;
   /** When it is, in ms: a to-do's due moment, or the local midnight of its due day when allDay. */
   start: number;
-  /** When it ends: none for a to-do, which is due at a moment; an event's end. */
+  /** When it ends: a timed to-do with `end_at` is a duration block; an event's end; none for an instant due. */
   end?: number;
   allDay: boolean;
   /** Its state, colored and named as in the list: a waiting one's word and tone say what it waits on (#11090, todoLook);
@@ -44,6 +44,9 @@ export function todoEntry(todo: Todo, lookup?: SessionLookup, now = Date.now(), 
   const allDay = Number.isNaN(at);
   const start = allDay ? day : at;
   if (start === undefined) return undefined;
+  // An end only belongs to a moment; a date-only to-do stays all day.
+  const endAt = !allDay && todo.end_at ? Date.parse(todo.end_at) : NaN;
+  const end = Number.isFinite(endAt) && endAt > start ? endAt : undefined;
   const status = todoStatus(todo, lookup);
   const look = todoLook(todo, status, waitOf(todo, status, lookup), status, now, repoGateLook);
   const done = Boolean(todo.done_at);
@@ -56,6 +59,7 @@ export function todoEntry(todo: Todo, lookup?: SessionLookup, now = Date.now(), 
     updatedAt: todo.updated_at || todo.created_at,
     dueDate: allDay ? todo.due_date ?? undefined : undefined,
     start,
+    end,
     allDay,
     status,
     statusLabel: look.label,
@@ -321,21 +325,34 @@ export function planAxis(
   const today = days.find((d) => sameDay(d, now));
   const nowAt = today === undefined ? undefined : minutesInto(now, today);
   const nowHour = nowAt === undefined ? undefined : Math.min(23, Math.max(0, Math.floor(nowAt / 60)));
-  // per day and hour: the lines shown (before and after the moment in its hour) and those left for "N more"
+  // per day and hour: the lines shown (before and after the moment in its hour) and those left for "N more". Entries
+  // with an end are duration blocks: the axis draws them as blocks via lanes, so they never become lines or count toward
+  // "N more" (ui-fix1) — but they still keep their hour a full hour and its height, since blocks are placed by time.
   const hours = days.map((d) => {
     const by: CalendarEntry[][] = Array.from({ length: 24 }, () => []);
     for (const e of entriesOn(d, timed)) if (!e.allDay) by[hourOf(e, d)].push(e);
     return by.map((list, h) => {
-      const fits = list.length <= AXIS.lines || Boolean(full?.has(h));
-      const shown = fits ? list : list.slice(0, AXIS.lines - 1);
+      const lineList = list.filter((e) => !e.end);
+      const blocks = list.length - lineList.length;
+      const fits = lineList.length <= AXIS.lines || Boolean(full?.has(h));
+      const shown = fits ? lineList : lineList.slice(0, AXIS.lines - 1);
       const before = h === nowHour && nowAt !== undefined ? shown.filter((e) => minutesInto(e.start, d) < nowAt) : [];
-      return { before, after: shown.slice(before.length), hidden: fits ? [] : list.slice(AXIS.lines - 1) };
+      return {
+        before,
+        after: shown.slice(before.length),
+        hidden: fits ? [] : lineList.slice(AXIS.lines - 1),
+        blocks,
+      };
     });
   });
   const most = (h: number, n: (x: (typeof hours)[number][number]) => number) => Math.max(0, ...hours.map((day) => n(day[h])));
   const above = nowHour === undefined ? 0 : most(nowHour, (x) => x.before.length);
   const below = nowHour === undefined ? 0 : most(nowHour, (x) => x.after.length + (x.hidden.length ? 1 : 0));
-  const slots = (h: number) => (h === nowHour ? above + below : most(h, (x) => x.before.length + x.after.length + (x.hidden.length ? 1 : 0)));
+  const nowBlocks = nowHour === undefined ? 0 : most(nowHour, (x) => x.blocks);
+  const slots = (h: number) =>
+    h === nowHour
+      ? above + below + nowBlocks
+      : most(h, (x) => x.before.length + x.after.length + (x.hidden.length ? 1 : 0) + x.blocks);
   const empty = (h: number) => h !== nowHour && !open?.has(h) && slots(h) === 0;
 
   const segments: AxisSegment[] = [];
@@ -436,17 +453,69 @@ export function dropOnDay(e: CalendarEntry, day: number, allDay = e.allDay): Cal
 }
 
 /** What a move is as PATCH /api/v1/todos/{id} takes it (either due field replaces the other); none when e would land
- * where it already is. */
-export type DuePatch = { due_at: string; due_date?: undefined } | { due_date: string; due_at?: undefined };
+ * where it already is. `end_at` rides along when the moved to-do is a duration block, so moving keeps its length. */
+export type DuePatch =
+  | { due_at: string; due_date?: undefined; end_at?: string | null }
+  | { due_date: string; due_at?: undefined; end_at?: string | null };
 
 export function dropPatch(e: CalendarEntry, drop: CalendarDrop): DuePatch | undefined {
-  if (drop.at !== undefined) return !e.allDay && e.start === drop.at ? undefined : { due_at: new Date(drop.at).toISOString() };
+  if (drop.at !== undefined) {
+    if (!e.allDay && e.start === drop.at) return undefined;
+    const patch: DuePatch = { due_at: new Date(drop.at).toISOString() };
+    if (e.end) patch.end_at = new Date(drop.at + (e.end - e.start)).toISOString();
+    return patch;
+  }
   return e.allDay && sameDay(e.start, drop.day) ? undefined : { due_date: dayKey(drop.day) };
 }
 
 /** todo as it is once moved: drawn there at once, before the hub has answered. */
 export function movedTodo(todo: Todo, patch: DuePatch): Todo {
-  return { ...todo, due_at: patch.due_at ?? null, due_date: patch.due_date ?? null };
+  return {
+    ...todo,
+    due_at: patch.due_at ?? null,
+    due_date: patch.due_date ?? null,
+    ...(patch.end_at !== undefined ? { end_at: patch.end_at } : {}),
+  };
+}
+
+/** The block length a newly timed item gets when dragged from the day's work list onto the axis, in minutes. */
+export const DEFAULT_BLOCK_MINUTES = 60;
+
+/** A range selected on the axis: the day and the two snapped moments (start <= end). */
+export interface AxisRange {
+  day: number;
+  startAt: number;
+  endAt: number;
+}
+
+/** Snap a dragged range's two endpoints to `snap` minutes and turn them into moments on `day`. The earlier endpoint
+ * floors and the later ceils so a drag that crosses a quarter always covers the quarters it touched, in either
+ * direction; a zero-length drag becomes one slot. */
+export function rangeOnAxis(day: number, fromMinutes: number, toMinutes: number, snap = DROP_SNAP): AxisRange {
+  const clampMin = (m: number) => Math.min(Math.max(m, 0), 24 * 60);
+  const lo = Math.min(clampMin(fromMinutes), clampMin(toMinutes));
+  const hi = Math.max(clampMin(fromMinutes), clampMin(toMinutes));
+  let startMin = Math.floor(lo / snap) * snap;
+  let endMin = Math.ceil(hi / snap) * snap;
+  if (endMin <= startMin) endMin = Math.min(startMin + snap, 24 * 60);
+  if (endMin > 24 * 60) {
+    startMin = Math.max(0, 24 * 60 - snap);
+    endMin = 24 * 60;
+  }
+  const d = new Date(startOfDay(day));
+  const at = (mins: number) => new Date(d.getFullYear(), d.getMonth(), d.getDate(), Math.floor(mins / 60), mins % 60).getTime();
+  return { day: d.getTime(), startAt: at(startMin), endAt: at(endMin) };
+}
+
+/** The PATCH for resizing a block to a new end moment: the start is sent too so the block stays coherent. */
+export function resizePatch(e: CalendarEntry, endAt: number): DuePatch | undefined {
+  if (!e.end || endAt <= e.start || endAt === e.end) return undefined;
+  return { due_at: new Date(e.start).toISOString(), end_at: new Date(endAt).toISOString() };
+}
+
+/** The PATCH for an item dropped from the day's work list onto the axis: due at the point and a default-length end. */
+export function schedulePatch(at: number, minutes = DEFAULT_BLOCK_MINUTES): DuePatch {
+  return { due_at: new Date(at).toISOString(), end_at: new Date(at + minutes * 60_000).toISOString() };
 }
 
 /** Where a day without anything on it starts. */

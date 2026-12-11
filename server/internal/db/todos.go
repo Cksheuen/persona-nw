@@ -21,6 +21,8 @@ var (
 	ErrTodoNotFound      = errors.New("todo not found")
 	ErrTodoCompleted     = errors.New("todo is already completed")
 	ErrTodoImageNotFound = errors.New("todo image not found")
+	// ErrTodoEndBeforeDue means an optional block end was stored before its due moment.
+	ErrTodoEndBeforeDue = errors.New("end_at must be at or after due_at")
 	// ErrTodoExternalRunLinked means the same source + run_id is already bound to another to-do.
 	ErrTodoExternalRunLinked = errors.New("external run is linked to another todo")
 )
@@ -65,6 +67,9 @@ type TodoRow struct {
 	// Priority is "" (normal), PriorityHigh or PriorityLow.
 	DueAt      *time.Time `json:"due_at"`
 	DueDate    *time.Time `json:"due_date"`
+	// EndAt is the optional end of a timed to-do's block (the calendar shows it as a duration). Nil for an
+	// instant due; it never applies to a date-only due.
+	EndAt      *time.Time `json:"end_at"`
 	RemindAt   *time.Time `json:"remind_at"`
 	RemindedAt *time.Time `json:"reminded_at"`
 	Priority   string     `json:"priority"`
@@ -314,14 +319,14 @@ type TodoAgentRow struct {
 }
 
 const todoColumns = `id, title, notes, done_at, created_at, updated_at, origin, plan_id, start_error, done_by, done_reason, reopened_at, quiet,
-	due_at, due_date, remind_at, reminded_at, priority, owner_requested, owner_priority_override, project, kind, seen_at, auto_seen_undone, inbox_item, part_of, after_ids, restored_at, someday_until, require_accepted_after, responsible, audience, direction_id, direction_stored, conversation_id, waiting_kind, waiting_on, COALESCE(item_type, ''), split_from, merged_into, external_run, review_at, expires_at, review_interval_sec, lifecycle_state, last_reviewed_at, review_count, thread, source`
+	due_at, due_date, remind_at, reminded_at, priority, owner_requested, owner_priority_override, project, kind, seen_at, auto_seen_undone, inbox_item, part_of, after_ids, restored_at, someday_until, require_accepted_after, responsible, audience, direction_id, direction_stored, conversation_id, waiting_kind, waiting_on, COALESCE(item_type, ''), split_from, merged_into, external_run, review_at, expires_at, review_interval_sec, lifecycle_state, last_reviewed_at, review_count, thread, source, end_at`
 
 // todoDest is where a row of todoColumns is scanned to.
 func todoDest(r *TodoRow) []any {
 	dest := []any{&r.ID, &r.Title, &r.Notes, &r.DoneAt, &r.CreatedAt, &r.UpdatedAt, &r.Origin, &r.PlanID, &r.StartError, &r.DoneBy,
 		&r.DoneReason, &r.ReopenedAt, &r.Quiet, &r.DueAt, &r.DueDate, &r.RemindAt, &r.RemindedAt, &r.Priority, &r.OwnerRequested, &r.OwnerPriorityOverride, &r.Project, &r.Kind,
 		&r.SeenAt, &r.AutoSeenUndone, &r.InboxItem, &r.PartOf, &r.After, &r.RestoredAt, &r.SomedayUntil, &r.RequireAcceptedAfter, &r.Responsible, &r.Audience, &r.DirectionID, &r.DirectionStored, &r.ConversationID, &r.WaitingKind, &r.WaitingOn, &r.ItemType, &r.SplitFrom, &r.MergedInto}
-	return append(dest, &r.ExternalRun, &r.ReviewAt, &r.ExpiresAt, &r.ReviewIntervalSec, &r.LifecycleState, &r.LastReviewedAt, &r.ReviewCount, &r.Thread, &r.Source)
+	return append(dest, &r.ExternalRun, &r.ReviewAt, &r.ExpiresAt, &r.ReviewIntervalSec, &r.LifecycleState, &r.LastReviewedAt, &r.ReviewCount, &r.Thread, &r.Source, &r.EndAt)
 }
 
 // ListTodos returns all todos ordered by created_at DESC, with image metadata but without image bytes.
@@ -484,6 +489,9 @@ func createTodo(ctx context.Context, executor interface {
 	if err := ValidateTodoWaiting(t.WaitingKind, strings.TrimSpace(t.WaitingOn)); err != nil {
 		return err
 	}
+	if t.EndAt != nil && t.DueAt != nil && t.EndAt.Before(*t.DueAt) {
+		return ErrTodoEndBeforeDue
+	}
 	resp, err := responsibleParam(t.Responsible)
 	if err != nil {
 		return err
@@ -494,12 +502,12 @@ func createTodo(ctx context.Context, executor interface {
 	}
 	_, err = executor.Exec(ctx, `INSERT INTO todos (id, title, notes, done_at, created_at, updated_at, origin, plan_id, start_error, done_by,
 		done_reason, reopened_at, quiet, due_at, due_date, remind_at, reminded_at, priority, owner_requested, owner_priority_override, project, kind, inbox_item, part_of, after_ids, require_accepted_after, responsible, audience, direction_id, conversation_id, waiting_kind, waiting_on, item_type, split_from, external_run, direction_stored,
-		review_at, expires_at, review_interval_sec, lifecycle_state, last_reviewed_at, review_count)
+		review_at, expires_at, review_interval_sec, lifecycle_state, last_reviewed_at, review_count, end_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, true,
-		$36, $37, $38, $39, $40, $41)`,
+		$36, $37, $38, $39, $40, $41, $42)`,
 		t.ID, t.Title, t.Notes, t.DoneAt, t.CreatedAt, t.UpdatedAt, t.Origin, t.PlanID, t.StartError, t.DoneBy, t.DoneReason, t.ReopenedAt, t.Quiet,
 		t.DueAt, t.DueDate, t.RemindAt, t.RemindedAt, t.Priority, t.OwnerRequested, t.OwnerPriorityOverride, t.Project, t.Kind, t.InboxItem, t.PartOf, nonNilIDs(t.After), t.RequireAcceptedAfter, resp, t.Audience, strings.TrimSpace(t.DirectionID), strings.TrimSpace(t.ConversationID), t.WaitingKind, strings.TrimSpace(t.WaitingOn), nullableItemType(t.ItemType), t.SplitFrom, externalRun,
-		t.ReviewAt, t.ExpiresAt, t.ReviewIntervalSec, t.LifecycleState, t.LastReviewedAt, t.ReviewCount)
+		t.ReviewAt, t.ExpiresAt, t.ReviewIntervalSec, t.LifecycleState, t.LastReviewedAt, t.ReviewCount, t.EndAt)
 	if err != nil {
 		return err
 	}
@@ -539,6 +547,8 @@ type TodoEdit struct {
 	SetDue                bool
 	DueAt                 *time.Time
 	DueDate               *time.Time
+	SetEnd                bool
+	EndAt                 *time.Time
 	SetRemind             bool
 	RemindAt              *time.Time
 	Priority              *string
@@ -624,7 +634,22 @@ func (e TodoEdit) Apply(cur *TodoRow, at time.Time) {
 		}
 	}
 	if e.SetDue {
+		oldDue := cur.DueAt
 		cur.DueAt, cur.DueDate = e.DueAt, e.DueDate
+		switch {
+		case e.DueAt == nil:
+			// An end belongs to a moment; clearing the moment or switching to a day drops the block end unless this
+			// same edit supplies a new one (the SetEnd block below runs after).
+			cur.EndAt = nil
+		case !e.SetEnd && cur.EndAt != nil && oldDue != nil:
+			// A due-only move (the iOS PersonalTodoPlan, todo_update and plan_due paths send due_at without end_at)
+			// keeps the block length: slide the end by the same delta, so the moved block stays coherent.
+			shiftedEnd := cur.EndAt.Add(e.DueAt.Sub(*oldDue))
+			cur.EndAt = &shiftedEnd
+		}
+	}
+	if e.SetEnd {
+		cur.EndAt = e.EndAt
 	}
 	if e.SetRemind && !sameMoment(cur.RemindAt, e.RemindAt) {
 		cur.RemindAt, cur.RemindedAt = e.RemindAt, nil
@@ -738,6 +763,11 @@ func EditTodoTx(ctx context.Context, tx pgx.Tx, id string, e TodoEdit, updatedAt
 	}
 	reopening := e.Done != nil && !*e.Done && (cur.DoneAt != nil || e.RestartWorkAt != nil)
 	e.Apply(cur, updatedAt)
+	// Refuse an end the client itself placed before the due it sent in the same edit. A due-only move is shifted by
+	// Apply to preserve the duration, so its resulting pair is coherent and must not be rejected here.
+	if e.SetDue && e.SetEnd && cur.EndAt != nil && cur.DueAt != nil && cur.EndAt.Before(*cur.DueAt) {
+		return nil, ErrTodoEndBeforeDue
+	}
 	if err := ValidateTodoWaiting(cur.WaitingKind, cur.WaitingOn); err != nil {
 		return nil, err
 	}
@@ -757,13 +787,13 @@ func EditTodoTx(ctx context.Context, tx pgx.Tx, id string, e TodoEdit, updatedAt
 		direction_stored = direction_stored OR $21, quiet = $22,
 		conversation_id = $23, waiting_kind = $24, waiting_on = $25,
 		review_at = $26, expires_at = $27, review_interval_sec = $28, lifecycle_state = $29,
-		last_reviewed_at = $30, review_count = $31
+		last_reviewed_at = $30, review_count = $31, end_at = $32
 		WHERE id = $1`,
 		cur.ID, cur.Title, cur.Notes, cur.UpdatedAt, cur.DueAt, cur.DueDate, cur.RemindAt, cur.RemindedAt,
 		cur.Priority, cur.OwnerPriorityOverride, cur.Project, cur.Origin, cur.PartOf, nonNilIDs(cur.After), cur.InboxItem,
 		cur.RequireAcceptedAfter, resp, cur.Audience, cur.DirectionID, nullableItemType(cur.ItemType), e.DirectionID != nil, cur.Quiet,
 		cur.ConversationID, cur.WaitingKind, cur.WaitingOn,
-		cur.ReviewAt, cur.ExpiresAt, cur.ReviewIntervalSec, cur.LifecycleState, cur.LastReviewedAt, cur.ReviewCount)
+		cur.ReviewAt, cur.ExpiresAt, cur.ReviewIntervalSec, cur.LifecycleState, cur.LastReviewedAt, cur.ReviewCount, cur.EndAt)
 	if err != nil {
 		return nil, err
 	}

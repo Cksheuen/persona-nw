@@ -49,6 +49,8 @@ const click = (el: HTMLElement) => act(() => el.click());
 
 beforeEach(() => {
   draftReads.clear(); localStorage.clear(); reset(); setToken("catalog-fixture");
+  // The By-repo workspace catalog is the retained grouped list behind the chat-list opt-out.
+  localStorage.setItem("persona.agentChatList", "0");
   localStorage.setItem("persona.agentGrouping", "repo");
   inventory = [workspace("root", { is_main: true }), workspace("middle", { parent_source_id: "root" }), workspace("leaf", { parent_source_id: "middle", project_id: "project-b", project_name: "Project B" }), workspace("empty")];
   sessions = [agent("Leaf Agent", "leaf")]; pinned = [];
@@ -248,7 +250,7 @@ describe("By repo catalog integration", () => {
     expect(disclosure("Renamed").getAttribute("aria-expanded")).toBe("true");
   });
 
-  it("offers a default-off Show empty workspaces toggle in the Agents list menu under By repo while excluding dead and hidden empties", async () => {
+  it("keeps the default-off Show empty workspaces preference hiding dead and hidden empties and shows live available ones when on", async () => {
     inventory = [
       ...inventory,
       workspace("dead-empty", { available: false }),
@@ -260,15 +262,18 @@ describe("By repo catalog integration", () => {
     expect(title("codex-empty")).toBeUndefined();
     expect(title("dead-empty")).toBeUndefined();
     expect(title("hidden-empty")).toBeUndefined();
-    const listMenuButton = host.querySelector<HTMLButtonElement>(`button[aria-label="${t("sidebar.list_menu")}"]`)!;
-    expect(listMenuButton).toBeTruthy();
-    click(listMenuButton);
-    await flush();
-    const toggleItem = [...document.querySelectorAll<HTMLElement>('[role^="menuitem"]')].find((el) => el.textContent?.includes(t("sidebar.show_empty_workspaces")))!;
-    expect(toggleItem).toBeTruthy();
-    // Unchecked by default; clicking turns it on, persists locally, and shows live available empties folded.
-    expect(toggleItem.querySelector("svg.invisible")).not.toBeNull();
-    click(toggleItem);
+    // The simplified sidebar dropped the title-row ⋯ that hosted this toggle; the preference is stored directly and the
+    // full Agents page owns the menu item. The sidebar header keeps neither the menu nor the quick-sort button.
+    expect(host.querySelector(`button[aria-label="${t("sidebar.list_menu")}"]`)).toBeNull();
+    expect(host.querySelector('[data-testid="agents-list-menu"]')).toBeNull();
+    expect(host.querySelector("[data-sidebar-sort-btn]")).toBeNull();
+    expect(localStorage.getItem("persona.showEmptyWorkspaces")).not.toBe("1");
+    // Turning the preference on (the same write the full-page menu's toggle performs) persists and shows live available
+    // empties folded; dead and hidden directories stay excluded.
+    await act(() => {
+      localStorage.setItem("persona.showEmptyWorkspaces", "1");
+      window.dispatchEvent(new StorageEvent("storage", { key: "persona.showEmptyWorkspaces" }));
+    });
     await flush();
     expect(localStorage.getItem("persona.showEmptyWorkspaces")).toBe("1");
     expect(title("empty")).toBeTruthy();
@@ -276,8 +281,11 @@ describe("By repo catalog integration", () => {
     expect(title("codex-empty")).toBeTruthy();
     expect(title("dead-empty")).toBeUndefined();
     expect(title("hidden-empty")).toBeUndefined();
-    // Clicking again hides unpinned empties and persists off.
-    click(toggleItem);
+    // Turning it off again hides unpinned empties and persists off.
+    await act(() => {
+      localStorage.setItem("persona.showEmptyWorkspaces", "0");
+      window.dispatchEvent(new StorageEvent("storage", { key: "persona.showEmptyWorkspaces" }));
+    });
     await flush();
     expect(localStorage.getItem("persona.showEmptyWorkspaces")).toBe("0");
     expect(title("empty")).toBeUndefined();
@@ -323,10 +331,12 @@ describe("By repo catalog integration", () => {
       .some((el) => JSON.parse(el.getAttribute("data-workspace-key")!)[4] === "empty");
     expect(hasEmpty(sidebarBox)).toBe(false);
     expect(hasEmpty(pageBox)).toBe(false);
-    click(sidebarBox.querySelector<HTMLButtonElement>(`button[aria-label="${t("sidebar.list_menu")}"]`)!);
-    await flush();
-    const toggleItem = [...document.querySelectorAll<HTMLElement>('[role^="menuitem"]')].find((el) => el.textContent?.includes(t("sidebar.show_empty_workspaces")))!;
-    click(toggleItem);
+    // The sidebar title-row ⋯ is gone; the preference change broadcasts to every mounted view through its store.
+    expect(sidebarBox.querySelector('[data-testid="agents-list-menu"]')).toBeNull();
+    await act(() => {
+      localStorage.setItem("persona.showEmptyWorkspaces", "1");
+      window.dispatchEvent(new StorageEvent("storage", { key: "persona.showEmptyWorkspaces" }));
+    });
     await flush();
     expect(hasEmpty(sidebarBox)).toBe(true);
     expect(hasEmpty(pageBox)).toBe(true);

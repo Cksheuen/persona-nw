@@ -246,6 +246,14 @@ type ContextParams struct {
 	Cwd             string             `json:"cwd,omitempty"`
 	Query           string             `json:"query,omitempty"`
 	Ack             []ViewErrorReceipt `json:"ack,omitempty"`
+	// Eva shadow metadata (assistant/eva_shadow.go), read only by the shadow offer, never by the context itself:
+	// Source is the node's promptSource of Query ("user", "notification", …; "" from an older node), Seq a per-session
+	// counter kept in the node's memory, FgInFlight/FgLastStartMs the node's foreground turns in flight and how long
+	// ago the last one started (-1: none yet).
+	Source        string `json:"source,omitempty"`
+	Seq           uint64 `json:"seq,omitempty"`
+	FgInFlight    int    `json:"fg_in_flight,omitempty"`
+	FgLastStartMs int64  `json:"fg_last_start_ms,omitempty"`
 }
 
 // ContextResult is assistant.context's answer: the <persona-context> text, and the <persona-view-errors> block of the
@@ -261,6 +269,15 @@ type ContextResult struct {
 	Revision            int64              `json:"revision,omitempty"` // orders one conversation's snapshots: the node asks again rather than send an older one that came late
 	ViewErrors          string             `json:"view_errors,omitempty"`
 	Receipts            []ViewErrorReceipt `json:"view_error_receipts,omitempty"`
+	// Eva is the body of the main conversation's eva memory block when the owner's eva switch is on and eva answered
+	// in time (assistant/eva_context.go): the node sends it in a bare <persona-context> block of its own after the
+	// snapshot, never through the snapshot's delta. Absent otherwise; an older node ignores it.
+	Eva string `json:"eva,omitempty"`
+	// Knowledge is the body of the per-message knowledge-base auto-retrieval block when the kb_inject switch is on and
+	// a relevant hit made the deadline (assistant/kb_inject.go): the node sends it in a bare <persona-context> block of
+	// its own beside Eva, never through the snapshot's delta, so a later turn with no hit cannot void an earlier block.
+	// Absent otherwise; an older node ignores it.
+	Knowledge string `json:"knowledge,omitempty"`
 }
 
 // ViewErrorReceipt names the reported errors of one reply as they were read: an ack whose digest no longer matches

@@ -1695,3 +1695,52 @@ describe("PersonalTodosPage", () => {
     expect(host.querySelector('[data-testid="board-col-add-input"][data-section="Inbox"]')).toBeNull();
   });
 });
+
+describe("quick add with an end time (owner calendar request 5)", () => {
+  it("sends end_at for a timed to-do and omits it when the end is not after the start", async () => {
+    const posts: Record<string, unknown>[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = new URL(String(input), location.origin);
+      const method = init?.method ?? "GET";
+      if (url.pathname === "/api/v1/modules/personal-todos/items" && method === "POST") {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        posts.push(body);
+        return Response.json({ item: makeItem({ id: "todo_end_1", ...body }) }, { status: 201 });
+      }
+      if (url.pathname === "/api/v1/modules/personal-todos/items") return Response.json({ items: [] });
+      return Response.json({});
+    });
+    await act(async () => root.render(<PersonalTodosPage path={[]} />));
+    await settle();
+
+    const openDetails = () => act(() => host.querySelector<HTMLButtonElement>('[data-testid="personal-todos-toggle-details"]')!.click());
+    const submit = () => act(() => host.querySelector<HTMLButtonElement>('[data-testid="personal-todos-add-submit"]')!.click());
+    const fillTimed = async (endTime: string) => {
+      openDetails();
+      await settle();
+      act(() => {
+        setControlValue(host.querySelector<HTMLInputElement>('[data-testid="personal-todos-title-input"]')!, `Block ${endTime}`);
+        setControlValue(host.querySelector<HTMLInputElement>('[data-testid="personal-todos-due-date"]')!, "2026-12-20");
+        setControlValue(host.querySelector<HTMLInputElement>('[data-testid="personal-todos-due-time"]')!, "09:00");
+      });
+      await settle();
+      act(() => setControlValue(host.querySelector<HTMLInputElement>('[data-testid="personal-todos-end-time"]')!, endTime));
+      await settle();
+    };
+
+    await fillTimed("10:30");
+    submit();
+    await settle();
+    expect(posts[0]).toMatchObject({ due_at: expect.any(String), end_at: expect.any(String) });
+    const due = Date.parse(posts[0]!.due_at as string);
+    const end = Date.parse(posts[0]!.end_at as string);
+    expect(new Date(due).getHours()).toBe(9); // the wall-clock time the user picked, in the test zone
+    expect(end - due).toBe(90 * 60_000);
+
+    await fillTimed("08:00"); // before the 09:00 start: dropped rather than sent backwards
+    submit();
+    await settle();
+    expect(posts[1]).toMatchObject({ due_at: expect.any(String) });
+    expect(posts[1]!.end_at).toBeUndefined();
+  });
+});

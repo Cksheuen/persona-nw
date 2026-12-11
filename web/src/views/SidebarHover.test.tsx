@@ -277,6 +277,9 @@ describe("hovering sidebar rows", () => {
   });
 
   it("opens and dismisses Persona and Agent cards without rendering either list", async () => {
+    // The card text must contain the grouped SessionRow's own text; the default chronological chat-list row lays its
+    // host/cwd details out differently, so this row-card parity is covered on the retained grouped list.
+    localStorage.setItem("persona.agentChatList", "0");
     await act(() => refresh());
     act(() => root.render(<>
       <Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />

@@ -44,6 +44,10 @@ func (s *Service) Context(ctx context.Context, p ContextParams) ContextResult {
 	snapshot := ""
 	var revision int64
 	cleanRound := s.schedule().CleanRoundSession(p.SessionID)
+	// eva on: its compile runs while the rest is assembled, bounded by its own deadline (eva_context.go)
+	eva := s.evaInjectStart(ctx, p, cleanRound, background)
+	// KB retrieval runs beside eva with the same four gates and its own ≤300 ms deadline (kb_inject.go)
+	kb := s.kbInjectStart(ctx, p, cleanRound, background)
 	dedup := memrecall.NewTurnDedup()
 	if firstAfterClear {
 		snapshot = s.directionClearSnapshotWith(ctx, p.MachineID, p.SessionID, dedup)
@@ -61,6 +65,8 @@ func (s *Service) Context(ctx context.Context, p ContextParams) ContextResult {
 				}
 			}
 			s.live.turnRecall.BeginTurn(p.SessionID, dedup)
+			eva.stop()
+			kb.stop()
 			return s.contextResult(ctx, p, text, "", false)
 		}
 		snapshot, revision = s.contextSnapshotRev(ctx, s.snapshotScope(ctx, p.SessionID), background, s.isMain(ctx, p.SessionID), mainKnown, func() string {
@@ -99,10 +105,16 @@ func (s *Service) Context(ctx context.Context, p ContextParams) ContextResult {
 		}
 	}
 	if firstAfterClear {
-		return ContextResult{Text: text, CompactInstructions: prompts.RenderCompactInstructions(answerLanguage(s.hello(ctx).Locale))}
+		out := ContextResult{Text: text, CompactInstructions: prompts.RenderCompactInstructions(answerLanguage(s.hello(ctx).Locale))}
+		out.Eva = eva.wait().Body
+		out.Knowledge = kb.wait().Body
+		return out
 	}
+	s.evaShadowOffer(p, c.Main, cleanRound, background) // Eva shadow: no I/O, never waits, changes nothing here (eva_shadow.go)
 	res := s.contextResult(ctx, p, text, c.BackgroundStarted, cleanRound)
 	res.Revision = revision
+	res.Eva = eva.wait().Body // "" unless eva is on and answered in time (eva_context.go)
+	res.Knowledge = kb.wait().Body // "" unless a relevant KB hit made the deadline (kb_inject.go); a separate block, never the snapshot delta
 	return res
 }
 

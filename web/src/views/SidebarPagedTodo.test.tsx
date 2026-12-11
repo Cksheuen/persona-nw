@@ -11,11 +11,13 @@ vi.hoisted(() => {
 });
 import { loadPages } from "../lib/lazy-page";
 import { chooseAgentSort, saveAgentsDisplay, refreshAgentsDisplay } from "../lib/agents-display";
+import { AGENT_GROUPINGS, agentGrouping } from "../lib/agent-groups";
+import { setAgentsFolded } from "../lib/sidebar-api";
 import { connect, reset } from "../lib/store";
 import type { Todo } from "../lib/todos";
 import type { Session } from "../lib/types";
 import { Sidebar } from "./Sidebar";
-import { checkedGrouping, chooseGroupingFromMenu, closeListMenu, groupingRadios, openGroupingMenu, sortRadios } from "./sidebar-grouping.testkit";
+import { LocalAgentsTab } from "./agents/LocalAgentsTab";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 class FakeSocket {
@@ -83,15 +85,11 @@ async function render(features: string[]) {
   await flush();
   return fetch;
 }
-// the grouping is a section of the Agents title row's ⋯ since #22669 (a button naming the current one before)
-/** The groupings the ⋯ offers and the ones it checks; the menu is closed again after. */
-const groupingMenu = async () => {
-  const choices = await openGroupingMenu(host);
-  const read = { labels: choices.map((b) => b.textContent), checked: choices.filter((b) => b.getAttribute("aria-checked") === "true").map((b) => b.textContent) };
-  await closeListMenu(host);
-  return read;
-};
-const segments = async () => (await groupingMenu()).labels;
+// The grouping radios used to live in the Agents title row's ⋯; the simplified sidebar removed that menu. The grouping
+// stays the stored pref, and its retained catalog keeps the same five choices in the same order, By to-do first.
+const groupingKeys = () => AGENT_GROUPINGS.map((g) => g.key);
+const currentGrouping = () => agentGrouping(localStorage.getItem("persona.agentGrouping"));
+const agentsBlock = () => host.querySelector<HTMLElement>("[data-sidebar-agents]")!;
 const sections = () => [...host.querySelectorAll<HTMLElement>("[data-session-group]")];
 const heading = (section: HTMLElement) => section.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
 const rowTexts = (section: HTMLElement) => [...section.querySelectorAll<HTMLElement>("[data-session-row] a")].map((a) => a.querySelector("span.truncate")?.textContent ?? "");
@@ -101,6 +99,8 @@ beforeEach(() => {
   rowsNow = ROWS;
   showBotmux = true;
   localStorage.clear();
+  // The paged/grouped Agents machinery is the retained opt-out path: the product defaults to one chronological chat list.
+  localStorage.setItem("persona.agentChatList", "0");
   reset();
   FakeSocket.all = [];
   vi.stubGlobal("WebSocket", FakeSocket);
@@ -119,9 +119,12 @@ describe("the sidebar's paged Agents by to-do", () => {
   it("draws each open to-do as an open section of its Agents, then Not on a to-do folded, under the complete list's bar", async () => {
     const fetch = await render(["sessions_list", "sessions_lookup", "sessions_agents_only", "sessions_todo"]);
     expect(host.querySelector("[data-paged-sessions]")).not.toBeNull();
-    expect(await segments()).toEqual(["按待办", "按机器", "按仓库", "按项目", "按状态"]);
-    // the ⋯'s one checked grouping is what the title row's button named
-    expect((await groupingMenu()).checked).toEqual(["按待办"]);
+    // the retained grouping catalog still offers the five groupings in order, By to-do first and the default checked
+    expect(groupingKeys()).toEqual(["todo", "machine", "repo", "space", "state"]);
+    expect(currentGrouping()).toBe("todo");
+    // the title-row ⋯ and sort button that carried those radios left the sidebar
+    expect(agentsBlock().querySelector('[data-testid="agents-list-menu"]')).toBeNull();
+    expect(agentsBlock().querySelector("[data-sidebar-sort-btn]")).toBeNull();
     expect(document.querySelector('[role="menu"]')).toBeNull();
     // the To-dos page's order (sortTodos), its titles
     expect(sections().map((s) => [heading(s).textContent, heading(s).getAttribute("aria-expanded")])).toEqual([
@@ -140,7 +143,10 @@ describe("the sidebar's paged Agents by to-do", () => {
   it("reads the complete list for By to-do on a hub that cannot list sessions by to-do, with the same bar", async () => {
     const fetch = await render(["sessions_list", "sessions_lookup", "sessions_agents_only"]);
     expect(host.querySelector("[data-paged-sessions]")).toBeNull();
-    expect(await segments()).toEqual(["按待办", "按机器", "按仓库", "按项目", "按状态"]);
+    // By to-do stays the default grouping even when the hub cannot page by to-do; the ⋯ is gone from the header
+    expect(groupingKeys()).toEqual(["todo", "machine", "repo", "space", "state"]);
+    expect(currentGrouping()).toBe("todo");
+    expect(agentsBlock().querySelector('[data-testid="agents-list-menu"]')).toBeNull();
     expect(paths(fetch).some((u) => u.searchParams.get("summary") === "0" || !u.search)).toBe(true);
     expect(host.textContent).toContain("Ship 1.3");
   });
@@ -201,37 +207,44 @@ describe("the sidebar's paged Agents by to-do", () => {
     expect(chips.some((c) => c!.startsWith("已看"))).toBe(true);
   });
 
-  it("has the complete list's title row: the ⋯'s fold all acts on the paged sections and the ⋯ holds the archived Agents", async () => {
+  it("folds all paged sections through the retained fold-all action; the title ⋯ and its rows left the sidebar, the archive entry stays on the full page", async () => {
     await render(["sessions_list", "sessions_lookup", "sessions_agents_only", "sessions_todo", "agent_session_archives"]);
-    const menu = host.querySelector<HTMLButtonElement>('button[aria-label="Agent 列表选项"]')!;
-    expect(menu.dataset.testid).toBe("agents-list-menu");
-    // Collapse all / Expand all is a row of the ⋯ (2026-12-02): opens it and chooses the row, which must say `label`
-    const foldAll = async (label: string) => {
-      await act(async () => menu.click());
-      await flush();
-      const row = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((el) => el.textContent === "全部折叠" || el.textContent === "全部展开")!;
-      expect(row.textContent).toBe(label);
-      await act(async () => row.click());
-      await flush();
-    };
+    // the simplified sidebar header keeps no ⋯, sort button or menu radios
+    expect(agentsBlock().querySelector('[data-testid="agents-list-menu"]')).toBeNull();
+    expect(agentsBlock().querySelector("[data-sidebar-sort-btn]")).toBeNull();
+    expect(document.querySelectorAll('[role="menuitemradio"]')).toHaveLength(0);
+    // there is no standalone archive icon of its own in the sidebar
+    expect(host.querySelector('[aria-label="已归档会话"]')).toBeNull();
+    // fold all / expand all is the same sidebar-api action the removed ⋯ rows invoked
     const open = () => sections().map((s) => heading(s).getAttribute("aria-expanded"));
     expect(open()).toEqual(["true", "true", "false"]);
-    await foldAll("全部折叠");
-    expect(open()).toEqual(["false", "false", "false"]);
-    await foldAll("全部展开");
-    expect(open()).toEqual(["true", "true", "true"]);
-    // no archive icon of its own: the archived Agents are in the ⋯, as in the complete list
-    expect(host.querySelector('[aria-label="已归档会话"]')).toBeNull();
-    await act(async () => menu.click());
+    await act(async () => { setAgentsFolded(true); await Promise.resolve(); });
     await flush();
-    // the Filter and fold all first; the grouping (#22669), the order and the row style too (#18851), priority first and
-    // chosen until changed; archived Agents last
-    expect(menuItems().slice(0, 2)).toEqual(["筛选", "全部折叠"]);
-    expect(menuItems().at(-1)).toBe("已归档会话");
+    expect(open()).toEqual(["false", "false", "false"]);
+    await act(async () => { setAgentsFolded(false); await Promise.resolve(); });
+    await flush();
+    expect(open()).toEqual(["true", "true", "true"]);
+    // the full Agents page retains the menu: its last entry is the archived Agents, exactly once
+    act(() => root.render(
+      <LocalAgentsTab
+        reg={() => () => {}}
+        hover={() => {}}
+        activeKey=""
+        go={() => () => {}}
+        onNewAgent={() => {}}
+        localOnly={{ includeDispatched: true, onToggleIncludeDispatched: () => {}, dispatchedKeys: new Set() }}
+        hubUnreachable={false}
+      />,
+    ));
+    await flush();
+    await act(async () => vi.dynamicImportSettled());
+    await flush();
+    const pageMenu = host.querySelector<HTMLButtonElement>('[data-testid="agents-list-menu"]')!;
+    expect(pageMenu).not.toBeNull();
+    await act(async () => pageMenu.click());
+    await flush();
     expect(menuItems().filter((label) => label === "已归档会话")).toHaveLength(1);
-    expect(sortRadios().map((el) => [el.textContent, el.getAttribute("aria-checked")])).toEqual([["智能优先", "false"], ["优先级", "true"], ["最近更新", "false"], ["固定顺序", "false"]]);
-    expect(groupingRadios()).toHaveLength(5);
-    expect(document.querySelectorAll('[role="menuitemradio"]')).toHaveLength(5 + 4 + 4);
+    expect(menuItems().at(-1)).toBe("已归档会话");
   });
 
   it("keeps machine groups and tab rows stable through activity, hover, focus, refresh and reload (#11801)", async () => {
@@ -241,17 +254,14 @@ describe("the sidebar's paged Agents by to-do", () => {
       row("linux-one", 8, undefined, "idle", { machine_id: "linux", space_id: "gamma", space_name: "Gamma", space_index: 0, slot_id: "linux-one", slot_index: 0 }),
     ];
     const features = ["sessions_list", "sessions_lookup", "sessions_agents_only", "sessions_todo", "agent_session_archives"];
+    // The grouping and the Fixed order used to be chosen from the title-row ⋯; drive the same stored preconditions.
+    localStorage.setItem("persona.agentGrouping", "machine");
+    await act(async () => { chooseAgentSort("structural"); await Promise.resolve(); });
     await render(features);
-    await chooseGroupingFromMenu("按机器", host);
-    await flush();
-    expect(await checkedGrouping(host)).toBe("按机器");
-    // the stable order of computers, workspaces and tabs (#11801) is the ⋯'s Fixed order; Priority (the default) moves a
+    expect(currentGrouping()).toBe("machine");
+    expect(localStorage.getItem("persona.agentSort")).toBe("structural");
+    // the stable order of computers, workspaces and tabs (#11801) is Fixed order; Priority (the default) moves a
     // row by its state as the iPhone does
-    const listMenu = host.querySelector<HTMLButtonElement>('button[aria-label="Agent 列表选项"]')!;
-    await act(async () => listMenu.click());
-    await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find((b) => b.textContent === "固定顺序")!.click());
-    await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
-    await flush();
     const keys = () => sections().map((s) => s.getAttribute("data-session-group"));
     const macRows = () => rowTexts(sections().find((s) => s.getAttribute("data-session-group") === "mac")!);
     expect(keys()).toEqual(["mac", "linux"]);

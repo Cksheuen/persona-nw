@@ -94,6 +94,8 @@ beforeEach(() => {
   FakeSocket.all = [];
   vi.stubGlobal("WebSocket", FakeSocket);
   history.replaceState(null, "", "/");
+  // The heading-box coverage targets the retained grouped/paged lists, not the default chronological chat list.
+  localStorage.setItem("persona.agentChatList", "0");
   // By status: the Agents list's own groups (工作中, 空闲…) are drawn under its heading, with headings of their own
   localStorage.setItem("persona.agentGrouping", "state");
   host = document.createElement("div");
@@ -158,18 +160,19 @@ describe("the headings' icon buttons on a touch screen (#11511)", () => {
     expect(classes(add("[data-sidebar-agents]")?.parentElement)).toEqual(expect.arrayContaining(["px-2", ROW_END]));
   });
 
-  it("give the Agents list menu and add buttons 28 px boxes with a 32 px transparent hit area", async () => {
+  it("gives the Agents title row's + 28 px boxes with a 32 px transparent hit area, and keeps the old list menu out", async () => {
     await render(["agent_session_archives"]);
-    const menu = host.querySelector<HTMLButtonElement>(`button[aria-label="${t("sidebar.list_menu")}"]`)!;
+    const agentsBlock = () => host.querySelector<HTMLElement>("[data-sidebar-agents]")!;
+    // The simplified sidebar dropped the list/filter ⋯ and the sort switch from the Agents title row; they live on the
+    // full Agents page now (owner 2026-12-11).
+    expect(agentsBlock().querySelector('[data-testid="agents-list-menu"]')).toBeNull();
+    expect(agentsBlock().querySelector("[data-sidebar-sort-btn]")).toBeNull();
+    expect(host.querySelector(`button[aria-label="${t("sidebar.list_menu")}"]`)).toBeNull();
     const addButton = add("[data-sidebar-agents-controls]")!;
-    for (const button of [menu, addButton]) {
-      expect(classes(button)).toEqual(expect.arrayContaining(["size-7", "before:absolute", "before:-inset-0.5", "before:content-['']", TOUCH_BOX]));
-      expect(button.querySelector("svg")).not.toBeNull();
-    }
-    expect(menu.getAttribute("aria-expanded")).toBe("false");
-    act(() => menu.click());
-    expect(menu.getAttribute("aria-expanded")).toBe("true");
-    expect(document.querySelector('[role="menu"]')).not.toBeNull();
+    expect(classes(addButton)).toEqual(expect.arrayContaining(["size-7", "before:absolute", "before:-inset-0.5", "before:content-['']", TOUCH_BOX]));
+    expect(addButton.querySelector("svg")).not.toBeNull();
+    // No title-row menu can open from the removed control.
+    expect(document.querySelector('[role="menu"]')).toBeNull();
   });
 
   it("leave Pending's + alone at its heading's end", async () => {

@@ -37,6 +37,7 @@ import {
   markPersonalTodoSomeday,
   parseRemindersImportInput,
   restorePersonalTodo,
+  toDateTimeLocalValue,
   type PersonalCalendarEntry,
   type PersonalTodo,
   type PersonalTodoPriority,
@@ -123,6 +124,8 @@ export function PersonalTodosPage({ path, manager: routeManager, onToggleSidebar
   const [quickSection, setQuickSection] = useState("");
   const [quickDueDate, setQuickDueDate] = useState("");
   const [quickDueTime, setQuickDueTime] = useState("");
+  // The optional block end (a range drag on the calendar sets it); ISO, so a range ending at midnight keeps its day.
+  const [quickEndAt, setQuickEndAt] = useState("");
   const [quickRemindAt, setQuickRemindAt] = useState("");
   const [quickPriority, setQuickPriority] = useState<PersonalTodoPriority>("");
   const [showQuickDetails, setShowQuickDetails] = useState(false);
@@ -382,11 +385,15 @@ export function PersonalTodosPage({ path, manager: routeManager, onToggleSidebar
       const due = buildDueFields(quickDueDate, quickDueTime);
       const remindIso = quickRemindAt ? new Date(quickRemindAt).toISOString() : undefined;
       const section = quickSection.trim().slice(0, PERSONAL_TODO_SECTION_MAX);
+      // The block end only rides with a moment due; a range dragged to midnight keeps its own ISO until edited.
+      const endMs = quickEndAt ? Date.parse(quickEndAt) : NaN;
+      const endAt = due.due_at && Number.isFinite(endMs) && endMs > Date.parse(due.due_at) ? quickEndAt : undefined;
       const created = await createPersonalTodo({
         title,
         ...(quickNotes.trim() ? { notes: quickNotes.trim() } : {}),
         ...(section ? { section } : {}),
         ...due,
+        ...(endAt ? { end_at: endAt } : {}),
         ...(remindIso ? { remind_at: remindIso } : {}),
         ...(quickPriority ? { priority: quickPriority } : {}),
       }, manager);
@@ -397,6 +404,7 @@ export function PersonalTodosPage({ path, manager: routeManager, onToggleSidebar
       setQuickSection("");
       setQuickDueDate("");
       setQuickDueTime("");
+      setQuickEndAt("");
       setQuickRemindAt("");
       setQuickPriority("");
       setShowQuickDetails(false);
@@ -547,7 +555,12 @@ export function PersonalTodosPage({ path, manager: routeManager, onToggleSidebar
   const handleMoveCalendarEntry = async (entry: PersonalCalendarEntry, patch: DuePatch): Promise<boolean> => {
     const gen = scopeGen.current;
     try {
-      const saved = await editPersonalTodo(entry.id, { due_at: patch.due_at ?? null, due_date: patch.due_date ?? null }, manager);
+      const saved = await editPersonalTodo(entry.id, {
+        due_at: patch.due_at ?? null,
+        due_date: patch.due_date ?? null,
+        // a block move/resize carries the end; an instant-line move omits it so the stored end is kept or cleared server-side
+        ...(patch.end_at !== undefined ? { end_at: patch.end_at ?? null } : {}),
+      }, manager);
       if (scopeGen.current !== gen) return false;
       if (items.some((x) => x.id === saved.id)) upsertItem(saved);
       return true;
@@ -557,7 +570,7 @@ export function PersonalTodosPage({ path, manager: routeManager, onToggleSidebar
     }
   };
 
-  /** A click on an empty slot: the quick add, due there (its time in a day or a week). */
+  /** A click on an empty slot: the quick add, due there (its time in a day or a week). A range drag also sets the end. */
   const handleAddForCalendarSlot = (slot: CalendarSlot) => {
     handleChangeView("list");
     setFilter("active");
@@ -565,7 +578,10 @@ export function PersonalTodosPage({ path, manager: routeManager, onToggleSidebar
     if (slot.at !== undefined) {
       const at = new Date(slot.at);
       setQuickDueTime(`${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`);
+    } else {
+      setQuickDueTime("");
     }
+    setQuickEndAt(slot.endAt !== undefined ? new Date(slot.endAt).toISOString() : "");
     setShowQuickDetails(true);
     requestAnimationFrame(() => quickInputRef.current?.focus());
   };
@@ -849,6 +865,7 @@ export function PersonalTodosPage({ path, manager: routeManager, onToggleSidebar
                 mode={calendarMode}
                 anchor={calendarAnchor}
                 selectedId={selectedItem?.id}
+                items={items}
                 onMode={(m, day) => showCalendarAt(m, day ?? calendarAnchor)}
                 onAnchor={(day) => showCalendarAt(calendarMode, day, true)}
                 onOpen={(entry) => void handleSelectCalendarEntry(entry)}
@@ -982,6 +999,24 @@ export function PersonalTodosPage({ path, manager: routeManager, onToggleSidebar
                           onChange={(e) => setQuickDueTime(e.target.value)}
                           disabled={!quickDueDate}
                           data-testid="personal-todos-due-time"
+                          className={inputClass}
+                        />
+                      </Field>
+                      <Field label={t("personal-todos.end_time_label")}>
+                        <input
+                          type="time"
+                          value={quickEndAt ? toDateTimeLocalValue(quickEndAt).slice(11) : ""}
+                          onChange={(e) => {
+                            const hm = e.target.value;
+                            if (!hm || !quickDueDate) {
+                              setQuickEndAt("");
+                              return;
+                            }
+                            const local = new Date(`${quickDueDate}T${hm}:00`);
+                            setQuickEndAt(Number.isNaN(local.getTime()) ? "" : local.toISOString());
+                          }}
+                          disabled={!quickDueTime}
+                          data-testid="personal-todos-end-time"
                           className={inputClass}
                         />
                       </Field>

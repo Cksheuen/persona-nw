@@ -484,7 +484,8 @@ export function inboxSourceLabelFilter(source: string): string {
   return source.startsWith("label:") ? source.slice("label:".length) : "";
 }
 
-const byUpdated = (a: InboxItem, b: InboxItem) => byTime(b.updated_at, a.updated_at) || a.id.localeCompare(b.id);
+/** Newest received activity first; equal times keep a stable id order. */
+export const byUpdated = (a: InboxItem, b: InboxItem) => byTime(b.updated_at, a.updated_at) || a.id.localeCompare(b.id);
 const byDoneAt = (a: InboxItem, b: InboxItem) => byTime(b.done_at, a.done_at) || a.id.localeCompare(b.id);
 
 export interface InboxSections {
@@ -504,6 +505,15 @@ export function sections(items: InboxItem[], f: InboxFilter): InboxSections {
   for (const t of TIERS) out.tiers[t.key].sort(byUpdated);
   out.done.sort(byDoneAt);
   return out;
+}
+
+/** Every open, non-noise item matching the filter in ONE chronological list: newest received activity (`updated_at`)
+ *  first, with the id as the stable tie-break. The Inbox's default view is this list (owner ordering 3.3), not the tier
+ *  split of `sections()`: a status or tier change keeps the item in the same stream and the memo re-sorts it by this same
+ *  key. The noise tier is deliberately left out: the view draws it as the folded "Collapsed" section after the stream
+ *  (ui-fix1), as it did before the flat list. Done items are excluded; `sections()` keeps them ordered by `done_at` desc. */
+export function openList(items: InboxItem[], f: InboxFilter): InboxItem[] {
+  return items.filter((it) => !isDone(it) && statusOf(it) !== "noise" && matches(it, f)).sort(byUpdated);
 }
 
 /** The sidebar badge: unread open items in Needs you; reading never completes them. */

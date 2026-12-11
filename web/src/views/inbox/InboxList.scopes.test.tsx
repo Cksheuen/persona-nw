@@ -126,7 +126,7 @@ const pickScope = async (name: string) => {
   await click(switcher());
   await click(radios().find((el) => el.textContent?.trim() === name));
 };
-// the rows in sight (the section bar opens on Needs you)
+// the rows in sight (3.3: the default All is the flat chronological list of every open tier)
 const rows = () => [...host.querySelectorAll<HTMLElement>("[data-item]")].filter((el) => !el.closest("[inert]")).map((el) => el.dataset.item).sort();
 const badge = (id: string) => host.querySelector(`[data-bar-choice="${id}"] [data-count-badge]`)?.textContent ?? "";
 const scopedCalls = () => hub.calls.filter((c) => c.path.includes("scope="));
@@ -135,8 +135,8 @@ const keep = (pick: InboxScope) => localStorage.setItem(SCOPE_KEY, JSON.stringif
 beforeEach(async () => {
   hub.calls = [];
   hub.listeners.clear();
-  // Needs you: r1 (Release room), d1 (Design), n1 (no channel); FYI: r2; Done: x1
-  hub.items = [chat("r1", "oc_release"), chat("d1", "oc_design", { updated_at: at(2) }), chat("n1", null, { updated_at: at(3) }), chat("r2", "oc_release", { tier: "fyi" }),
+  // Needs you: r1 (Release room, newest of its chat), d1 (Design), n1 (no channel); FYI: r2 (same Release room, older); Done: x1
+  hub.items = [chat("r1", "oc_release"), chat("d1", "oc_design", { updated_at: at(2) }), chat("n1", null, { updated_at: at(3) }), chat("r2", "oc_release", { tier: "fyi", updated_at: at(1.5) }),
     chat("x1", "oc_release", { done_at: at(0.5), done_by: "user" })];
   hub.members = { [REVIEWER.id]: ["r1", "r2", "x1"], [RELEASE.id]: ["d1"], [WEB.id]: ["r1", "d1", "n1", "r2", "x1"] };
   hub.scopes = { scopes: [REVIEWER, RELEASE, WEB] };
@@ -178,7 +178,7 @@ describe("the scope switcher", () => {
       await remount();
       expect(hub.calls.some((c) => c.path === "/inbox/scopes")).toBe(true);
       expect(switcher()).toBeNull();
-      expect(rows()).toEqual(["d1", "n1", "r1"]);
+      expect(rows()).toEqual(["d1", "n1", "r1", "r2"]);
     }
   });
 
@@ -209,7 +209,7 @@ describe("a scope picked", () => {
     await pickScope("Reviewer");
     const ask = new URLSearchParams(scopedCalls()[0].path.split("?")[1]);
     expect([ask.get("scope"), ask.get("sources"), ask.has("since")]).toEqual([REVIEWER.id, "all", false]);
-    expect(rows()).toEqual(["r1"]);
+    expect(rows()).toEqual(["r1", "r2"]);
     expect([badge("action"), badge("fyi")]).toEqual(["1", "1"]);
     expect(switcher()?.textContent).toContain("Reviewer");
     expect(JSON.parse(localStorage.getItem(SCOPE_KEY)!)[""].id).toBe(REVIEWER.id);
@@ -230,7 +230,7 @@ describe("a scope picked", () => {
     expect(host.querySelector("[data-inbox-filtered-empty]")).not.toBeNull();
     expect(host.querySelector("[data-inbox-scoped-empty]")).toBeNull();
     await click(host.querySelector("[data-inbox-filtered-empty] button"));
-    expect(rows()).toEqual(["r1"]);
+    expect(rows()).toEqual(["r1", "r2"]);
     expect(getInboxScopes().pick?.id).toBe(REVIEWER.id);
   });
 
@@ -249,7 +249,7 @@ describe("a scope picked", () => {
     await pickScope("Reviewer");
     hub.scoped = () => ({ status: 503, code: "scope_unavailable" });
     await emit("inbox");
-    expect(rows()).toEqual(["r1"]);
+    expect(rows()).toEqual(["r1", "r2"]);
     const notice = host.querySelector<HTMLElement>("[data-inbox-scope-notice]")!;
     expect(notice.dataset.inboxScopeNotice).toBe("unavailable");
     expect(notice.getAttribute("role")).toBe("status");
@@ -261,13 +261,13 @@ describe("a scope picked", () => {
     hub.scoped = null;
     await click(host.querySelector('[data-testid="inbox-scope-retry"]'));
     expect(host.querySelector("[data-inbox-scope-notice]")).toBeNull();
-    expect(rows()).toEqual(["r1"]);
+    expect(rows()).toEqual(["r1", "r2"]);
     expect(switcher()?.getAttribute("aria-label")).toBe(t("inbox-scopes.menu_label", { name: "Reviewer" }));
     // All channels: every row, nothing picked any more
     hub.scoped = () => ({ status: 503, code: "scope_unavailable" });
     await emit("inbox");
     await click(host.querySelector('[data-testid="inbox-scope-all"]'));
-    expect(rows()).toEqual(["d1", "n1", "r1"]);
+    expect(rows()).toEqual(["d1", "n1", "r1", "r2"]);
     expect(host.querySelector("[data-inbox-scope-notice]")).toBeNull();
     expect(switcher()?.textContent).toBe(t("inbox-scopes.all"));
     expect(localStorage.getItem(SCOPE_KEY)).toBeNull();
@@ -277,7 +277,7 @@ describe("a scope picked", () => {
     keep(REVIEWER);
     hub.scoped = () => ({ status: 503, code: "scope_unavailable" });
     await mount();
-    expect(rows()).toEqual(["d1", "n1", "r1"]);
+    expect(rows()).toEqual(["d1", "n1", "r1", "r2"]);
     expect(host.querySelector("[data-inbox-scope-notice]")?.textContent).toContain(t("inbox-scopes.unavailable_all", { name: "Reviewer" }));
     expect(getInboxScopes().pick?.id).toBe(REVIEWER.id);
   });
@@ -291,14 +291,15 @@ describe("a scope picked", () => {
       { id: "ix2", machine_id: "m2", session_id: "s2", session_title: "Write the notes", kind: "question" },
     ];
     await mount();
-    expect(rows()).toEqual(["d1", "n1", "r1"]);
+    expect(rows()).toEqual(["d1", "n1", "r1", "r2"]);
     // Clean up all is held (every row is shown, none of them known to be the scope's), and says nothing of the scope
     const clean = host.querySelector<HTMLButtonElement>("[data-clean-all]")!;
     expect(clean.disabled).toBe(true);
     expect(clean.textContent).not.toContain("Reviewer");
     expect(clean.title).not.toContain("Reviewer");
-    // the waiting Agents as under All channels, not only the session's the scope stands for
-    expect(host.querySelectorAll('[data-group="|action|agents"] a').length).toBe(2);
+    // the waiting Agents as under All channels, not only the session's the scope stands for (the flat All list draws
+    // them as its own leading rows, not inside the tier agents group)
+    expect(host.querySelectorAll("[data-inbox-open-list] > a").length).toBe(2);
     // FYI's Mark all seen is held as well
     await click(host.querySelector('[data-bar-choice="fyi"]'));
     expect(rows()).toEqual(["r2"]);
@@ -336,7 +337,7 @@ describe("a scope picked", () => {
     hub.scoped = () => ({ status: 404, code: "not_found" });
     await mount();
     expect(getInboxScopes().pick).toBeNull();
-    expect(rows()).toEqual(["d1", "n1", "r1"]);
+    expect(rows()).toEqual(["d1", "n1", "r1", "r2"]);
     expect(hub.calls.filter((c) => c.path === "/inbox/scopes")).toHaveLength(2);
     expect(toast).toHaveBeenCalledWith(t("inbox-scopes.gone", { name: "Reviewer" }));
     expect(switcher()?.textContent).toBe(t("inbox-scopes.all"));
@@ -349,7 +350,7 @@ describe("a scope picked", () => {
     hub.members[REVIEWER.id] = ["r1", "r2", "d1", "x1"];
     await emit("inbox");
     expect(scopedCalls().length).toBe(before + 1);
-    expect(rows()).toEqual(["d1", "r1"]);
+    expect(rows()).toEqual(["d1", "r1", "r2"]);
   });
 
   it("says nothing is open in the scope, never all caught up, with the way back to all channels", async () => {
@@ -362,7 +363,7 @@ describe("a scope picked", () => {
     expect(host.textContent).not.toContain(t("inbox-inboxlist.empty_all_done"));
     expect(host.querySelector(".bg-green-tint")).toBeNull();
     await click(empty.querySelector("button"));
-    expect(rows()).toEqual(["d1", "n1", "r1"]);
+    expect(rows()).toEqual(["d1", "n1", "r1", "r2"]);
   });
 
   it("shows no first-run page for an empty scope of an empty Inbox", async () => {
@@ -392,12 +393,13 @@ describe("a scope picked", () => {
       { id: "ix2", machine_id: "m2", session_id: "s2", session_title: "Write the notes", kind: "question" },
     ];
     await mount();
-    const waiting = () => host.querySelectorAll('[data-group="|action|agents"] a').length;
+    // 3.3: on the default flat All list the waiting Agents are the leading direct anchors
+    const waiting = () => host.querySelectorAll("[data-inbox-open-list] > a").length;
     expect(waiting()).toBe(2);
     await pickScope("Reviewer");
     expect(waiting()).toBe(1);
     await pickScope("Release bot");
-    expect(host.querySelector('[data-group="|action|agents"]')).toBeNull();
+    expect(waiting()).toBe(0);
     expect(rows()).toEqual(["d1"]);
   });
 
@@ -406,7 +408,7 @@ describe("a scope picked", () => {
     await mount();
     expect(getInboxScopes().pick?.id).toBe(REVIEWER.id);
     expect([location.pathname, location.search]).toEqual(["/inbox", ""]);
-    expect(rows()).toEqual(["r1"]);
+    expect(rows()).toEqual(["r1", "r2"]);
   });
 
   it("with several managers, picks it for /inbox?session= once the roster is in, and keeps it under the manager it gives", async () => {

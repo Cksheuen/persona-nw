@@ -272,10 +272,11 @@ func TestTaskSourceGoneOnAnExistingMachine(t *testing.T) {
 
 func TestTaskSourceModelPreparationFallsBackBeforeSending(t *testing.T) {
 	s, f := pickFixture(t)
-	// Recurring runs are isolated from the main chat; a one-off can still continue it with its model pick.
-	setTasks(s, schedule.Task{ID: "job", Prompt: "Check files", Repeat: schedule.RepeatOnce, Enabled: true, MachineID: "server", SessionID: "main"})
+	// A task bound to a known non-main source keeps that conversation (2.2 isolates only the main chat), so its
+	// source model pick is still prepared and a missing source launcher falls back before sending.
+	setTasks(s, schedule.Task{ID: "job", Prompt: "Check files", Repeat: schedule.RepeatOnce, Enabled: true, MachineID: "server", SessionID: "side"})
 	// This fixture supplies an authoritative launcher list: "gone" is refused before assistant.send.
-	if err := s.models().SetModelPick(context.Background(), "main", &models.ModelPick{MachineID: "server", Launcher: "gone", Model: "m"}); err != nil {
+	if err := s.models().SetModelPick(context.Background(), "side", &models.ModelPick{MachineID: "server", Launcher: "gone", Model: "m"}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := runNow(t, s, "job")

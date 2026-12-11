@@ -164,6 +164,8 @@ describe("Sidebar locate current conversation", () => {
     await initI18n("zh-Hans");
     localStorage.clear();
     sessionStorage.clear();
+    // Locate unfolds the retained machine tree; the default chronological chat list has no machine headings.
+    localStorage.setItem("persona.agentChatList", "0");
     clearSidebarLocate();
     writeSidebarDerivedNav(false);
     setSidebarCollapsed(false);

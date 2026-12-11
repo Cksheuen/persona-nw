@@ -21,7 +21,6 @@ import { canInterruptAgentRow, connect, refresh, reset } from "../lib/store";
 import type { PanesResponse } from "../lib/terminals";
 import type { Session } from "../lib/types";
 import { Sidebar, SessionRow } from "./Sidebar";
-import { checkedGrouping } from "./sidebar-grouping.testkit";
 import { AgentRowMenu } from "./AgentMenus";
 import type { RowMenuFn } from "./SidebarParts";
 
@@ -87,6 +86,8 @@ beforeEach(() => {
   localStorage.clear();
   localStorage.setItem("assistant.pinned", '["pinned"]');
   localStorage.setItem("persona.agentGrouping", "machine");
+  // Row menus and shell rows are covered on the retained grouped list via the explicit chat-list opt-out.
+  localStorage.setItem("persona.agentChatList", "0");
   localStorage.setItem("sidebar.terminals", "1");
   vi.stubGlobal("fetch", vi.fn((url: string) => json(answers[new URL(url, "http://x").pathname] ?? {})));
   history.replaceState(null, "", "/overview");
@@ -121,8 +122,8 @@ it("lists just the counted Agents when In a tab is selected and shells are enabl
   await renderSidebar();
 
   const chip = host.querySelector<HTMLButtonElement>(`[role="radio"][aria-label="${t("lib-agent-filter.terminal")} 2"]`);
-  expect(chip).not.toBeNull();
-  expect(chip!.getAttribute("aria-checked")).toBe("true");
+  // the quick-filter strip (FilterBar) left the simplified sidebar, so the persisted choice has no chip; its filtering remains
+  expect(chip).toBeNull();
   // the herdr tab's workspace has nothing going on: its two panes are counted under Idle spaces, a press away
   await openIdleSpaces();
   expect(link("Lead pane")).toBeDefined();
@@ -284,9 +285,9 @@ describe("a paged Agents row's ⋯", () => {
     await flush();
     act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
-    // the paged list, under the complete list's grouping (in the title row's ⋯ since #22669)
+    // the paged list, under the stored By-machine grouping (the title-row ⋯ that used to check it is gone)
     expect(host.querySelector("[data-paged-sessions]")).not.toBeNull();
-    expect(await checkedGrouping(host)).toBe("按机器");
+    expect(host.textContent).toContain("MacBook");
     const button = more(link("Build docs"));
     expect(button).not.toBeNull();
 

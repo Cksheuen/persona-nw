@@ -217,6 +217,17 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// eva's switch (eva_context.go): "on" or "off"; the retired "shadow" from an older script is stored as off
+	if in.EvaMode != nil && *in.EvaMode != evaModeOn && *in.EvaMode != evaModeOff && *in.EvaMode != "shadow" {
+		apierr.Write(w, http.StatusBadRequest, errors.New(`eva_mode must be "on" or "off"`))
+		return
+	}
+	if in.EvaURL != nil && *in.EvaURL != "" {
+		if _, err := evaLoopbackURL(*in.EvaURL); err != nil { // net/url: http, loopback host, a port, no userinfo (eva_shadow.go)
+			apierr.Write(w, http.StatusBadRequest, err)
+			return
+		}
+	}
 	if in.TaskWorkspacePreference != "" && !validWorkspacePreference(in.TaskWorkspacePreference) {
 		apierr.Write(w, http.StatusBadRequest, errors.New("task_workspace_preference must be prefer-existing or prefer-new"))
 		return
@@ -644,6 +655,12 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		if in.AgyIdleAutoCompact != nil {
 			v.AgyIdleAutoCompact = in.AgyIdleAutoCompact
 		}
+		if in.EvaMode != nil { // validated above
+			v.EvaMode = new(evaModeOf(Settings{EvaMode: in.EvaMode})) // "shadow" → "off"
+		}
+		if in.EvaURL != nil { // validated above
+			v.EvaURL = in.EvaURL
+		}
 		if in.AgyIdleAutoCompactMinutes != nil {
 			v.AgyIdleAutoCompactMinutes = in.AgyIdleAutoCompactMinutes
 		}
@@ -718,6 +735,9 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if in.KBTopics != nil {
 			v.KBTopics = in.KBTopics
+		}
+		if in.KBInject != nil {
+			v.KBInject = in.KBInject
 		}
 		if in.Dashboards != nil {
 			v.Dashboards = in.Dashboards
@@ -1016,7 +1036,8 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		saved.collaborationRolesOn() != beforeTodoSettings.collaborationRolesOn() ||
 		settings.VisualAnswersChanged(beforeTodoSettings.VisualAnswersDensity, saved.VisualAnswersDensity, beforeTodoSettings.IntelligentUIV1, saved.IntelligentUIV1, beforeTodoSettings.VisualAnswersLane2B, saved.VisualAnswersLane2B) ||
 		settings.BoolOn(saved.WorktreeBuildCache) != settings.BoolOn(beforeTodoSettings.WorktreeBuildCache) ||
-		saved.supervisedTasksQuietUnreadOn() != beforeTodoSettings.supervisedTasksQuietUnreadOn() {
+		saved.supervisedTasksQuietUnreadOn() != beforeTodoSettings.supervisedTasksQuietUnreadOn() ||
+		evaModeOf(saved) != evaModeOf(beforeTodoSettings) { // the eva switch: every open client re-reads the profile
 		s.broadcastEvent(context.WithoutCancel(ctx), assistantwire.SettingsChangedEvent{
 			Type: assistantwire.SettingsChangedEventType, Manager: assistantwire.ManagerID(s.managerIdentity()),
 		})

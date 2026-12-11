@@ -1,5 +1,7 @@
 {
   "unseen_result": "已完成，结果待看",
+  "source_from": "来自 {name}",
+  "source_another": "其他对话",
   "labs_unseen": "有新的实验功能",
   "nav_home": "总览",
   "nav_home_short": "总览",
@@ -47,7 +49,6 @@
   "filter_empty": "「{filter}」下暂无 Agent",
   "show_all": "显示全部",
   "pinned_section": "置顶",
-  "machine_tabs_all": "所有电脑",
   "directions": "置顶",
   "task_agents": "「{name}」的 Agent",
   "open_task_agent": "打开「{name}」的 Agent 会话",

@@ -14,7 +14,7 @@ import { filterAgentList, getAgentListFilters, resetAgentListFilters } from "../
 import type { AgentPins } from "../lib/pins";
 import type { Session } from "../lib/types";
 import { Sidebar } from "./Sidebar";
-import { checkedGrouping, listMenuButton } from "./sidebar-grouping.testkit";
+import { agentGrouping } from "../lib/agent-groups";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 class FakeSocket {
@@ -42,8 +42,10 @@ const flush = async () => {
   await act(async () => { await vi.dynamicImportSettled(); });
   for (let i = 0; i < 10; i++) await act(async () => { await Promise.resolve(); });
 };
-// the grouping lives in the Agents title row's ⋯ since #22669 (the bar): the grouping shown is the one it checks
-const chosen = () => checkedGrouping(host);
+// The title-row ⋯ that named the active grouping was removed from the simplified sidebar; the grouping is chosen via
+// the stored pref (the same value the retained grouped list reads), so the checked label is derived from it.
+const GROUP_LABELS: Record<string, string> = { todo: "按待办", machine: "按机器", repo: "按仓库", space: "按项目", state: "按状态" };
+const chosen = () => GROUP_LABELS[agentGrouping(localStorage.getItem("persona.agentGrouping"))]!;
 const pagedList = () => host.querySelector("[data-paged-sessions]");
 const completeReads = (fetch: ReturnType<typeof vi.fn>) => fetch.mock.calls.filter(([url]) => (url as string).endsWith("/api/v1/sessions") || (url as string).includes("summary=0"));
 
@@ -100,6 +102,8 @@ async function render(paged: boolean, pins = emptyPins, saved?: string, agentsOn
 
 beforeEach(() => {
   localStorage.clear();
+  // The paged/grouped list is retained behind the explicit opt-out; the sidebar now defaults to the chat list.
+  localStorage.setItem("persona.agentChatList", "0");
   reset();
   // Settings › Agents: the Filter is on for these tests (it is off until the hub says so)
   seedAgentsDisplay({ show_botmux: true, configured: true, show_filter: true });
@@ -220,7 +224,7 @@ it("uses the complete Agents list when the hub supports paging without the Agent
 it("shows useful complete-list Agents before the delayed last page without settling their partial count (#12231)", async () => {
   const rows = (session: Session) => [...host.querySelectorAll<HTMLAnchorElement>("[data-sidebar-agents] a[href]")]
     .filter((a) => a.textContent?.includes(session.title!));
-  const block = () => listMenuButton(host)!.closest<HTMLElement>("[data-sidebar-agents]")!;
+  const block = () => host.querySelector<HTMLElement>("[data-sidebar-agents]")!;
   // A warm visit gives an implementation the opportunity to persist a validated complete snapshot.
   await render(true, emptyPins, undefined, false);
   expect(rows(first)).toHaveLength(1);

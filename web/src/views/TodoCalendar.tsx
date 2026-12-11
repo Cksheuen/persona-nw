@@ -7,13 +7,14 @@
 // A to-do can be dragged to another time or day (#2045, useDrag below),
 // saved at once. What goes where: lib/todo-calendar.ts; the lines and the popover: TodoCalendarParts.tsx; the month and
 // the year: TodoCalendarMonth.tsx.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { currentLanguage, t } from "../i18n";
 import { repoGatePRLook } from "../features/tasks/repo-gate";
 import { useTodoPreference } from "../features/tasks/todo-preferences";
 import { lunarDay } from "../lib/calendar-lunar";
 import {
   AXIS,
+  DEFAULT_BLOCK_MINUTES,
   MORNING,
   axisMinutes,
   axisY,
@@ -21,14 +22,18 @@ import {
   calendarEntries,
   calendarHeading,
   calendarRange,
+  DROP_SNAP,
   dropOnAxis,
   dropOnDay,
   dropPatch,
   entriesOn,
   firstHour,
+  lanes,
   minutesInto,
   movedTodo,
   planAxis,
+  rangeOnAxis,
+  resizePatch,
   sameDay,
   slotAt,
   startOfDay,
@@ -53,7 +58,7 @@ import { Menu, cx, useMenu, useNow, type MenuItem } from "../ui/atoms";
 import { Icon } from "../ui/icons";
 import { Segmented } from "./assistant/parts";
 import { DayFigure, Month, Year, type MonthStyle } from "./TodoCalendarMonth";
-import { AxisLine, EntryLine, FoldPopover, MorePill, clock, formatMonthDay, type DragStart, type TickEntry } from "./TodoCalendarParts";
+import { AxisBlock, AxisLine, EntryLine, FoldPopover, MorePill, clock, formatMonthDay, type DragStart, type ResizeStart, type TickEntry } from "./TodoCalendarParts";
 
 const GUTTER = 60;
 /** Room the axis opens with above its first hour: that hour's label sits across its line and would be cut. */
@@ -81,11 +86,29 @@ const LUNAR_KEY = "persona.todos.calendar.lunar";
 const readStyle = (v: string | null): MonthStyle => (v === "compact" ? "compact" : "stacked");
 const readLunar = (v: string | null) => (v === "0" ? "0" : "1");
 
-/** Where a new to-do made on the calendar is due: at `at`, or all day on `day` without it. */
+/** Where a new to-do made on the calendar is due: at `at`, or all day on `day` without it. A range drag adds `endAt`,
+ * so the new to-do is a timed block of that length. */
 export interface CalendarSlot {
   day: number;
   at?: number;
+  endAt?: number;
 }
+
+/** A range selected on empty axis space, shown while the pointer is down. */
+interface RangeSelection {
+  day: number;
+  startMin: number;
+  endMin: number;
+}
+
+/** Where an item dragged from the day's work list would land (the list drags without the calendar's own pointer). */
+export interface ExternalDrop {
+  day: number;
+  at: number;
+}
+
+/** A block this minimum px tall even when its duration maps to less on the variable-height axis. */
+const MIN_BLOCK_HEIGHT = 22;
 
 /** A day of the month's to-dos, listed in a popover under its "N more to-dos" (FoldPopover). */
 interface Fold {
@@ -134,12 +157,16 @@ function Axis({
   lunar,
   wide,
   selectedId,
+  timedOnly,
+  externalDrop,
+  resizing,
   onOpen,
   onTick,
   onAdd,
   onPickDay,
   drag,
   onDrag,
+  onResizeStart,
   planRef,
 }: {
   days: number[];
@@ -150,12 +177,19 @@ function Axis({
   /** Room for the day's All day row in two columns. */
   wide: boolean;
   selectedId?: string;
+  /** Day split: the All day row is omitted because the top list owns date-only and undated to-dos. */
+  timedOnly?: boolean;
+  /** A list-to-axis drag's landing spot, drawn as a preview block. */
+  externalDrop?: ExternalDrop | null;
+  /** A block being resized: its preview end. */
+  resizing?: Resizing | null;
   onOpen: (id: string) => void;
   onTick?: TickEntry;
   onAdd: (slot: CalendarSlot) => void;
   onPickDay: (day: number) => void;
   drag: Dragging | null;
   onDrag?: DragStart;
+  onResizeStart?: ResizeStart;
   /** Where the axis is laid out now, for a drag to read. */
   planRef: MutableRefObject<AxisPlan | null>;
 }) {
@@ -173,6 +207,8 @@ function Axis({
   useLayoutEffect(() => {
     planRef.current = plan;
   });
+  // Pointer-down-drag on empty axis space selects a 15-minute range (owner request 5).
+  const { range, start: startRange } = useRangeSelect(onAdd, planRef);
   const openBand = useCallback((seg: Pick<AxisSegment, "from" | "to">) => setOpen((o) => new Set([...o, ...hoursOf(seg.from, seg.to)])), []);
   // Open where the day's to-dos and the moment are in sight; again whenever the days change, and once their to-dos come.
   const start = firstHour(days, timed, now);
@@ -205,49 +241,51 @@ function Axis({
           <DayHead key={d} day={d} name={names[i]} now={now} weekend={isWeekend(d)} lunar={lunar} onPick={days.length > 1 ? () => onPickDay(d) : undefined} />
         ))}
       </div>
-      <div className={cx("grid shrink-0 border-b border-line-strong", allDayWhole && "max-h-[40vh] overflow-y-auto")} style={cols}>
-        <span className="pt-1.5 pr-2 text-right text-submeta text-ink-3">{t("todos.calendar_all_day")}</span>
-        {days.map((d) => {
-          const target = drag?.drop && drag.drop.at === undefined && sameDay(drag.drop.day, d);
-          const dayLabel = formatMonthDay(d);
-          const allDay = entriesOn(d, entries).filter((e) => e.allDay);
-          const fits = allDayWhole || allDay.length <= allDayLines;
-          const shown = fits ? allDay : allDay.slice(0, allDayLines - 1);
-          return (
-            <div
-              key={d}
-              role="button"
-              tabIndex={0}
-              aria-label={t("todos.v2_calendar_add_all_day", { day: dayLabel })}
-              data-testid="todo-calendar-all-day"
-              data-drop="all-day"
-              data-day={d}
-              onClick={() => onAdd({ day: d })}
-              onKeyDown={(ev) => {
-                if (ev.target !== ev.currentTarget || (ev.key !== "Enter" && ev.key !== " ")) return;
-                ev.preventDefault();
-                onAdd({ day: d });
-              }}
-              className={cx(
-                "min-h-7 min-w-0 cursor-cell gap-px border-l border-line p-1 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent",
-                single && wide ? "grid grid-cols-2 content-start gap-x-2" : "flex flex-col",
-                isWeekend(d) && "bg-inset",
-                target && "bg-accent/10",
-              )}
-            >
-              {shown.map((e) => (
-                <EntryLine key={e.id} e={e} onOpen={onOpen} onTick={onTick} onDrag={onDrag} moving={drag?.entry.id === e.id} />
-              ))}
-              {!fits && (
-                <span className="flex h-5 items-center px-1">
-                  <MorePill hidden={allDay.slice(shown.length)} onShow={() => setAllDayWhole(true)} />
-                </span>
-              )}
-              {target && <EntryLine e={drag.entry} onOpen={() => {}} ghost />}
-            </div>
-          );
-        })}
-      </div>
+      {!timedOnly && (
+        <div className={cx("grid shrink-0 border-b border-line-strong", allDayWhole && "max-h-[40vh] overflow-y-auto")} style={cols}>
+          <span className="pt-1.5 pr-2 text-right text-submeta text-ink-3">{t("todos.calendar_all_day")}</span>
+          {days.map((d) => {
+            const target = drag?.drop && drag.drop.at === undefined && sameDay(drag.drop.day, d);
+            const dayLabel = formatMonthDay(d);
+            const allDay = entriesOn(d, entries).filter((e) => e.allDay);
+            const fits = allDayWhole || allDay.length <= allDayLines;
+            const shown = fits ? allDay : allDay.slice(0, allDayLines - 1);
+            return (
+              <div
+                key={d}
+                role="button"
+                tabIndex={0}
+                aria-label={t("todos.v2_calendar_add_all_day", { day: dayLabel })}
+                data-testid="todo-calendar-all-day"
+                data-drop="all-day"
+                data-day={d}
+                onClick={() => onAdd({ day: d })}
+                onKeyDown={(ev) => {
+                  if (ev.target !== ev.currentTarget || (ev.key !== "Enter" && ev.key !== " ")) return;
+                  ev.preventDefault();
+                  onAdd({ day: d });
+                }}
+                className={cx(
+                  "min-h-7 min-w-0 cursor-cell gap-px border-l border-line p-1 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent",
+                  single && wide ? "grid grid-cols-2 content-start gap-x-2" : "flex flex-col",
+                  isWeekend(d) && "bg-inset",
+                  target && "bg-accent/10",
+                )}
+              >
+                {shown.map((e) => (
+                  <EntryLine key={e.id} e={e} onOpen={onOpen} onTick={onTick} onDrag={onDrag} moving={drag?.entry.id === e.id} />
+                ))}
+                {!fits && (
+                  <span className="flex h-5 items-center px-1">
+                    <MorePill hidden={allDay.slice(shown.length)} onShow={() => setAllDayWhole(true)} />
+                  </span>
+                )}
+                {target && <EntryLine e={drag.entry} onOpen={() => {}} ghost />}
+              </div>
+            );
+          })}
+        </div>
+      )}
       <div ref={scroller} data-drop-scroll className="relative min-h-0 flex-1 overflow-y-auto">
         <div className="relative grid" style={{ ...cols, height: plan.height }}>
           <div className="relative">
@@ -283,6 +321,8 @@ function Axis({
           {days.map((d, i) => {
             const dayLabel = formatMonthDay(d);
             const column = plan.columns[i];
+            // Duration blocks are positioned by their real time range and side-by-side in lanes where they overlap.
+            const placements = lanes(entriesOn(d, timed), 30);
             return (
               <div
                 key={d}
@@ -293,6 +333,7 @@ function Axis({
                 data-drop="axis"
                 data-day={d}
                 className={cx("relative cursor-cell border-l border-line focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent", isWeekend(d) && "bg-inset")}
+                onPointerDown={(ev) => startRange(d, ev)}
                 onClick={(ev) => {
                   const box = ev.currentTarget.getBoundingClientRect();
                   onAdd({ day: d, at: slotAt(d, axisMinutes(plan, ev.clientY - box.top)) });
@@ -320,26 +361,72 @@ function Axis({
                       style={{ top: g.top + 1, height: g.height - 1, backgroundImage: BAND_LOOK }}
                     />
                   ))}
-                {column.lines.map(({ entry: e, top }) => (
-                  <AxisLine
-                    key={e.id}
-                    e={e}
-                    time={single}
-                    top={top}
-                    height={AXIS.line}
-                    onOpen={onOpen}
-                    onTick={onTick}
-                    onDrag={onDrag}
-                    selected={e.todoId === selectedId}
-                    moving={drag?.entry.id === e.id}
-                  />
-                ))}
+                {column.lines
+                  .filter(({ entry: e }) => !e.end)
+                  .map(({ entry: e, top }) => (
+                    <AxisLine
+                      key={e.id}
+                      e={e}
+                      time={single}
+                      top={top}
+                      height={AXIS.line}
+                      onOpen={onOpen}
+                      onTick={onTick}
+                      onDrag={onDrag}
+                      selected={e.todoId === selectedId}
+                      moving={drag?.entry.id === e.id}
+                    />
+                  ))}
+                {placements
+                  .filter((p) => p.entry.end)
+                  .map((p) => {
+                    const e = p.entry;
+                    const previewEnd = resizing?.entry.id === e.id ? resizing.endAt : e.end!;
+                    const startMin = minutesInto(e.start, d);
+                    const endMin = minutesInto(previewEnd, d);
+                    const top = axisY(plan, startMin);
+                    const bottom = axisY(plan, endMin);
+                    const height = Math.max(MIN_BLOCK_HEIGHT, bottom - top);
+                    return (
+                      <AxisBlock
+                        key={e.id}
+                        e={{ ...e, end: previewEnd }}
+                        top={top}
+                        height={height}
+                        left={`calc(2px + (100% - 4px) * ${p.lane / p.lanes})`}
+                        width={`calc((100% - 4px) / ${p.lanes})`}
+                        time={single}
+                        selected={e.todoId === selectedId}
+                        moving={drag?.entry.id === e.id || resizing?.entry.id === e.id}
+                        onOpen={onOpen}
+                        onTick={onTick}
+                        onDrag={onDrag}
+                        onResizeStart={onResizeStart}
+                      />
+                    );
+                  })}
                 {column.more.map((m) => (
                   <div key={`more-${m.hour}`} className="absolute flex items-center px-1.5" style={{ top: m.top, height: AXIS.line, left: 2, right: 2 }}>
                     <MorePill hidden={m.hidden} onShow={() => setFull((f) => new Set([...f, m.hour]))} />
                   </div>
                 ))}
-                {drag?.drop?.at !== undefined && sameDay(drag.drop.day, d) && <DropLine e={drag.entry} at={drag.drop.at} top={axisY(plan, minutesInto(drag.drop.at, d))} />}
+                {range && range.day === d && (
+                  <div
+                    data-testid="todo-calendar-range"
+                    aria-hidden
+                    className="pointer-events-none absolute z-20 rounded-[6px] bg-accent/20 ring-2 ring-accent"
+                    style={{ top: axisY(plan, range.startMin), height: Math.max(MIN_BLOCK_HEIGHT, axisY(plan, range.endMin) - axisY(plan, range.startMin)), left: 2, right: 2 }}
+                  />
+                )}
+                {externalDrop && sameDay(externalDrop.day, d) && (
+                  <DropBlock at={externalDrop.at} day={d} plan={plan} />
+                )}
+                {drag?.drop?.at !== undefined && sameDay(drag.drop.day, d) &&
+                  (drag.entry.end ? (
+                    <DropBlock at={drag.drop.at} day={d} plan={plan} durationMs={drag.entry.end - drag.entry.start} title={drag.entry.title} />
+                  ) : (
+                    <DropLine e={drag.entry} at={drag.drop.at} top={axisY(plan, minutesInto(drag.drop.at, d))} />
+                  ))}
                 {nowY !== undefined && (
                   <div
                     aria-hidden
@@ -377,10 +464,37 @@ function DropLine({ e, at, top }: { e: CalendarEntry; at: number; top: number })
   );
 }
 
+/** A duration block where a dragged block or a list item would land: its top at `at`, as tall as the carried duration
+ * (or the default block length for a list item). */
+function DropBlock({ at, day, plan, durationMs = DEFAULT_BLOCK_MINUTES * 60_000, title }: { at: number; day: number; plan: AxisPlan; durationMs?: number; title?: string }) {
+  const top = axisY(plan, minutesInto(at, day));
+  const bottom = axisY(plan, minutesInto(at + durationMs, day));
+  return (
+    <div
+      data-testid="todo-calendar-drop"
+      aria-hidden
+      className="pointer-events-none absolute z-10 flex min-w-0 items-center gap-1 overflow-hidden rounded-[8px] bg-accent/20 px-1.5 text-submeta ring-2 ring-accent"
+      style={{ top, height: Math.max(MIN_BLOCK_HEIGHT, bottom - top), left: 2, right: 2 }}
+    >
+      {title && <span className="min-w-0 truncate text-accent-ink">{title}</span>}
+      <span className="flex-1" />
+      <span data-testid="todo-calendar-drop-time" className="shrink-0 font-semibold text-accent-ink tabular-nums">
+        {clock(at)}
+      </span>
+    </div>
+  );
+}
+
 /** A to-do being dragged (#2045), and where it would land now (none: nowhere it can go). */
 interface Dragging {
   entry: CalendarEntry;
   drop?: CalendarDrop;
+}
+
+/** A block being resized by its bottom edge, and the end moment the pointer holds. */
+interface Resizing {
+  entry: CalendarEntry;
+  endAt: number;
 }
 
 /** Where entry would land with the pointer at x, y: on an axis column its top edge `grab` px above the pointer (it
@@ -509,6 +623,144 @@ function useDrag(root: RefObject<HTMLElement | null>, onDrop: (entry: CalendarEn
   return { dragging, start };
 }
 
+/** Pointer-down-drag on empty axis space selects a range snapped to 15 minutes (owner request 5): a real drag calls
+ * `onAdd` with the start and the end; a plain click is left to the column's onClick, which adds one slot. A mouse
+ * activates past MOVE_SLOP; a touch only after HOLD_MS still, so a swipe keeps scrolling the axis. */
+function useRangeSelect(onAdd: (slot: CalendarSlot) => void, plan: RefObject<AxisPlan | null>) {
+  const [range, setRange] = useState<RangeSelection | null>(null);
+  const start = useCallback(
+    (day: number, ev: ReactPointerEvent<HTMLElement>) => {
+      if (ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return;
+      // an entry (line or block), its tick or a resize handle owns this gesture
+      if ((ev.target as HTMLElement).closest("button,[data-resize-handle],[data-testid='todo-calendar-block']")) return;
+      const col = ev.currentTarget;
+      const id = ev.pointerId;
+      const x0 = ev.clientX;
+      const y0 = ev.clientY;
+      const touch = ev.pointerType === "touch";
+      const minutesAt = (clientY: number) => (plan.current ? axisMinutes(plan.current, clientY - col.getBoundingClientRect().top) : 0);
+      let active = false;
+      let startMin = minutesAt(y0);
+      const begin = () => {
+        active = true;
+        const r = rangeOnAxis(day, startMin, startMin + DROP_SNAP);
+        setRange({ day, startMin: minutesInto(r.startAt, day), endMin: minutesInto(r.endAt, day) });
+      };
+      const hold = touch ? setTimeout(begin, HOLD_MS) : undefined;
+      const move = (e: PointerEvent) => {
+        if (e.pointerId !== id) return;
+        if (!active) {
+          if (Math.hypot(e.clientX - x0, e.clientY - y0) <= MOVE_SLOP) return;
+          if (touch) return end(); // moved before the hold: a swipe, the scroller's to take
+          begin();
+        }
+        if (touch) e.preventDefault();
+        const r = rangeOnAxis(day, startMin, minutesAt(e.clientY));
+        setRange({ day, startMin: minutesInto(r.startAt, day), endMin: minutesInto(r.endAt, day) });
+      };
+      // once held, a touch move selects, not scrolls
+      const still = (e: TouchEvent) => {
+        if (active) e.preventDefault();
+      };
+      const up = (e: PointerEvent) => {
+        if (e.pointerId !== id) return;
+        const wasActive = active;
+        const endMin = minutesAt(e.clientY);
+        end();
+        if (!wasActive) return;
+        swallowNextClick();
+        const r = rangeOnAxis(day, startMin, endMin);
+        onAdd({ day, at: r.startAt, endAt: r.endAt });
+      };
+      const lost = (e: PointerEvent) => {
+        if (e.pointerId === id) end();
+      };
+      const key = (e: KeyboardEvent) => {
+        if (e.key !== "Escape" || !active) return;
+        e.preventDefault();
+        end();
+      };
+      function end() {
+        clearTimeout(hold);
+        window.removeEventListener("pointermove", move);
+        window.removeEventListener("pointerup", up);
+        window.removeEventListener("pointercancel", lost);
+        window.removeEventListener("keydown", key, true);
+        window.removeEventListener("touchmove", still);
+        setRange(null);
+      }
+      window.addEventListener("pointermove", move);
+      window.addEventListener("pointerup", up);
+      window.addEventListener("pointercancel", lost);
+      window.addEventListener("keydown", key, true);
+      window.addEventListener("touchmove", still, { passive: false });
+    },
+    [onAdd, plan],
+  );
+  return { range, start };
+}
+
+/** A block's bottom edge dragged to a new end: the preview follows the pointer (snapped to 15 minutes, at least one slot
+ * long), and letting go calls onResize with the end moment. Escape cancels. */
+function useResize(onResize: (entry: CalendarEntry, endAt: number) => void, plan: RefObject<AxisPlan | null>) {
+  const [resizing, setResizing] = useState<Resizing | null>(null);
+  const start = useCallback<ResizeStart>(
+    (entry, ev) => {
+      if (ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return;
+      const handle = ev.currentTarget;
+      const id = ev.pointerId;
+      const day = startOfDay(entry.start);
+      const column = handle.closest<HTMLElement>("[data-drop='axis']");
+      if (!column || !plan.current) return;
+      const minEnd = entry.start + DROP_SNAP * 60_000;
+      const endAtFor = (clientY: number) => {
+        const mins = axisMinutes(plan.current!, clientY - column.getBoundingClientRect().top);
+        const snapped = Math.min(24 * 60, Math.max(0, Math.round(mins / DROP_SNAP) * DROP_SNAP));
+        const d = new Date(day);
+        const at = new Date(d.getFullYear(), d.getMonth(), d.getDate(), Math.floor(snapped / 60), snapped % 60).getTime();
+        return Math.max(at, minEnd);
+      };
+      let current: number | null = null;
+      let cancelled = false;
+      const move = (e: PointerEvent) => {
+        if (e.pointerId !== id || cancelled) return;
+        current = endAtFor(e.clientY);
+        setResizing({ entry, endAt: current });
+      };
+      const up = (e: PointerEvent) => {
+        if (e.pointerId !== id) return;
+        const endAt = current ?? endAtFor(e.clientY);
+        end();
+        if (cancelled) return;
+        swallowNextClick();
+        onResize(entry, endAt);
+      };
+      const lost = (e: PointerEvent) => {
+        if (e.pointerId === id) end();
+      };
+      const key = (e: KeyboardEvent) => {
+        if (e.key !== "Escape") return;
+        e.preventDefault();
+        cancelled = true;
+        end();
+      };
+      function end() {
+        window.removeEventListener("pointermove", move);
+        window.removeEventListener("pointerup", up);
+        window.removeEventListener("pointercancel", lost);
+        window.removeEventListener("keydown", key, true);
+        setResizing(null);
+      }
+      window.addEventListener("pointermove", move);
+      window.addEventListener("pointerup", up);
+      window.addEventListener("pointercancel", lost);
+      window.addEventListener("keydown", key, true);
+    },
+    [onResize, plan],
+  );
+  return { resizing, start };
+}
+
 export function TodoCalendar({
   todos,
   lookup,
@@ -517,6 +769,9 @@ export function TodoCalendar({
   showDone,
   todosV2,
   selectedId,
+  timedOnly,
+  axisPlanRef,
+  externalDrop,
   onMode,
   onAnchor,
   onShowDone,
@@ -533,6 +788,12 @@ export function TodoCalendar({
   showDone: boolean;
   todosV2?: boolean;
   selectedId?: string;
+  /** Day split: draw only timed to-dos on the axis; date-only and undated ones live in the list above it. */
+  timedOnly?: boolean;
+  /** Receives the axis layout so a list-to-axis drag can map its pointer to a time. */
+  axisPlanRef?: MutableRefObject<AxisPlan | null>;
+  /** A list-to-axis drag's current landing spot. */
+  externalDrop?: ExternalDrop | null;
   onMode: (mode: CalendarMode, day?: number) => void;
   onAnchor: (day: number) => void;
   onShowDone: (on: boolean) => void;
@@ -582,6 +843,19 @@ export function TodoCalendar({
     },
     [onMove],
   );
+  const resize = useCallback(
+    async (entry: CalendarEntry, endAt: number) => {
+      const patch = resizePatch(entry, endAt);
+      if (!patch || !onMove) return;
+      setMoves((m) => ({ ...m, [entry.todoId]: patch }));
+      try {
+        await onMove(entry.todoId, patch);
+      } finally {
+        setMoves(({ [entry.todoId]: _done, ...rest }) => rest);
+      }
+    },
+    [onMove],
+  );
   const tick = useMemo<TickEntry | undefined>(
     () =>
       onToggleDone &&
@@ -592,9 +866,12 @@ export function TodoCalendar({
     [todos, onToggleDone],
   );
   const root = useRef<HTMLDivElement>(null);
-  const plan = useRef<AxisPlan | null>(null);
+  const ownPlan = useRef<AxisPlan | null>(null);
+  const plan = axisPlanRef ?? ownPlan;
   const { dragging, start: startDrag } = useDrag(root, drop, plan);
+  const { resizing, start: startResize } = useResize(resize, plan);
   const onDrag = onMove ? startDrag : undefined;
+  const onResizeStart = onMove ? startResize : undefined;
   const undated = useMemo(() => undatedCount(todos, now), [todos, now]);
   const step = useCallback((n: number) => onAnchor(stepAnchor(anchor, shown, n)), [anchor, shown, onAnchor]);
   const menu = useMenu();
@@ -704,27 +981,33 @@ export function TodoCalendar({
             lunar={lunar}
             wide={!phone}
             selectedId={selectedId}
+            timedOnly={timedOnly}
+            externalDrop={externalDrop}
+            resizing={resizing}
             onOpen={onOpen}
             onTick={tick}
             onAdd={onAdd}
             onPickDay={(d) => onMode("day", d)}
             drag={dragging}
             onDrag={onDrag}
+            onResizeStart={onResizeStart}
             planRef={plan}
           />
         )}
       </div>
-      <div className="flex h-11 shrink-0 items-center gap-1.5 px-4 text-label text-ink-3 sm:px-7">
-        {undated > 0 && (
-          <>
-            <span>{t("todos.calendar_undated", { count: undated })}</span>
-            <span aria-hidden>·</span>
-            <button type="button" data-testid="todo-calendar-undated" onClick={onShowList} className="text-accent-ink hover:underline">
-              {t("todos.calendar_see_list")}
-            </button>
-          </>
-        )}
-      </div>
+      {!timedOnly && (
+        <div className="flex h-11 shrink-0 items-center gap-1.5 px-4 text-label text-ink-3 sm:px-7">
+          {undated > 0 && (
+            <>
+              <span>{t("todos.calendar_undated", { count: undated })}</span>
+              <span aria-hidden>·</span>
+              <button type="button" data-testid="todo-calendar-undated" onClick={onShowList} className="text-accent-ink hover:underline">
+                {t("todos.calendar_see_list")}
+              </button>
+            </>
+          )}
+        </div>
+      )}
       {fold && folded.length > 0 && (
         <FoldPopover anchor={fold.anchor} title={fold.title} entries={folded} onOpen={onOpen} onTick={tick} onOpenDay={() => onMode("day", fold.day)} onClose={() => setFold(null)} />
       )}

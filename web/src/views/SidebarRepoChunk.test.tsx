@@ -40,6 +40,8 @@ beforeEach(() => {
   reset();
   setToken("chunk-fixture");
   localStorage.setItem("persona.agentGrouping", "repo");
+  // The By-repo tree and its chunk error/reload UI are the retained grouped view.
+  localStorage.setItem("persona.agentChatList", "0");
   vi.stubGlobal("fetch", vi.fn((url: string) => {
     const path = new URL(url, "http://fixture").pathname;
     const body = path.endsWith("/machines") ? { machines: [{ id: "m1", name: "Computer A", online: true }] }

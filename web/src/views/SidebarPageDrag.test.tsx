@@ -70,7 +70,7 @@ afterEach(() => {
 describe("dragging a page in the sidebar", () => {
   it("moves a page from More onto the top, beside the page it is dropped on, in one change", async () => {
     await render();
-    expect(topKeys()).toEqual(["home", "inbox", "todos"]);
+    expect(topKeys()).toEqual(["home", "inbox", "todos", "routines"]);
     expect(moreKeys()).toContain("kb");
     const puts = navigationPuts().length;
 
@@ -81,7 +81,7 @@ describe("dragging a page in the sidebar", () => {
     drag("dragend", rowOf("kb"));
     await flush();
 
-    expect(topKeys()).toEqual(["home", "kb", "inbox", "todos"]);
+    expect(topKeys()).toEqual(["home", "kb", "inbox", "todos", "routines"]);
     expect(moreKeys()).not.toContain("kb");
     expect(list().querySelector("[data-page-drop-line]")).toBeNull();
     expect(navigationPuts().length - puts).toBe(1);
@@ -93,7 +93,7 @@ describe("dragging a page in the sidebar", () => {
     drag("dragover", rowOf("todos"), 1);
     drag("drop", rowOf("todos"), 1);
     await flush();
-    expect(topKeys()).toEqual(["inbox", "todos", "home"]);
+    expect(topKeys()).toEqual(["inbox", "todos", "home", "routines"]);
     // a reorder keeps the page's own choices: nothing switched on or off
     expect(getSidebarPrefs().shown).toEqual([]);
     expect(getSidebarPrefs().hidden).toEqual([]);
@@ -107,7 +107,7 @@ describe("dragging a page in the sidebar", () => {
     expect(heading.querySelector("[data-page-drop-line]")).not.toBeNull();
     drag("drop", heading);
     await flush();
-    expect(topKeys()).toEqual(["home", "todos"]);
+    expect(topKeys()).toEqual(["home", "todos", "routines"]);
     expect(moreKeys()[0]).toBe("inbox");
     expect(getSidebarPrefs().hidden).toEqual(["inbox"]);
   });
@@ -119,7 +119,7 @@ describe("dragging a page in the sidebar", () => {
     drag("dragover", rowOf("inbox"));
     drag("drop", rowOf("inbox"));
     await flush();
-    expect(topKeys()).toEqual(["home", "inbox", "todos"]);
+    expect(topKeys()).toEqual(["home", "inbox", "todos", "routines"]);
     expect(navigationPuts().length).toBe(puts);
   });
 });
@@ -137,12 +137,12 @@ describe("the page's menu", () => {
     expect(menuItem("下移")?.hasAttribute("disabled")).toBe(false);
     act(() => menuItem("下移")!.click());
     await flush();
-    expect(topKeys()).toEqual(["inbox", "home", "todos"]);
+    expect(topKeys()).toEqual(["inbox", "home", "todos", "routines"]);
 
     await openMenu("home");
     act(() => menuItem("上移")!.click());
     await flush();
-    expect(topKeys()).toEqual(["home", "inbox", "todos"]);
+    expect(topKeys()).toEqual(["home", "inbox", "todos", "routines"]);
   });
 
   it("offers Reset only once the pages are arranged, and Reset brings the default back", async () => {
@@ -154,10 +154,10 @@ describe("the page's menu", () => {
 
     act(() => setPageOrder(["todos", "home", "inbox"]));
     await flush();
-    expect(topKeys()).toEqual(["todos", "home", "inbox"]);
+    expect(topKeys()).toEqual(["todos", "home", "inbox", "routines"]);
     await openMenu("inbox");
     act(() => menuItem("恢复默认排列")!.click());
     await flush();
-    expect(topKeys()).toEqual(["home", "inbox", "todos"]);
+    expect(topKeys()).toEqual(["home", "inbox", "todos", "routines"]);
   });
 });

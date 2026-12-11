@@ -553,6 +553,29 @@ func (e *Engine) SearchTieredText(query string, messages bool, limit int, skipPa
 	return FormatSearchReport(e.searchTiered(query, messages, limit, skipPath, skip...))
 }
 
+// SearchTieredReport is the structured result of SearchTiered for callers that render their own block (the
+// per-message KB injection). It is a type alias to the unexported report so the kb exported-record ratchet, which
+// counts declared records but skips aliases, does not grow.
+type SearchTieredReport = searchReport
+
+// SearchTieredHit is one structured tiered hit for SearchTieredReport. Like the report it is an alias.
+type SearchTieredHit = tieredHit
+
+// SearchTiered runs the same tiered search kb_search uses and returns the structured report instead of rendered
+// text, so callers can apply their own relevance floor over the matched-term metadata.
+func (e *Engine) SearchTiered(query string, messages bool, limit int, skipPath func(rel string) bool,
+	skip ...func(line string) bool,
+) SearchTieredReport {
+	return e.searchTiered(query, messages, limit, skipPath, skip...)
+}
+
+// RelaxedOR reports whether the report came from the relaxed any-word bigram stage. Only that stage's hits carry a
+// meaningful matched-term ratio: WordHits over len(Words), where Words are the expanded bigram terms. Strict AND
+// and proximity hits already matched every term and need no ratio floor.
+func (r SearchTieredReport) RelaxedOR() bool {
+	return r.Fallback && r.FallbackMode == fallbackRelaxedOR
+}
+
 // SearchKindText runs SearchKindFiltered first, preserving the historical "path: line" format when exact same-line
 // hits exist; when zero hits are returned on a multi-term or CJK compound query, it relaxes within the requested kind
 // using paragraph proximity AND / CJK bigram OR.

@@ -102,11 +102,13 @@ const clearCounts = () => {
 // draws, so it stays 0 only while the whole block skips a push. A changed row redraws the block: barReads leaves it out.
 const shellReads = () => ["sidebar.grouping_header", "sidebar.quick_filters", "sidebar.theme_system", "link", "seen", "usage"].map((key) => [key, renders.get(key) ?? 0]);
 const barReads = () => shellReads().filter(([key]) => key !== "sidebar.grouping_header");
-// The probes the first sidebar paint itself must read. The appearance labels (sidebar.theme_system) moved into the
-// assistant switcher's click-loaded menu chunk in #19094, so that key is exercised through openSwitcherMenu().
-const paintReads = () => ["sidebar.grouping_header", "sidebar.quick_filters", "seen", "usage"].map((key) => [key, renders.get(key) ?? 0]);
+// The sidebar's state FilterBar left the simplified Agents header (its chips survive on the paged list and the full
+// Agents page), so the first paint no longer reads sidebar.quick_filters there; the key stays in shellReads as a
+// zero-read absence probe. The appearance labels (sidebar.theme_system) moved into the assistant switcher's
+// click-loaded menu chunk in #19094, so that key is exercised through openSwitcherMenu().
+const paintReads = () => ["sidebar.grouping_header", "seen", "usage"].map((key) => [key, renders.get(key) ?? 0]);
+const quickFilterBar = () => host.querySelector('[role="radiogroup"][aria-label="' + t("sidebar.quick_filters") + '"]');
 const row = () => host.querySelector<HTMLAnchorElement>('a[href="/s/laptop/build"]');
-const filterBar = () => host.querySelector('[role="radiogroup"][aria-label="' + t("sidebar.quick_filters") + '"]')!;
 const switcherHead = () => host.querySelector<HTMLButtonElement>("[data-assistant-switcher]")!;
 // Open the sidebar head's assistant menu the way a click does and wait for its lazy chunk (#19094): the appearance
 // rows then read sidebar.theme_system / theme_light / theme_dark through the counting i18n probe.
@@ -125,6 +127,9 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date(at));
   localStorage.clear();
+  // This memo probe exercises the retained grouped/complete Agents block and its filter state, reached with the
+  // explicit chat-list opt-out.
+  localStorage.setItem("persona.agentChatList", "0");
   reset();
   usage = [account(85)];
   vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
@@ -162,7 +167,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function mount() {
+async function mount({ rowVisible = true }: { rowVisible?: boolean } = {}) {
   openFirstScreenGateForRoute({ name: "home" });
   await act(() => refresh());
   act(() => connect());
@@ -176,14 +181,16 @@ async function mount() {
   // Drain mount effects and collapse transitions, then keep the clock fixed across the measured pushes.
   await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
   await flush();
-  expect(host.textContent).toContain("Build app");
+  // A persisted filter that excludes the initial agent (e.g. Unread before any unread row) hides it on first paint.
+  if (rowVisible) expect(host.textContent).toContain("Build app");
   // the attention-only strip reads what is left (#14690): 85% used is 15% remaining
   expect(host.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("15");
   expect(buildTodoTree).toHaveBeenCalled();
   expect(buildTodoAgentGroups).toHaveBeenCalled();
-  // The first paint reads the Agents block's ⋯ items, filter bar, mark-seen dialog host and usage meter. The link
-  // dialog stays closed (its chunk loads only on intent), and the assistant switcher's appearance labels moved into its
-  // click-loaded menu chunk in #19094 (covered by the switcher-menu test below).
+  // The first paint reads the Agents block's grouping menu items, mark-seen dialog host and usage meter (the state
+  // FilterBar left this sidebar header). The link dialog stays closed (its chunk loads only on intent), and the
+  // assistant switcher's appearance labels moved into its click-loaded menu chunk in #19094 (covered by the
+  // switcher-menu test below).
   for (const [, count] of paintReads()) {
     expect(count).toBeGreaterThan(0);
   }
@@ -216,26 +223,28 @@ describe("the sidebar shell across store pushes", () => {
     expect(buildTodoAgentGroups).toHaveBeenCalledTimes(3);
     expect(host.textContent).toContain("Build app 3");
     expect(barReads()).toEqual(barReads().map(([key]) => [key, 0]));
-    // A change to the counted state must still update the quick filter.
+    // The counted state still reaches the row's status mark; the state FilterBar itself no longer lives in this
+    // sidebar header (its chips survive on the paged list and the full Agents page).
     await push({ type: "sessions", machine_id: "laptop", sessions: [{ ...agent, state: "needs_you", status: "needs_you" }] });
-    expect([...filterBar().querySelectorAll("button")].some((b) => b.title === t("lib-state-labels.needs_you"))).toBe(true);
-    expect(renders.get("sidebar.quick_filters")).toBeGreaterThan(0);
-    expect(filterBar().textContent).toContain("1");
+    // Read the probe before the selector helper: the helper itself calls the counting t().
+    expect(renders.get("sidebar.quick_filters") ?? 0).toBe(0);
+    expect(quickFilterBar()).toBeNull();
+    expect(row()?.querySelector(".status-mark")?.getAttribute("data-state")).toBe("needs_you");
   });
 
-  it("chooses the latest matching sessions after the filter bar skipped a push", async () => {
+  it("keeps the latest matching sessions after a push skipped the bar (persisted filter)", async () => {
+    // The chip strip left the sidebar header; a Working choice made before that still persists and seeds the kept
+    // matches once the list loads.
+    localStorage.setItem("persona.agentFilter", "working");
     await mount();
     const replacement = { ...agent, session_id: "replacement", title: "Build replacement" };
     await push({ type: "sessions", machine_id: "laptop", sessions: [replacement] });
     expect(renders.get("sidebar.quick_filters") ?? 0).toBe(0);
-    // a quick filter names itself in its title until chosen (its text is a mark and a count)
-    const working = [...filterBar().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.title === t("lib-state-labels.working"))!;
-    act(() => working.click());
-    await flush();
+    expect(quickFilterBar()).toBeNull();
     expect(localStorage.getItem("persona.agentFilter")).toBe("working");
     await push({ type: "sessions", machine_id: "laptop", sessions: [{ ...replacement, state: "idle", status: "idle" }] });
-    // A selected filter keeps its original matches after their state changes; the stable handler must have
-    // captured replacement, not the old build session from the last time the bar rendered.
+    // A selected filter keeps its original matches after their state changes; the seeded kept set must have captured
+    // replacement, not the old build session from the last time the list rendered.
     expect(host.querySelector('a[href="/s/laptop/replacement"]')?.textContent).toContain("Build replacement");
     expect(row()).toBeNull();
   });
@@ -268,11 +277,11 @@ describe("the sidebar shell across store pushes", () => {
   });
 
   it("opens, cancels and completes mark seen through its stable callbacks", async () => {
-    await mount();
+    // The unread chip left the sidebar header; a browser that chose Unread before keeps the filter, and the mark-all
+    // seen row appears once an unread agent is listed.
+    localStorage.setItem("persona.agentFilter", "unread");
+    await mount({ rowVisible: false });
     await push({ type: "sessions", machine_id: "laptop", sessions: [{ ...agent, state: "unread", status: "idle" }] });
-    const unread = [...filterBar().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.title === t("lib-state-labels.unread"))!;
-    act(() => unread.click());
-    await flush();
     const openSeen = async () => {
       const button = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes(t("lib-state-labels.mark_all_seen")))!;
       act(() => button.click());

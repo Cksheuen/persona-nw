@@ -1,9 +1,10 @@
 // The Agents list's "Chat list view" (Filter menu): one choice per browser, shared by the complete list that draws it and
-// by the sidebar's choice of list, which needs the complete one for it (the hub's paged list has no chat rows).
+// by the sidebar's choice of list, which needs the complete one for it (the hub's paged list has no chat rows). The
+// chronological chat list is the sidebar's default; only an explicit "0" opts back into the grouped/paged list.
 import { useSyncExternalStore } from "react";
 
 const KEY = "persona.agentChatList";
-const read = () => { try { return localStorage.getItem(KEY) === "1"; } catch { return false; } };
+const read = () => { try { return localStorage.getItem(KEY) !== "0"; } catch { return true; } };
 let value = read();
 const listeners = new Set<() => void>();
 const subscribe = (f: () => void) => { listeners.add(f); return () => { listeners.delete(f); }; };

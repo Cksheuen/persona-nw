@@ -118,6 +118,7 @@
   "calendar_download": "期限をダウンロード",
   "calendar_show_done": "完了を表示",
   "calendar_all_day": "終日",
+  "calendar_resize_end": "ドラッグして終了時刻を変更",
   "calendar_move_failed": "日時を変更できませんでした：{error}",
   "calendar_was_due": "期限切れ {when}",
   "calendar_more_one": "他 {count} 件の ToDo",

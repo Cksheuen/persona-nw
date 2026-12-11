@@ -16,7 +16,7 @@ import { backgroundFoldCategory, backgroundNewsNotice, foldsMainChatBackground, 
 import { sourceKey, sourceOf, userSourceSentinel } from "./message-source";
 import { attachedAgentNotices, taskCalls } from "./task-association";
 import { addUsage, countUsage, itemUsage, markFirstUsage, type TurnUsage } from "./turn-usage";
-import type { Botmux, Injected, Item, MessageSource, ModelRefusal, Session, TokenUsage } from "./types";
+import type { Botmux, EvaUse, Injected, Item, MessageSource, ModelRefusal, Session, TokenUsage } from "./types";
 
 export type Step =
   | { kind: "tool"; id: string; use: Item; result?: Item; images: Item[] }
@@ -135,6 +135,8 @@ export interface Segment {
   usage?: TurnUsage;
   /** First observed streaming time-to-first-token (ms) in this exchange (proto.Item.TTFTMS, #12542). */
   ttftMs?: number;
+  /** Its message carried eva's background memory (Item.eva): the reply shows "eva · N" (views/chat/EvaMark.tsx). */
+  eva?: EvaUse;
 }
 
 function blockPart(id: string) {
@@ -395,6 +397,7 @@ export function segments(items: Item[], results?: ReadonlyMap<string, Item>): Se
         cur.user.rawInput!.push(it);
       }
       lastUserEntry = entry;
+      if (it.eva && it.eva.items > 0) cur.eva ??= { items: it.eva.items, tokens: it.eva.tokens };
       cur.user!.client_msg_id ??= it.client_msg_id || undefined;
       if (it.before_compact) cur.user!.beforeCompact = true;
       if (it.retired_segment) cur.user!.retiredSegment = true;

@@ -32,6 +32,7 @@ func (t *Todo) setPlan(row db.TodoRow) {
 	if row.DueDate != nil {
 		t.DueDate = row.DueDate.UTC().Format(dayLayout)
 	}
+	t.EndAt = row.EndAt
 	t.RemindAt, t.RemindedAt, t.Priority = row.RemindAt, row.RemindedAt, row.Priority
 	t.OwnerRequested, t.OwnerPriorityOverride = row.OwnerRequested, row.OwnerPriorityOverride
 	t.Project = row.Project
@@ -59,6 +60,7 @@ func (t *Todo) keepPlan(row *db.TodoRow) {
 	if d, err := time.Parse(dayLayout, t.DueDate); err == nil {
 		row.DueDate = &d
 	}
+	row.EndAt = t.EndAt
 	row.RemindAt, row.RemindedAt, row.Priority = t.RemindAt, t.RemindedAt, t.Priority
 	row.OwnerRequested, row.OwnerPriorityOverride = t.OwnerRequested, t.OwnerPriorityOverride
 	row.Project = t.Project
@@ -120,6 +122,7 @@ func (t Todo) dueText(loc *time.Location) string {
 // priority. A field left out is kept, null (or "") clears it.
 type todoPlanIn struct {
 	DueAt          json.RawMessage `json:"due_at"`
+	EndAt          json.RawMessage `json:"end_at"`
 	DueDate        json.RawMessage `json:"due_date"`
 	RemindAt       json.RawMessage `json:"remind_at"`
 	Priority       *string         `json:"priority"`
@@ -146,6 +149,13 @@ func (p todoPlanIn) edit(e *db.TodoEdit) error {
 			return errors.New("give due_at or due_date, not both")
 		}
 		e.SetDue, e.DueAt, e.DueDate = true, utcPtr(at), day
+	}
+	if p.EndAt != nil {
+		at, err := optionalField(p.EndAt, "end_at", func(s string) (time.Time, error) { return time.Parse(time.RFC3339, s) })
+		if err != nil {
+			return err
+		}
+		e.SetEnd, e.EndAt = true, utcPtr(at)
 	}
 	if p.RemindAt != nil {
 		at, err := optionalField(p.RemindAt, "remind_at", func(s string) (time.Time, error) { return time.Parse(time.RFC3339, s) })
@@ -186,6 +196,9 @@ func (p todoPlanIn) edit(e *db.TodoEdit) error {
 	if p.WaitingOn != nil {
 		won := strings.TrimSpace(*p.WaitingOn)
 		e.WaitingOn = &won
+	}
+	if e.SetEnd && e.EndAt != nil && e.SetDue && e.DueAt != nil && e.EndAt.Before(*e.DueAt) {
+		return errors.New("end_at must not be before due_at")
 	}
 	return nil
 }

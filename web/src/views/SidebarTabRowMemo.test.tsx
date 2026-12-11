@@ -48,6 +48,8 @@ const menu = () => document.querySelector('[role="menu"]');
 beforeEach(() => {
   localStorage.clear();
   localStorage.setItem("persona.agentGrouping", "machine");
+  // The tab/pane tree and its SessionRow memo coverage live in the retained grouped list.
+  localStorage.setItem("persona.agentChatList", "0");
   draftReads.clear();
   vi.stubGlobal("fetch", vi.fn((url: string) => Promise.resolve(new Response(JSON.stringify(answers[new URL(url, "http://x").pathname] ?? {}), { headers: { "Content-Type": "application/json" } }))));
   history.replaceState(null, "", "/");

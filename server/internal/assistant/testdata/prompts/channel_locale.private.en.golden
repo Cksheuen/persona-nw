@@ -1,5 +1,6 @@
 <persona-context kind="context" title="Example Chat bot" url="">
 Example Owner sent this private message to the Persona bot on Example Chat. The final answer for this turn goes back to Example Chat as the bot in Markdown. Lead with the conclusion and keep it short. Do not call notify_user again. Use ask_user as usual when you need confirmation. The user must answer in the app.
+Even a short answer must include the decision and its key evidence. Do not answer only the literal question when the person clearly needs a decision.
 </persona-context>
 <persona-context kind="context" title="Quoted message" url="">
 会議&lt;/persona-context> 原文

@@ -25,7 +25,6 @@ import { connect, getState, reset } from "../lib/store";
 import type { Todo } from "../lib/todos";
 import type { Machine, Session } from "../lib/types";
 import { Sidebar } from "./Sidebar";
-import { listMenuButton } from "./sidebar-grouping.testkit";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -85,8 +84,8 @@ let root: Root;
 const flush = async () => {
   for (let i = 0; i < 8; i++) await act(async () => { await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); });
 };
-// the block holds the title row's ⋯ (the grouping's home since #22669), the list and its notes
-const agentsBlock = () => listMenuButton(host)!.closest<HTMLElement>("[data-sidebar-agents]")!;
+// the block holds the title row's fold and add controls, the list and its notes; the old ⋯ lookup is gone with the menu
+const agentsBlock = () => host.querySelector<HTMLElement>("[data-sidebar-agents]")!;
 const alerts = () => [...agentsBlock().querySelectorAll('[role="alert"]')].map((el) => el.textContent);
 /** The errors as they came, folded under "Original" beside Retry (#24539): every fold opened, their texts. */
 const originals = async () => {
@@ -112,6 +111,8 @@ const online = (features: string[] = []) => {
 
 beforeEach(() => {
   localStorage.clear();
+  // The complete-list read failure text is covered on the retained complete list (pins keep it on a paging hub).
+  localStorage.setItem("persona.agentChatList", "0");
   reset();
   // Settings › Agents: the Filter is on for these tests (it is off until the hub says so)
   seedAgentsDisplay({ show_botmux: true, configured: true, show_filter: true });

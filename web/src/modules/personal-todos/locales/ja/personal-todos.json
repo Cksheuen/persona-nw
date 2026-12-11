@@ -18,6 +18,7 @@
   "notes_empty_hint": "クリックしてメモや補足を追加…",
   "due_date_label": "期限日",
   "due_time_label": "期限時刻",
+  "end_time_label": "終了時刻",
   "remind_at_label": "リマインド日時",
   "priority_label": "優先度",
   "priority_normal": "標準",
@@ -170,5 +171,9 @@
   "import_updated": "更新 {count} 件",
   "import_unchanged": "変更なし {count} 件",
   "import_skipped": "スキップ {count} 件",
-  "move_failed": "日付を変更できませんでした：{error}"
+  "move_failed": "日付を変更できませんでした：{error}",
+  "today_work_title": "今日の仕事",
+  "today_work_empty": "時刻のない今日のToDoはありません。リストからドラッグするか、タイムラインに時刻付きで追加してください。",
+  "today_work_unscheduled": "未スケジュール",
+  "today_work_drag_hint": "タイムラインにドラッグして時刻を設定"
 }

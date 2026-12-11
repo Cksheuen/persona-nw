@@ -98,6 +98,8 @@ function answerSessions(url: URL) {
 
 async function bootPagedHub() {
   localStorage.setItem("persona.agentGrouping", "space");
+  // The /t/ selection coverage lives in the retained paged list; the default chronological chat list replaces it.
+  localStorage.setItem("persona.agentChatList", "0");
   vi.stubGlobal("fetch", vi.fn((input: string) => {
     const url = new URL(input, "http://hub.example.com");
     if (url.pathname.endsWith("/sessions")) return answerSessions(url);

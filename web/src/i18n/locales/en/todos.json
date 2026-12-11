@@ -118,6 +118,7 @@
   "calendar_download": "Download deadlines",
   "calendar_show_done": "Show done",
   "calendar_all_day": "All day",
+  "calendar_resize_end": "Drag to change the end time",
   "calendar_move_failed": "Couldn't reschedule it: {error}",
   "calendar_was_due": "Was due {when}",
   "calendar_more_one": "{count} more to-do",

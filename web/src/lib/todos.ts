@@ -178,6 +178,8 @@ export interface Todo {
    * due by its end in the user's time zone); at most one. Unset from hubs without them. */
   due_at?: string | null;
   due_date?: string | null;
+  /** Optional end of a timed block (calendar): only with due_at; the calendar draws it as a duration block. */
+  end_at?: string | null;
   /** When the phone is pushed about it, and when that was done (a new time is pushed again). */
   remind_at?: string | null;
   reminded_at?: string | null;

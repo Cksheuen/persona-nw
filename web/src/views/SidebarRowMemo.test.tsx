@@ -39,6 +39,8 @@ const flush = async () => {
 
 beforeEach(() => {
   localStorage.clear();
+  // The memo counts SessionRow renders in the retained grouped list, not the lazy chat-list rows.
+  localStorage.setItem("persona.agentChatList", "0");
   draftReads.clear();
   vi.stubGlobal("fetch", vi.fn((url: string) => Promise.resolve(new Response(JSON.stringify(answers[new URL(url, "http://x").pathname] ?? {}), { headers: { "Content-Type": "application/json" } }))));
   history.replaceState(null, "", "/");

@@ -18,6 +18,7 @@
   "notes_empty_hint": "Click to add notes or context…",
   "due_date_label": "Due date",
   "due_time_label": "Due time",
+  "end_time_label": "End time",
   "remind_at_label": "Remind at",
   "priority_label": "Priority",
   "priority_normal": "Normal",
@@ -170,5 +171,9 @@
   "import_updated": "{count} updated",
   "import_unchanged": "{count} unchanged",
   "import_skipped": "{count} skipped",
-  "move_failed": "Couldn't reschedule: {error}"
+  "move_failed": "Couldn't reschedule: {error}",
+  "today_work_title": "Today's work",
+  "today_work_empty": "No time-less to-dos for today. Drag one here from the list or add a time on the timeline.",
+  "today_work_unscheduled": "Unscheduled",
+  "today_work_drag_hint": "Drag onto the timeline to set a time"
 }

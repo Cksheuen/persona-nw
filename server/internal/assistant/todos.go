@@ -172,6 +172,8 @@ type Todo struct {
 	// not know them show the todo as ever.
 	DueAt                 *time.Time `json:"due_at,omitempty"`
 	DueDate               string     `json:"due_date,omitempty"`
+	// EndAt is the optional end of a timed block; absent for an instant due or a date-only to-do.
+	EndAt                 *time.Time `json:"end_at,omitempty"`
 	RemindAt              *time.Time `json:"remind_at,omitempty"`
 	RemindedAt            *time.Time `json:"reminded_at,omitempty"`
 	Priority              string     `json:"priority,omitempty"`
@@ -1725,7 +1727,7 @@ func (s *Service) todoRoutes() {
 				apierr.WriteCode(w, http.StatusConflict, "todo_workspace_reclaiming", i18n.Err("http-status.conflict"))
 			} else if hold := (*taskCloseHoldError)(nil); errors.As(err, &hold) {
 				apierr.WriteCode(w, http.StatusConflict, "todo_close_active", i18n.Err("assistant-todos.close_not_confirmed"))
-			} else if errors.Is(err, db.ErrInvalidTodoWaitingKind) || errors.Is(err, db.ErrTodoWaitingOnTooLong) || errors.Is(err, db.ErrTodoWaitingOnRequiresKind) {
+			} else if errors.Is(err, db.ErrInvalidTodoWaitingKind) || errors.Is(err, db.ErrTodoWaitingOnTooLong) || errors.Is(err, db.ErrTodoWaitingOnRequiresKind) || errors.Is(err, db.ErrTodoEndBeforeDue) {
 				apierr.Write(w, http.StatusBadRequest, err)
 			} else if pe := (*pieceError)(nil); errors.As(err, &pe) {
 				if ext {

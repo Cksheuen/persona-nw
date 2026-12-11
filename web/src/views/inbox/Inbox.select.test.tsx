@@ -151,8 +151,10 @@ describe("inbox selection (#2059)", () => {
     expect(boxes()).toHaveLength(0);
     expect(bar()).toBeNull();
     await click(button("选择"));
-    // Needs you and FYI are open: a1, a2, f1; Collapsed (n1) and Done (d1) are closed
+    // ui-fix1: the default All stream holds every open non-noise tier in sight: a1, a2, f1; the noise item n1 is in the
+    // folded Collapsed section (its checkbox is inert and filtered out), and Done (d1) stays in its collapsed section
     expect(boxes().map((b) => b.closest("[data-item]")?.getAttribute("data-item"))).toEqual(["a1", "a2", "f1"]);
+    expect(host.querySelector('[data-item="n1"] [role="checkbox"]')?.closest("[inert]")).not.toBeNull();
     expect(host.querySelector('[data-item="a1"] a')).toBeNull();
     expect(button("完成")).toBeDefined();
     expect(button("选择")).toBeUndefined();
@@ -178,9 +180,27 @@ describe("inbox selection (#2059)", () => {
     await click(button("选择"));
     await click(button("全选"));
     expect(boxes().every((b) => b.getAttribute("aria-checked") === "true")).toBe(true);
+    // ui-fix1: Select All covers the visible stream (a1, a2, f1); the folded noise section is out of sight
     expect(bar()?.textContent).toContain("已选 3 项");
     await click(button("取消全选"));
     expect(boxes().some((b) => b.getAttribute("aria-checked") === "true")).toBe(false);
+  });
+
+  it("Select All reaches the Collapsed section once it is opened (ui-fix1)", async () => {
+    await click(button("选择"));
+    await click(button("全选"));
+    expect(bar()?.textContent).toContain("已选 3 项");
+    await click(button("取消全选"));
+
+    const noiseToggle = host.querySelector<HTMLButtonElement>('[data-section="noise"] button[aria-expanded]')!;
+    expect(noiseToggle.getAttribute("aria-expanded")).toBe("false");
+    await click(noiseToggle);
+    expect(noiseToggle.getAttribute("aria-expanded")).toBe("true");
+
+    const noiseBox = host.querySelector('[data-item="n1"] [role="checkbox"]') as HTMLElement;
+    expect(noiseBox.closest("[inert]")).toBeNull();
+    await click(button("全选"));
+    expect(bar()?.textContent).toContain("已选 4 项");
   });
 
   it("picks and unpicks every matching item from one conversation checkbox", async () => {
@@ -205,6 +225,7 @@ describe("inbox selection (#2059)", () => {
     await query("");
     const box = boxes()[0];
     expect(box.closest("[data-item]")?.getAttribute("data-item")).toBe("a1");
+    // stacking stays within the tier: the action conversation checkbox owns a1 + a2; f1 (FYI) is its own row
     expect(box.getAttribute("aria-checked")).toBe("mixed");
     await click(box);
     expect(box.getAttribute("aria-checked")).toBe("true");

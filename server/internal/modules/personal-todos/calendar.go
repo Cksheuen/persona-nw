@@ -17,6 +17,7 @@ type calendarEntry struct {
 	Title        string                  `json:"title"`
 	Day          string                  `json:"day"`
 	DueAt        modapi.PersonalTodoTime `json:"due_at,omitzero"`
+	EndAt        modapi.PersonalTodoTime `json:"end_at,omitzero"`
 	AllDay       bool                    `json:"all_day"`
 	Done         bool                    `json:"done"`
 	Reminding    bool                    `json:"reminding"`
@@ -72,7 +73,7 @@ func calendarEntries(items []modapi.PersonalTodo, loc *time.Location, from, to s
 		if day < from || day >= to {
 			continue
 		}
-		out = append(out, calendarEntry{ID: item.ID, Title: item.Title, Day: day, DueAt: item.DueAt,
+		out = append(out, calendarEntry{ID: item.ID, Title: item.Title, Day: day, DueAt: item.DueAt, EndAt: item.EndAt,
 			AllDay: allDay, Done: done, Reminding: !done && !item.RemindAt.IsZero() && item.RemindedAt.IsZero(),
 			ScheduleOnly: item.ScheduleOnly})
 	}

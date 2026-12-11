@@ -176,6 +176,7 @@ describe("the opened item and its row by keyboard on a narrow page (audit item 7
   // Needs you choice, where Done is not drawn, the list stays on Needs you
   it.each([["open"], ["folded"], ["not shown"]])("after Done in the item's header, with Done %s, comes back to the row now in its place", async (fold) => {
     if (fold !== "not shown") showAll();
+    else act(() => host.querySelector<HTMLButtonElement>('[data-bar-choice="action"]')!.click()); // the Needs-you choice draws no Done
     if (fold === "open") {
       await act(async () => doneSection().querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
       await flush();
@@ -336,13 +337,16 @@ it("marks the current section's conversation items done and reopens them through
   act(() => rowLink("a1").click());
   await render("a1", true);
   const strip = chatSwitcher()!;
+  // stacking stays within the tier: the action conversation switcher lists a1 + a3; the FYI member is a separate row
   expect([...strip.querySelectorAll("a")].map((a) => a.getAttribute("href"))).toEqual(["/inbox/a1", "/inbox/a3"]);
   expect(strip.querySelector("[aria-current=page]")?.getAttribute("href")).toBe("/inbox/a1");
   const allDone = button(t("inbox-inboxdetail.chat_mark_all_done"))!;
   await popped(() => act(() => allDone.click()));
   await render(undefined, true);
   expect(location.pathname).toBe("/inbox");
-  expect(rowLink("a1")).toBeNull();
+  // a1 left the OPEN chronological stream (under All the collapsed Done section still keeps its row in the DOM)
+  expect(host.querySelector(`[data-inbox-open-list] [data-item="a1"]`)).toBeNull();
+  expect(doneSection().querySelector('[data-item="a1"]')).not.toBeNull();
   expect(rowLink("a2")).not.toBeNull();
   const items = [{ id: "a1", version: "v-a1" }, { id: "a3", version: "v-a3" }];
   expect(calls.bulk).toEqual([{ action: "done", items }]);

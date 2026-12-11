@@ -102,6 +102,8 @@ const flush = async () => {
 beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
+  // The machine/space shell groups are the retained grouped lists, reached only with the chat-list opt-out.
+  localStorage.setItem("persona.agentChatList", "0");
   setSidebarTerminals(true);
   reset();
   resetHomeSpaces();

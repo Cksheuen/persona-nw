@@ -262,6 +262,39 @@ describe("the list by computer", () => {
     expect(more()).toBeUndefined();
   });
 
+  it("Show less returns the section to its six-row preview and re-reads the first page", async () => {
+    const many = Array.from({ length: 9 }, (_, i) => row(`m${i}`, "mac", "/big"));
+    vi.mocked(api).mockImplementation((path) => {
+      const q = params(path as string);
+      const answer = q.has("counts") ? countsOf(many)
+        : q.has("cursor") ? { sessions: [row("m9", "mac", "/big")], remove: [], has_more: false, total: 10, revision: "r" }
+          : { sessions: many, remove: [], has_more: q.has("machine_id"), next_cursor: q.has("machine_id") ? "next" : undefined, total: q.has("machine_id") ? 10 : 9, revision: "r" };
+      return Promise.resolve(answer) as ReturnType<typeof api>;
+    });
+    await show();
+    await browseBy("machine");
+    const mac = () => sections().find((s) => s.getAttribute("data-session-group") === "mac")!;
+    const more = () => [...mac().querySelectorAll("button")].find((b) => b.textContent === t("paged-agents.more"))!;
+    const less = () => [...mac().querySelectorAll("button")].find((b) => b.textContent === t("sidebar.show_less"));
+    expect(rowsIn(mac())).toEqual(["m0", "m1", "m2", "m3", "m4", "m5"]);
+    expect(less()).toBeUndefined();
+
+    await act(async () => more().click());
+    await settle();
+    await act(async () => more().click());
+    await settle();
+    expect(rowsIn(mac())).toHaveLength(10);
+    expect(less()).toBeDefined();
+
+    vi.mocked(api).mockClear();
+    await act(async () => less()!.click());
+    await settle();
+    expect(rowsIn(mac())).toEqual(["m0", "m1", "m2", "m3", "m4", "m5"]);
+    expect(less()).toBeUndefined();
+    // the section's transport was reset to its first page: a fresh machine read without a cursor
+    expect(reads("page").some((path) => params(path).get("machine_id") === "mac" && !params(path).has("cursor"))).toBe(true);
+  });
+
   it("counts a state tab's sessions on the headings, and lists only them", async () => {
     await show();
     await browseBy("machine");

@@ -106,6 +106,7 @@ const PendingCards = lazyPage(() => import("./Interactions").then((m) => m.Pendi
 import { FoldRow } from "./FoldRow";
 import { HEADER_SLOT, HEADER_SLOT_END, HEADER_SLOT_START } from "./header";
 import { AgentModelPill, AssistantModelPill, useAssistantTurnFix } from "./ModelPill";
+import { EvaSwitch } from "./EvaSwitch";
 import { mainDefault, subscribeModelLists, switchRefused } from "../../lib/session-models";
 import { mediaMatches, NARROW, NO_HOVER, PHONE, SHORT, useFinePointer, useMedia } from "../../lib/viewport";
 import { Answer, UserBubble } from "./SegmentView";
@@ -3882,10 +3883,17 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const leading = useMemo(() => (session && (modesOn || listedOn) ? <PermissionPicker session={session} assistant={isAssistantChat} /> : null), [session, modesOn, listedOn, isAssistantChat]);
   const planMode = usePlanMode(modesOn ? session : undefined, isAssistantChat);
   // the model pill: an Agent's (#5032), a Persona conversation's (#5033, its pick kept for the conversation)
+  // the main conversation's eva switch goes before its model pill (lib/eva-mode.ts)
   const trailing = useMemo(() => {
     if (!session || (isAssistantChat && noRow)) return null;
-    return isAssistantChat ? <AssistantModelPill session={session} /> : <AgentModelPill session={session} />;
-  }, [session, isAssistantChat, noRow]);
+    if (!isAssistantChat) return <AgentModelPill session={session} />;
+    return (
+      <>
+        {isMain ? <EvaSwitch /> : null}
+        <AssistantModelPill session={session} />
+      </>
+    );
+  }, [session, isAssistantChat, noRow, isMain]);
 
   // the header's Team button (#5180): on a lead with workers, at every width (a phone has no other way to the panel); its dot
   // says a worker needs you while the panel is shut

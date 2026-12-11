@@ -144,6 +144,8 @@ describe("sidebar alignment (#14892)", () => {
 
     // By status reads the complete list for AgentView (#16330). By computer still uses the paged list.
     localStorage.setItem("persona.agentGrouping", "machine");
+    // this test covers the retained paged list; the sidebar's default is the chronological chat list
+    localStorage.setItem("persona.agentChatList", "0");
     act(() => {
       connect();
       const socket = FakeSocket.all.at(-1)!;

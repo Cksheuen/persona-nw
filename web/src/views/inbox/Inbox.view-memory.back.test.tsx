@@ -29,7 +29,7 @@ vi.mock("../../lib/extension-slots", () => ({ useInboxItemPlace: () => undefined
 vi.mock("../../lib/translate", () => ({ useTranslatePrefs: () => ({ enabled: false }), hubTranslation: () => undefined }));
 vi.mock("./LarkThread", () => ({ LarkThread: () => null, chatOfItem: () => ({}) }));
 
-import { resetInboxForTests, type InboxItem } from "../../lib/inbox";
+import { reloadInbox, resetInboxForTests, type InboxItem } from "../../lib/inbox";
 import { resetInboxViewMemoryForTests } from "../../lib/inbox-view-memory";
 import { settleRosterDefault } from "../../lib/manager-choice";
 import { Inbox } from "./Inbox";
@@ -149,14 +149,19 @@ describe("E3 review: an entry keeps its own snapshot", () => {
   });
 
   it("leaving the Inbox from the list itself and coming back by Back restores the list", async () => {
-    const fyi = () => host.querySelector<HTMLButtonElement>('[data-section="fyi"] > div > button[aria-expanded]')!;
+    // 3.3: the flat All list has no tier fold; Done's section fold is the one on the default list and is snapshotted
+    calls.items = [...calls.items, { ...item("d1", "action"), done_at: "2026-11-09T05:00:00Z", done_by: "user" }];
+    await act(async () => { await reloadInbox(); });
+    await flush();
+    const doneToggle = () => host.querySelector<HTMLButtonElement>('[data-section="done"] > div > button[aria-expanded]')!;
     await setSearch("chat");
-    await act(async () => fyi().click());
-    expect(fyi().getAttribute("aria-expanded")).toBe("false");
+    await act(async () => doneToggle().click());
+    expect(doneToggle().getAttribute("aria-expanded")).toBe("true");
     await leaveForChat();
     await back();
     expect(search().value).toBe("chat");
-    expect(fyi().getAttribute("aria-expanded")).toBe("false");
+    expect(host.querySelector<HTMLElement>('[data-bar-choice][aria-checked="true"]')?.dataset.barChoice).toBe("all");
+    expect(doneToggle().getAttribute("aria-expanded")).toBe("true");
   });
 
   it("Forward to an item after Back from it shows the item's own snapshot again", async () => {

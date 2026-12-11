@@ -13,7 +13,6 @@ import { SESSIONS_AGENTS_ONLY_FEATURE } from "../lib/runtime-list";
 import { connect, getState, reset } from "../lib/store";
 import type { Session } from "../lib/types";
 import { AgentsList, Sidebar } from "./Sidebar";
-import { checkedGrouping } from "./sidebar-grouping.testkit";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -87,21 +86,20 @@ const connectPagedHub = async () => {
 const agentsBlock = () => host.querySelector<HTMLElement>("[data-sidebar-agents]")!;
 const agentsFoldButton = () => [...agentsBlock().querySelectorAll<HTMLButtonElement>(":scope > div > button[aria-expanded]")].find((b) => b.textContent?.trim() === "Agents") ?? null;
 const pagedList = () => agentsBlock().querySelector("[data-paged-sessions]");
+/** With `persona.agentGrouping=machine` the paged list draws the computer as a section heading; the removed title-row ⋯
+ *  no longer names the checked grouping, so the DOM heading is what proves the chosen grouping is still machine. */
+const machineGroupHeading = () => [...agentsBlock().querySelectorAll<HTMLElement>("[data-session-group] button[aria-expanded]")].find((b) => b.textContent?.includes("Demo computer")) ?? null;
 /** Folding glides shut (Collapse sidebarFold, #23384): the list is out of reach at once and leaves the page once the
  *  fold has shut (its transitionend, or Collapse's fallback a moment later where jsdom fires none). */
 const foldsAway = async () => {
   expect(pagedList()?.closest("[inert]") ?? null).not.toBeNull();
   await vi.waitFor(() => expect(pagedList()).toBeNull(), { timeout: 5000 });
 };
-/** The ⋯'s Collapse all / Expand all row (moved into the ⋯, 2026-12-02): opens the ⋯ and returns the row. */
-const foldAllRow = async () => {
-  act(() => agentsBlock().querySelector<HTMLButtonElement>("[data-testid=agents-list-menu]")!.click());
-  await flush();
-  return [...document.body.querySelectorAll<HTMLButtonElement>('[role="menu"] [role="menuitem"]')].find((r) => r.textContent === "全部折叠" || r.textContent === "全部展开") ?? null;
-};
 
 beforeEach(() => {
   localStorage.clear();
+  // BoundedAgentsBlock is the retained grouped/paged list, reached only with the explicit chat-list opt-out.
+  localStorage.setItem("persona.agentChatList", "0");
   resetAgentListFilters();
   reset();
   seedAgentsDisplay({ show_botmux: true, configured: true, show_filter: true });
@@ -129,15 +127,18 @@ describe("BoundedAgentsBlock folding", () => {
     act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
 
-    // the grouping lives in the title row's ⋯ since #22669, which stays while the block is folded (it holds Expand all)
+    // the grouping is driven by the stored preference (the title-row ⋯ left the sidebar on 2026-12-11)
     const btn = agentsFoldButton()!;
     expect(btn).not.toBeNull();
     expect(btn.getAttribute("aria-expanded")).toBe("true");
     expect(btn.textContent?.trim()).toBe("Agents");
     expect(pagedList()).not.toBeNull();
-    expect(await checkedGrouping(agentsBlock())).toBe("按机器");
+    expect(machineGroupHeading()).not.toBeNull();
     expect(agentsBlock().textContent).toContain("Demo computer");
     expect(agentsBlock().querySelector('[aria-label="新建 Agent"]')).not.toBeNull();
+    // the removed title-row chrome stays gone from the simplified header
+    expect(agentsBlock().querySelector("[data-testid=agents-list-menu]")).toBeNull();
+    expect(agentsBlock().querySelector("[data-sidebar-sort-btn]")).toBeNull();
 
     // Fold
     act(() => btn.click());
@@ -145,7 +146,8 @@ describe("BoundedAgentsBlock folding", () => {
     expect(agentsFoldButton()!.getAttribute("aria-expanded")).toBe("false");
     expect(localStorage.getItem("fold:agents")).toBe("1");
     await foldsAway();
-    expect(await checkedGrouping(agentsBlock())).toBe("按机器");
+    // folding never changes the stored grouping; the list returns under the same machine grouping
+    expect(localStorage.getItem("persona.agentGrouping")).toBe("machine");
     expect(agentsBlock().querySelector('[aria-label="新建 Agent"]')).not.toBeNull();
 
     // Unfold
@@ -154,7 +156,7 @@ describe("BoundedAgentsBlock folding", () => {
     expect(agentsFoldButton()!.getAttribute("aria-expanded")).toBe("true");
     expect(localStorage.getItem("fold:agents")).toBe("0");
     expect(pagedList()).not.toBeNull();
-    expect(await checkedGrouping(agentsBlock())).toBe("按机器");
+    expect(machineGroupHeading()).not.toBeNull();
   });
 
   it("remembers folded state across remount and skips paged session fetches while folded", async () => {
@@ -171,10 +173,9 @@ describe("BoundedAgentsBlock folding", () => {
     const sessionCallsWhileFolded = fetchMock.mock.calls.filter(([u]) => new URL(u as string, "http://hub.example.com").pathname.endsWith("/sessions"));
     expect(sessionCallsWhileFolded).toHaveLength(0);
 
-    // Choosing the ⋯'s Expand all while folded opens the block and loads sessions
-    const expandAll = (await foldAllRow())!;
-    expect(expandAll.textContent).toBe("全部展开");
-    act(() => expandAll.click());
+    // Opening the block with its title fold button loads the paged sessions again (the ⋯'s Expand all row left
+    // the sidebar with the simplified header, 2026-12-11).
+    act(() => agentsFoldButton()!.click());
     await flush();
 
     expect(agentsFoldButton()!.getAttribute("aria-expanded")).toBe("true");

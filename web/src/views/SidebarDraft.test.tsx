@@ -136,6 +136,9 @@ describe("a sidebar row with an unsent draft (#5568)", () => {
   });
 
   it("keeps an Agent's row one line and says it in the row's hover card, in place of what it last said", async () => {
+    // The one-line Agent row whose draft lives only in its hover card is the retained grouped SessionRow; the default
+    // chronological chat-list row shows the draft inline.
+    localStorage.setItem("persona.agentChatList", "0");
     localStorage.setItem("draft:mac/a1", "这段再改改");
     await act(() => refresh());
     await show();

@@ -1793,6 +1793,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 				codexLive = stoppedNote
 			}
 		}
+		n.evaPayloadDigest("deliver", id, codexLive, text, images, selected) // PERSONA_EVA_PAYLOAD_SHA=1 only (eva_shadow.go)
 		if err := p.cx.deliver(ctx, codexLive, text, images, selected...); err != nil {
 			p.mu.Lock()
 			p.busy = p.cx.turn() != ""
@@ -1805,6 +1806,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		}
 		n.state.clearStopAfterAssistantInput(id, previousStopAt)
 		n.commitModelChoice(id, execution)
+		n.evaForegroundStarted() // Eva shadow's foreground signal (eva_shadow.go): async, after the delivery
 		commit()
 		awaitList(n.notifySessionsSoon())
 		return id, nil
@@ -1895,6 +1897,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		a2aOpt := a2aPriorityFrom(ctx)
 		if werr == nil {
 			sentAt := time.Now()
+			n.evaPayloadDigest("write_input", id, in.text, in.content) // PERSONA_EVA_PAYLOAD_SHA=1 only (eva_shadow.go)
 			if a2aOpt.urgent() && wasBusy {
 				werr = n.writeUrgentInput(ctx, p, in)
 			} else {
@@ -1905,6 +1908,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 					n.ttft.arm(id, sentAt, "")
 				}
 				n.commitModelChoice(id, execution)
+				n.evaForegroundStarted() // Eva shadow's foreground signal (eva_shadow.go): async, after the write
 			}
 			timing.mark("input_written", werr == nil)
 		}

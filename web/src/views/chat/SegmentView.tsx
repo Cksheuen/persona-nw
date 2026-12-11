@@ -68,6 +68,7 @@ import { useMessageFeedback } from "../../lib/message-send";
 import { segmentItemIds } from "../../lib/chat-search";
 import { useReveal } from "./search-reveal";
 import { inOpenedFold, useExpanded, useWorkGroupExpansion } from "./expanded";
+import { EvaMark } from "./EvaMark";
 
 // a finished reply's Sources row (#9132): its chunk loads only for a turn that looked something up on the web
 const TurnSources = lazy(() => import("./TurnSources").then((m) => ({ default: m.TurnSources })));
@@ -774,6 +775,7 @@ export const SegmentView = memo(function SegmentView({
       ) : latestAnswer}
       {/* the model that wrote the reply, under its words (Answer) or, with no words, under its work (#26534) */}
       {replyModel && !latestAnswer && <ReplyModelLabel model={replyModel} />}
+      {!live && !trace && seg.eva && <EvaMark key="eva" eva={seg.eva} />}
       {own.some(botmuxStep) && <Suspense key="botmux-replies" fallback={null}><BotmuxPart steps={own} mid={mid} /></Suspense>}
       {sourced && <Suspense key="turn-sources" fallback={null}><TurnSources steps={own} /></Suspense>}
       {changes && <LazyTurnChanges key="turn-changes" changes={changes} mid={mid} sid={sid} cwd={cwd} />}

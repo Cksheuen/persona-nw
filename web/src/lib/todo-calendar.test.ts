@@ -18,12 +18,16 @@ import {
   axisMinutes,
   axisY,
   AXIS,
+  DEFAULT_BLOCK_MINUTES,
   lanes,
   MORNING,
   minutesInto,
   movedTodo,
   openDays,
   parseDayKey,
+  rangeOnAxis,
+  resizePatch,
+  schedulePatch,
   slotAt,
   startOfWeek,
   stepAnchor,
@@ -219,6 +223,33 @@ describe("to-dos on the calendar (#2029)", () => {
     ]);
   });
 
+  it("the axis: a duration block is drawn as a block and never counted in the hour's N more (ui-fix1)", () => {
+    // Seven lines overflow the six-line cap, and an eighth entry is a duration block in the same hour. The "N more"
+    // pill must list only the two hidden lines; the block is rendered separately via lanes and must not be double-counted.
+    const lines = Array.from({ length: 7 }, (_, i) => entry(`l${i}`, at(9, 10, 1 + i)));
+    const block = entry("block", at(9, 10, 20), { end: at(9, 11, 0) });
+    const plan = planAxis([at(9, 0)], [...lines, block], at(20, 9));
+    const column = plan.columns[0];
+    expect(column.more).toHaveLength(1);
+    expect(column.more[0].hidden.map((e) => e.id)).toEqual(["todo:l5", "todo:l6"]);
+    expect(column.more[0].hidden.every((e) => !e.end)).toBe(true);
+    expect(column.lines.some(({ entry: e }) => e.end)).toBe(false);
+    // The block still keeps its hour tall: five shown lines + one pill slot + one block slot.
+    const seg = plan.segments.find((s) => s.from === 10)!;
+    expect(seg.height).toBe(2 * AXIS.pad + AXIS.step * 7);
+
+    // With five lines and two blocks the hour has seven entries but only five lines: no overflow pill at all.
+    const five = Array.from({ length: 5 }, (_, i) => entry(`f${i}`, at(9, 11, 1 + i)));
+    const blocks = [
+      entry("b1", at(9, 11, 20), { end: at(9, 12, 0) }),
+      entry("b2", at(9, 11, 30), { end: at(9, 12, 30) }),
+    ];
+    const plan2 = planAxis([at(9, 0)], [...five, ...blocks], at(20, 9));
+    expect(plan2.columns[0].more).toEqual([]);
+    const seg2 = plan2.segments.find((s) => s.from === 11)!;
+    expect(seg2.height).toBe(2 * AXIS.pad + AXIS.step * 7);
+  });
+
   it("the axis: a moment's place and the moment a place stands for, in an hour and in a band", () => {
     const plan = planAxis([at(9, 0)], [entry("rent", at(9, 9, 30))], at(20, 9));
     // band 0–9 (20 px), 9:00 (40 px), band 10–24 (20 px)
@@ -374,3 +405,96 @@ describe("calendar ranges across a midnight DST jump", () => {
     expect(openDays([entry("mon", new Date(2026, 8, 7, 9, 0).getTime())]).has(sunWeek[1])).toBe(true);
   });
 });
+
+describe("a to-do's end time (owner request 5)", () => {
+  it("parses end_at only for a moment that ends after its start", () => {
+    const timed = todoEntry(todo("block", { due_at: iso(at(9, 10)), end_at: iso(at(9, 11)) }))!;
+    expect(timed.start).toBe(at(9, 10));
+    expect(timed.end).toBe(at(9, 11));
+    expect(timed.allDay).toBe(false);
+  });
+
+  it("ignores an end that is missing, unparseable, or not after the start", () => {
+    expect(todoEntry(todo("no-end", { due_at: iso(at(9, 10)) }))!.end).toBeUndefined();
+    expect(todoEntry(todo("bad-end", { due_at: iso(at(9, 10)), end_at: "nope" }))!.end).toBeUndefined();
+    expect(todoEntry(todo("equal-end", { due_at: iso(at(9, 10)), end_at: iso(at(9, 10)) }))!.end).toBeUndefined();
+    expect(todoEntry(todo("before-end", { due_at: iso(at(9, 10)), end_at: iso(at(9, 9)) }))!.end).toBeUndefined();
+  });
+
+  it("does not attach an end to a date-only (all day) to-do", () => {
+    const day = todoEntry(todo("day", { due_date: "2026-11-09", end_at: iso(at(9, 23)) }))!;
+    expect(day.allDay).toBe(true);
+    expect(day.end).toBeUndefined();
+  });
+
+  it("moving a block keeps its duration by carrying end_at", () => {
+    const block = entry("b", at(9, 10), { end: at(9, 12) });
+    const patch = dropPatch(block, { day: at(10, 0), at: at(10, 14) });
+    expect(patch).toEqual({ due_at: iso(at(10, 14)), end_at: iso(at(10, 16)) });
+  });
+
+  it("moving an instant to-do sends no end_at", () => {
+    const instant = entry("i", at(9, 10));
+    expect(dropPatch(instant, { day: at(10, 0), at: at(10, 14) })).toEqual({ due_at: iso(at(10, 14)) });
+  });
+
+  it("movedTodo applies, preserves, and clears end_at according to the patch", () => {
+    const withEnd = todo("b", { due_at: iso(at(9, 10)), end_at: iso(at(9, 12)) });
+    const applied = movedTodo(withEnd, { due_at: iso(at(10, 14)), end_at: iso(at(10, 16)) });
+    expect(applied.end_at).toBe(iso(at(10, 16)));
+    // A date-only move patch omits end_at: the optimistic todo keeps its end until the hub answers.
+    const preserved = movedTodo(withEnd, { due_date: "2026-11-12" });
+    expect(preserved.end_at).toBe(iso(at(9, 12)));
+    const cleared = movedTodo(withEnd, { due_at: iso(at(10, 14)), end_at: null });
+    expect(cleared.end_at).toBeNull();
+  });
+
+  it("resizePatch moves only the end, keeping the start", () => {
+    const block = entry("b", at(9, 10), { end: at(9, 12) });
+    expect(resizePatch(block, at(9, 15))).toEqual({ due_at: iso(at(9, 10)), end_at: iso(at(9, 15)) });
+    expect(resizePatch(block, at(9, 12))).toBeUndefined();
+    expect(resizePatch(block, at(9, 10))).toBeUndefined();
+    expect(resizePatch(block, at(8, 30))).toBeUndefined();
+    expect(resizePatch(entry("i", at(9, 10)), at(9, 15))).toBeUndefined();
+  });
+
+  it("schedulePatch gives a dropped list item the default block length", () => {
+    expect(schedulePatch(at(10, 0))).toEqual({ due_at: iso(at(10, 0)), end_at: iso(at(10, 1)) });
+    expect(schedulePatch(at(10, 0), 90)).toEqual({ due_at: iso(at(10, 0)), end_at: iso(at(10, 1, 30)) });
+    expect(DEFAULT_BLOCK_MINUTES).toBe(60);
+  });
+});
+
+describe("range selection on the axis (owner request 5)", () => {
+  const day = at(9, 0);
+
+  it("floors the start and ceils the end to 15-minute quarters", () => {
+    const r = rangeOnAxis(day, 605, 640); // 10:05 → 10:40
+    expect(r).toEqual({ day, startAt: at(9, 10, 0), endAt: at(9, 10, 45) });
+  });
+
+  it("works backwards, taking the earlier endpoint as the start", () => {
+    const r = rangeOnAxis(day, 640, 605);
+    expect(r.startAt).toBe(at(9, 10, 0));
+    expect(r.endAt).toBe(at(9, 10, 45));
+  });
+
+  it("turns a zero-length drag into one quarter slot", () => {
+    const r = rangeOnAxis(day, 600, 600); // exactly 10:00
+    expect(r.startAt).toBe(at(9, 10, 0));
+    expect(r.endAt).toBe(at(9, 10, 15));
+  });
+
+  it("clamps to the day bounds and rounds the last touch up to midnight", () => {
+    const r = rangeOnAxis(day, -40, 1439);
+    expect(r.startAt).toBe(at(9, 0, 0));
+    expect(r.endAt).toBe(at(9, 24, 0));
+  });
+
+  it("keeps a drag ending at 23:59 inside the last quarter", () => {
+    const r = rangeOnAxis(day, 1425, 1439);
+    expect(r.startAt).toBe(at(9, 23, 45));
+    expect(r.endAt).toBe(at(9, 24, 0));
+  });
+});
+

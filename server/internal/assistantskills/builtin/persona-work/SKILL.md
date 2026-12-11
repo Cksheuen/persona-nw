@@ -9,6 +9,9 @@ description: Use for complex delegation, reviews, repository bindings or issue/P
 
 For a routine single task, call exposed `task_plan` from its schema. Each item in `tasks` needs `title`, `prompt`, `role`,
 `readonly`, `user_requested`, and `why`. Add `goal` for read-only work or `done_when` for writable work.
+**Investigate.** “Why is this alert firing?” asks for a cause. Investigate with read-only tools yourself first and answer
+with a conclusion the person can judge (decision, evidence, alternatives ruled out, impact, owner, what is
+unconfirmed). Delegate only parallel or deep follow-up work.
 
 Read-only work defaults to no workspace. Writable repo work defaults to an isolated branch when the checkout is busy.
 Use `workspace: "new"` to request isolation.

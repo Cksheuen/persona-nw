@@ -25,13 +25,14 @@ func TestCalendarProjectsCivilDaysAndOrdersRepeatedHours(t *testing.T) {
 		return modapi.PersonalTodoTimeOf(&v)
 	}
 	first := at("2026-11-01T01:30:00-04:00")
+	firstEnd := at("2026-11-01T02:30:00-04:00")
 	second := at("2026-11-01T01:30:00-05:00")
 	rows := []modapi.PersonalTodo{
 		{ID: "second", DueAt: second, RemindAt: second, RemindedAt: second},
 		{ID: "previous-local-day", DueAt: at("2026-11-01T03:59:59Z")},
 		{ID: "all-day", DueDate: "2026-11-01"},
 		{ID: "done", DueDate: "2026-11-01", DoneAt: first, RemindAt: first},
-		{ID: "first", DueAt: first, RemindAt: first},
+		{ID: "first", DueAt: first, EndAt: firstEnd, RemindAt: first},
 		{ID: "end-exclusive", DueDate: "2026-11-02"},
 		{ID: "undated"},
 	}
@@ -49,6 +50,9 @@ func TestCalendarProjectsCivilDaysAndOrdersRepeatedHours(t *testing.T) {
 	if !got[0].AllDay || !got[0].DueAt.IsZero() || got[0].Day != "2026-11-01" ||
 		got[1].AllDay || !got[1].Reminding || got[2].Reminding {
 		t.Fatalf("incorrect calendar shape: %+v", got)
+	}
+	if !got[1].EndAt.Time().Equal(firstEnd.Time()) || !got[0].EndAt.IsZero() {
+		t.Fatalf("calendar must project end_at only on the timed entry: %+v %+v", got[0], got[1])
 	}
 	withDone := calendarEntries(rows, loc, "2026-11-01", "2026-11-02", true)
 	if !slices.Equal(ids(withDone), []modapi.PersonalTodoID{"all-day", "done", "first", "second"}) ||
@@ -71,6 +75,11 @@ func TestPersonalRequestBodiesRejectTrailingDataAndTaskFields(t *testing.T) {
 	var edit modapi.PersonalTodoEdit
 	if err := decodeBody(httptest.NewRecorder(), r, &edit); err != nil || edit.DueAt.IsZero() || !edit.RemindAt.IsZero() {
 		t.Fatalf("decode must preserve explicit null vs omission: %+v, %v", edit, err)
+	}
+	r = httptest.NewRequest(http.MethodPatch, "/items/todo_example", strings.NewReader(`{"end_at":"2026-11-01T02:30:00Z"}`))
+	var withEnd modapi.PersonalTodoEdit
+	if err := decodeBody(httptest.NewRecorder(), r, &withEnd); err != nil || withEnd.EndAt.IsZero() {
+		t.Fatalf("end_at must decode as a known plan field: %+v, %v", withEnd, err)
 	}
 }
 

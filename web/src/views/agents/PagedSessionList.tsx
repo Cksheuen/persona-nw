@@ -5,7 +5,7 @@ import { t } from "../../i18n";
 import { errorText } from "../../lib/api";
 import { followHinted } from "../../lib/hinted-read";
 import { onShownHint } from "../../lib/shown-hints";
-import { filterQuery, SessionList, type ListCounts, type ListFilters } from "../../lib/session-list";
+import { filterQuery, PAGE_SIZE, SessionList, type ListCounts, type ListFilters } from "../../lib/session-list";
 import { boundedCounts } from "../../lib/sessions";
 import { groupMachines, holdsPlace, JUST_FINISHED_KEY, type GroupDimension, type SessionGroup, type SessionPlace, type TodoNames } from "../../lib/session-groups";
 import { SESSION_LIST_METRICS, SESSION_LIST_STYLE } from "../../ui/list-metrics";
@@ -490,6 +490,16 @@ export function PagedSessionList<T>({ root, path, identity, compare, removeIdent
     return () => parent.removeEventListener("scroll", scroll);
   }, [list, getScrollElement, sections, hasMore, page.loadingMore, page.error, margin, totalSize]);
 
+  // Show less: drop every loaded page back to the first and return the scroller to the top (the Recent pattern's
+  // sidebar.show_less, but the paged transport has to reset its cursor too).
+  const showLess = useCallback(() => {
+    list.reset();
+    void list.load().catch(() => {});
+    scrolled.current = false;
+    getScrollElement()?.scrollTo({ top: 0 });
+  }, [list, getScrollElement]);
+  const canShowLess = !sections && page.rows.length > PAGE_SIZE;
+
   const hideAgentIntroducedUnread = Boolean(quick?.hideAgentIntroducedUnread);
   const adjusted = useMemo(() => (shownCounts ? boundedCounts(shownCounts, false, hideAgentIntroducedUnread) : undefined), [shownCounts, hideAgentIntroducedUnread]);
   const stateTotals: Record<string, number> = adjusted ? { ...shownCounts!.state, needs_you: adjusted.needs, working: adjusted.working + adjusted.waiting, unread: adjusted.unread } : shownCounts?.state ?? {};
@@ -680,6 +690,7 @@ export function PagedSessionList<T>({ root, path, identity, compare, removeIdent
       {page.error && <ListError text={t("sidebar.agents_read_failed")} original={page.error} onRetry={() => void list.retry().catch(() => {})} />}
       {page.loaded && !page.loading && !page.error && !pageRows.length && <p className="px-2 py-2 text-xs text-ink-3">{t("sidebar.no_match")}</p>}
       {hasMore && !page.loadingMore && !page.error && <ShowMoreRow label={t("paged-agents.more")} onClick={() => void list.more().catch(() => {})} />}
+      {canShowLess && !page.error && <ShowMoreRow label={t("sidebar.show_less")} onClick={showLess} />}
       </>}
     </div>
   );

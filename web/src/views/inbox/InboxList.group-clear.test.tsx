@@ -102,9 +102,11 @@ afterEach(() => {
 
 describe("a group title's Mark all seen (#10422)", () => {
   it("FYI's group titles carry it; Needs you's don't", async () => {
-    await choose("all");
+    // 3.3: the flat All list has no tier group titles; the titled groups live under each tier choice
+    await choose("fyi");
     expect(pullDown("fyi", "lark")?.textContent).toBe("全部设为已看");
     expect(pullDown("fyi", "mail:acc1")?.textContent).toBe("全部设为已看");
+    await choose("action");
     expect(pullDown("action", "lark")).toBeNull();
     expect(pullDown("action", "mail:acc1")).toBeNull();
     expect(head("action", "lark")).toBeTruthy();
@@ -141,6 +143,8 @@ describe("a group title's Mark all seen (#10422)", () => {
     await flush();
     edit(host.querySelector<HTMLInputElement>("input[aria-label]")!, "weekly");
     await flush();
+    // 3.3: the search's flat All stream has no FYI group title; open the FYI choice to reach its group clear
+    await choose("fyi");
     await click(pullDown("fyi", "lark"));
     expect(choices().map((c) => c.textContent)).toEqual(["将「飞书」中的全部 1 条标为已看搜索「weekly」", "将「知悉即可」中的全部 2 条标为已看搜索「weekly」"]);
   });

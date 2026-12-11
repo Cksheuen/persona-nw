@@ -118,6 +118,7 @@
   "calendar_download": "下载截止日期",
   "calendar_show_done": "显示已完成",
   "calendar_all_day": "全天",
+  "calendar_resize_end": "拖动以修改结束时间",
   "calendar_move_failed": "调整日期失败：{error}",
   "calendar_was_due": "已过截止 {when}",
   "calendar_more_one": "还有 {count} 条待办",

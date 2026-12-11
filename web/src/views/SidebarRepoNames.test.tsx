@@ -43,6 +43,8 @@ let home = "", branch = "";
 
 beforeEach(() => {
   localStorage.clear(); reset(); setToken("repo-names-fixture");
+  // By repository is the retained grouped list, reached only with the explicit chat-list opt-out.
+  localStorage.setItem("persona.agentChatList", "0");
   localStorage.setItem("persona.agentGrouping", "repo");
   inventory = []; sessions = [];
   vi.stubGlobal("fetch", vi.fn((url: string) => {

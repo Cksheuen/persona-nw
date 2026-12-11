@@ -139,6 +139,8 @@ beforeEach(async () => {
   vi.resetModules();
   localStorage.clear();
   sessionStorage.clear();
+  // These tests cover the retained grouped/paged catalog path; the sidebar now defaults to the chronological chat list.
+  localStorage.setItem("persona.agentChatList", "0");
   localStorage.setItem("persona.agentGrouping", "state");
   history.replaceState(null, "", "/persona");
   i18n = await import("../i18n");
@@ -418,11 +420,13 @@ describe("the complete catalog on the main first screen", () => {
         expect(reads).toEqual([]);
         await act(async () => heading().click());
       } else if (intent === "filter menu") {
-        await act(async () => heading().click());
-        await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="agents-list-menu"]')!.click());
-        const filter = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
-          .find((item) => item.textContent?.trim() === i18n.t("lib-agent-filter.filter"))!;
-        await act(async () => filter.click());
+        // The title-row ⋯ that hosted the Filter row (and its facet menu) left the simplified sidebar; the filter menu
+        // now lives on the full Agents page. The dimension-filter state the menu wrote is retained and still starts the
+        // complete catalog; a Search-in scope with no query narrows nothing, so both fixture rows stay visible.
+        const { getAgentListFilters, setAgentListFilters } = await import("../lib/agent-list-filters");
+        await act(async () => setAgentListFilters({ ...getAgentListFilters(), scope: "title" }));
+        expect(host.querySelector('[data-testid="agents-list-menu"]')).toBeNull();
+        expect(host.querySelector("[data-sidebar-sort-btn]")).toBeNull();
       } else {
         const target = intent === "pinned Agents" ? "[data-pinned-quick]" : `[aria-label="${i18n.t("work-entry.all")}"]`;
         await act(async () => host.querySelector<HTMLButtonElement>(target)!.click());
@@ -431,12 +435,12 @@ describe("the complete catalog on the main first screen", () => {
       expect(gate.isFirstScreenGateOpen()).toBe(false);
       expect(reads).toEqual([baseline, cursor]);
       if (intent === "filter menu") {
-        const hasFilters = () => [...document.querySelectorAll('[role="menuitem"]')]
-          .some((item) => item.textContent?.includes(i18n.t("lib-agent-filter.search_in")));
-        expect(hasFilters()).toBe(false);
+        // The delayed last page gates the complete catalog: the tail row (and the filter menu's complete facet set)
+        // stay unavailable until the cursor resolves. The facet menu itself moved to the full Agents page with the ⋯.
+        expect(host.textContent).not.toContain(tail.title);
         await act(async () => answerTail!());
         await flush();
-        expect(hasFilters()).toBe(true);
+        expect(host.textContent).toContain(tail.title);
       }
       if (intent === "search") {
         expect(host.textContent).toContain(tail.title);
@@ -454,11 +458,23 @@ describe("the complete catalog on the main first screen", () => {
     expect(gate.isFirstScreenGateOpen()).toBe(false);
     expect(reads).toEqual([baseline, cursor]);
     const working = i18n.t("lib-state-labels.working");
-    const selection = () => host.querySelector('[role="radio"][aria-checked="true"]')?.getAttribute("aria-label");
-    expect(selection()).toBe(working);
+    const agentsBlock = () => host.querySelector<HTMLElement>("[data-sidebar-agents]")!;
+    const workingHeading = () => [...agentsBlock().querySelectorAll<HTMLElement>("[data-sidebar-group-heading]")]
+      .find((heading) => heading.textContent?.includes(working));
+    // the simplified sidebar removed the title-row ⋯, sort and the quick-filter chip strip; the saved status filter
+    // still narrows the retained grouped catalog, and its count surfaces on the state group heading.
+    expect(host.querySelector('[data-testid="agents-list-menu"]')).toBeNull();
+    expect(host.querySelector("[data-sidebar-sort-btn]")).toBeNull();
+    expect(agentsBlock().querySelector(`[role="radiogroup"][aria-label="${i18n.t("sidebar.quick_filters")}"]`)).toBeNull();
     expect(host.textContent).toContain(i18n.t("sidebar.loading"));
+    // before the delayed last page the complete list is still loading: no state heading and therefore no zero count
+    expect(workingHeading()).toBeUndefined();
+    expect(agentsBlock().querySelector("[data-sidebar-group-heading] .sr-only")).toBeNull();
     await act(async () => answerTail!());
-    expect(selection()).toBe(`${working} 2`);
+    await flush();
     expect(host.textContent).not.toContain(i18n.t("sidebar.loading"));
+    expect(workingHeading()?.querySelector(".sr-only")?.textContent).toBe(i18n.t("sidebar.agent_count", { count: 2 }));
+    expect(agentsBlock().textContent).toContain(summary.title);
+    expect(agentsBlock().textContent).toContain(tail.title);
   });
 });

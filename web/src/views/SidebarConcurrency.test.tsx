@@ -73,6 +73,8 @@ beforeAll(() => loadPages(), 60_000);
 
 beforeEach(() => {
   localStorage.clear();
+  // Section concurrency and deferred to-do section fetches belong to the retained grouped list, not the chat list.
+  localStorage.setItem("persona.agentChatList", "0");
   reset();
   FakeSocket.all = [];
   vi.stubGlobal("WebSocket", FakeSocket);

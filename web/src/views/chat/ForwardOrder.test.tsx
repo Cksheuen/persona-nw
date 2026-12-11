@@ -121,6 +121,8 @@ const notTargets = new Set(["mac/src", "hub/main", "box/b-off"]);
 
 async function draw(grouping: string) {
   localStorage.setItem("persona.agentGrouping", grouping);
+  // these cases pin the grouped/paged order the Forward dialog mirrors; the sidebar defaults to the chat list
+  localStorage.setItem("persona.agentChatList", "0");
   await act(async () => { await refresh(); await refreshTodos(); });
   act(() => root.render(<Sidebar route={{ name: "session", mid: "mac", sid: "src" }} onSearch={() => {}} onNewAgent={() => {}} />));
   await flush();

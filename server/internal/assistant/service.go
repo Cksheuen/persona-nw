@@ -490,6 +490,7 @@ type Service struct {
 	ownerQuestionMu    sync.Mutex                   // fleet_ix.go: ownerQuestionRings
 	ownerQuestionRings map[string]ownerQuestionRing // machine+"\x00"+session → the owner question already pushed
 	live               contextState                 // context.go
+	evaShadow          evaShadowState               // eva_shadow.go
 	rulebooksComponent rulebooksRef                 // rulebooks_wire.go: the managed rulebooks (internal/assistant/rulebooks)
 	todos              todoBook                     // todos.go
 	personalHandoffs   singleflight.Group           // concurrent retries of the same personal to-do hand-off

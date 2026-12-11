@@ -289,8 +289,10 @@ func TestNewMainConversationHandsOverScheduledFollowups(t *testing.T) {
 	if gotPending.SessionID != next || gotPending.MachineID != "box" {
 		t.Fatalf("fu_pending = (%q, %q), want (%q, %q)", gotPending.MachineID, gotPending.SessionID, "box", next)
 	}
-	if ran, err := runNow(t, s, "fu_pending"); err != nil || ran.SessionID != next || ran.MachineID != "box" {
-		t.Fatalf("fu_pending ran in (%q, %q) err=%v, want (%q, %q)", ran.MachineID, ran.SessionID, err, "box", next)
+	// The handover moves the task's ledger and machine binding to the new main. Under 2.2 execution still
+	// isolates a main-bound one-off: it starts its own conversation on the new machine instead of running in next.
+	if ran, err := runNow(t, s, "fu_pending"); err != nil || ran.MachineID != "box" || ran.SessionID == "" || ran.SessionID == next {
+		t.Fatalf("fu_pending ran in (%q, %q) err=%v, want an isolated conversation on box, not main %q", ran.MachineID, ran.SessionID, err, next)
 	}
 	if gotDone, _ := taskByID(s, "fu_done"); gotDone.SessionID != "conv1" || gotDone.MachineID != "server" {
 		t.Fatalf("completed follow-up moved: %+v", gotDone)
@@ -528,8 +530,9 @@ func TestSettingsMainAfterClearAndPendingOneOffRetryHandOver(t *testing.T) {
 	if got, _ := taskByID(s, "fu_retry"); got.SessionID != "conv1" {
 		t.Fatalf("fu_retry pending automatic retry = %q, want conv1", got.SessionID)
 	}
-	// conv1 is both active cfg.Main and still listed in cfg.Former; running a task bound to it must stay on conv1.
-	if ran, err := runNow(t, s, "fu_retry"); err != nil || ran.SessionID != "conv1" {
-		t.Fatalf("fu_retry ran in %q err=%v, want active main conv1", ran.SessionID, err)
+	// conv1 is the active main (and still listed in Former), but 2.2 keeps a one-off out of the main chat:
+	// the pending retry runs in its own fresh conversation rather than in conv1.
+	if ran, err := runNow(t, s, "fu_retry"); err != nil || ran.SessionID == "" || ran.SessionID == "conv1" {
+		t.Fatalf("fu_retry ran in %q err=%v, want an isolated conversation away from active main conv1", ran.SessionID, err)
 	}
 }

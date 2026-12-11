@@ -26,9 +26,9 @@ func testFeishuThreadAnchor() *TaskDelivery {
 	}
 }
 
-// A default push=every one-off carrying a Feishu thread anchor, created from the main
-// conversation, must be isolated into its own execution conversation so its result can reach
-// the source topic without keeping the main chat as the run conversation (#25018).
+// Every scheduled task sourced from the main conversation is isolated into its own execution
+// conversation, including a plain default-push one-off: a reminder created in the main chat must
+// not run inside it. A Feishu thread anchor keeps its delivery back to the source topic (#25018).
 func TestIsolateScheduledConversationForFeishuThreadDelivery(t *testing.T) {
 	mayBeMain := func(session string) bool { return session == "main-chat" }
 
@@ -38,11 +38,12 @@ func TestIsolateScheduledConversationForFeishuThreadDelivery(t *testing.T) {
 		t.Fatalf("main-sourced delivery one-off SessionID = %q, want cleared", mainDelivery.SessionID)
 	}
 
-	// A plain main-sourced one-off without a delivery anchor keeps its source session (existing behavior).
+	// A plain main-sourced one-off (pushEvery, no delivery anchor) is isolated too: every task gets
+	// its own conversation, so the reminder never runs in the main chat.
 	plainMain := &Task{ID: "rt_plain", Repeat: RepeatOnce, SessionID: "main-chat"}
 	isolateScheduledConversation(plainMain, mayBeMain)
-	if plainMain.SessionID != "main-chat" {
-		t.Fatalf("plain main one-off SessionID = %q, want main-chat", plainMain.SessionID)
+	if plainMain.SessionID != "" {
+		t.Fatalf("plain main one-off SessionID = %q, want cleared", plainMain.SessionID)
 	}
 
 	// A delivery task sourced from a non-main topic conversation keeps that source session.
@@ -52,18 +53,90 @@ func TestIsolateScheduledConversationForFeishuThreadDelivery(t *testing.T) {
 		t.Fatalf("topic-sourced delivery SessionID = %q, want topic-1", topicDelivery.SessionID)
 	}
 
-	// A push=asked main one-off is still isolated by the pre-existing clause.
+	// A push=asked main one-off is isolated as before.
 	askedMain := &Task{ID: "rt_asked", Repeat: RepeatOnce, SessionID: "main-chat", Push: PushAsked}
 	isolateScheduledConversation(askedMain, mayBeMain)
 	if askedMain.SessionID != "" {
 		t.Fatalf("push=asked main one-off SessionID = %q, want cleared", askedMain.SessionID)
 	}
 
-	// An empty/invalid anchor does not trigger the new clause.
+	// An empty delivery anchor no longer matters: the main session is isolated regardless.
 	emptyDelivery := &Task{ID: "rt_empty", Repeat: RepeatOnce, SessionID: "main-chat", Delivery: &TaskDelivery{}}
 	isolateScheduledConversation(emptyDelivery, mayBeMain)
-	if emptyDelivery.SessionID != "main-chat" {
-		t.Fatalf("empty-anchor main one-off SessionID = %q, want main-chat", emptyDelivery.SessionID)
+	if emptyDelivery.SessionID != "" {
+		t.Fatalf("empty-anchor main one-off SessionID = %q, want cleared", emptyDelivery.SessionID)
+	}
+}
+
+// TestIsolateScheduledConversationAllShapes pins the rule for every task shape: any task whose
+// source session may be the main chat is cleared, while a known other session and an empty source
+// are untouched. The fail-closed predicate (main unknown) clears every non-empty session.
+func TestIsolateScheduledConversationAllShapes(t *testing.T) {
+	knownMain := func(session string) bool { return session == "main-chat" }
+	failClosed := func(string) bool { return true }
+
+	cases := []struct {
+		name      string
+		task      *Task
+		predicate func(string) bool
+		want      string
+	}{
+		{
+			name:      "one-off pushEvery from main",
+			task:      &Task{ID: "once-every", Repeat: RepeatOnce, Push: PushEvery, SessionID: "main-chat"},
+			predicate: knownMain,
+			want:      "",
+		},
+		{
+			name:      "one-off pushAsked from main",
+			task:      &Task{ID: "once-asked", Repeat: RepeatOnce, Push: PushAsked, SessionID: "main-chat"},
+			predicate: knownMain,
+			want:      "",
+		},
+		{
+			name:      "recurring pushEvery from main",
+			task:      &Task{ID: "rec-every", Repeat: RepeatDaily, Push: PushEvery, SessionID: "main-chat"},
+			predicate: knownMain,
+			want:      "",
+		},
+		{
+			name:      "recurring pushAsked from main",
+			task:      &Task{ID: "rec-asked", Repeat: RepeatDaily, Push: PushAsked, SessionID: "main-chat"},
+			predicate: knownMain,
+			want:      "",
+		},
+		{
+			name:      "one-off from a known non-main conversation kept",
+			task:      &Task{ID: "once-topic", Repeat: RepeatOnce, SessionID: "topic-9"},
+			predicate: knownMain,
+			want:      "topic-9",
+		},
+		{
+			name:      "recurring from a known non-main conversation kept",
+			task:      &Task{ID: "rec-topic", Repeat: RepeatInterval, SessionID: "topic-9"},
+			predicate: knownMain,
+			want:      "topic-9",
+		},
+		{
+			name:      "empty source session stays empty",
+			task:      &Task{ID: "no-source", Repeat: RepeatOnce, SessionID: ""},
+			predicate: knownMain,
+			want:      "",
+		},
+		{
+			name:      "unknown main fails closed for a topic session",
+			task:      &Task{ID: "unknown-main", Repeat: RepeatOnce, SessionID: "topic-9"},
+			predicate: failClosed,
+			want:      "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateScheduledConversation(tc.task, tc.predicate)
+			if tc.task.SessionID != tc.want {
+				t.Fatalf("SessionID = %q, want %q", tc.task.SessionID, tc.want)
+			}
+		})
 	}
 }
 

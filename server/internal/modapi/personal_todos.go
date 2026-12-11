@@ -51,6 +51,7 @@ type PersonalTodo struct {
 	UpdatedAt    time.Time                `json:"updated_at"`
 	DoneAt       PersonalTodoTime         `json:"done_at,omitzero"`
 	DueAt        PersonalTodoTime         `json:"due_at,omitzero"`
+	EndAt        PersonalTodoTime         `json:"end_at,omitzero"`
 	DueDate      string                   `json:"due_date,omitempty"`
 	RemindAt     PersonalTodoTime         `json:"remind_at,omitzero"`
 	RemindedAt   PersonalTodoTime         `json:"reminded_at,omitzero"`
@@ -127,6 +128,7 @@ type PersonalTodoHandoffResult struct {
 // Null clears a reminder or due date. An empty string clears a section and an empty array clears a checklist.
 type PersonalTodoPlan struct {
 	DueAt     TodoDateInput      `json:"due_at,omitzero"`
+	EndAt     TodoDateInput      `json:"end_at,omitzero"`
 	DueDate   TodoDateInput      `json:"due_date,omitzero"`
 	RemindAt  TodoDateInput      `json:"remind_at,omitzero"`
 	Priority  *string            `json:"priority"`

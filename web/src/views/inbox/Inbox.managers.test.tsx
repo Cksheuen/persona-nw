@@ -77,7 +77,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const sections = () => [...host.querySelectorAll<HTMLElement>("[data-section]")].map((s) => [s.dataset.section, s.querySelector("button[aria-expanded]")?.getAttribute("aria-expanded") ?? "always"]);
 // the section bar opens on Needs you (#9053): the sections' own folds are All's
 const showAll = () => act(() => host.querySelector<HTMLButtonElement>('[data-bar-choice="all"]')!.click());
 const clickText = async (text: string) => {
@@ -87,26 +86,34 @@ const clickText = async (text: string) => {
 };
 
 describe("the inbox of several managers", () => {
-  it("lists the current assistant's items only, and keeps each one's sections open or closed on their own", async () => {
+  it("lists the current assistant's items only, and keeps each one's section folds on their own", async () => {
+    // a Done item per manager gives the flat All list a foldable section that is still keyed by manager
+    calls.items.push(
+      item("done-a", "assistant", { done_at: "2026-11-09T05:00:00Z", done_by: "user" }),
+      item("done-m", "m-1", { done_at: "2026-11-09T05:00:00Z", done_by: "user" }),
+    );
     act(() => root.render(<InboxList />));
     await flush();
     showAll();
-    const rows = () => [...host.querySelectorAll<HTMLElement>("[data-item]")].map((r) => `${r.dataset.manager}:${r.dataset.item}`);
-    // the default's two items, in its two sections; nothing of the other manager, and no manager's name over them
-    expect(sections()).toEqual([["action", "true"], ["fyi", "true"]]);
+    const rows = () => [...host.querySelectorAll<HTMLElement>("[data-inbox-open-list] [data-item]")].map((r) => `${r.dataset.manager}:${r.dataset.item}`);
+    const doneToggle = () => host.querySelector<HTMLElement>('[data-section="done"] > div > button[aria-expanded]') ?? host.querySelector<HTMLElement>('[data-section="done"] button[aria-expanded]');
+    // 3.3: the default is the flat chronological list; the default's two open items are across its tiers, nothing of the
+    // other manager, and no manager's name over them
     expect(rows()).toEqual(["assistant:lark:f1:1", "assistant:lark:f3:1"]);
     expect(host.textContent).not.toContain("工作");
-    // close the default's FYI, then switch: the other assistant's list, with its FYI open as at first
-    act(() => host.querySelector<HTMLElement>('[data-section="fyi"] button[aria-expanded]')!.click());
-    expect(sections()).toEqual([["action", "true"], ["fyi", "false"]]);
+    // the Done fold is kept per manager: it starts closed for the default, open it, then switch managers
+    expect(doneToggle()?.getAttribute("aria-expanded")).toBe("false");
+    act(() => doneToggle()!.click());
+    await flush();
+    expect(doneToggle()?.getAttribute("aria-expanded")).toBe("true");
     act(() => chooseManager("m-1"));
     await flush();
-    expect(sections()).toEqual([["action", "true"], ["fyi", "true"]]);
+    expect(doneToggle()?.getAttribute("aria-expanded")).toBe("false"); // the other manager's own fold, closed at first
     expect(rows()).toEqual(["m-1:lark:f1:1", "m-1:lark:f2:1"]);
-    // and back: the default's FYI is still closed
+    // and back: the default's Done is still open
     act(() => chooseManager(null));
     await flush();
-    expect(sections()).toEqual([["action", "true"], ["fyi", "false"]]);
+    expect(doneToggle()?.getAttribute("aria-expanded")).toBe("true");
   });
 
   it("opens the copy of the manager the route names; a route without one opens the default's", () => {

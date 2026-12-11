@@ -4,7 +4,7 @@ import "./inbox-row-focus.css";
 // "Section bar", #9053), filters by source and kind, search, then the section chosen; under All every section stacked,
 // Needs you (agents waiting on you first), In progress, FYI, Collapsed and Done, each opening / closing from its title.
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import { agentDraft, conversationRoute, interactionAsk, interactionTitle, inboxSourceLabelFilter, isDone, isLark, itemKey, itemRoute, muteItem, sameItem, matches, reloadInbox, sections, sendReply, setAllDone, setDone, TIERS, useInbox, waitingAgents, type InboxItem, type InboxMute, type SectionKey, doneWithHistory, loadOlderDone, loadDoneDays, loadDoneGroup } from "../../lib/inbox";
+import { agentDraft, conversationRoute, interactionAsk, interactionTitle, inboxSourceLabelFilter, isDone, isLark, itemKey, itemRoute, muteItem, sameItem, matches, openList, reloadInbox, sections, sendReply, setAllDone, setDone, TIERS, useInbox, waitingAgents, type InboxItem, type InboxMute, type SectionKey, doneWithHistory, loadOlderDone, loadDoneDays, loadDoneGroup } from "../../lib/inbox";
 import { lineSummary, markdownInSummary, withoutMarks } from "../../lib/inbox-markdown";
 import { canAddInboxTodo, canLinkInboxTask, readPersonalTodoSections, singleManagerOf, useInboxWorkScope } from "../../lib/inbox-work";
 import { agentWorking, connectorSources, KIND_FILTERS, labelIsUrgent, mailAccounts, repeatsSummary, interactionAgentTitle, listInboxMutes, muteLine, muteShortName, muteTitle, policyMenuTitle, unmuteInbox, BULK_CONFIRM_AT, bulkScope, bulkScopeName, mailShort } from "../../lib/inbox-page";
@@ -184,9 +184,13 @@ export function InboxList({ selected, routed, picked = null, onPicked, listBesid
   const groupComplete = useInbox((st) => st.groupComplete);
   const [storedFolder, setFolder] = useStored("inbox.folder");
   const [query, setQueryState] = useState(() => view.listQuery());
-  // The section bar's choice (#9053), kept with this history entry as the search is: each visit opens on Needs you,
-  // and it stays while the Inbox is open (an item opened and closed, a refresh, a filter).
-  const [bar, setBar] = useState(() => view.listBar());
+  // The section bar's choice (#9053), kept with this history entry as the search is: a fresh visit opens on the one
+  // chronological list of every open item (All, owner ordering 3.3 — newest activity first, not the tier split), and it
+  // stays while the Inbox is open (an item opened and closed, a refresh, a filter). Back/Forward restores the snapshot.
+  const [bar, setBar] = useState(() => {
+    const memory = view.listBar();
+    return view.restored ? memory : { ...memory, chosen: "all" as BarChoice };
+  });
   useEffect(() => view.setListBar(bar), [view, bar]);
   const choice = bar.chosen;
   const setQuery = (value: string) => {
@@ -235,15 +239,26 @@ export function InboxList({ selected, routed, picked = null, onPicked, listBesid
   useInboxListScroll(listBox, view, selectedKey, loaded, storeLoaded, showSelected);
 
   const s = useMemo(() => sections(items, { source, kind, query, folder }), [items, source, kind, query, folder]);
+  // The default All list: every open item across tiers in ONE chronological stream by updated_at desc (owner 3.3). The
+  // tier `s` stays for the bar counts and the individual choices; a status change re-sorts this memo on the same key.
+  const openChron = useMemo(() => openList(items, { source, kind, query, folder }), [items, source, kind, query, folder]);
   const stacksByTier = useMemo(() => ({
     action: chatStacks(s.tiers.action),
     working: undefined,
     fyi: chatStacks(s.tiers.fyi),
     noise: undefined,
   }), [s]);
+  // 3.3 removes the tier headings, not the chat stacking rule: a conversation's rows still merge within their tier (the R1
+  // contract), so the flat stream reuses the same per-tier stacks rather than merging across tiers. Each item is in one tier.
+  const flatStacks = useMemo(() => {
+    const merged = new Map<InboxItem, InboxChatStack>();
+    for (const st of [stacksByTier.action, stacksByTier.fyi]) st?.forEach((stack, it) => merged.set(it, stack));
+    return merged;
+  }, [stacksByTier]);
+  const flatRows = useMemo(() => openChron.filter((it) => (flatStacks.get(it)?.items[0] ?? it) === it), [openChron, flatStacks]);
   const selectedSection = routed && barSectionOf(routed);
   const activeChatStack = ready && !bulkHeld && routed && selectedSection && selectedSection !== "done"
-    ? stacksByTier[selectedSection]?.get(routed)
+    ? (choice === "all" ? flatStacks : stacksByTier[selectedSection])?.get(routed)
     : undefined;
   useLayoutEffect(() => {
     onChatStack?.(activeChatStack);
@@ -401,8 +416,17 @@ export function InboxList({ selected, routed, picked = null, onPicked, listBesid
   // a section drawn open: under a choice, the one chosen, which doesn't fold; under All, as its title left it (In
   // progress is always open)
   const sectionOpen = (group: string, k: SectionKey | "done") => (choice === "all" ? k === "working" || isOpen(group, k) : k === choice);
-  // the open items in sight: in sections and groups shown open
-  const shownOpen = kind === "agent" ? [] : layout.flatMap(({ group, tiers }) => tiers.filter(({ tier }) => sectionOpen(group, tier.key))
+  // the open items in sight: the flat All list holds every open non-noise item in one chronological stream (stacks still
+  // cover their members for selection), plus the noise tier only while its folded Collapsed section is opened; under a
+  // tier choice, the sections and groups shown open.
+  const shownOpen = kind === "agent" ? [] : choice === "all"
+    ? [
+      ...openChron,
+      ...layout.flatMap(({ group, tiers }) => (sectionOpen(group, "noise")
+        ? (tiers.find(({ tier }) => tier.key === "noise")?.list ?? [])
+        : [])),
+    ]
+    : layout.flatMap(({ group, tiers }) => tiers.filter(({ tier }) => sectionOpen(group, tier.key))
     .flatMap(({ tier, list, groups, titled }) => (titled ? groups.filter((g) => groupOpen(group, tier.key, g.key)).flatMap((g) => g.items) : list)));
   const chosen = picking ? openInView.filter((it) => picked.has(itemKey(it))) : [];
   const shownKeys = new Set(shownOpen.map(itemKey));
@@ -538,7 +562,10 @@ export function InboxList({ selected, routed, picked = null, onPicked, listBesid
       }
       setLanding(null);
     } else if (routed) {
-      const shows = sectionOpen(group, barSectionOf(routed));
+      const routedSection = barSectionOf(routed);
+      // The flat All list draws every open item, so an open routed item is already in sight there; only Done's
+      // collapsed section needs the section test. Under a tier choice the chosen section is the test.
+      const shows = choice === "all" ? routedSection !== "done" || sectionOpen(group, "done") : sectionOpen(group, routedSection);
       const outside = !openedInInbox(window.history.state); // the browser's: `history` in this list is Done's
       // an item outside the scope picked has no row here to land on: the list stays as it is
       const member = !narrowing || items.some((x) => sameItem(x, routed));
@@ -558,7 +585,7 @@ export function InboxList({ selected, routed, picked = null, onPicked, listBesid
         if (bar.landedFrom) setBar({ ...bar, landedFrom: null });
         setLanding(null);
       }
-      const fold = shows || moves ? foldOf(routed) : "";
+      const fold = shows || moves ? (choice === "all" && routedSection !== "done" ? "" : foldOf(routed)) : "";
       if (fold) setLandOpen(fold);
       if (moves || fold) setLandings((n) => n + 1);
     }
@@ -620,7 +647,7 @@ export function InboxList({ selected, routed, picked = null, onPicked, listBesid
         own side padding (its trailing grouping button's mark, not its box, lines up with the search field's end) */}
     <div className="shrink-0 px-3 pt-3 sm:px-4">
       <div className="mx-auto max-w-[760px]">
-        <InboxBar entries={sectionBar.bar} chosen={choice} onPick={pickChoice} grouping={grouping} groupable={choice !== "done" && choice !== "working"} onGrouping={(g) => setGrouping(g === "source" ? "" : g)} channels={channels} />
+        <InboxBar entries={sectionBar.bar} chosen={choice} onPick={pickChoice} grouping={grouping} groupable={choice !== "done" && choice !== "working" && choice !== "all"} onGrouping={(g) => setGrouping(g === "source" ? "" : g)} channels={channels} />
       </div>
     </div>
     {/* `overflow-y-auto` alone makes this a scroll container on both axes, so a row or a long chip (a connector's name)
@@ -740,12 +767,14 @@ export function InboxList({ selected, routed, picked = null, onPicked, listBesid
           </div>
         )}
 
-        {layout.map(({ manager, group, tiers, done, doneGroups: dg, doneNext: nextGroup }) => {
+        {layout.map(({ manager, group, tiers, ags, done, doneGroups: dg, doneNext: nextGroup }) => {
           // under a scope Done has only the list's own rows of it: no day counts, nothing older to load
           const exact = !narrowing && Boolean(doneDays[group]);
           const more = narrowing ? false : exact ? Boolean(nextGroup) || dg.some((g) => g.plus) : historyMore.includes(group);
           const doneCount = exact ? dg.reduce((n, g) => n + g.count, 0) : done.length;
           const moreError = historyError[group] ?? "";
+          // The noise tier gets its own folded "Collapsed" section under the All stream (ui-fix1).
+          const noiseTier = tiers.find(({ tier }) => tier.key === "noise");
           const isSelected = (it: InboxItem) => !!selected && sameItem(it, selected);
           const row = (it: InboxItem, off: boolean, stack?: InboxChatStack) => {
             const scope = workScope(it.manager);
@@ -775,16 +804,35 @@ export function InboxList({ selected, routed, picked = null, onPicked, listBesid
           };
           return (
             <Fragment key={group}>
-              {ready && tiers.map(({ tier, list, waiting, groups, rows, stacks, titled }) => {
+              {/* The default All list (owner ordering 3.3, ui-fix1): every open non-noise item in one chronological stream
+                  by updated_at desc, with no tier headings or source groups; waiting Agents stay on top. The noise tier is
+                  excluded from the stream and returns below it as the folded "Collapsed" section, as before the flat list.
+                  The tier choices below keep their titled, grouped sections. */}
+              {ready && choice === "all" && (
+                <>
+                <div data-inbox-open-list className="flex flex-col pb-0.5">
+                  {ags.map((ix) => <AgentRow key={ix.id} ix={ix} off={picking} />)}
+                  <Rows items={flatRows} row={(it) => row(it, false, flatStacks.get(it))} keep={(it) => flatStacks.get(it)?.items.some(isSelected) ?? isSelected(it)} all={view.restored} />
+                </div>
+                {noiseTier && noiseTier.list.length > 0 && (
+                  <Section k="noise" title={noiseTier.tier.title} count={sectionCount(noiseTier.list.length, 0)} open={sectionOpen(group, "noise")}
+                    action={noiseTier.list.length && !picking && !bulkHeld ? { label: t("inbox-inboxlist.clear_noise"), run: () => setAllDone(noiseTier.list, true) } : undefined}
+                    onToggle={() => toggle(group, "noise")}>
+                    <Rows items={noiseTier.rows} row={(it) => row(it, false, noiseTier.stacks?.get(it))} keep={(it) => noiseTier.stacks?.get(it)?.items.some(isSelected) ?? isSelected(it)} all={view.restored} />
+                  </Section>
+                )}
+                </>
+              )}
+              {ready && choice !== "all" && tiers.map(({ tier, list, waiting, groups, rows, stacks, titled }) => {
                 if (!sectionBar.shown.includes(tier.key)) return null;
                 const clear = tier.key === "fyi" ? t("inbox-inboxlist.clear_fyi") : tier.key === "noise" ? t("inbox-inboxlist.clear_noise") : undefined;
                 const agentRows = waiting.map((ix) => <AgentRow key={ix.id} ix={ix} off={picking} />);
                 const keep = (it: InboxItem) => stacks?.get(it)?.items.some(isSelected) ?? isSelected(it);
                 const renderRow = (it: InboxItem) => row(it, false, stacks?.get(it));
-                // under a choice its title stays as a heading that doesn't fold, as In progress's always is
-                const folds = choice === "all" && tier.key !== "working";
+                // Under a specific choice the title stays a heading that does not fold, as In progress's always is; the
+                // stacked All view that used to fold each tier is now the flat chronological list above.
                 return (
-                  <Section key={tier.key} k={tier.key} title={tier.title} count={sectionCount(list.length, waiting.length)} open={sectionOpen(group, tier.key)} onToggle={folds ? () => toggle(group, tier.key) : undefined}
+                  <Section key={tier.key} k={tier.key} title={tier.title} count={sectionCount(list.length, waiting.length)} open={sectionOpen(group, tier.key)}
                     action={clear && list.length && !picking && !bulkHeld ? { label: clear, run: () => setAllDone(list, true) } : undefined}>
                     {titled ? (
                       <>

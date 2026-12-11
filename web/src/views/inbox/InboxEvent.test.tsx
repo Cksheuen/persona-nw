@@ -1025,8 +1025,11 @@ describe("收件箱事件：列表", () => {
     act(() => root.render(<InboxList />));
     await flush();
     showAll();
-    const titles = [...host.querySelectorAll("[data-section-title]")].map((s) => s.textContent);
-    expect(titles).toEqual(["需要你", "进行中", "知悉即可", "已折叠", "已处理"]);
+    // 3.3: the default is one flat chronological list of every open non-noise tier; the tier headings are gone. ui-fix1
+    // pulls the noise tier out into its own folded Collapsed heading after the stream; only Collapsed and Done keep
+    // headings. The tier order itself lives on in the bar choices (pinned by inbox-bar tests) and each tier view.
+    expect(host.querySelector("[data-inbox-open-list]")).not.toBeNull();
+    expect([...host.querySelectorAll("[data-section-title]")].map((s) => s.textContent)).toEqual(["已折叠", "已处理"]);
     const row = (id: string) => host.querySelector(`[data-item="${id}"]`)!;
     expect(row(reply.id).querySelector('[data-event-mark="suggestion"]')?.textContent).toContain("建议回复");
     expect(row(reply.id).textContent).not.toContain("AI 分身草拟的回复"); // the mirrored draft is not drawn too
@@ -1034,12 +1037,20 @@ describe("收件箱事件：列表", () => {
     expect(row(waiting.id).querySelector('[data-event-mark="working"]')?.textContent).toBe("等待对方回复");
     expect(row(failed.id).querySelector('[data-event-mark="failed"]')).not.toBeNull();
     expect(row(managerDone.id).querySelector('[data-event-mark="manager-done"]')?.textContent).toBe("已由助手处理");
+    // conclusion is FYI: under the FYI choice it sits in the fyi section
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-bar-choice="fyi"]')!.click());
+    await flush();
     expect(row(conclusion.id).closest("[data-section]")?.getAttribute("data-section")).toBe("fyi");
     // In progress never folds: no toggle on its title, its rows always shown
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-bar-choice="working"]')!.click());
+    await flush();
     const working = host.querySelector('[data-section="working"]')!;
     expect(working.querySelector("[aria-expanded]:not([data-row-action])")).toBeNull(); // a row's to-do menu is not a fold
     expect(working.querySelector(`[data-item="${waiting.id}"]`)).not.toBeNull();
-    expect(host.querySelector('[data-section="action"] [aria-expanded]')).not.toBeNull();
+    // Needs you's tier view draws its rows and its group fold controls
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-bar-choice="action"]')!.click());
+    await flush();
+    expect(host.querySelector('[data-section="action"] [data-item]')).not.toBeNull();
   });
   it("draws the five shared showcase rows with their state words and icons", async () => {
     calls.items = showcase.items;
@@ -1064,8 +1075,12 @@ describe("收件箱事件：列表", () => {
     act(() => root.render(<InboxList />));
     await flush();
     showAll();
-    const titles = [...host.querySelectorAll("[data-section-title]")].map((s) => s.textContent);
-    expect(titles).toEqual(["需要你", "知悉即可", "已折叠", "已处理"]);
+    // 3.3: the flat All stream replaces the stacked tier titles; ui-fix1 keeps noise as the folded Collapsed section;
+    // the older hub still has no In-progress tier in the bar
+    expect(host.querySelector("[data-inbox-open-list]")).not.toBeNull();
+    expect([...host.querySelectorAll("[data-section-title]")].map((s) => s.textContent)).toEqual(["已折叠", "已处理"]);
+    expect(host.querySelector('[data-bar-choice="working"]')).toBeNull();
+    for (const id of ["action", "fyi", "noise", "done"]) expect(host.querySelector(`[data-bar-choice="${id}"]`)).not.toBeNull();
     expect(host.querySelector("[data-event-mark]")).toBeNull();
     expect(host.querySelector(`[data-item="${reply.id}"]`)?.textContent).toContain("AI 分身草拟的回复");
   });

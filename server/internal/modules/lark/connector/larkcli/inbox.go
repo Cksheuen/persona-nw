@@ -1105,7 +1105,47 @@ func (c *Connector) thingForGroup(ctx context.Context, group *inboxGroup, auth a
 	if group.replied {
 		thing.Done = connectorwire.DoneReplied
 	}
+	// Feishu/Lark's Open Platform gives a user token no unread/read marker for a chat, so read
+	// state is inferred from who has the last word (ownerReadByLastWord). Explicit bot handoffs
+	// are owner-initiated tracked requests, not inbound mail awaiting the owner, and keep their
+	// own unread presentation.
+	if !group.handoff {
+		thing.Read = ownerReadByLastWord(contextMessages, me)
+	}
 	return thing
+}
+
+// ownerReadByLastWord infers whether a thread is read for the owner. The platform exposes no
+// unread state to a user token, so a thread counts as read when the newest message in it is the
+// owner's, equivalently every non-owner message is older than the owner's latest message. The
+// comparison is strict and proof-based: ordering the API cannot establish (missing or equal
+// positions/times) makes after() false, so an unresolved thread fails closed to unread rather
+// than guessing that the owner had the last word.
+func ownerReadByLastWord(messages []adapter.Message, me string) bool {
+	if me == "" || len(messages) == 0 {
+		return false
+	}
+	var latestOwner, latestOther adapter.Message
+	haveOwner, haveOther := false, false
+	for _, message := range messages {
+		if message.Deleted {
+			continue
+		}
+		if message.Sender.ID == me {
+			if !haveOwner || after(message, latestOwner) {
+				latestOwner, haveOwner = message, true
+			}
+		} else if !haveOther || after(message, latestOther) {
+			latestOther, haveOther = message, true
+		}
+	}
+	if !haveOwner {
+		return false // the owner never spoke; nothing proves the thread was read
+	}
+	if !haveOther {
+		return true // only the owner's messages remain visible
+	}
+	return after(latestOwner, latestOther)
 }
 
 // replyTo says where a reply to the item goes and who sees it (connectorwire.InboxThing.ReplyTo): Reply sends as the

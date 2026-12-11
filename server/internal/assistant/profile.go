@@ -96,6 +96,11 @@ type Settings struct {
 	// without `timezone_picked`) leaves it alone. false: it follows the devices again. nil: never said (every write
 	// lands, as before).
 	TimezonePicked *bool `json:"timezone_picked,omitempty"`
+	// EvaMode "on" adds eva's background memory to the main chat's user messages (eva_context.go), at EvaURL (a loopback
+	// URL; empty: http://127.0.0.1:8788); nil, "off" and the retired "shadow" are off: no eva call at all. The web's
+	// switch next to the main chat's model pill writes it; GET /api/v1/assistant always reports "on" or "off".
+	EvaMode *string `json:"eva_mode,omitempty"`
+	EvaURL  *string `json:"eva_url,omitempty"`
 	// Notes, once edited in the app, replace manager.json's assistant.notes.
 	Notes *string `json:"notes,omitempty"`
 	// OwnerAliases are the names the user explicitly adds for kb.owner; an empty list clears them.
@@ -200,6 +205,9 @@ type Settings struct {
 	MinutesDays *int `json:"minutes_days,omitempty"`
 	// KBTopics: the knowledge base organizes knowledge points by topic (#3783, kb/topics.go). nil is on (the default).
 	KBTopics *bool `json:"kb_topics,omitempty"`
+	// KBInject runs a bounded per-message knowledge-base search and adds the "Knowledge (may be outdated)" block to
+	// user messages (kb_inject.go). nil is on (the default); an explicit false turns it off.
+	KBInject *bool `json:"kb_inject,omitempty"`
 	// Dashboards: conversations may draft pages the owner keeps in the sidebar (#15017, views/pages_ui.go). nil is off
 	// (the default); only the owner changes it (a device with full access).
 	Dashboards *bool `json:"dashboards,omitempty"`
@@ -1319,6 +1327,8 @@ type assistantView struct {
 	MinutesDays int `json:"minutes_days"`
 	// KBTopics is in effect, like MainTasksQuiet.
 	KBTopics bool `json:"kb_topics"`
+	// KBInject is in effect: per-message KB retrieval (kb_inject.go), on by default.
+	KBInject bool `json:"kb_inject"`
 	// Dashboards is in effect (off until the owner turns it on).
 	Dashboards bool `json:"dashboards"`
 	// MainBackgroundFolded and MainBackgroundHoldsTurn are in effect, like MainTasksQuiet.
@@ -1460,6 +1470,7 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 		sp = space[0]
 	}
 	dictationReady := s.dictationReadyNow(v)
+	v.EvaMode = new(evaModeOf(v))       // "on" or "off" as in effect (a stored "shadow" is off): the web's eva switch reads it
 	v.MeetingTranscriptionInstall = nil // the hub's own, never shown
 	v.DictationTranscriptionInstall = nil
 	if sp == "" {
@@ -1491,7 +1502,7 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 		AutoFreshSegment:   s.autoFreshSegmentView(v.AutoFreshSegment),
 		AgyIdleAutoCompact: agyIdleAutoCompactOf(v), AgyIdleAutoCompactMinutes: agyIdleAutoCompactMinutesOf(v), AgyIdleAutoCompactTokens: agyIdleAutoCompactTokensOf(v),
 		CacheKeepalive: cacheKeepaliveOf(v).Enabled, CacheKeepaliveMinutes: cacheKeepaliveOf(v).IntervalMinutes, CacheKeepaliveMax: cacheKeepaliveOf(v).MaxRequests,
-		IdleReleaseMinutes: s.idleReleaseMinutes(ctx), MeetingAttendanceDefault: meetingAttendanceOf(v), KBTopics: quietOn(v.KBTopics),
+		IdleReleaseMinutes: s.idleReleaseMinutes(ctx), MeetingAttendanceDefault: meetingAttendanceOf(v), KBTopics: quietOn(v.KBTopics), KBInject: quietOn(v.KBInject),
 		Dashboards:                  v.Dashboards != nil && *v.Dashboards,
 		MeetingTranscriptionDefault: meetingTranscriptionDefaultOf(v), MeetingGlossary: meetingGlossaryOf(v),
 		MeetingTranscriptionExtension: meetingTranscriptionExtensionOf(v), MeetingTranscriptionReady: s.transcriptionReadyCached(),

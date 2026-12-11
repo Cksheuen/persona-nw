@@ -69,7 +69,8 @@ const show = async (id?: string) => {
 };
 const rowLink = (id: string) => host.querySelector<HTMLAnchorElement>(`[data-item="${id}"] a`)!;
 const search = () => host.querySelector<HTMLInputElement>('input[aria-label]')!;
-const fyiToggle = () => host.querySelector<HTMLButtonElement>('[data-section="fyi"] > div > button[aria-expanded]')!;
+// 3.3: the flat All list has no tier section folds; Done's section fold is the one still on the default list
+const doneToggle = () => host.querySelector<HTMLButtonElement>('[data-section="done"] > div > button[aria-expanded]')!;
 // the section bar (#9053): its choices, and the one chosen
 const barChoice = (id: string) => host.querySelector<HTMLButtonElement>(`[data-bar-choice="${id}"]`)!;
 const chosen = () => host.querySelector<HTMLElement>('[data-bar-choice][aria-checked="true"]')?.dataset.barChoice;
@@ -88,7 +89,6 @@ const chatDrawn = () => {
   return panelHost.querySelector("[data-chat-body]") !== null;
 };
 const listScroll = () => host.querySelector<HTMLElement>("[data-inbox-list-scroll]")!;
-const collapsedOpen = () => host.querySelector('[data-section="noise"] button[aria-expanded]')?.getAttribute("aria-expanded");
 const backButton = () => host.querySelector<HTMLButtonElement>(`header button[aria-label="${t("inbox-inbox.back_to_inbox")}"]`)!;
 const done = (id: string): InboxItem => ({ ...item(id, "action"), done_at: "2026-11-09T05:00:00Z", done_by: "user" });
 const reload = async () => {
@@ -175,10 +175,14 @@ afterEach(() => {
 
 describe("Inbox history-entry view memory", () => {
   it("restores search, section folds, list scroll, and chain expansion after leaving and Back", async () => {
+    calls.items = [...calls.items, done("d1")];
+    await reload();
     await setSearch("chat");
     await openItem("a1");
-    await act(async () => fyiToggle().click());
-    expect(fyiToggle().getAttribute("aria-expanded")).toBe("false");
+    // 3.3: the flat All list has no tier folds; Done's own section fold is what a reader collapses/opens there and it is
+    // part of the entry snapshot, restored on return.
+    await act(async () => doneToggle().click());
+    expect(doneToggle().getAttribute("aria-expanded")).toBe("true");
     await act(async () => chainToggle().click());
     expect(chainRows()).toHaveLength(4);
     await act(async () => {
@@ -190,7 +194,8 @@ describe("Inbox history-entry view memory", () => {
     await backToItem("a1");
 
     expect(search().value).toBe("chat");
-    expect(fyiToggle().getAttribute("aria-expanded")).toBe("false");
+    expect(chosen()).toBe("all");
+    expect(doneToggle().getAttribute("aria-expanded")).toBe("true");
     expect(chainRows()).toHaveLength(4);
     expect(listScroll().scrollTop).toBe(180);
   });
@@ -221,19 +226,21 @@ describe("Inbox history-entry view memory", () => {
   });
 
   it("starts clean on a fresh navigation and when the page memory is gone after a reload", async () => {
+    calls.items = [...calls.items, done("d1")];
+    await reload();
     await setSearch("chat");
     await openItem("a1");
-    await act(async () => fyiToggle().click());
+    await act(async () => doneToggle().click());
+    expect(doneToggle().getAttribute("aria-expanded")).toBe("true");
     await act(async () => chainToggle().click());
     await leaveForChat();
 
     await act(async () => history.pushState(null, "", "/inbox/a1"));
     await show("a1");
     expect(search().value).toBe("");
-    // on Needs you, the section bar's start (#9053); All has FYI open as at first
-    expect(chosen()).toBe("action");
-    await act(async () => barChoice("all").click());
-    expect(fyiToggle().getAttribute("aria-expanded")).toBe("true");
+    // a fresh entry opens on the flat All list (owner 3.3); its Done fold is back at its default, closed
+    expect(chosen()).toBe("all");
+    expect(doneToggle().getAttribute("aria-expanded")).toBe("false");
     expect(chainRows()).toHaveLength(3);
     expect(listScroll().scrollTop).toBe(0);
 
@@ -242,9 +249,8 @@ describe("Inbox history-entry view memory", () => {
     root = createRoot(host);
     await show("a1");
     expect(search().value).toBe("");
-    expect(chosen()).toBe("action");
-    await act(async () => barChoice("all").click());
-    expect(fyiToggle().getAttribute("aria-expanded")).toBe("true");
+    expect(chosen()).toBe("all");
+    expect(doneToggle().getAttribute("aria-expanded")).toBe("false");
     expect(chainRows()).toHaveLength(3);
   });
 
@@ -282,28 +288,36 @@ describe("Inbox history-entry view memory", () => {
   });
 
   it("copies the current list view to a row's new entry without moving another item's chain expansion", async () => {
+    calls.items = [...calls.items, done("d1")];
+    await reload();
     await setSearch("chat");
     await openItem("a1");
-    await act(async () => fyiToggle().click());
+    await act(async () => doneToggle().click());
+    expect(doneToggle().getAttribute("aria-expanded")).toBe("true");
     await act(async () => chainToggle().click());
     const firstEntry = (history.state as Record<string, unknown>).personaInboxView;
 
+    // the flat All stream still lists a2 while Done is open, so the second row opens directly
     await openItem("a2");
     expect(chainRows()).toHaveLength(3);
     expect((history.state as Record<string, unknown>).personaInboxSteps).toBe(2);
     expect((history.state as Record<string, unknown>).personaInboxView).not.toBe(firstEntry);
+    // the new entry carries the opened Done fold
+    expect(doneToggle().getAttribute("aria-expanded")).toBe("true");
 
     await leaveForChat();
     await backToItem("a2");
     expect(search().value).toBe("chat");
-    expect(fyiToggle().getAttribute("aria-expanded")).toBe("false");
+    expect(chosen()).toBe("all");
+    expect(doneToggle().getAttribute("aria-expanded")).toBe("true");
     expect(chainRows()).toHaveLength(3);
   });
 
-  // the section bar (#9053): its choice is the entry's, as the search is
-  it("keeps the section bar's choice with the entry: Back brings it back, a fresh navigation opens on Needs you", async () => {
-    expect(chosen()).toBe("action");
-    expect(sectionsShown()).toEqual(["action"]);
+  // the section bar (#9053): its choice is the entry's, as the search is. 3.3: a fresh visit opens on the flat All list
+  it("keeps the section bar's choice with the entry: Back brings it back, a fresh navigation opens on All", async () => {
+    expect(chosen()).toBe("all");
+    expect(sectionsShown()).toEqual([]);
+    expect(host.querySelector("[data-inbox-open-list]")).not.toBeNull();
     await act(async () => barChoice("fyi").click());
     expect(sectionsShown()).toEqual(["fyi"]);
     await openItem("f1");
@@ -316,7 +330,7 @@ describe("Inbox history-entry view memory", () => {
     await leaveForChat();
     await act(async () => history.pushState(null, "", "/inbox"));
     await show();
-    expect(chosen()).toBe("action");
+    expect(chosen()).toBe("all");
   });
 
   // the section bar's landing (docs/assistant/inbox.md "Section bar"): an item from outside the Inbox (a link, ⌘K, a
@@ -353,18 +367,18 @@ describe("Inbox history-entry view memory", () => {
     await reload();
     await openItem("a1");
     await openRelated("d1");
-    expect(chosen()).toBe("action"); // not moved: it isn't shown
-    expect(sectionsShown()).toEqual(["action"]);
+    expect(chosen()).toBe("all"); // not moved: the Done item is collapsed and the list is hidden under the item in narrow
+    expect(sectionsShown()).toEqual(["done"]);
     await act(async () => popped(() => history.back()));
     await show("a1");
-    expect(chosen()).toBe("action");
+    expect(chosen()).toBe("all");
     // closing the item instead: the list as it was
     await openRelated("d1");
     await act(async () => popped(() => backButton().click()));
     expect(location.pathname).toBe("/inbox");
     await show();
-    expect(chosen()).toBe("action");
-    expect(sectionsShown()).toEqual(["action"]);
+    expect(chosen()).toBe("all");
+    expect(sectionsShown()).toEqual(["done"]);
   });
 
   it("moves a list beside the item to one opened from inside, and Back returns it to the choice it had", async () => {
@@ -372,20 +386,20 @@ describe("Inbox history-entry view memory", () => {
     calls.items = [{ ...item("a1", "action"), related: [{ id: "d1", title: "chat d1" }] }, item("a2", "action"), item("f1", "fyi"), done("d1")];
     await reload();
     await openItem("a1");
-    expect(chosen()).toBe("action"); // the list shows it: no move
+    expect(chosen()).toBe("all"); // the flat list shows it: no move
     await openRelated("d1");
     expect(chosen()).toBe("done");
     expect(host.querySelector('[data-section="done"] [data-item="d1"] a')?.getAttribute("aria-current")).toBe("page");
     await act(async () => popped(() => history.back()));
     await show("a1");
-    expect(chosen()).toBe("action");
+    expect(chosen()).toBe("all");
     // Done in the item's header, or ‹: back to the list, on the choice it had
     await openRelated("d1");
     expect(chosen()).toBe("done");
     await act(async () => popped(() => backButton().click()));
     expect(location.pathname).toBe("/inbox");
     await show();
-    expect(chosen()).toBe("action");
+    expect(chosen()).toBe("all");
   });
 
   // an item a link opened has no list under it, yet what its Related line opens is from inside the Inbox
@@ -396,37 +410,43 @@ describe("Inbox history-entry view memory", () => {
     await act(async () => root.render(<div>chat</div>));
     await act(async () => history.replaceState(null, "", "/inbox/a1"));
     await show("a1");
-    expect(chosen()).toBe("action");
+    expect(chosen()).toBe("all");
     await openRelated("d1");
     expect(chosen()).toBe("done");
     await act(async () => backButton().click()); // no list under either: the list takes the item's place
     expect(location.pathname).toBe("/inbox");
     await show();
-    expect(chosen()).toBe("action");
+    expect(chosen()).toBe("all");
   });
 
-  // what an inside landing changed is undone with it: the choice and the scroll; Collapsed under All stays as it was
-  it("puts the choice and the scroll back when the list goes back from a landing in Collapsed", async () => {
+  // what an inside landing changed is undone with it: the choice and the scroll. ui-fix1 puts Collapsed (noise) in a
+  // folded section after the All stream, so it no longer lands the list on a tier; Done still does and the round trip
+  // restores All and the scroll the reader had.
+  it("puts the choice and the scroll back when the list goes back from a landing to Done", async () => {
     layout("wide");
-    calls.items = [{ ...item("a1", "action"), related: [{ id: "n1", title: "chat n1" }] }, item("a2", "action"), item("f1", "fyi"), item("n1", "noise")];
+    calls.items = [{ ...item("a1", "action"), related: [{ id: "d1", title: "chat d1" }] }, item("a2", "action"), item("f1", "fyi"), item("n1", "noise"), done("d1")];
     await reload();
+    // ui-fix1: the Collapsed item lives in its own folded section after the stream, not in the chronological list
+    expect(host.querySelector('[data-inbox-open-list] [data-item="n1"]')).toBeNull();
+    expect(host.querySelector('[data-section="noise"] [data-item="n1"]')).not.toBeNull();
     await act(async () => {
       listScroll().scrollTop = 120;
       listScroll().dispatchEvent(new Event("scroll"));
     });
     await openItem("a1");
-    await openRelated("n1");
-    expect(chosen()).toBe("noise");
+    await openRelated("d1");
+    expect(chosen()).toBe("done");
     await act(async () => {
       listScroll().scrollTop = 400;
       listScroll().dispatchEvent(new Event("scroll"));
     });
     await act(async () => popped(() => backButton().click()));
     await show();
-    expect(chosen()).toBe("action");
+    expect(chosen()).toBe("all");
     expect(listScroll().scrollTop).toBe(120);
-    await act(async () => barChoice("all").click());
-    expect(collapsedOpen()).toBe("false");
+    // after the round trip the Collapsed row is still in its folded section, outside the stream
+    expect(host.querySelector('[data-inbox-open-list] [data-item="n1"]')).toBeNull();
+    expect(host.querySelector('[data-section="noise"] [data-item="n1"]')).not.toBeNull();
   });
 
   // a search typed after an inside landing takes over from it: closing the item leaves the search on All, and clearing
@@ -445,7 +465,7 @@ describe("Inbox history-entry view memory", () => {
     expect(search().value).toBe("chat");
     expect(chosen()).toBe("all");
     await setSearch("");
-    expect(chosen()).toBe("action");
+    expect(chosen()).toBe("all");
   });
 
   // an old done item sits in a group Done keeps folded at first: the landing opens it, so its row is in sight, and from
@@ -470,12 +490,14 @@ describe("Inbox history-entry view memory", () => {
   });
 
   it("does not replace history for search, folds, scrolling, chain expansion, or showing the conversation", async () => {
+    calls.items = [...calls.items, done("d1")];
+    await reload();
     await openItem("a1");
     const replace = vi.spyOn(history, "replaceState");
     await setSearch("c");
     await setSearch("ch");
     await setSearch("chat");
-    await act(async () => fyiToggle().click());
+    await act(async () => doneToggle().click());
     await act(async () => chainToggle().click());
     await act(async () => originalToggle().click());
     await settlePanel();

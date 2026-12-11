@@ -45,7 +45,7 @@ const rowOf = (id: string) => host.querySelector<HTMLElement>(`[data-item="${id}
 const show = async (selected?: string) => {
   act(() => root.render(<InboxList selected={selected ? { id: selected } : undefined} />));
   await flush();
-  // the section bar opens on 需要你 (#9053): every section, 全部
+  // 3.3: the bar's fresh default is 全部, the one chronological open list; click it to be explicit and robust
   act(() => host.querySelector<HTMLButtonElement>('[data-bar-choice="all"]')!.click());
   await flush();
 };
@@ -132,6 +132,9 @@ describe("收件箱列表行（R1）", () => {
 
   it("sits on the list: a hairline from the text column between rows, none after the last, no card", async () => {
     await show();
+    // 3.3: the default All is the flat chronological stream; the hairline run under a tier choice is the action run
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-bar-choice="action"]')!.click());
+    await flush();
     const rows = [...host.querySelectorAll<HTMLElement>('[data-section="action"] [data-item]')];
     expect(rows.map((r) => r.dataset.item)).toEqual(["at", "plain", "confirm", "failed"]);
     // one run of rows, one under the other with no gap; the last of it is the last child, whose hairline is hidden
@@ -186,7 +189,9 @@ describe("收件箱列表行（R1）", () => {
     await act(() => reloadInbox());
     const flat = rowOf("chat-newest");
     const link = flat.querySelector(":scope > a")!;
-    expect(flat.closest("section")?.dataset.section).toBe("action");
+    // 3.3: the stacked row lives in the flat chronological All stream, not an action tier section
+    expect(flat.closest("[data-inbox-open-list]")).not.toBeNull();
+    expect(flat.closest("section[data-section='action']")).toBeNull();
     expect(flat.className).toBe(single.className);
     expect(link.getAttribute("href")).toBe("/inbox/chat-newest");
     expect(link.textContent?.match(/Choose a kite color/g)).toHaveLength(1);

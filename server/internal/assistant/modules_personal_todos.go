@@ -199,7 +199,7 @@ func (p personalTodoPort) projectOne(ctx context.Context, t Todo) (modapi.Person
 func personalTodoItem(t Todo, scheduleOnly bool) modapi.PersonalTodo {
 	return modapi.PersonalTodo{ID: modapi.PersonalTodoID(t.ID), Title: t.Title, Notes: t.Notes,
 		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt, DoneAt: modapi.PersonalTodoTimeOf(t.DoneAt),
-		DueAt: modapi.PersonalTodoTimeOf(t.DueAt), DueDate: t.DueDate, RemindAt: modapi.PersonalTodoTimeOf(t.RemindAt),
+		DueAt: modapi.PersonalTodoTimeOf(t.DueAt), EndAt: modapi.PersonalTodoTimeOf(t.EndAt), DueDate: t.DueDate, RemindAt: modapi.PersonalTodoTimeOf(t.RemindAt),
 		RemindedAt: modapi.PersonalTodoTimeOf(t.RemindedAt), Priority: t.Priority,
 		SomedayUntil: modapi.PersonalTodoTimeOf(t.SomedayUntil), RestoredAt: modapi.PersonalTodoTimeOf(t.RestoredAt),
 		ScheduleOnly: scheduleOnly}
@@ -215,7 +215,7 @@ func legacyTodoDate(input modapi.TodoDateInput) json.RawMessage {
 }
 
 func personalTodoPlan(plan modapi.PersonalTodoPlan, e *db.TodoEdit) error {
-	in := todoPlanIn{DueAt: legacyTodoDate(plan.DueAt), DueDate: legacyTodoDate(plan.DueDate),
+	in := todoPlanIn{DueAt: legacyTodoDate(plan.DueAt), EndAt: legacyTodoDate(plan.EndAt), DueDate: legacyTodoDate(plan.DueDate),
 		RemindAt: legacyTodoDate(plan.RemindAt), Priority: plan.Priority}
 	if err := in.edit(e); err != nil {
 		return fmt.Errorf("%w: %w", modapi.ErrPersonalTodoInvalid, err)
@@ -414,6 +414,8 @@ func personalTodoError(err error) error {
 	switch {
 	case errors.Is(err, db.ErrTodoNotFound):
 		return modapi.ErrPersonalTodoNotFound
+	case errors.Is(err, db.ErrTodoEndBeforeDue):
+		return fmt.Errorf("%w: %w", modapi.ErrPersonalTodoInvalid, err)
 	case errors.Is(err, db.ErrTodoCompleted), errors.Is(err, errOutsideDecisionPending):
 		return fmt.Errorf("%w: %w", modapi.ErrPersonalTodoConflict, err)
 	default:

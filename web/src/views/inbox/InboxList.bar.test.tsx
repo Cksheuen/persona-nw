@@ -92,7 +92,7 @@ afterEach(() => {
 });
 
 describe("the Inbox's section bar (#9053)", () => {
-  it("opens on 需要你, with each count in its tone and spoken with its choice's name", async () => {
+  it("opens on 全部 as one chronological list, with each count in its tone and spoken with its choice's name", async () => {
     await show();
     const bar = host.querySelector('[role="radiogroup"]')!;
     expect(bar.getAttribute("aria-label")).toBe("分段");
@@ -101,21 +101,28 @@ describe("the Inbox's section bar (#9053)", () => {
     // 已折叠 has a choice of its own while it has a row, before 已处理
     expect(choices().map((b) => b.dataset.barChoice)).toEqual(["action", "working", "fyi", "noise", "done", "all"]);
     expect(choices().map((b) => b.textContent)).toEqual(["需要你3", "进行中1", "知悉即可2", "已折叠1", "已处理", "全部"]);
-    expect(chosen()).toBe("action");
-    expect(choices().map((b) => b.tabIndex)).toEqual([0, -1, -1, -1, -1, -1]);
+    // owner ordering 3.3: a fresh visit opens on 全部, the single chronological stream
+    expect(chosen()).toBe("all");
+    expect(choices().map((b) => b.tabIndex)).toEqual([-1, -1, -1, -1, -1, 0]);
     expect(choices().map((b) => b.getAttribute("aria-label"))).toEqual(["需要你，3", "进行中，1", "知悉即可，2", "已折叠，1", null, null]);
     // the blue of 需要你 (the agent waiting counts), the neutral tone for the rest; the number is in the name, not read twice
     const badge = (id: string) => choice(id).querySelector<HTMLElement>("[data-count-badge]");
     expect([badge("action")?.dataset.countBadge, badge("working")?.dataset.countBadge, badge("fyi")?.dataset.countBadge, badge("noise")?.dataset.countBadge]).toEqual(["needs", "neutral", "neutral", "neutral"]);
     expect(badge("action")?.getAttribute("aria-hidden")).toBe("true");
     expect(badge("done")).toBeNull();
-    // only 需要你 is drawn, its title a heading that doesn't fold
+    // the default is one flat list: no open tier headings; ui-fix1 keeps noise as the folded Collapsed section and
+    // Done its own collapsed section below the stream
+    expect(host.querySelector("[data-inbox-open-list]")).not.toBeNull();
+    expect(sections()).toEqual(["noise", "done"]);
+    expect(host.querySelector('[data-section="noise"] button[aria-expanded]')?.getAttribute("aria-expanded")).toBe("false");
+    // an explicit tier choice still draws that title as a heading that doesn't fold
+    pick("action");
     expect(sections()).toEqual(["action"]);
     expect(host.querySelector('[data-section="action"] h3')?.textContent).toContain("需要你");
     expect(host.querySelector('[data-section="action"] > div > button[aria-expanded]')).toBeNull();
   });
 
-  it("shows 已折叠 alone and open under its own choice, and folded at the end of 全部 as before", async () => {
+  it("shows 已折叠 alone under its own choice, and as a folded section after the All stream (ui-fix1)", async () => {
     await show();
     pick("noise");
     expect(chosen()).toBe("noise");
@@ -124,8 +131,17 @@ describe("the Inbox's section bar (#9053)", () => {
     expect(noise.querySelector("h3")?.textContent).toContain("已折叠");
     expect(noise.querySelector(":scope > div > button[aria-expanded]")).toBeNull(); // a heading that doesn't fold
     expect([...noise.querySelectorAll("[data-item]")].map((r) => r.getAttribute("data-item"))).toEqual(["n1"]);
+    // All keeps the received-time stream free of noise and draws the same tier as a folded Collapsed section after it
     pick("all");
-    expect(host.querySelector('[data-section="noise"] > div > button[aria-expanded]')?.getAttribute("aria-expanded")).toBe("false");
+    const allNoise = host.querySelector<HTMLElement>('[data-section="noise"]')!;
+    expect(allNoise).not.toBeNull();
+    expect(allNoise.querySelector("button[aria-expanded]")?.getAttribute("aria-expanded")).toBe("false");
+    expect([...host.querySelectorAll("[data-inbox-open-list] [data-item]")].map((r) => r.getAttribute("data-item"))).not.toContain("n1");
+    expect([...allNoise.querySelectorAll("[data-item]")].map((r) => r.getAttribute("data-item"))).toEqual(["n1"]);
+    // opening the All-view fold reveals the row in the section
+    await act(async () => allNoise.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
+    await flush();
+    expect(allNoise.querySelector("button[aria-expanded]")?.getAttribute("aria-expanded")).toBe("true");
   });
 
   it("shows a choice's section alone with its title's actions, and 全部 stacks them all as before", async () => {
@@ -143,10 +159,11 @@ describe("the Inbox's section bar (#9053)", () => {
     expect(host.querySelector('[data-section="done"] h3')?.textContent).toContain("已处理");
     expect(host.querySelector('[data-section="done"] [data-item="d1"]')?.closest("[inert]")).toBeNull();
 
+    // All is the flat chronological stream plus the folded noise and Done sections
     pick("all");
-    expect(sections()).toEqual(["action", "working", "fyi", "noise", "done"]);
-    const folds = (k: string) => host.querySelector(`[data-section="${k}"] > div > button[aria-expanded]`)?.getAttribute("aria-expanded");
-    expect(["action", "working", "fyi", "noise", "done"].map(folds)).toEqual(["true", undefined, "true", "false", "false"]);
+    expect(host.querySelector("[data-inbox-open-list]")).not.toBeNull();
+    expect(sections()).toEqual(["noise", "done"]);
+    expect(host.querySelector('[data-section="done"] > div > button[aria-expanded]')?.getAttribute("aria-expanded")).toBe("false");
   });
 
   it("moves along the bar with the arrow keys, Home and End, choosing as it goes", async () => {
@@ -163,7 +180,9 @@ describe("the Inbox's section bar (#9053)", () => {
     expect(chosen()).toBe("action");
     await key(choice("action"), "ArrowLeft");
     expect(chosen()).toBe("all");
-    expect(sections()).toEqual(["action", "working", "fyi", "noise", "done"]);
+    // the wrap lands on All, which draws the flat stream plus the folded noise and Done sections
+    expect(sections()).toEqual(["noise", "done"]);
+    expect(host.querySelector("[data-inbox-open-list]")).not.toBeNull();
   });
 
   it("searches the whole Inbox: its text shows 全部 with the matches' counts, a choice narrows, clearing goes back", async () => {
@@ -172,7 +191,9 @@ describe("the Inbox's section bar (#9053)", () => {
     await typeSearch("合同");
     expect(chosen()).toBe("all");
     expect(choices().map((b) => b.textContent)).toEqual(["需要你1", "知悉即可1", "全部"]);
-    expect(sections()).toEqual(["action", "fyi"]);
+    // search keeps the single flat stream (the two matches span action and fyi), no tier headings
+    expect(sections()).toEqual([]);
+    expect([...host.querySelectorAll("[data-inbox-open-list] [data-item]")].map((r) => r.getAttribute("data-item"))).toEqual(["a1", "f2"]);
     pick("action");
     expect(sections()).toEqual(["action"]);
     await typeSearch("");
@@ -184,6 +205,7 @@ describe("the Inbox's section bar (#9053)", () => {
     hub.items = [item("f1", { tier: "fyi" })];
     hub.waiting = false;
     await show();
+    pick("action");
     expect(chosen()).toBe("action");
     const empty = host.querySelector<HTMLElement>("[data-inbox-section-empty]")!;
     expect(empty.dataset.inboxSectionEmpty).toBe("action");
@@ -240,7 +262,8 @@ describe("the Inbox's section bar (#9053)", () => {
   });
 
   // hidden, not greyed (docs/assistant/inbox.md "Section bar"): neither In progress nor Done is grouped by source or time;
-  // its place stays, so All doesn't move under the pointer
+  // the flat chronological All list is not grouped either (grouping would break the one time order). Its place stays, so
+  // the bar doesn't move under the pointer
   it("has the grouping in its trailing menu, hidden (its place kept) where the choice is not grouped", async () => {
     await show();
     const grouping = () => host.querySelector<HTMLButtonElement>('[data-inbox-bar] button[aria-label="分组方式"]')!;
@@ -250,6 +273,9 @@ describe("the Inbox's section bar (#9053)", () => {
       expect(box.classList.contains("invisible")).toBe(out);
       return out;
     };
+    // the default All stream is one chronological list, so grouping stays hidden there
+    expect(hidden()).toBe(true);
+    pick("action");
     expect(hidden()).toBe(false);
     expect(grouping().disabled).toBe(false);
     // a menu, said so; its own mark, not the filters'
@@ -270,7 +296,7 @@ describe("the Inbox's section bar (#9053)", () => {
     pick("fyi");
     expect(hidden()).toBe(false);
     pick("all");
-    expect(hidden()).toBe(false);
+    expect(hidden()).toBe(true);
   });
 
   // blank text in the field searches nothing (the rows don't narrow), so the bar doesn't take it as a search either
@@ -279,7 +305,7 @@ describe("the Inbox's section bar (#9053)", () => {
     hub.waiting = false;
     await show();
     await typeSearch("   ");
-    expect(chosen()).toBe("action");
+    expect(chosen()).toBe("all");
     expect(host.querySelector("[data-inbox-filtered-empty]")).toBeNull();
     expect(host.textContent).toContain("已全部处理完毕");
   });
@@ -339,6 +365,7 @@ describe("By channel in the grouping menu", () => {
   it("is not offered while no item names a channel", async () => {
     hub.items = [item("l1"), conn("g1")];
     await show();
+    pick("action");
     act(() => grouping().click());
     expect(options()).toEqual([[bySource, "true"], [byTime, "false"]]);
   });
@@ -346,6 +373,7 @@ describe("By channel in the grouping menu", () => {
   it("is offered once one does, groups a connector's items by channel, and is kept on this device", async () => {
     hub.items = [item("l1"), conn("c1", { id: "oc_a", kind: "group", name: "Room A" }), conn("c2", { id: "oc_b", kind: "group", name: "Room B" })];
     await show();
+    pick("action");
     expect(groups()).toEqual(["lark", "c:examplechat"]);
     act(() => grouping().click());
     expect(options()).toEqual([[bySource, "true"], [byChannel, "false"], [byTime, "false"]]);
@@ -360,6 +388,7 @@ describe("By channel in the grouping menu", () => {
     localStorage.setItem("inbox.grouping", "channel");
     hub.items = [item("l1"), conn("g1")];
     await show();
+    pick("action");
     expect(groups()).toEqual(["lark", "c:examplechat"]);
     act(() => grouping().click());
     expect(options()).toEqual([[bySource, "false"], [byChannel, "true"], [byTime, "false"]]);

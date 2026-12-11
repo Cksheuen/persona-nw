@@ -37,6 +37,9 @@ const flush = async () => {
 beforeEach(async () => {
   await initI18n("en");
   localStorage.clear();
+  // The drill-down/handoff lighting is asserted on the retained sidebar SessionRow anchors; the default chat list is a
+  // separate chunked surface (covered in AgentChatListControls/SidebarAgentsOrder) and is opted out here.
+  localStorage.setItem("persona.agentChatList", "0");
   vi.stubGlobal("fetch", vi.fn((url: string) => Promise.resolve(new Response(JSON.stringify(answers[new URL(url, "http://x").pathname] ?? {}), { headers: { "Content-Type": "application/json" } }))));
   history.replaceState(null, "", "/");
   host = document.createElement("div");

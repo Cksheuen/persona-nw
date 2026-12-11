@@ -71,6 +71,8 @@ function answer(url: URL) {
 
 async function render() {
   localStorage.setItem("persona.agentGrouping", "space");
+  // The catalog's per-computer project tree is the retained paged list, not the default chronological chat list.
+  localStorage.setItem("persona.agentChatList", "0");
   const fetch = vi.fn((input: string) => {
     const url = new URL(input, "http://hub.example.com");
     if (url.pathname.endsWith("/sessions")) return answer(url);

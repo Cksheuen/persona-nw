@@ -52,16 +52,17 @@ describe("inList", () => {
     // only the index kept: it and two of the three grouped extension pages
     expect(keys(arrangePages(all.filter((p) => !p.k.includes("pg_")), { ...NONE, shown: ["p:-pages/index"] }).shown)).toEqual(["home", "inbox", ext[0], ext[1], "p:-pages/index"]);
   });
-  it("lists TOP_PAGES and grouped extension pages up to EXTENSION_CAP; secondary built-ins, Settings, and ungrouped extensions wait under 更多", () => {
-    expect([...TOP_PAGES]).toEqual(["home", "inbox", "todos"]);
+  it("lists TOP_PAGES (home, inbox, to-dos, scheduled tasks) and grouped extension pages up to EXTENSION_CAP; other secondary built-ins, Settings, and ungrouped extensions wait under 更多", () => {
+    expect([...TOP_PAGES]).toEqual(["home", "inbox", "todos", "routines"]);
     const grouped = Array.from({ length: EXTENSION_CAP + 2 }, (_, i) => ({ k: `p:e${i}/page`, group: WORK }));
     const listed = inList([{ k: "home" }, { k: "inbox" }, { k: "todos" }, { k: "routines" }, { k: "kb" }, { k: "machines" }, { k: "p:plain/page" }, ...grouped, { k: "settings" }], NONE);
-    expect(listed.has("home") && listed.has("inbox") && listed.has("todos")).toBe(true);
-    // a page that is one by itself: Tasks and Personal To-dos in To-dos' place (#24893); without the mark they wait
+    expect(listed.has("home") && listed.has("inbox") && listed.has("todos") && listed.has("routines")).toBe(true);
+    // a page that is one by itself: Tasks and Personal To-dos in To-dos' place (#24893); without the mark they wait.
+    // Scheduled tasks is itself a TOP_PAGES entry, so it stays listed in the order given.
     const split = inList([{ k: "home" }, { k: "inbox" }, { k: "tasks", top: true }, { k: "personal-todos", top: true }, { k: "routines" }], NONE);
-    expect([...split]).toEqual(["home", "inbox", "tasks", "personal-todos"]);
+    expect([...split]).toEqual(["home", "inbox", "tasks", "personal-todos", "routines"]);
     expect([...inList([{ k: "tasks" }, { k: "personal-todos" }], NONE)]).toEqual([]);
-    for (const k of ["routines", "kb", "machines", "p:plain/page", "settings"]) expect(listed.has(k), k).toBe(false);
+    for (const k of ["kb", "machines", "p:plain/page", "settings"]) expect(listed.has(k), k).toBe(false);
     expect(grouped.map((p) => p.k).filter((k) => listed.has(k))).toEqual(grouped.slice(0, EXTENSION_CAP).map((p) => p.k));
   });
   it("follows the user's choices over the defaults, and the cap counts the extension pages shown by choice", () => {

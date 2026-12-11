@@ -480,6 +480,12 @@ function GroupRows<T>({ group, dimension, scope, source, renderRow, onExcluded, 
     if (visibleRows.length <= effectiveLimit) void list.more().catch(() => {});
     setLimit(effectiveLimit + PAGE_SIZE);
   };
+  // Show less returns the section to its preview and the transport to its first page, as the flat paged list does.
+  const showLess = () => {
+    setLimit(SESSION_LIST_METRICS.groupPreview);
+    list.reset();
+    void list.load().catch(() => {});
+  };
   return <>
     {rows.map((row) => <div key={identity(row)} data-session-row="">
       {nesting?.nested.has(row) ? <div data-nested-session className={SESSION_LIST_STYLE.nestedRow}>{renderRow(row, dimension, group)}</div> : renderRow(row, dimension, group)}
@@ -490,5 +496,6 @@ function GroupRows<T>({ group, dimension, scope, source, renderRow, onExcluded, 
     {/* not hidden by a background refresh (only `loading`): on a busy fleet one is nearly always out, and the button
         vanished under the pointer (#9215). A click during one queues its page. */}
     {(visibleRows.length > effectiveLimit || page.hasMore) && !page.loadingMore && !page.error && <ShowMoreRow label={t("paged-agents.more")} onClick={more} />}
+    {limit > SESSION_LIST_METRICS.groupPreview && !page.error && <ShowMoreRow label={t("sidebar.show_less")} onClick={showLess} />}
   </>;
 }

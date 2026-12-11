@@ -22,7 +22,8 @@ import type { Todo } from "../lib/todos";
 import type { Session } from "../lib/types";
 import type { Route } from "../lib/router";
 import { Sidebar } from "./Sidebar";
-import { checkedGrouping, chooseGroupingFromMenu, offeredGroupings } from "./sidebar-grouping.testkit";
+import { setCodeProjectsView } from "../lib/code-projects-preferences";
+import { setAgentGrouping } from "../lib/sidebar-api";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -84,10 +85,18 @@ const allConversationLinks = (id: string) => [...document.querySelectorAll<HTMLA
 let host: HTMLDivElement;
 let root: Root;
 
+// The Agents title row's ⋯ that used to host grouping choices is gone from the simplified sidebar; drive the same
+// retained transitions the menu item made: the code-projects lens preference and the shared grouping event.
 async function choose(label: string) {
-  await chooseGroupingFromMenu(label, host);
+  if (label === t("lib-agent-groups.by_code_projects")) {
+    setCodeProjectsView(true);
+  } else {
+    setCodeProjectsView(false);
+    setAgentGrouping("machine");
+  }
   await flush();
 }
+const agentsBlock = () => host.querySelector<HTMLElement>("[data-sidebar-agents]");
 const repoChats = () => [...host.querySelectorAll<HTMLElement>("[data-code-project-chats]")];
 const other = () => host.querySelector<HTMLElement>("[data-code-project-other]");
 const conversationTitlesWithin = (el: Element | null | undefined) =>
@@ -154,6 +163,8 @@ async function render(paged: boolean, labs = true, options: { dimensions?: boole
 
 beforeEach(() => {
   localStorage.clear();
+  // Code projects and the ordinary groupings are the retained grouped list, reached with the explicit chat-list opt-out.
+  localStorage.setItem("persona.agentChatList", "0");
   reset();
   arrange.down.mockReset();
   arrange.preload.mockReset();
@@ -179,9 +190,13 @@ for (const paged of [false, true]) {
     it("keeps Labs off unchanged, then switches without losing rows, routes, selection or the ordinary grouping", async () => {
       const fetch = await render(paged, false);
       expect(conversationLink(chatApp.session_id)).toBeTruthy();
-      expect(await checkedGrouping(host)).toBe(t("lib-agent-groups.by_machine"));
-      const offeredBeforeLabs = await offeredGroupings(host);
-      expect(offeredBeforeLabs.labels).not.toContain(t("lib-agent-groups.by_code_projects"));
+      // the machine grouping chosen before render is what draws: both computers' sections
+      expect(host.textContent).toContain("Demo laptop");
+      expect(host.textContent).toContain("Demo server");
+      // the simplified header no longer hosts the grouping ⋯/sort controls; with Labs off the code-projects lens is off
+      expect(agentsBlock()?.querySelector('[data-testid="agents-list-menu"]')).toBeNull();
+      expect(agentsBlock()?.querySelector("[data-sidebar-sort-btn]")).toBeNull();
+      expect(repoChats()).toHaveLength(0);
 
       localStorage.setItem(CODE_PROJECTS_LABS_KEY, "1");
       window.dispatchEvent(new StorageEvent("storage", { key: CODE_PROJECTS_LABS_KEY, newValue: "1" }));

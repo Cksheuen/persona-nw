@@ -88,6 +88,9 @@ const hubPush = (msg: Record<string, unknown>) => {
 
 beforeEach(() => {
   localStorage.clear();
+  // These tests pin SessionRow memoization and per-row draft reads across agent pushes; the default chat list is a
+  // separate chunked row surface covered in AgentChatListControls.test.tsx. Keep the retained grouped rows here.
+  localStorage.setItem("persona.agentChatList", "0");
   localStorage.setItem("assistant.pinned", '["pinned"]');
   draftReads.clear();
   vi.stubGlobal("WebSocket", FakeSocket);

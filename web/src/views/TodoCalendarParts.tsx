@@ -12,6 +12,8 @@ import { placeMenu, useEscapeClose } from "../ui/overlay";
 
 /** Picks up an entry to drag it (TodoCalendar's useDrag). */
 export type DragStart = (e: CalendarEntry, ev: ReactPointerEvent<HTMLElement>) => void;
+/** Picks up a block's bottom edge to resize its end (TodoCalendar's useResize). */
+export type ResizeStart = (e: CalendarEntry, ev: ReactPointerEvent<HTMLElement>) => void;
 /** Marks an entry's to-do done, or open again once done (the list's own completion, with Undo in its toast). */
 export type TickEntry = (e: CalendarEntry) => void;
 
@@ -44,8 +46,9 @@ function timeText(e: CalendarEntry): string {
   return e.overdue ? t("todos.calendar_was_due", { when: at }) : at;
 }
 
-/** What a screen reader says for an entry: its title, its state and when. */
+/** What a screen reader says for an entry: its title, its state and when (a block names its whole range). */
 export function spoken(e: CalendarEntry): string {
+  if (e.end && !e.allDay) return [e.title, e.statusLabel, `${timeText(e)}–${clock(e.end)}`].join(", ");
   return [e.title, e.statusLabel, e.allDay ? t("todos.calendar_all_day") : timeText(e)].join(", ");
 }
 
@@ -201,6 +204,94 @@ export function AxisLine({
           </span>
         )}
       </button>
+    </div>
+  );
+}
+
+/** A timed to-do with an end: a duration block on the axis (owner calendar request 5), like the system calendar's event.
+ * Its whole body picks the block up to move it; the bottom edge is a resize handle that changes only the end. The block's
+ * position and size are time-proportional (with a minimum height), `left`/`width` place overlapping blocks in lanes. */
+export function AxisBlock({
+  e,
+  top,
+  height,
+  left,
+  width,
+  time,
+  selected,
+  moving,
+  onOpen,
+  onTick,
+  onDrag,
+  onResizeStart,
+}: {
+  e: CalendarEntry;
+  top: number;
+  height: number;
+  left: string;
+  width: string;
+  time: boolean;
+  selected: boolean;
+  moving?: boolean;
+  onOpen: (id: string) => void;
+  onTick?: TickEntry;
+  onDrag?: DragStart;
+  onResizeStart?: ResizeStart;
+}) {
+  const range = e.end ? `${clock(e.start)}–${clock(e.end)}` : clock(e.start);
+  const tall = height >= 38;
+  return (
+    <div
+      data-testid="todo-calendar-block"
+      data-todo-id={e.todoId}
+      onPointerDown={onDrag && ((ev) => onDrag(e, ev))}
+      className={cx(
+        "group absolute flex min-w-0 select-none flex-col overflow-hidden rounded-[8px] px-1 py-0.5 ring-1 [-webkit-touch-callout:none]",
+        e.done ? "bg-accent/10 ring-accent/20 opacity-50" : e.overdue ? "bg-red/12 ring-red/30" : "bg-accent/15 ring-accent/30 hover:bg-accent/20",
+        selected && "ring-2 ring-accent",
+        moving && "opacity-30",
+      )}
+      style={{ top, height, left, width }}
+    >
+      <div className="flex min-w-0 items-center gap-1">
+        <Tick e={e} onTick={onTick} />
+        <button
+          type="button"
+          data-testid="todo-calendar-entry"
+          data-todo-id={e.todoId}
+          aria-label={spoken(e)}
+          onClick={(ev) => {
+            ev.stopPropagation();
+            onOpen(e.todoId);
+          }}
+          className="flex min-w-0 flex-1 items-center gap-1 text-left text-submeta"
+        >
+          <span className={cx("min-w-0 truncate font-medium text-accent-ink", e.done && "line-through")}>{e.title}</span>
+          <Marks e={e} size={10} />
+        </button>
+        {time && !tall && <span className={cx("shrink-0 text-[10px] tabular-nums", e.overdue ? "text-red" : "text-accent-ink/80")}>{clock(e.start)}</span>}
+      </div>
+      {time && tall && (
+        <span data-testid="todo-calendar-block-time" className={cx("truncate pl-5 text-[10px] tabular-nums", e.overdue ? "text-red" : "text-accent-ink/80")}>
+          {e.overdue ? t("todos.calendar_overdue_at", { time: range }) : range}
+        </span>
+      )}
+      {onResizeStart && e.end && (
+        <div
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label={t("todos.calendar_resize_end")}
+          title={t("todos.calendar_resize_end")}
+          data-resize-handle=""
+          onPointerDown={(ev) => {
+            ev.stopPropagation();
+            onResizeStart(e, ev);
+          }}
+          className="absolute inset-x-0 bottom-0 flex h-2.5 cursor-ns-resize items-end justify-center touch-none"
+        >
+          <span className="mb-0.5 h-0.5 w-6 rounded-full bg-current opacity-0 transition-opacity group-hover:opacity-40" />
+        </div>
+      )}
     </div>
   );
 }

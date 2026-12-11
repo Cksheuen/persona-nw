@@ -368,8 +368,18 @@ func (r *run) readChat(ctx context.Context, c chatInfo) error {
 				}
 			}
 		}
-		if peer == "" && len(committedMsgs) > 0 && !r.overBudget() {
+		// A stored chat whose name is still empty is retried even when this run has no new
+		// messages (a quiet chat): the chat-info/members/name-book chain can still name it, and a
+		// missing contact scope is surfaced through senderName. chatMetaTried makes this once per
+		// run and overBudget keeps it inside the round's budget.
+		if peer == "" && !r.overBudget() {
 			peer = r.fetchP2PChatName(ctx, c.id)
+		}
+		// Last resort: the newest non-owner sender name carried by this chat's committed messages.
+		// This covers a run where every metadata lookup is refused (e.g. the contact scope is
+		// missing) but a message payload still carried the peer's display name.
+		if peer == "" {
+			peer = lastNonOwnerSenderName(committedMsgs, r.owner)
 		}
 		if peer != "" {
 			for i := range committedMsgs {
@@ -833,6 +843,29 @@ func (r *run) saveP2PChats() {
 	if s := string(raw); s != r.cursors[p2pChatsResource] {
 		r.moveCursor(p2pChatsResource, s)
 	}
+}
+
+// lastNonOwnerSenderName returns the display name of the newest non-owner sender carried by the
+// chat's committed messages. It is the final DM naming fallback after chat metadata, members and
+// the name book all fail (for example the contact scope is missing): a name already present on a
+// message is preferable to an opaque chat id. Chat pages arrive in ascending create_time order, but
+// the newest is chosen by At so thread interleaving or a zero timestamp cannot pick the wrong sender;
+// ties keep the later slice entry.
+func lastNonOwnerSenderName(msgs []larksyncwire.Message, owner string) string {
+	var best larksyncwire.Message
+	have := false
+	for _, m := range msgs {
+		if m.Mine || m.SenderName == "" {
+			continue
+		}
+		if owner != "" && m.SenderID == owner {
+			continue
+		}
+		if !have || !m.At.Before(best.At) {
+			best, have = m, true
+		}
+	}
+	return best.SenderName
 }
 
 // fetchP2PChatName tries GET /open-apis/im/v1/chats/:chat_id and then GET /open-apis/im/v1/chats/:chat_id/members

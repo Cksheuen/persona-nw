@@ -18,6 +18,9 @@ import { connect, reset } from "../lib/store";
 import type { Interaction, Session } from "../lib/types";
 import { AgentsList, SessionRow } from "./Sidebar";
 import { SidebarRowHoverHost } from "./SidebarRowHover";
+// The complete list's state chips left the sidebar header; the full Agents page keeps them with the same
+// client-side count (heldAsWorking + filterCounts), so the complete-list count regression is asserted there.
+import { LocalAgentsTab } from "./agents/LocalAgentsTab";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -86,6 +89,12 @@ const flush = async () => {
 
 const quickChips = () => [...host.querySelectorAll<HTMLButtonElement>(`[role="radiogroup"][aria-label="${t("sidebar.quick_filters")}"] [role="radio"]`)];
 const chipLabels = () => quickChips().map((b) => b.getAttribute("aria-label"));
+/** The full Agents page's inline status tabs draw the label and count as separate spans without an aria-label. */
+const fullChipLabels = () => [...host.querySelectorAll<HTMLButtonElement>("[data-local-status-tabs] [role='radio']")].map((b) => {
+  const label = b.querySelector("span")?.textContent ?? "";
+  const count = b.querySelectorAll("span")[1]?.textContent;
+  return count ? `${label} ${count}` : label;
+});
 const rowLink = (sid: string) => host.querySelector<HTMLAnchorElement>(`a[href*="/mac/${encodeURIComponent(sid)}"]`);
 const rowDotState = (sid: string) => rowLink(sid)?.querySelector<HTMLElement>(".status-mark")?.getAttribute("data-state");
 const rowDotShape = (sid: string) => rowLink(sid)?.querySelector<HTMLElement>(".status-mark")?.getAttribute("data-shape");
@@ -94,6 +103,8 @@ beforeAll(() => loadPages(), 60_000);
 
 beforeEach(() => {
   localStorage.clear();
+  // The filter chips and grouped/paged rows under test are the retained lists, reached with the chat-list opt-out.
+  localStorage.setItem("persona.agentChatList", "0");
   reset();
   seedAgentsDisplay({ show_botmux: true, configured: true, show_filter: false });
   FakeSocket.all = [];
@@ -370,7 +381,23 @@ async function renderCompleteAgents(sessions: Session[], interactions: Interacti
     sock.push({ type: "sessions", machine_id: "mac", sessions });
   });
   await flush();
-  act(() => root.render(<AgentsList route={{ name: "agents" }} onNewAgent={() => {}} />));
+  act(() => root.render(
+    <LocalAgentsTab
+      reg={() => () => {}}
+      hover={() => {}}
+      activeKey=""
+      go={() => () => {}}
+      onNewAgent={() => {}}
+      localOnly={{ includeDispatched: true, onToggleIncludeDispatched: () => {}, dispatchedKeys: new Set() }}
+      hubUnreachable={false}
+    />,
+  ));
+  await flush();
+  await act(async () => vi.dynamicImportSettled());
+  await flush();
+  // The full Agents page defaults to the Working tab; the row-dot assertions cover every state, so switch to All.
+  const allTab = host.querySelector<HTMLButtonElement>("[data-local-status-tabs] [data-filter-key=\"all\"]");
+  if (allTab) await act(async () => allTab.click());
   await flush();
 }
 
@@ -389,7 +416,7 @@ describe("Agents page filter chip count and rows on the complete list (#13931)",
     ];
     await renderCompleteAgents(sessions, interactions);
 
-    const labels = chipLabels();
+    const labels = fullChipLabels();
     expect(labels).toContain(`${STATE_LABEL.needs_you} 2`);
     expect(labels).toContain(`${STATE_LABEL.working} 1`);
     expect(rowDotState("held-only")).toBe("working");
@@ -405,7 +432,7 @@ describe("Agents page filter chip count and rows on the complete list (#13931)",
     const interactions = [screenCard("h1", "held-only", { delegating: true })];
     await renderCompleteAgents(sessions, interactions);
 
-    const labels = chipLabels();
+    const labels = fullChipLabels();
     expect(labels.some((l) => l?.startsWith(STATE_LABEL.needs_you))).toBe(false);
     expect(labels).toContain(`${STATE_LABEL.working} 2`);
     expect(rowDotState("held-only")).toBe("working");
@@ -419,7 +446,7 @@ describe("Agents page filter chip count and rows on the complete list (#13931)",
     const interactions = [screenCard("u1", "user-1")];
     await renderCompleteAgents(sessions, interactions);
 
-    const labels = chipLabels();
+    const labels = fullChipLabels();
     expect(labels).toContain(`${STATE_LABEL.needs_you} 1`);
     expect(labels).toContain(`${STATE_LABEL.working} 1`);
     expect(rowDotState("user-1")).toBe("needs_you");

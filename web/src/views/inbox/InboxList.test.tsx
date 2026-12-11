@@ -225,6 +225,9 @@ describe("收件箱：首屏一次画好", () => {
     ];
     act(() => root.render(<InboxList />));
     await flush();
+    // 3.3: the default All is the flat stream without group headers; the sticky source header lives in a tier choice
+    act(() => host.querySelector<HTMLButtonElement>('[data-bar-choice="action"]')!.click());
+    await flush();
     const stickyHead = host.querySelector<HTMLElement>("[data-group] > .sticky");
     expect(stickyHead).not.toBeNull();
     expect(stickyHead!.className).toContain("bg-page/95");
