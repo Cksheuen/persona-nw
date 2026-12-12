@@ -81,6 +81,8 @@ const SessionRelationBar = lazy(() => import("./SessionRelationBar").then((m) =>
 const ArchivedNotice = lazy(() => import("../../ui/ArchivedNotice"));
 const TakeoverAction = lazy(() => import("./TakeoverAction"));
 const ClosedTaskNotice = lazy(() => import("./ClosedTaskNotice"));
+// The eva switch only exists for hubs that set eva_mode; its strings and module stay off the first screen.
+const EvaSwitch = lazy(() => import("./EvaSwitch").then((m) => ({ default: m.EvaSwitch })));
 // Put in terminal on a reply's shell code blocks (ui/code-terminal.ts): its own chunk, loaded once one is drawn
 const PutInTerminal = lazy(() => import("./PutInTerminal").then((m) => ({ default: m.PutInTerminal })));
 import { scrollBehavior } from "../../ui/stream/motion";
@@ -142,7 +144,6 @@ import { ComposerLayout, ComposerStatus } from "./composer-layout/host";
 import { resolveComposerLayout } from "./composer-layout/resolve";
 import { HEADER_SLOT, HEADER_SLOT_END, HEADER_SLOT_START } from "./header";
 import { AgentModelPill, AssistantModelPill, useAssistantTurnFix } from "./ModelPill";
-import { EvaSwitch } from "./EvaSwitch";
 import { mainDefault, subscribeModelLists, switchRefused } from "../../lib/session-models";
 import { mediaMatches, NARROW, NO_HOVER, PHONE, SHORT, useFinePointer, useMedia } from "../../lib/viewport";
 import { Answer, UserBubble } from "./SegmentView";
@@ -4041,7 +4042,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     if (!isAssistantChat) return <AgentModelPill session={session} />;
     return (
       <>
-        {isMain ? <EvaSwitch /> : null}
+        {isMain ? <Suspense fallback={null}><EvaSwitch /></Suspense> : null}
         <AssistantModelPill session={session} />
       </>
     );

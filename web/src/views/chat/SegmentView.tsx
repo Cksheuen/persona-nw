@@ -68,7 +68,6 @@ import { useMessageFeedback } from "../../lib/message-send";
 import { segmentItemIds } from "../../lib/chat-search";
 import { useReveal } from "./search-reveal";
 import { inOpenedFold, useExpanded, useWorkGroupExpansion } from "./expanded";
-import { EvaMark } from "./EvaMark";
 import { usePublicUIPlacements } from "../../lib/ui-placements-client";
 import { PHONE, useMedia } from "../../lib/viewport";
 import {
@@ -86,6 +85,8 @@ const TurnSources = lazy(() => import("./TurnSources").then((m) => ({ default: m
 const SourceMessage = lazy(() => import("./SourceMessage").then((m) => ({ default: m.SourceMessage })));
 // botmux sessions as in Lark: only a botmux session's chat needs them
 const BotmuxPart = lazy(() => import("./BotmuxMessages"));
+// the "eva · N" mark only renders on turns that carried eva memory; keep it and its strings out of the first screen
+const EvaMark = lazy(() => import("./EvaMark").then((m) => ({ default: m.EvaMark })));
 // Out-of-band tool views (UI v12 route maps, etc.): lazy-loaded only when a turn carries Fold.tool_views or tool_result.tool_views
 const ToolViews = lazy(() => import("./ToolViews").then((m) => ({ default: m.TurnToolViews })));
 const InlineUserBubble = lazy(() => import("./InlineUserBubble").catch(() => ({ default: ({ render }: { render: () => ReactNode }) => render() })));
@@ -856,7 +857,7 @@ export const SegmentView = memo(function SegmentView({
               {/* the model that wrote the reply, under its words (Answer) or, with no words, under its work (#26534) */}
               {replyModel && !latestAnswer && <ReplyModelLabel model={replyModel} />}
               {/* owner EVA mode: the EVA mark sits with the finished answer, only for a finished non-trace turn */}
-              {!live && !trace && seg.eva && <EvaMark key="eva" eva={seg.eva} />}
+              {!live && !trace && seg.eva && <Suspense fallback={null}><EvaMark key="eva" eva={seg.eva} /></Suspense>}
               {own.some(botmuxStep) && <Suspense key="botmux-replies" fallback={null}><BotmuxPart steps={own} mid={mid} /></Suspense>}
             </Fragment>
           );
