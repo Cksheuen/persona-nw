@@ -324,7 +324,7 @@ describe("folding a block of the sidebar", () => {
     expect(title.getAttribute("aria-expanded")).toBe("false");
     expect(localStorage.getItem("fold:persona")).toBe("1");
     expect(sectionBody("Persona 对话").hasAttribute("inert")).toBe(true);
-    // ui-fix1: the main chat is pinned after the fold body, so folding the section keeps it mounted and non-inert
+    // the main chat is pinned in the slot above the fold body, so folding the section keeps it mounted and non-inert
     const main = host.querySelector('a[aria-description="Persona 主对话"]')!;
     expect(main).not.toBeNull();
     expect(main.closest("[inert]")).toBeNull();
@@ -475,7 +475,7 @@ describe("the Agents fold-all action (#3027, #6447)", () => {
   });
 });
 
-describe("the main conversation: Persona chats' last row (the owner, 2026-12-11; was the pinned first row 2026-12-01, and before that the head's home icon, #10544)", () => {
+describe("the main conversation: Persona chats' first row (the owner, 2026-12-12 round 2; the previous round had it last on 2026-12-11, and before that it was the pinned first row 2026-12-01 and the head's home icon, #10544)", () => {
   const conv = (id: string, title: string): Session => ({ machine_id: "hub", session_id: id, title, cwd: "/", status: "idle", state: "idle", assistant: true, pending_interactions: id === "main" ? 2 : 0 });
   const assistant: AssistantInfo = { machine_id: "hub", main: "main", leaders: ["c1"], conversations: [conv("main", "Persona"), conv("c1", "整理周报")] };
   const block = (title: string) => button(title)!.closest(".mt-1, .mt-3") as HTMLElement;
@@ -507,7 +507,7 @@ describe("the main conversation: Persona chats' last row (the owner, 2026-12-11;
     const chatRows = [...block("Persona 对话").querySelectorAll("a")];
     expect(chatRows.some((a) => a.textContent?.includes("整理周报"))).toBe(true);
     const all = [...host.querySelectorAll("a")];
-    // the title's New chat, then the main chat as the section's last row
+    // the title's New chat precedes the main chat, which is the section's first row
     expect(all.indexOf(mainRow())).toBeGreaterThan(all.indexOf(icon));
     // not inside the main chat's row
     expect(mainRow().parentElement!.contains(icon)).toBe(false);
@@ -526,18 +526,24 @@ describe("the main conversation: Persona chats' last row (the owner, 2026-12-11;
     expect(newChats()[0].getAttribute("aria-current")).toBe("page");
   });
 
-  it("is Persona chats' last row, after the other conversations, with its pending count, and not in the head", async () => {
+  it("is Persona chats' first row, then View all chats, then the other conversations, with its pending count, and not in the head", async () => {
     await load();
     // not in the head beside the assistant's menu and search any more
     const search = button("搜索会话")!;
     expect(search.parentElement!.contains(mainRow())).toBe(false);
-    // Persona chats' last row, after the other conversations
+    // the owner's 2026-12-12 order inside the section: main row, View all, first chat row
     const section = block("Persona 对话");
     expect(section.contains(mainRow())).toBe(true);
+    const viewAll = section.querySelector<HTMLAnchorElement>('a[href="/history"]')!;
+    expect(viewAll).not.toBeNull();
     const rows = [...section.querySelectorAll<HTMLAnchorElement>("a")].filter((a) => a.getAttribute("href") !== "/persona/new");
-    expect(rows.at(-1)).toBe(mainRow());
-    expect(rows.slice(0, -1).some((a) => a.textContent?.includes("整理周报"))).toBe(true);
-    // the pages come before it
+    expect(rows[0]).toBe(mainRow());
+    expect(rows[1]).toBe(viewAll);
+    const otherChat = rows.find((a) => a.textContent?.includes("整理周报"))!;
+    expect(otherChat).not.toBeUndefined();
+    expect(mainRow().compareDocumentPosition(viewAll) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(viewAll.compareDocumentPosition(otherChat) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // the pages come before the section's first row
     expect(host.querySelector('a[href="/overview"]')!.compareDocumentPosition(mainRow()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     // a row: its name, then its pending count, in its name too
     expect(mainRow().textContent).toBe("主对话2");
@@ -555,7 +561,7 @@ describe("the main conversation: Persona chats' last row (the owner, 2026-12-11;
 
   it("stays shown and non-inert when「Persona 对话」folds, and stays so when only Agents folds (ui-fix1)", async () => {
     await load();
-    // ui-fix1: the main chat sits in pinnedAfter, outside the fold body, so Persona folding keeps it reachable
+    // the main chat sits in the pinned slot above the fold body, so Persona folding keeps it reachable
     act(() => button("Persona 对话")!.click());
     expect(mainRow()).not.toBeNull();
     expect(mainRow().closest("[inert]")).toBeNull();

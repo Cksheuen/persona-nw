@@ -272,6 +272,7 @@ func (b *inboxBook) applyMailFolder(a assistantwire.InboxMailAccount, f assistan
 		}
 		fillMail(it, a, unseen)
 		it.Read = false
+		it.OpenedOf = "" // a new mail move is unopened in Persona too
 		b.replaceContextKeepingMergedMembers(it, mailContext(a, unseen, false))
 		b.noteReceived(it, prev, mailMessages(unseen, prev.uids))
 		changed = append(changed, it)

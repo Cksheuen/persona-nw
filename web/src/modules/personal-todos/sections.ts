@@ -6,7 +6,9 @@ import { PERSONAL_TODO_SECTION_MAX, type PersonalTodo } from "./api";
 
 export type PersonalTodoViewMode = "list" | "board" | "calendar";
 
-const VIEW_STORAGE_KEY = "persona.personal-todos.view";
+// Bumped to v2 with the calendar-first default: the old key could hold an explicit List choice from before that change
+// and kept landing returning owners on List. The old key is intentionally not migrated (review round 2 finding 4).
+const VIEW_STORAGE_KEY = "persona.personal-todos.view.v2";
 const CALENDAR_MODE_KEY = "persona.personal-todos.calendar-mode";
 const SECTIONS_STORAGE_PREFIX = "persona.personal-todos.sections.";
 
@@ -26,7 +28,8 @@ export function resolveInitialView(path: readonly string[]): PersonalTodoViewMod
   const seg = path[0];
   if (isViewMode(seg)) return seg;
   const saved = readSavedView();
-  return saved ?? "list";
+  // The calendar is the first and default tab (owner request 2c); an explicit saved choice still wins.
+  return saved ?? "calendar";
 }
 
 export function readSavedView(): PersonalTodoViewMode | null {

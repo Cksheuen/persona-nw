@@ -1,14 +1,15 @@
 // The pieces the to-dos' calendar (TodoCalendar.tsx) draws a to-do with, as the iPhone's after Apple's Calendar
 // (#18857, docs/assistant/todos.md "Calendar"): its tick, its one line in a day of the month or the All day row, its line
 // on the time axis, "N more to-dos" where they don't all fit (#27121), and the popover that lists a day of the month.
-import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { formatDate, t } from "../i18n";
 import type { CalendarEntry } from "../lib/todo-calendar";
 import { TODO_STATUS_INFO } from "../lib/todos";
-import { cx } from "../ui/atoms";
+import { Button, cx } from "../ui/atoms";
 import { Icon } from "../ui/icons";
 import { placeMenu, useEscapeClose } from "../ui/overlay";
+import { inputClass } from "./assistant/parts";
 
 /** Picks up an entry to drag it (TodoCalendar's useDrag). */
 export type DragStart = (e: CalendarEntry, ev: ReactPointerEvent<HTMLElement>) => void;
@@ -428,6 +429,267 @@ export function FoldPopover({
         </div>
       )}
     </div>,
+    document.body,
+  );
+}
+
+/** A new timed to-do drafted on the axis: its title, an optional note and the absolute start/end moments. */
+export interface CalendarDraftInput {
+  title: string;
+  notes?: string;
+  startAt: number;
+  endAt: number;
+}
+
+/** The draft popover's width in px. */
+const DRAFT_W = 300;
+
+/** "HH:MM" in the viewer's local time for a moment (the time input's value shape). */
+function timeInputValue(ms: number): string {
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+/** The absolute moment on `day` (local midnight, optionally `dayOffset` calendar days later) an "HH:MM" input means;
+ * null for an empty or malformed value. Calendar-day arithmetic keeps a DST transition correct (#9851). */
+function momentOnDay(day: number, hm: string, dayOffset = 0): number | null {
+  const m = /^(\d{2}):(\d{2})$/.exec(hm);
+  if (!m) return null;
+  const d = new Date(day);
+  d.setDate(d.getDate() + dayOffset);
+  d.setHours(Number(m[1]), Number(m[2]), 0, 0);
+  return d.getTime();
+}
+
+/** Whether `endAt` falls on a later calendar day than `day` (a range crossing midnight: 23:30 + an hour, or a drag to
+ * the 24:00 edge). Compared by date parts so a DST midnight shift does not fool it. */
+function crossesMidnight(day: number, endAt: number): boolean {
+  const a = new Date(day);
+  const b = new Date(endAt);
+  return a.getFullYear() !== b.getFullYear() || a.getMonth() !== b.getMonth() || a.getDate() !== b.getDate();
+}
+
+/** Resolve the end input on `day`, carrying the original range's midnight crossing: while the selection crossed
+ * midnight, an end clock at or before the start clock is read as the next day (so 23:30–00:30 stays valid). */
+function resolveEndMoment(day: number, endHm: string, startMs: number | null, crossed: boolean): number | null {
+  const sameDay = momentOnDay(day, endHm);
+  if (sameDay === null) return null;
+  if (crossed && startMs !== null && sameDay <= startMs) return momentOnDay(day, endHm, 1);
+  return sameDay;
+}
+
+/** The light create popover opened by a drag-select or a click on the empty axis (owner request 2): title, optional
+ * note, editable start/end times with end >= start validation, Save and Cancel. Enter in any single-line field saves,
+ * Escape cancels and drops the draft; a press outside cancels only while the title is still empty, so typed text is not
+ * lost. It is placed against the selected block and flipped/clamped inside the viewport by `placeMenu`; a scroll with
+ * text typed re-anchors it instead of closing. Title/note are controlled by the axis so a re-selection re-keys the
+ * popover but carries the typed text over. */
+export function CalendarDraftPopover({
+  anchorRect,
+  getAnchorRect,
+  day,
+  startAt,
+  endAt,
+  title,
+  note,
+  onTitleChange,
+  onNoteChange,
+  onSave,
+  onClose,
+}: {
+  anchorRect: DOMRect;
+  /** Recomputes the live selection rect (the axis has scrolled since `anchorRect` was captured). */
+  getAnchorRect?: () => DOMRect;
+  day: number;
+  startAt: number;
+  endAt: number;
+  title: string;
+  note: string;
+  onTitleChange: (value: string) => void;
+  onNoteChange: (value: string) => void;
+  /** Saves the draft. Resolve `false` to keep the popover open (e.g. the API failed and the page said so). */
+  onSave: (input: CalendarDraftInput) => void | boolean | Promise<void | boolean>;
+  onClose: () => void;
+}) {
+  const box = useRef<HTMLFormElement>(null);
+  const titleRef = useRef<HTMLInputElement>(null);
+  // The width is clamped to the viewport like placeMenu does, so a narrow phone never overflows.
+  const width = Math.min(DRAFT_W, typeof window === "undefined" ? DRAFT_W : window.innerWidth - 16);
+  const [place, setPlace] = useState<{ left: number; top: number; width: number } | null>(null);
+  const [start, setStart] = useState(() => timeInputValue(startAt));
+  const [end, setEnd] = useState(() => timeInputValue(endAt));
+  const [busy, setBusy] = useState(false);
+  const closeRef = useRef(onClose);
+  useLayoutEffect(() => {
+    closeRef.current = onClose;
+  });
+  useEscapeClose(true, onClose);
+
+  const crossed = crossesMidnight(day, endAt);
+  const startMs = momentOnDay(day, start);
+  const endMs = resolveEndMoment(day, end, startMs, crossed);
+  const timeMissing = startMs === null || endMs === null;
+  const orderInvalid = startMs !== null && endMs !== null && endMs < startMs;
+  const titleEmpty = !title.trim();
+  const invalid = titleEmpty || timeMissing || orderInvalid;
+
+  const measure = useCallback(() => {
+    if (!box.current) return null;
+    const rect = getAnchorRect?.() ?? anchorRect;
+    return placeMenu(rect, box.current.offsetHeight, {
+      width: DRAFT_W,
+      align: "left",
+      side: "bottom",
+      screenW: window.innerWidth,
+      screenH: window.innerHeight,
+      gap: 6,
+    });
+  }, [anchorRect, getAnchorRect]);
+  const measureRef = useRef(measure);
+  useLayoutEffect(() => {
+    measureRef.current = measure;
+  });
+
+  // Re-place once the error row appears/disappears (it changes the popover's height), and on every render the keyed
+  // selection changes. The equality guard keeps the layout effect from looping on a fresh object.
+  useLayoutEffect(() => {
+    const next = measure();
+    if (!next) return;
+    setPlace((prev) =>
+      prev && prev.left === next.left && prev.top === next.top && prev.width === next.width ? prev : next,
+    );
+  }, [measure, orderInvalid]);
+
+  useEffect(() => {
+    const down = (e: PointerEvent) => {
+      const at = e.target as Node;
+      if (box.current?.contains(at)) return;
+      // An empty title means the selection was accidental: dismiss and drop the draft. With text typed, keep it.
+      if (!titleRef.current?.value.trim()) closeRef.current();
+    };
+    // The axis scrolling under it would leave it behind: without typed text it dismisses; with text it re-anchors to
+    // the moved selection block instead of losing the draft.
+    const away = (e: Event) => {
+      if (box.current?.contains(e.target as Node)) return;
+      if (!titleRef.current?.value.trim()) {
+        closeRef.current();
+        return;
+      }
+      const next = measureRef.current();
+      if (!next) return;
+      setPlace((prev) =>
+        prev && prev.left === next.left && prev.top === next.top && prev.width === next.width ? prev : next,
+      );
+    };
+    addEventListener("pointerdown", down, true);
+    addEventListener("scroll", away, true);
+    titleRef.current?.focus({ preventScroll: true });
+    return () => {
+      removeEventListener("pointerdown", down, true);
+      removeEventListener("scroll", away, true);
+    };
+  }, []);
+
+  const submit = async () => {
+    if (busy || invalid) return;
+    setBusy(true);
+    try {
+      const result = await onSave({ title: title.trim(), notes: note.trim() || undefined, startAt: startMs!, endAt: endMs! });
+      if (result === false) return;
+      onClose();
+    } catch {
+      // The caller owns the user-facing failure report; keep the draft open so the owner can retry.
+    } finally {
+      // A throwing save must not leave the Save button spinning.
+      setBusy(false);
+    }
+  };
+
+  return createPortal(
+    <form
+      ref={box}
+      role="dialog"
+      aria-label={t("todos.calendar_draft_title")}
+      data-calendar-popover=""
+      data-testid="todo-calendar-draft-popover"
+      className="fixed z-50 rounded-card bg-surface p-3 shadow-overlay"
+      style={{ left: place?.left ?? -9999, top: place?.top ?? -9999, width: place?.width ?? width }}
+      onSubmit={(e) => {
+        e.preventDefault();
+        void submit();
+      }}
+      onKeyDown={(e) => {
+        if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+        // A multi-line note keeps Enter as a newline; Cmd/Ctrl+Enter saves there. The current note is a single-line
+        // input, where Enter saves like the title and the time fields.
+        if ((e.target as HTMLElement).tagName === "TEXTAREA" && !(e.metaKey || e.ctrlKey)) return;
+        e.preventDefault();
+        void submit();
+      }}
+    >
+      <div className="mb-2 text-label font-semibold text-ink">{t("todos.calendar_draft_title")}</div>
+      <input
+        ref={titleRef}
+        type="text"
+        value={title}
+        maxLength={200}
+        onChange={(e) => onTitleChange(e.target.value)}
+        placeholder={t("todos.calendar_draft_title_placeholder")}
+        aria-label={t("todos.calendar_draft_title_placeholder")}
+        data-testid="todo-calendar-draft-title"
+        className={inputClass}
+      />
+      <input
+        type="text"
+        value={note}
+        maxLength={2000}
+        onChange={(e) => onNoteChange(e.target.value)}
+        placeholder={t("todos.calendar_draft_note_placeholder")}
+        aria-label={t("todos.calendar_draft_note_placeholder")}
+        data-testid="todo-calendar-draft-note"
+        className={cx(inputClass, "mt-2")}
+      />
+      <div className="mt-2 flex items-end gap-2">
+        <label className="min-w-0 flex-1">
+          <span className="mb-1 block text-[12px] font-medium text-ink-2">{t("todos.calendar_draft_start")}</span>
+          <input
+            type="time"
+            value={start}
+            onChange={(e) => setStart(e.target.value)}
+            aria-label={t("todos.calendar_draft_start")}
+            data-testid="todo-calendar-draft-start"
+            className={inputClass}
+          />
+        </label>
+        <span aria-hidden className="pb-2 text-ink-3">
+          –
+        </span>
+        <label className="min-w-0 flex-1">
+          <span className="mb-1 block text-[12px] font-medium text-ink-2">{t("todos.calendar_draft_end")}</span>
+          <input
+            type="time"
+            value={end}
+            onChange={(e) => setEnd(e.target.value)}
+            aria-label={t("todos.calendar_draft_end")}
+            data-testid="todo-calendar-draft-end"
+            className={inputClass}
+          />
+        </label>
+      </div>
+      {orderInvalid && (
+        <div role="alert" data-testid="todo-calendar-draft-error" className="mt-1.5 text-submeta text-red">
+          {t("todos.calendar_draft_end_before_start")}
+        </div>
+      )}
+      <div className="mt-3 flex justify-end gap-2">
+        <Button size="sm" tone="secondary" testId="todo-calendar-draft-cancel" type="button" onClick={() => onClose()}>
+          {t("todos.calendar_draft_cancel")}
+        </Button>
+        <Button size="sm" tone="primary" testId="todo-calendar-draft-save" type="submit" busy={busy} disabled={invalid}>
+          {t("todos.calendar_draft_save")}
+        </Button>
+      </div>
+    </form>,
     document.body,
   );
 }

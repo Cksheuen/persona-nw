@@ -67,11 +67,13 @@ describe("the calendar on a day the clocks change (#9851)", () => {
     it(`${name}: a 10:00 to-do and the moment sit in their clock hours`, () => {
       vi.setSystemTime(new Date(2026, month, date, 9, 30));
       draw([todo("a", { due_at: new Date(2026, month, date, 10).toISOString() })], new Date(2026, month, date).getTime());
-      // #27121's axis: 0:00–9:00 a 20 px band, 9:00 the moment's hour (40 + 10 px, the moment half way down), 10:00 the
-      // to-do's (its line 3 px under the hour's top), then a band
-      expect([...host.querySelectorAll<HTMLElement>('[data-testid="todo-calendar-band"]')].map((b) => [b.dataset.from, b.dataset.to])).toEqual([["0", "9"], ["11", "24"]]);
-      expect(blockTop("a")).toBe(20 + 50 + 3);
-      expect(nowTop()).toBe(20 + 25);
+      // Finding 3: the full 24-row grid. Hours 0–8 are nine 40 px rows (top 360), hour 9 is the moment's hour
+      // (40 + 10 px gap = 50 tall, top 360) with the moment half way down (385, inside the 368–402 clamp), and hour 10
+      // starts at 410 with its line 3 px under the top (413). No empty-run bands are collapsed any more.
+      expect([...host.querySelectorAll<HTMLElement>('[data-testid="todo-calendar-band"]')].map((b) => [b.dataset.from, b.dataset.to])).toEqual([]);
+      expect(host.querySelectorAll('[data-testid="todo-calendar-hour-line"]').length).toBe(24);
+      expect(blockTop("a")).toBe(413);
+      expect(nowTop()).toBe(385);
     });
 
     it(`${name}: picked up and let go where it is drawn, it keeps its time`, async () => {

@@ -194,6 +194,24 @@ func (b *inboxBook) applyConnector(id, name string, things []connector.InboxThin
 				if !containsItem(changed, open) {
 					changed = append(changed, open)
 				}
+			} else if open != nil {
+				// settleThing kept the item open: the "replied" was Persona's own tracked send and the thread waits for
+				// the peer's reply. larkx never sends a read receipt, so mark this owner-own move opened in Persona
+				// (seen) without setting source Read or filing; a connector read receipt still sets Read below.
+				mark := open.openedMoveMarker()
+				seenChanged := open.OpenedOf != mark
+				if seenChanged {
+					b.roundWrite(open)
+					open.OpenedOf = mark
+				}
+				if connectorReadApplies(open, t) {
+					b.roundWrite(open)
+					open.Read = true
+					seenChanged = true
+				}
+				if seenChanged && !containsItem(changed, open) {
+					changed = append(changed, open)
+				}
 			}
 			if !scoped {
 				changed = b.applyConnectorTerminalEntityLocked(id, open, done, t, now, changed)
@@ -211,12 +229,16 @@ func (b *inboxBook) applyConnector(id, name string, things []connector.InboxThin
 				b.setConnectorExternalPath(open, t)
 				b.replaceContextKeepingMergedMembers(open, open.Context)
 				index.note(open)
+				// The new move is unseen in Persona and in the source until evidence says otherwise: reset before
+				// noteReceived, because captureExternalInbox skips items still marked Read (a source-read owner must
+				// still get external routing for the next message).
+				if open.DoneAt == nil {
+					open.Read = false
+					open.OpenedOf = ""
+				}
 				b.noteReceived(open, prev, nil)
 				if t.Tier != "" {
 					b.noteTriaged(open)
-				}
-				if open.DoneAt == nil {
-					open.Read = false
 				}
 				b.offerParent(open, thingParent(t))
 				changed = append(changed, open)
@@ -251,8 +273,9 @@ func (b *inboxBook) applyConnector(id, name string, things []connector.InboxThin
 				changed = append(changed, open)
 			}
 			// Read elsewhere counts only for the item's newest move: an older thing read (a connector restarted after it
-			// moved the item to a later step it was not notified of) says nothing of whether that step was seen.
-			if t.Read && !open.Read && (t.At.IsZero() || !t.At.Before(open.UpdatedAt)) {
+			// moved the item to a later step it was not notified of) says nothing of whether that step was seen. The same
+			// move identity is proof in itself even when its timestamp compares oddly (clock skew, a release key).
+			if connectorReadApplies(open, t) {
 				b.roundWrite(open)
 				open.Read = true
 				if open.Tier != "" && open.Tier != TierAction { // untriaged ones are settled by triage
@@ -386,6 +409,17 @@ func (b *inboxBook) applyConnectorTerminalEntityLocked(id string, open, done *In
 func connectorInboxItemID(source, thread, last string) string {
 	sum := sha1.Sum([]byte(thread + "\n" + last))
 	return source + ":" + hex.EncodeToString(sum[:8])
+}
+
+// connectorReadApplies reports whether a thing's read evidence concerns the move the open item currently holds. Read
+// state is per move: an older thing (a different Last, sent earlier than the item's newest move) says nothing about
+// that newer move, while the same move identity is evidence in itself even if its timestamp compares oddly (clock
+// skew, a connector's release key). A thing with no read evidence or an item already read does not apply. Under b.mu.
+func connectorReadApplies(open *InboxItem, t connector.InboxThing) bool {
+	if !t.Read || open.Read {
+		return false
+	}
+	return open.Last == t.Last || t.At.IsZero() || !t.At.Before(open.UpdatedAt)
 }
 
 // settleThing ends an open item a thing says is over: the user's own reply in the source is recorded as such (and the

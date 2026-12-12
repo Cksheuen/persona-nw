@@ -20,6 +20,7 @@ func init() {
 		"POST /api/v1/inbox/todo":                   ScopeInboxWrite,
 		"POST /api/v1/inbox/todo/undo":              ScopeInboxWrite,
 		"POST /api/v1/inbox/{id}/done":              ScopeInboxWrite,
+		"POST /api/v1/inbox/{id}/read":              ScopeInboxWrite,
 		"POST /api/v1/inbox/{id}/draft":             ScopeInboxWrite,
 		"POST /api/v1/inbox/{id}/reply":             ScopeInboxWrite,
 		"POST /api/v1/inbox/{id}/retry":             ScopeInboxWrite,

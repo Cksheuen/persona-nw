@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 // The calendar as the iPhone draws it after Apple's Calendar (#18857, views/TodoCalendar.tsx): a day of the month shows
 // three to-dos, or two and "N more to-dos", which lists the day (#27121); on the axis every to-do is a line of its own in
-// its hour, the day's with its time, past six in an hour five and "N more to-dos"; a run of empty hours is a band that
-// opens; the All day row shows six on a day and three a day on a week, else one fewer and "N more to-dos"; the year puts
-// a dot under each day with an open to-do and opens a month; a to-do's tick marks it done or open again without opening
-// it; the Chinese calendar's days show in Simplified Chinese only. The data is made up.
+// its hour, the day's with its time, past six in an hour five and "N more to-dos"; the axis always keeps all 24 hour
+// rows (review round 2 #3); the All day row shows six on a day and three a day on a week, else one fewer and "N more
+// to-dos"; the year puts a dot under each day with an open to-do and opens a month; a to-do's tick marks it done or open
+// again without opening it; the Chinese calendar's days show in Simplified Chinese only. The data is made up.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
@@ -190,14 +190,16 @@ describe("the day and the week (#18857)", () => {
     expect(onOpen).not.toHaveBeenCalled();
   });
 
-  it("a run of empty hours is one band; a click opens its hours", () => {
+  it("always draws all 24 real hour rows even with an item; empty runs no longer collapse to bands", () => {
     draw([todo("a", { due_at: iso(at(1, 14)) })], "day");
-    const bands = () => all("todo-calendar-band").map((b) => [Number(b.dataset.from), Number(b.dataset.to)]);
-    // 9:00 is the moment's hour, never a band
-    expect(bands()).toEqual([[0, 9], [10, 14], [15, 24]]);
-    expect(all("todo-calendar-band")[1].getAttribute("aria-label")).toBe(t("todos.calendar_show_hours", { from: clock(at(1, 10)), to: clock(at(1, 14)) }));
-    click(all("todo-calendar-band")[1]);
-    expect(bands()).toEqual([[0, 9], [15, 24]]);
+    // Review round 2 finding 3: the grid never collapses empty hours, so there is no band to click open and creating a
+    // second item never needs opening one first. The pure band/open behaviour still has lib coverage in todo-calendar.test.
+    expect(all("todo-calendar-band")).toEqual([]);
+    expect(all("todo-calendar-hour-line")).toHaveLength(24);
+    expect(all("todo-calendar-hour-label").map((el) => Number(el.dataset.hour))).toContain(14);
+    // the 14:00 item still sits on its own row (one pad px under the 14:00 line)
+    const itemTop = parseFloat((document.querySelector(`[data-todo-id="a"]`)!.parentElement as HTMLElement).style.top);
+    expect(itemTop).toBe(14 * 40 + 3 + 10); // hours 0–8 are 40 px, hour 9 carries the 10 px moment gap
   });
 
   it("the All day row: six on a day, three a day on a week, else one fewer and N more to-dos, which shows them all", () => {

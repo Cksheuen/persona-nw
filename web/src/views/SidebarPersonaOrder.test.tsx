@@ -1,14 +1,16 @@
 // @vitest-environment jsdom
-// Task 2.1 (task-sidebar.md): the Persona section lists every other Persona conversation ABOVE the main conversation.
-// The main chat row is the section's last row, never the pinned first row it used to be.
+// Round 2 of the Persona section order (owner request, 2026-12-12): top to bottom the section must be
+// 1. the main conversation row, 2. View all chats, 3. the recent chats list (directions, tags, waiting, Recent).
+// Round 1 had put every other chat above the main row via the Section's pinnedAfter slot; this file pins the corrected order.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+const viewport = vi.hoisted(() => ({ narrow: false }));
 vi.hoisted(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
-  window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
+  window.matchMedia ??= ((query: string) => ({ get matches() { return query === "(max-width: 1023px)" && viewport.narrow; }, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
-import { initI18n } from "../i18n";
+import { initI18n, t } from "../i18n";
 import { resetDirectionNames } from "../lib/direction-names";
 import { resetDirectionTree } from "../lib/direction-tree";
 import { resetSidebarPrefs } from "../lib/sidebar-pages";
@@ -49,6 +51,7 @@ const flush = async () => {
 beforeEach(async () => {
   localStorage.clear();
   sessionStorage.clear();
+  viewport.narrow = false;
   reset();
   resetSidebarPrefs();
   resetDirectionTree();
@@ -74,30 +77,86 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("Persona section order", () => {
-  it("renders every other Persona chat before the main conversation row", async () => {
-    await act(() => refresh());
-    act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
-    await flush();
+const renderSidebar = async () => {
+  await act(() => refresh());
+  act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
+  await flush();
+};
 
-    // wide layout: exactly one main row, the section's last row (the head icon only renders narrow/without assistant)
+// The Persona section element (the group carrying the "Persona chats" heading).
+const personaSection = (): HTMLElement =>
+  [...host.querySelectorAll("button[aria-expanded]")]
+    .find((b) => b.textContent?.includes("Persona chats"))!
+    .closest("[data-sidebar-group]")!;
+
+describe("Persona section order", () => {
+  it("pins main chat -> View all chats -> the first recent chat row in explicit DOM order", async () => {
+    await renderSidebar();
+
+    // wide layout: exactly one main row, the section's first row (the head icon only renders narrow/without assistant)
     const mainRows = host.querySelectorAll<HTMLAnchorElement>("[data-main-chat-row]");
     expect(mainRows.length).toBe(1);
     const main = mainRows[0]!;
     // PersonaRow routes to the persona home route; identity is carried by the data attribute, not the href
     expect(main.getAttribute("href")).toBe("/");
 
+    const section = personaSection();
+    const viewAll = section.querySelector<HTMLAnchorElement>('a[href="/history"]')!;
+    expect(viewAll).not.toBeNull();
+    const firstChat = section.querySelector<HTMLAnchorElement>(`a[href="/persona/lead-1"]`)!;
+    expect(firstChat).not.toBeNull();
+
+    // the exact top-to-bottom anchor order inside the section, excluding the title's compose control
+    const sectionLinks = [...section.querySelectorAll<HTMLAnchorElement>("a")]
+      .filter((a) => a.getAttribute("href") !== "/persona/new");
+    expect(sectionLinks[0]).toBe(main);
+    expect(sectionLinks[1]).toBe(viewAll);
+    expect(sectionLinks[2]).toBe(firstChat);
+
+    // and the document-position contract for every other chat
     for (const id of ["lead-1", "recent-1", "old-1"]) {
       const other = host.querySelector<HTMLAnchorElement>(`a[href="/persona/${id}"]`)!;
       expect(other).not.toBeNull();
-      // the other chat precedes the main row in document order
-      expect(other.compareDocumentPosition(main) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+      expect(viewAll.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     }
+  });
 
-    // the last real conversation link in the scroll column precedes the main row too
-    const personaLinks = [...host.querySelectorAll<HTMLAnchorElement>("[data-sidebar-rows] a[href^='/persona/']")]
-      .filter((a) => !a.getAttribute("href")?.endsWith("/new"));
-    const lastOther = personaLinks.at(-1)!;
-    expect(lastOther.compareDocumentPosition(main) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+  it("keeps the main row first and View all above the list when the section is folded open again, and hides View all folded", async () => {
+    localStorage.setItem("fold:persona", "1");
+    await renderSidebar();
+
+    const section = personaSection();
+    // folded: the main row stays mounted and outside the inert fold body; View all is inside the folded body
+    const main = section.querySelector<HTMLAnchorElement>("[data-main-chat-row]")!;
+    expect(main.isConnected).toBe(true);
+    expect(main.closest("[inert]")).toBeNull();
+    expect(section.querySelector('a[href="/history"]')).toBeNull();
+
+    const toggle = [...host.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")]
+      .find((b) => b.textContent?.includes("Persona chats"))!;
+    await act(async () => toggle.click());
+    await flush();
+
+    const viewAll = section.querySelector<HTMLAnchorElement>('a[href="/history"]')!;
+    const firstChat = section.querySelector<HTMLAnchorElement>(`a[href="/persona/lead-1"]`)!;
+    expect(main.compareDocumentPosition(viewAll) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(viewAll.compareDocumentPosition(firstChat) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("applies the same order in the narrow drawer: the header main row, then View all, then the chats", async () => {
+    viewport.narrow = true;
+    await renderSidebar();
+
+    // the header keeps its icon-sized PersonaRow (no row variant in the section)
+    const headerMain = host.querySelector<HTMLAnchorElement>(`a[aria-description="${t("sidebar.persona_main")}"]`);
+    expect(headerMain).not.toBeNull();
+    expect(host.querySelectorAll("[data-main-chat-row]")).toHaveLength(0);
+
+    const section = personaSection();
+    const viewAll = section.querySelector<HTMLAnchorElement>('a[href="/history"]')!;
+    const firstChat = section.querySelector<HTMLAnchorElement>(`a[href="/persona/lead-1"]`)!;
+    expect(viewAll.compareDocumentPosition(firstChat) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // the header main row precedes the whole section
+    expect(headerMain!.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });

@@ -10,6 +10,7 @@ import { machineID, sessionID } from "../../lib/ids-wire";
 import { chooseManager, MANAGER_HEADER, shownManager } from "../../lib/manager-choice";
 import { href } from "../../lib/router";
 import { reset as resetStore } from "../../lib/store";
+import { axisY, planAxis } from "../../lib/todo-calendar";
 import { Toasts } from "../../ui/atoms";
 import {
   delegatedTaskRoute,
@@ -146,7 +147,7 @@ describe("PersonalTodosPage", () => {
       makeItem({ id: "todo_c", title: "Pack for the trip", notes: "", checklist: [{ id: "s1", title: "Passport", done: false }] }),
     ];
     vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ items }));
-    await act(async () => root.render(<PersonalTodosPage path={[]} />));
+    await act(async () => root.render(<PersonalTodosPage path={["list"]} />));
     await settle();
     const field = host.querySelector<HTMLInputElement>(`input[placeholder="${t("personal-todos.search_placeholder")}"]`)!;
     expect(field).not.toBeNull();
@@ -193,7 +194,7 @@ describe("PersonalTodosPage", () => {
     };
     let withDue = true;
     vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json(withDue ? { items, due } : { items }));
-    await act(async () => root.render(<PersonalTodosPage path={[]} />));
+    await act(async () => root.render(<PersonalTodosPage path={["list"]} />));
     await settle();
     const keys = () => [...host.querySelectorAll('[data-testid="personal-todos-due-section"]')].map((el) => el.getAttribute("data-due"));
     expect(keys()).toEqual(["overdue", "due_today", "later"]);
@@ -206,7 +207,7 @@ describe("PersonalTodosPage", () => {
     expect(host.querySelector('[data-testid="personal-todos-due-rest"]')?.textContent).toContain("Just added");
     // A module without `due` keeps the list as it was (grouped by the user's sections when there are any).
     withDue = false;
-    await act(async () => root.render(<PersonalTodosPage key="without-due" path={[]} />));
+    await act(async () => root.render(<PersonalTodosPage key="without-due" path={["list"]} />));
     await settle();
     expect(keys()).toEqual([]);
     expect(host.querySelector('[data-testid="personal-todos-list-section"][data-section="Health"]')?.textContent).toContain("Dentist appointment");
@@ -214,7 +215,7 @@ describe("PersonalTodosPage", () => {
 
   it("shows a Settings action when a direct visit reaches an assistant without the collection route", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("404 page not found", { status: 404 }));
-    await act(async () => root.render(<PersonalTodosPage path={[]} />));
+    await act(async () => root.render(<PersonalTodosPage path={["list"]} />));
     await settle();
 
     expect(host.textContent).toContain("This feature is turned off for the current assistant.");
@@ -304,7 +305,7 @@ describe("PersonalTodosPage", () => {
       return new Response("{}", { status: 404 });
     });
 
-    act(() => root.render(<PersonalTodosPage path={[]} />));
+    act(() => root.render(<PersonalTodosPage path={["list"]} />));
     await settle();
     expect(host.textContent).toContain("Renew passport");
     expect(calls[0]!.manager).toBe("alpha");
@@ -515,7 +516,7 @@ describe("PersonalTodosPage", () => {
       return Response.json({});
     });
 
-    act(() => root.render(<PersonalTodosPage path={[]} />));
+    act(() => root.render(<PersonalTodosPage path={["list"]} />));
     await settle();
 
     // Linked task card badge renders on row with safe /tasks/{id} route
@@ -632,7 +633,7 @@ describe("PersonalTodosPage", () => {
       return Response.json({});
     });
 
-    act(() => root.render(<PersonalTodosPage path={[]} />));
+    act(() => root.render(<PersonalTodosPage path={["list"]} />));
     await settle();
 
     act(() => host.querySelector<HTMLButtonElement>('[data-testid="personal-todo-open-handoff"]')!.click());
@@ -761,7 +762,7 @@ describe("PersonalTodosPage", () => {
       return new Response("{}", { status: 404 });
     });
 
-    act(() => root.render(<PersonalTodosPage path={[]} />));
+    act(() => root.render(<PersonalTodosPage path={["list"]} />));
     await settle();
 
     act(() => host.querySelector<HTMLButtonElement>('[data-testid="personal-todos-import-btn"]')!.click());
@@ -843,7 +844,7 @@ describe("PersonalTodosPage", () => {
       return new Response("{}", { status: 404 });
     });
 
-    act(() => root.render(<PersonalTodosPage path={[]} />));
+    act(() => root.render(<PersonalTodosPage path={["list"]} />));
     await settle();
     expect(host.textContent).toContain("Alpha task");
 
@@ -958,7 +959,7 @@ describe("PersonalTodosPage", () => {
       return new Response("{}", { status: 404 });
     });
 
-    act(() => root.render(<PersonalTodosPage path={[]} />));
+    act(() => root.render(<PersonalTodosPage path={["list"]} />));
     await settle();
 
     // Open drawer
@@ -1027,7 +1028,7 @@ describe("PersonalTodosPage", () => {
       return Response.json({});
     });
 
-    act(() => root.render(<PersonalTodosPage path={[]} />));
+    act(() => root.render(<PersonalTodosPage path={["list"]} />));
     await settle();
 
     // Row badge displays the newest hand-off (last element) plus count of earlier hand-offs
@@ -1085,7 +1086,7 @@ describe("PersonalTodosPage", () => {
       return Response.json({});
     });
 
-    act(() => root.render(<PersonalTodosPage path={[]} />));
+    act(() => root.render(<PersonalTodosPage path={["list"]} />));
     await settle();
 
     const clickBackdrop = () => {
@@ -1210,7 +1211,7 @@ describe("PersonalTodosPage", () => {
       return Response.json({});
     });
 
-    act(() => root.render(<PersonalTodosPage path={[]} />));
+    act(() => root.render(<PersonalTodosPage path={["list"]} />));
     await settle();
 
     act(() => host.querySelector<HTMLElement>('[data-item-id="todo_sched1"]')!.click());
@@ -1304,7 +1305,7 @@ describe("PersonalTodosPage", () => {
     expect(patches.at(-1)).toEqual({ remind_at: null });
   });
 
-  it("switches smoothly across List | Board | Calendar views, persists preference, and groups list items by section with inline quick-add", async () => {
+  it("defaults to Calendar, orders Calendar | List | Board, keeps an explicit URL view, and persists the choice", async () => {
     const store: PersonalTodo[] = [
       makeItem({ id: "todo_def", title: "Buy coffee" }),
       makeItem({ id: "todo_trv", title: "Book flights", section: "Travel" }),
@@ -1334,19 +1335,24 @@ describe("PersonalTodosPage", () => {
       return Response.json({});
     });
 
+    // No view segment and no saved preference: Calendar is the first and default tab (owner request 2c).
     act(() => root.render(<PersonalTodosPage path={[]} />));
     await settle();
+    expect(host.querySelector('[data-testid="personal-calendar"]')).not.toBeNull();
 
-    // Top bar has List | Board | Calendar
+    // Top bar order is Calendar | List | Board.
     const viewGroup = host.querySelector<HTMLElement>(`header [role="radiogroup"][aria-label="${t("personal-todos.view_mode")}"]`)!;
     const viewButtons = [...viewGroup.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
     expect(viewButtons.map((b) => b.textContent)).toEqual([
+      t("personal-todos.view_calendar"),
       t("personal-todos.view_list"),
       t("personal-todos.view_board"),
-      t("personal-todos.view_calendar"),
     ]);
+    expect(viewButtons[0]!.getAttribute("aria-checked")).toBe("true");
 
-    // List view groups items by Default + Travel when custom sections exist, and supports per-section inline Enter create
+    // List view groups items by Default + Travel when custom sections exist, and supports per-section inline Enter create.
+    act(() => viewButtons[1]!.click());
+    await settle();
     const listSections = [...host.querySelectorAll<HTMLElement>('[data-testid="personal-todos-list-section"]')];
     expect(listSections.map((el) => el.getAttribute("data-section"))).toEqual(["", "Travel"]);
 
@@ -1362,26 +1368,71 @@ describe("PersonalTodosPage", () => {
     expect(posts).toEqual([{ title: "Pack adapter", section: "Travel" }]);
     expect(host.textContent).toContain("Pack adapter");
 
-    // Switch to Board -> renders board with Default first, then Travel
-    act(() => viewButtons[1]!.click());
+    // Board is the third tab -> renders board with Default first, then Travel
+    act(() => viewButtons[2]!.click());
     await settle();
     expect(host.querySelector('[data-testid="personal-todos-board"]')).not.toBeNull();
     const cols = [...host.querySelectorAll<HTMLElement>('[data-testid="personal-todo-board-column"]')];
     expect(cols.map((c) => c.getAttribute("data-section"))).toEqual(["", "Travel"]);
 
-    // Switch to Calendar -> renders calendar
-    act(() => viewButtons[2]!.click());
+    // Calendar is the first tab -> renders calendar
+    act(() => viewButtons[0]!.click());
     await settle();
     expect(host.querySelector('[data-testid="personal-calendar"]')).not.toBeNull();
 
     // Switch back to Board and remount with empty path -> restores saved Board preference
-    act(() => viewButtons[1]!.click());
+    act(() => viewButtons[2]!.click());
     await settle();
     act(() => root.unmount());
     root = createRoot(host);
     act(() => root.render(<PersonalTodosPage path={[]} />));
     await settle();
     expect(host.querySelector('[data-testid="personal-todos-board"]')).not.toBeNull();
+  });
+
+  it("ignores the pre-v2 List key, honors the v2 saved List, and writes an explicit List segment", async () => {
+    const item = makeItem({ id: "todo_saved", title: "Saved list view" });
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ items: [item] }));
+
+    // The old key from before the calendar-first default must no longer win: the new default is Calendar once.
+    localStorage.setItem("persona.personal-todos.view", "list");
+    act(() => root.render(<PersonalTodosPage path={[]} />));
+    await settle();
+    expect(host.querySelector('[data-testid="personal-calendar"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="personal-todos-list"]')).toBeNull();
+
+    // The bumped v2 key is the live preference and still restores List.
+    act(() => root.unmount());
+    root = createRoot(host);
+    localStorage.removeItem("persona.personal-todos.view");
+    localStorage.setItem("persona.personal-todos.view.v2", "list");
+    act(() => root.render(<PersonalTodosPage path={[]} />));
+    await settle();
+    expect(host.querySelector('[data-testid="personal-todos-list"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="personal-calendar"]')).toBeNull();
+
+    // An explicit URL segment still wins over the saved preference.
+    act(() => root.unmount());
+    root = createRoot(host);
+    act(() => root.render(<PersonalTodosPage path={["calendar"]} />));
+    await settle();
+    expect(host.querySelector('[data-testid="personal-calendar"]')).not.toBeNull();
+
+    // Choosing List must navigate with the explicit ["list"] path, not the empty module root (finding 4).
+    const oldPath = location.pathname;
+    window.history.pushState({}, "", "/personal-todos");
+    const router = await import("../../lib/router");
+    const navigate = vi.spyOn(router, "navigate").mockImplementation(() => {});
+    try {
+      const viewGroup = host.querySelector<HTMLElement>(`header [role="radiogroup"][aria-label="${t("personal-todos.view_mode")}"]`)!;
+      const listButton = [...viewGroup.querySelectorAll<HTMLButtonElement>('[role="radio"]')][1]!;
+      act(() => listButton.click());
+      await settle();
+      expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ name: "module", module: "personal-todos", path: ["list"] }), true);
+    } finally {
+      navigate.mockRestore();
+      window.history.pushState({}, "", oldPath);
+    }
   });
 
   it("supports creating, validating (empty/duplicate/64 runes), renaming (with failure rollback), and deleting empty sections on the Board", async () => {
@@ -1710,7 +1761,7 @@ describe("quick add with an end time (owner calendar request 5)", () => {
       if (url.pathname === "/api/v1/modules/personal-todos/items") return Response.json({ items: [] });
       return Response.json({});
     });
-    await act(async () => root.render(<PersonalTodosPage path={[]} />));
+    await act(async () => root.render(<PersonalTodosPage path={["list"]} />));
     await settle();
 
     const openDetails = () => act(() => host.querySelector<HTMLButtonElement>('[data-testid="personal-todos-toggle-details"]')!.click());
@@ -1742,5 +1793,66 @@ describe("quick add with an end time (owner calendar request 5)", () => {
     await settle();
     expect(posts[1]).toMatchObject({ due_at: expect.any(String) });
     expect(posts[1]!.end_at).toBeUndefined();
+  });
+});
+
+describe("calendar draft popover creates a timed to-do without leaving the calendar (owner request 2b)", () => {
+  it("clicks the empty day axis, saves via Enter, POSTs due_at/end_at, and stays on Calendar", async () => {
+    // Freeze the clock on the day before the deep-linked anchor so the anchor axis has no moment gap:
+    // every hour is a uniform 40 px row, matching the showAllHours plan the empty-day fix renders.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const now = new Date(2026, 11, 11, 9, 0).getTime();
+    vi.setSystemTime(now);
+
+    const posts: Record<string, unknown>[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = new URL(String(input), location.origin);
+      const method = init?.method ?? "GET";
+      if (url.pathname === "/api/v1/modules/personal-todos/items" && method === "POST") {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        posts.push(body);
+        return Response.json({ item: makeItem({ id: "todo_draft_1", ...body }) }, { status: 201 });
+      }
+      if (url.pathname === "/api/v1/modules/personal-todos/calendar") {
+        return Response.json({ time_zone: "UTC", entries: [] });
+      }
+      if (url.pathname === "/api/v1/modules/personal-todos/items") return Response.json({ items: [] });
+      return Response.json({});
+    });
+
+    const day = new Date(2026, 11, 12).getTime();
+    await act(async () => root.render(<PersonalTodosPage path={["calendar", "day", "2026-12-12"]} />));
+    await settle(12);
+
+    const column = host.querySelector<HTMLElement>('[data-testid="todo-calendar-column"]');
+    expect(column).not.toBeNull();
+    column!.getBoundingClientRect = () => ({ top: 0, bottom: 2000, left: 0, right: 400, width: 400, height: 2000, x: 0, y: 0, toJSON() {} }) as DOMRect;
+
+    const plan = planAxis([day], [], now, { showAllHours: true });
+    // 14:22 snaps to the 14:00 slot; the click draft spans 14:00-15:00.
+    const y = axisY(plan, 14 * 60 + 22);
+    act(() => void column!.dispatchEvent(new MouseEvent("click", { clientX: 100, clientY: y, bubbles: true, cancelable: true })));
+
+    const popover = document.body.querySelector<HTMLElement>('[data-testid="todo-calendar-draft-popover"]');
+    expect(popover).not.toBeNull();
+    expect(popover!.querySelector<HTMLInputElement>('[data-testid="todo-calendar-draft-start"]')!.value).toBe("14:00");
+    expect(popover!.querySelector<HTMLInputElement>('[data-testid="todo-calendar-draft-end"]')!.value).toBe("15:00");
+
+    const title = popover!.querySelector<HTMLInputElement>('[data-testid="todo-calendar-draft-title"]')!;
+    act(() => setControlValue(title, "Calendar draft"));
+    await act(async () => {
+      title.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await Promise.resolve();
+    });
+    await settle(12);
+
+    expect(posts).toHaveLength(1);
+    expect(posts[0]!.title).toBe("Calendar draft");
+    expect(Date.parse(posts[0]!.due_at as string)).toBe(new Date(2026, 11, 12, 14, 0).getTime());
+    expect(Date.parse(posts[0]!.end_at as string)).toBe(new Date(2026, 11, 12, 15, 0).getTime());
+    // No navigation to the list / full form: the calendar stays mounted and the popover closes.
+    expect(host.querySelector('[data-testid="personal-calendar"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="personal-todos-list"]')).toBeNull();
+    expect(document.body.querySelector('[data-testid="todo-calendar-draft-popover"]')).toBeNull();
   });
 });

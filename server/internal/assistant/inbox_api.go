@@ -158,6 +158,28 @@ func (s *Service) inboxRoutes() {
 		}
 		apierr.WriteJSON(w, it)
 	})
+	s.handle("POST /api/v1/inbox/{id}/read", func(w http.ResponseWriter, r *http.Request) {
+		if !s.inboxUp(w, r) {
+			return
+		}
+		// The client names the move it saw (version/last/updated_at); an empty body is accepted for older clients
+		// and marks the current move.
+		var expect inboxReadExpect
+		if err := json.NewDecoder(r.Body).Decode(&expect); err != nil && !errors.Is(err, io.EOF) {
+			apierr.Write(w, http.StatusBadRequest, err)
+			return
+		}
+		it, err := s.setInboxRead(r.Context(), r.PathValue("id"), expect)
+		if err != nil {
+			if errors.Is(err, errNoInboxItem) {
+				apierr.Write(w, http.StatusNotFound, err)
+			} else {
+				apierr.Write(w, http.StatusInternalServerError, err)
+			}
+			return
+		}
+		apierr.WriteJSON(w, it)
+	})
 	s.handle("POST /api/v1/inbox/{id}/draft", func(w http.ResponseWriter, r *http.Request) {
 		if !s.inboxUp(w, r) {
 			return
@@ -540,6 +562,75 @@ func (s *Service) setInboxDone(ctx context.Context, id string, done, dismiss boo
 	b.settleFiling(w)
 	b.mu.Unlock()
 	failed := s.saveInboxFilings(ctx, []*inboxFiling{w})
+	if failed[id] {
+		return InboxItem{}, errInboxNotPersisted
+	}
+	b.mu.Lock()
+	out := it.listed()
+	b.mu.Unlock()
+	return out, nil
+}
+
+// inboxReadExpect is the move the client drew its dot state from: the listed version (id + Last), and/or the raw
+// Last and updated_at it saw. An empty expectation marks whatever move is current (older clients).
+type inboxReadExpect struct {
+	Version   string `json:"version"`
+	Last      string `json:"last"`
+	UpdatedAt string `json:"updated_at"`
+}
+
+// matches reports whether the client saw the item's current move. A stale expectation (a newer message landed between
+// list and POST) fails, so the open is not recorded against the wrong move.
+func (e inboxReadExpect) matches(it *InboxItem) bool {
+	if e.Version != "" && e.Version != inboxVersion(it) {
+		return false
+	}
+	if e.Last != "" && e.Last != it.Last {
+		return false
+	}
+	if e.UpdatedAt != "" {
+		if seenAt, err := time.Parse(time.RFC3339Nano, e.UpdatedAt); err == nil && !seenAt.Equal(it.UpdatedAt) {
+			return false
+		}
+	}
+	return true
+}
+
+// setInboxRead records that the owner opened the item's current move in Persona (OpenedOf). It deliberately does NOT
+// set the source-evidence Read flag: Read stays evidence from the source and drives triage auto-filing and
+// read-elsewhere filing. The mark is durable and idempotent for the same move; a newer move changes the marker and
+// makes the dot return. A stale expectation is a no-op that returns the current item so the client drops its
+// optimistic mark.
+func (s *Service) setInboxRead(ctx context.Context, id string, expect inboxReadExpect) (InboxItem, error) {
+	b := &s.inbox
+	b.mu.Lock()
+	it, ok := b.items[id]
+	if !ok {
+		b.mu.Unlock()
+		return InboxItem{}, errNoInboxItem
+	}
+	if !expect.matches(it) {
+		out := it.listed()
+		b.mu.Unlock()
+		return out, nil
+	}
+	marker := it.openedMoveMarker()
+	if it.OpenedOf == marker { // already opened this move (another device, an earlier open): nothing to write
+		out := it.listed()
+		b.mu.Unlock()
+		return out, nil
+	}
+	prevOpened := it.OpenedOf
+	move := it.Last
+	it.OpenedOf = marker
+	b.mu.Unlock()
+	failed := s.saveInboxUndo(ctx, []*InboxItem{it}, func(failed map[string]bool) {
+		// The save answers with b.mu held (saveInboxPrepared); undo only a row that did not land, an item still in
+		// place, and a move that did not advance meanwhile.
+		if failed[id] && b.items[id] == it && it.Last == move && it.OpenedOf == marker {
+			it.OpenedOf = prevOpened
+		}
+	})
 	if failed[id] {
 		return InboxItem{}, errInboxNotPersisted
 	}

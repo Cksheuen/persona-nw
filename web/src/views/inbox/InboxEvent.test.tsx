@@ -798,7 +798,10 @@ describe("收件箱事件：详情", () => {
     expect(button.disabled).toBe(true);
     expect(button.getAttribute("aria-busy")).toBe("true");
     await act(async () => button.click());
+    // Opening the detail reports the current move seen first (the Feishu DM dot fix), carrying the move marker and the
+    // item's manager; the retry follows. The exact ordered POST list (not a filtered retry-only view) pins both calls.
     expect(calls.list.filter((c) => c.method === "POST")).toEqual([
+      { path: "/inbox/lark:oc_demo6:600/read", method: "POST", json: { updated_at: "2026-11-05T05:00:00Z" }, headers: { "X-Persona-Manager": "m-work" } },
       { path: "/inbox/lark:oc_demo6:600/retry", method: "POST", headers: { "X-Persona-Manager": "m-work" } },
     ]);
     await act(async () => resolveRetry(retried));

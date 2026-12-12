@@ -945,6 +945,7 @@ inbox.write          POST /api/v1/inbox/{id}/done
 inbox.write          POST /api/v1/inbox/{id}/draft
 inbox.write          POST /api/v1/inbox/{id}/handoff
 -                    POST /api/v1/inbox/{id}/handoff/queue
+inbox.write          POST /api/v1/inbox/{id}/read
 inbox.write          POST /api/v1/inbox/{id}/reply
 inbox.write          POST /api/v1/inbox/{id}/retry
 inbox.write          POST /api/v1/inbox/{id}/suggestion

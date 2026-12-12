@@ -58,7 +58,9 @@ import { Menu, cx, useMenu, useNow, type MenuItem } from "../ui/atoms";
 import { Icon } from "../ui/icons";
 import { Segmented } from "./assistant/parts";
 import { DayFigure, Month, Year, type MonthStyle } from "./TodoCalendarMonth";
-import { AxisBlock, AxisLine, EntryLine, FoldPopover, MorePill, clock, formatMonthDay, type DragStart, type ResizeStart, type TickEntry } from "./TodoCalendarParts";
+import { AxisBlock, AxisLine, CalendarDraftPopover, EntryLine, FoldPopover, MorePill, clock, formatMonthDay, type CalendarDraftInput, type DragStart, type ResizeStart, type TickEntry } from "./TodoCalendarParts";
+
+export type { CalendarDraftInput };
 
 const GUTTER = 60;
 /** Room the axis opens with above its first hour: that hour's label sits across its line and would be cut. */
@@ -99,6 +101,25 @@ interface RangeSelection {
   day: number;
   startMin: number;
   endMin: number;
+}
+
+/** A range handed to the light create popover: the absolute moments and the block rect it anchors to. `col` is the
+ * column element the selection was made in, so a scroll can re-measure the anchor and close can return focus to it. */
+interface DraftSelection {
+  day: number;
+  startAt: number;
+  endAt: number;
+  anchorRect: DOMRect;
+  col: HTMLElement;
+}
+
+/** The viewport rect of the block for `startAt`–`endAt` on `day`, at least MIN_BLOCK_HEIGHT tall; the popover anchors
+ * to it and the persistent draft block is drawn at the same geometry. */
+function axisSelectionRect(col: HTMLElement, plan: AxisPlan | null, day: number, startAt: number, endAt: number): DOMRect {
+  const box = col.getBoundingClientRect();
+  const top = plan ? axisY(plan, minutesInto(startAt, day)) : 0;
+  const bottom = plan ? axisY(plan, minutesInto(endAt, day)) : AXIS.hour;
+  return new DOMRect(box.left + 2, box.top + top, Math.max(1, box.width - 4), Math.max(MIN_BLOCK_HEIGHT, bottom - top));
 }
 
 /** Where an item dragged from the day's work list would land (the list drags without the calendar's own pointer). */
@@ -163,6 +184,7 @@ function Axis({
   onOpen,
   onTick,
   onAdd,
+  onCreateDraft,
   onPickDay,
   drag,
   onDrag,
@@ -186,6 +208,8 @@ function Axis({
   onOpen: (id: string) => void;
   onTick?: TickEntry;
   onAdd: (slot: CalendarSlot) => void;
+  /** When provided, click/drag on the empty axis opens the light create popover instead of calling `onAdd`. */
+  onCreateDraft?: (input: CalendarDraftInput) => void | boolean | Promise<void | boolean>;
   onPickDay: (day: number) => void;
   drag: Dragging | null;
   onDrag?: DragStart;
@@ -203,12 +227,47 @@ function Axis({
   const [open, setOpen] = useState<ReadonlySet<number>>(() => new Set());
   const [full, setFull] = useState<ReadonlySet<number>>(() => new Set());
   const [allDayWhole, setAllDayWhole] = useState(false);
-  const plan = useMemo(() => planAxis(days, timed, now, { open, full }), [days, timed, now, open, full]);
+  // A click/drag selection awaiting the light create popover; the block stays drawn until Save/Esc/Cancel.
+  const [draft, setDraft] = useState<DraftSelection | null>(null);
+  // Title/note live here rather than in the popover: a second selection re-keys the popover (its times reset) while the
+  // typed text carries over to the new range (review round 2 finding 2).
+  const [draftTitle, setDraftTitle] = useState("");
+  const [draftNote, setDraftNote] = useState("");
+  // The day columns, for returning focus to the column that opened the popover.
+  const columnRefs = useRef(new Map<number, HTMLElement>());
+  // The full 24-hour grid is always drawn in both Day and Week views (#27121 follow-up): collapsing empty runs into
+  // bands meant an empty day looked empty and, once a first item existed, creating the second needed another click on a
+  // band. Bands remain in the plan/lib for the range tests and any future opt-in, but the axis never collapses here.
+  const showAllHours = true;
+  const plan = useMemo(() => planAxis(days, timed, now, { open, full, showAllHours }), [days, timed, now, open, full, showAllHours]);
   useLayoutEffect(() => {
     planRef.current = plan;
   });
-  // Pointer-down-drag on empty axis space selects a 15-minute range (owner request 5).
-  const { range, start: startRange } = useRangeSelect(onAdd, planRef);
+  // Pointer-down-drag on empty axis space selects a 15-minute range (owner request 5). When the page provides the
+  // popover create path, the selection opens the draft popover; otherwise it hands the slot straight to `onAdd`.
+  const completeRange = useCallback(
+    (slot: CalendarSlot, rect: DOMRect, col: HTMLElement) => {
+      if (onCreateDraft && slot.at !== undefined && slot.endAt !== undefined) {
+        setDraft({ day: slot.day, startAt: slot.at, endAt: slot.endAt, anchorRect: rect, col });
+      } else {
+        onAdd(slot);
+      }
+    },
+    [onCreateDraft, onAdd],
+  );
+  const closeDraft = useCallback(() => {
+    const day = draft?.day;
+    setDraft(null);
+    setDraftTitle("");
+    setDraftNote("");
+    if (day !== undefined) columnRefs.current.get(day)?.focus({ preventScroll: true });
+  }, [draft]);
+  // The popover asks for a fresh rect after the axis scrolls: the selection block moves with the grid.
+  const draftAnchorRect = useCallback((): DOMRect => {
+    if (!draft) return new DOMRect();
+    return axisSelectionRect(draft.col, planRef.current, draft.day, draft.startAt, draft.endAt);
+  }, [draft, planRef]);
+  const { range, start: startRange } = useRangeSelect(completeRange, planRef);
   const openBand = useCallback((seg: Pick<AxisSegment, "from" | "to">) => setOpen((o) => new Set([...o, ...hoursOf(seg.from, seg.to)])), []);
   // Open where the day's to-dos and the moment are in sight; again whenever the days change, and once their to-dos come.
   const start = firstHour(days, timed, now);
@@ -292,7 +351,13 @@ function Axis({
             {plan.segments
               .filter((g) => g.top > 0 && (nowY === undefined || Math.abs(g.top - nowY) > NOW_ROOM))
               .map((g) => (
-                <span key={g.from} className="pointer-events-none absolute right-2 -translate-y-1/2 text-submeta whitespace-nowrap text-ink-3 tabular-nums" style={{ top: g.top }}>
+                <span
+                  key={g.from}
+                  data-testid="todo-calendar-hour-label"
+                  data-hour={g.from}
+                  className="pointer-events-none absolute right-2 -translate-y-1/2 text-submeta whitespace-nowrap text-ink-3 tabular-nums"
+                  style={{ top: g.top }}
+                >
                   {hourName(g.from)}
                 </span>
               ))}
@@ -326,6 +391,10 @@ function Axis({
             return (
               <div
                 key={d}
+                ref={(el) => {
+                  if (el) columnRefs.current.set(d, el);
+                  else columnRefs.current.delete(d);
+                }}
                 role="button"
                 tabIndex={0}
                 aria-label={t("todos.v2_calendar_add_on_day", { day: dayLabel })}
@@ -336,16 +405,28 @@ function Axis({
                 onPointerDown={(ev) => startRange(d, ev)}
                 onClick={(ev) => {
                   const box = ev.currentTarget.getBoundingClientRect();
-                  onAdd({ day: d, at: slotAt(d, axisMinutes(plan, ev.clientY - box.top)) });
+                  const at = slotAt(d, axisMinutes(plan, ev.clientY - box.top));
+                  if (onCreateDraft) {
+                    const endAt = at + DEFAULT_BLOCK_MINUTES * 60_000;
+                    setDraft({ day: d, startAt: at, endAt, anchorRect: axisSelectionRect(ev.currentTarget, plan, d, at, endAt), col: ev.currentTarget });
+                  } else {
+                    onAdd({ day: d, at });
+                  }
                 }}
                 onKeyDown={(ev) => {
                   if (ev.target !== ev.currentTarget || (ev.key !== "Enter" && ev.key !== " ")) return;
                   ev.preventDefault();
-                  onAdd({ day: d, at: slotAt(d, MORNING * 60) });
+                  const at = slotAt(d, MORNING * 60);
+                  if (onCreateDraft) {
+                    const endAt = at + DEFAULT_BLOCK_MINUTES * 60_000;
+                    setDraft({ day: d, startAt: at, endAt, anchorRect: axisSelectionRect(ev.currentTarget, plan, d, at, endAt), col: ev.currentTarget });
+                  } else {
+                    onAdd({ day: d, at });
+                  }
                 }}
               >
                 {plan.segments.map((g) => (
-                  <div key={g.from} aria-hidden className="pointer-events-none absolute inset-x-0 h-px bg-line" style={{ top: g.top }} />
+                  <div key={g.from} aria-hidden data-testid="todo-calendar-hour-line" className="pointer-events-none absolute inset-x-0 h-px bg-line" style={{ top: g.top }} />
                 ))}
                 {plan.segments
                   .filter((g) => g.band)
@@ -418,6 +499,19 @@ function Axis({
                     style={{ top: axisY(plan, range.startMin), height: Math.max(MIN_BLOCK_HEIGHT, axisY(plan, range.endMin) - axisY(plan, range.startMin)), left: 2, right: 2 }}
                   />
                 )}
+                {draft && sameDay(draft.day, d) && (
+                  <div
+                    data-testid="todo-calendar-draft-block"
+                    aria-hidden
+                    className="pointer-events-none absolute z-20 rounded-[6px] bg-accent/20 ring-2 ring-accent"
+                    style={{
+                      top: axisY(plan, minutesInto(draft.startAt, d)),
+                      height: Math.max(MIN_BLOCK_HEIGHT, axisY(plan, minutesInto(draft.endAt, d)) - axisY(plan, minutesInto(draft.startAt, d))),
+                      left: 2,
+                      right: 2,
+                    }}
+                  />
+                )}
                 {externalDrop && sameDay(externalDrop.day, d) && (
                   <DropBlock at={externalDrop.at} day={d} plan={plan} />
                 )}
@@ -442,6 +536,23 @@ function Axis({
           })}
         </div>
       </div>
+      {draft && onCreateDraft && (
+        <CalendarDraftPopover
+          // Re-keyed per range so the time inputs reset to the new selection while the controlled title/note carry over.
+          key={`${draft.day}-${draft.startAt}-${draft.endAt}`}
+          anchorRect={draft.anchorRect}
+          getAnchorRect={draftAnchorRect}
+          day={draft.day}
+          startAt={draft.startAt}
+          endAt={draft.endAt}
+          title={draftTitle}
+          note={draftNote}
+          onTitleChange={setDraftTitle}
+          onNoteChange={setDraftNote}
+          onSave={onCreateDraft}
+          onClose={closeDraft}
+        />
+      )}
     </div>
   );
 }
@@ -624,9 +735,10 @@ function useDrag(root: RefObject<HTMLElement | null>, onDrop: (entry: CalendarEn
 }
 
 /** Pointer-down-drag on empty axis space selects a range snapped to 15 minutes (owner request 5): a real drag calls
- * `onAdd` with the start and the end; a plain click is left to the column's onClick, which adds one slot. A mouse
- * activates past MOVE_SLOP; a touch only after HOLD_MS still, so a swipe keeps scrolling the axis. */
-function useRangeSelect(onAdd: (slot: CalendarSlot) => void, plan: RefObject<AxisPlan | null>) {
+ * `onComplete` with the start/end slot and the selection block's viewport rect (for the create popover); a plain click is
+ * left to the column's onClick, which adds one slot. A mouse activates past MOVE_SLOP; a touch only after HOLD_MS still,
+ * so a swipe keeps scrolling the axis. */
+function useRangeSelect(onComplete: (slot: CalendarSlot, rect: DOMRect, col: HTMLElement) => void, plan: RefObject<AxisPlan | null>) {
   const [range, setRange] = useState<RangeSelection | null>(null);
   const start = useCallback(
     (day: number, ev: ReactPointerEvent<HTMLElement>) => {
@@ -665,12 +777,13 @@ function useRangeSelect(onAdd: (slot: CalendarSlot) => void, plan: RefObject<Axi
       const up = (e: PointerEvent) => {
         if (e.pointerId !== id) return;
         const wasActive = active;
-        const endMin = minutesAt(e.clientY);
+        const endClientY = e.clientY;
         end();
         if (!wasActive) return;
         swallowNextClick();
-        const r = rangeOnAxis(day, startMin, endMin);
-        onAdd({ day, at: r.startAt, endAt: r.endAt });
+        const r = rangeOnAxis(day, startMin, minutesAt(endClientY));
+        const slot: CalendarSlot = { day, at: r.startAt, endAt: r.endAt };
+        onComplete(slot, axisSelectionRect(col, plan.current, day, r.startAt, r.endAt), col);
       };
       const lost = (e: PointerEvent) => {
         if (e.pointerId === id) end();
@@ -695,7 +808,7 @@ function useRangeSelect(onAdd: (slot: CalendarSlot) => void, plan: RefObject<Axi
       window.addEventListener("keydown", key, true);
       window.addEventListener("touchmove", still, { passive: false });
     },
-    [onAdd, plan],
+    [onComplete, plan],
   );
   return { range, start };
 }
@@ -777,6 +890,7 @@ export function TodoCalendar({
   onShowDone,
   onOpen,
   onAdd,
+  onCreateDraft,
   onShowList,
   onMove,
   onToggleDone,
@@ -799,6 +913,9 @@ export function TodoCalendar({
   onShowDone: (on: boolean) => void;
   onOpen: (id: string) => void;
   onAdd: (slot: CalendarSlot) => void;
+  /** Creates a to-do from the light draft popover (title, note, start/end). When absent, axis clicks/drags call
+   * `onAdd` directly, preserving the simpler shared-calendar behavior. */
+  onCreateDraft?: (input: CalendarDraftInput) => void | boolean | Promise<void | boolean>;
   onShowList: () => void;
   /** Saves a to-do dragged to another time or day (#2045); resolves once saved, or failed (said by the page). Without
    * it nothing is dragged. */
@@ -987,6 +1104,7 @@ export function TodoCalendar({
             onOpen={onOpen}
             onTick={tick}
             onAdd={onAdd}
+            onCreateDraft={onCreateDraft}
             onPickDay={(d) => onMode("day", d)}
             drag={dragging}
             onDrag={onDrag}

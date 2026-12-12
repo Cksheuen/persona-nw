@@ -4,7 +4,7 @@ import "./inbox-row-focus.css";
 // "Section bar", #9053), filters by source and kind, search, then the section chosen; under All every section stacked,
 // Needs you (agents waiting on you first), In progress, FYI, Collapsed and Done, each opening / closing from its title.
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import { agentDraft, conversationRoute, interactionAsk, interactionTitle, inboxSourceLabelFilter, isDone, isLark, itemKey, itemRoute, muteItem, sameItem, matches, openList, reloadInbox, sections, sendReply, setAllDone, setDone, TIERS, useInbox, waitingAgents, type InboxItem, type InboxMute, type SectionKey, doneWithHistory, loadOlderDone, loadDoneDays, loadDoneGroup } from "../../lib/inbox";
+import { agentDraft, conversationRoute, interactionAsk, interactionTitle, inboxSourceLabelFilter, isDone, isLark, isUnread, itemKey, itemRoute, muteItem, sameItem, matches, openList, reloadInbox, sections, sendReply, setAllDone, setDone, TIERS, useInbox, waitingAgents, type InboxItem, type InboxMute, type SectionKey, doneWithHistory, loadOlderDone, loadDoneDays, loadDoneGroup } from "../../lib/inbox";
 import { lineSummary, markdownInSummary, withoutMarks } from "../../lib/inbox-markdown";
 import { canAddInboxTodo, canLinkInboxTask, readPersonalTodoSections, singleManagerOf, useInboxWorkScope } from "../../lib/inbox-work";
 import { agentWorking, connectorSources, KIND_FILTERS, labelIsUrgent, mailAccounts, repeatsSummary, interactionAgentTitle, listInboxMutes, muteLine, muteShortName, muteTitle, policyMenuTitle, unmuteInbox, BULK_CONFIRM_AT, bulkScope, bulkScopeName, mailShort } from "../../lib/inbox-page";
@@ -1208,7 +1208,7 @@ const ItemRow = memo(function ItemRow({ it, stack, selected, showAccount, folder
   // a connector's own label ("review requested") was the row's tag: it leads the line, the mark says the kind
   const tag = it.connector?.label || (it.source === "assistant" ? it.account_name || it.source : "");
   const said = tag ? [tag, from].filter(Boolean).join(" · ") : from;
-  const unread = !done && !it.read;
+  const unread = isUnread(it);
   // a right click: "Done" / "Move back", then what it can be muted by (iOS: the row's long press)
   // (the menu key / Shift+F10 open it next to the row, see ui/context-menu.ts)
   const [menu, setMenu] = useState<MenuAt | null>(null);

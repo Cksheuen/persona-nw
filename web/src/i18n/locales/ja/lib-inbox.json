@@ -40,6 +40,7 @@
   "triage_waiting_reason": "{waiting}：{reason}",
   "refresh_failed": "更新できませんでした：{error}",
   "done_failed": "対応済みにできませんでした：{error}",
+  "read_failed": "既読にできませんでした：{error}",
   "undone_failed": "戻せませんでした：{error}",
   "clean_failed": "片付けられませんでした：{error}",
   "bulk_done_other": "{count}件を対応済みにしました",

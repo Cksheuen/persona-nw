@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // ui-fix1 item 2: folding the "Persona chats" section must not hide the main conversation. The main chat row lives in
-// the section's pinnedAfter slot, outside the foldable Collapse, so it stays mounted, non-inert and reachable while the
-// other chats fold away; expanded, it remains the section's last row (below every other Persona chat).
+// the section's pinned slot above the foldable Collapse, so it stays mounted, non-inert and reachable while the other
+// chats fold away; expanded (round 2, owner 2026-12-12) it is the section's first row, above View all and the chats.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -103,15 +103,15 @@ describe("Persona chats fold keeps the main conversation visible (ui-fix1)", () 
     expect(host.querySelector('a[href="/persona/recent-1"]')).toBeNull();
   });
 
-  it("keeps the main row after the other chats expanded and outside the fold after clicking it shut", async () => {
+  it("keeps the main row before the other chats expanded and outside the fold after clicking it shut", async () => {
     await renderSidebar();
 
-    // expanded: every other chat precedes the main row
+    // expanded: the main row precedes every other chat
     expect(personaToggle().getAttribute("aria-expanded")).toBe("true");
     const main = mainRow();
     for (const id of ["lead-1", "recent-1", "old-1"]) {
       const other = host.querySelector<HTMLAnchorElement>(`a[href="/persona/${id}"]`)!;
-      expect(other.compareDocumentPosition(main) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+      expect(main.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     }
 
     // folding via the heading
@@ -126,14 +126,14 @@ describe("Persona chats fold keeps the main conversation visible (ui-fix1)", () 
     const inertBody = personaGroup().querySelector<HTMLElement>("[inert]");
     expect(inertBody).not.toBeNull();
     expect(inertBody!.contains(foldedMain)).toBe(false);
-    // and the main row is drawn after the fold body in document order
-    expect(inertBody!.compareDocumentPosition(foldedMain) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    // and the main row is drawn before the fold body in document order (the pinned slot)
+    expect(foldedMain.compareDocumentPosition(inertBody!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
-    // reopen: the other chats return above the main row
+    // reopen: the other chats return after the main row
     await act(async () => personaToggle().click());
     await flush();
     expect(personaToggle().getAttribute("aria-expanded")).toBe("true");
     expect(host.querySelector('a[href="/persona/lead-1"]')).not.toBeNull();
-    expect(host.querySelector('a[href="/persona/lead-1"]')!.compareDocumentPosition(mainRow()) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    expect(mainRow().compareDocumentPosition(host.querySelector('a[href="/persona/lead-1"]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });

@@ -40,6 +40,7 @@
   "triage_waiting_reason": "{waiting}：{reason}",
   "refresh_failed": "刷新失败：{error}",
   "done_failed": "标为已处理失败：{error}",
+  "read_failed": "标记已读失败：{error}",
   "undone_failed": "移回失败：{error}",
   "clean_failed": "清理失败：{error}",
   "bulk_done_other": "已将 {count} 项标为已处理",

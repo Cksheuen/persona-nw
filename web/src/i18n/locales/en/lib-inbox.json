@@ -42,6 +42,7 @@
   "triage_waiting_reason": "{waiting}: {reason}",
   "refresh_failed": "Couldn't refresh: {error}",
   "done_failed": "Couldn't mark as done: {error}",
+  "read_failed": "Couldn't mark as read: {error}",
   "undone_failed": "Couldn't move back: {error}",
   "clean_failed": "Couldn't clean up: {error}",
   "bulk_done_one": "Marked {count} item as done",

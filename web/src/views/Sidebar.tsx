@@ -268,7 +268,7 @@ function SidebarDefault({ route, onSearch, onNewAgent, onNavigate, workspaceActi
   const activeKey = useActiveKey(route);
   const workBrowserReady = useStore((s) => s.features.includes("sessions_dimensions"));
   const shellEntry = useShellEntry();
-  // Persona chats are the main conversation (its row is the section's last, pinned outside the fold so it stays
+  // Persona chats are the main conversation (its row is the section's first, pinned above the fold so it stays
   // visible when the section folds) and the leaders, "常驻" (#4331): making a chat one and ending
   // it is the menu's 设为常驻 / 取消常驻, on the hub for every device. Each says what it has open, Working and Waiting on
   // you, and an open sidebar follows the hub's `directions` (lib/store.ts). Then "最近", the newest of the user's other
@@ -406,9 +406,11 @@ function SidebarDefault({ route, onSearch, onNewAgent, onNavigate, workspaceActi
       || (locate.request !== null && (directions.some((d) => revealKey === `j:${d.id}`) || pinnedTagGroups.some((g) => g.items.some((c) => revealKey === `j:${c.session_id}`)) || waitingChats.some((c) => revealKey === `j:${c.session_id}`) || recent.some((c) => revealKey === `j:${c.session_id}`))),
     locateGen: locate.locateGen,
   });
-  // Recent reveals the current conversation or history without replacing the user's saved fold preference.
+  // Recent reveals the current conversation without replacing the user's saved fold preference. A direct visit to
+  // /history opens the Persona section (its hold above) and highlights View all, but leaves a folded Recent folded:
+  // View all now lives above Recent, so history no longer needs Recent open.
   const [recentFolded, toggleRecent] = useFolded("recent-chats", false, {
-    holds: holdsRecent || (!codeProjects && revealKey === "history") || (locate.request !== null && recent.some((c) => revealKey === `j:${c.session_id}`)),
+    holds: holdsRecent || (locate.request !== null && recent.some((c) => revealKey === `j:${c.session_id}`)),
     locateGen: locate.locateGen,
   });
   // Folded, the Persona chats heading and Recent's still say how many of the chats they hide are Unread (#13425), with
@@ -425,7 +427,8 @@ function SidebarDefault({ route, onSearch, onNewAgent, onNavigate, workspaceActi
     ...(hasRecentGroup && recentFolded ? [] : recent.map((c) => c.session_id)),
   ];
   const leaderTotal = visibleSectionCounts(counts, directions.map((d) => d.id), visibleChatIds);
-  if (allChats && (personaFolded || (hasRecentGroup && recentFolded))) setAllChats(null);
+  // The View all link now sits above the chat list, outside Recent's fold, so only the Persona section fold hides it.
+  if (allChats && personaFolded) setAllChats(null);
   const { nav, track, reg, hover, hoverOver, highlight } = useSidebarGlide(activeKey, { request: locate.request, onSettled: locate.markRevealed, opening });
   const historyRef = useMemo(() => reg("history"), [reg]);
   const go = useGo(onNavigate);
@@ -492,9 +495,9 @@ function SidebarDefault({ route, onSearch, onNewAgent, onNavigate, workspaceActi
       {allChatsCount}
     </SidebarFooterLink>
   );
-  // the cap's row (#28535): what it folds away, by kind; open, Show less in the same place. It looks like View all
-  // chats below it (SidebarFooterLink): the words, then a chevron, which turns around while the rest is shown; the
-  // whole row is the button, 44 px tall under a finger.
+  // the cap's row (#28535): what it folds away, by kind; open, Show less in the same place. It looks like the View
+  // all chats link above the list (SidebarFooterLink): the words, then a chevron, which turns around while the rest is
+  // shown; the whole row is the button, 44 px tall under a finger.
   const alwaysFold = plan.foldAt && (
     <button type="button" data-always-fold aria-expanded={alwaysOpen} onClick={() => setAlwaysOpen((open) => !open)} className="relative z-10 flex w-full sidebar-row items-center gap-1 rounded-row px-2 text-left text-label font-medium text-ink-3 transition-colors hover:text-ink-2 focus-visible:outline-2 focus-visible:outline-accent motion-reduce:transition-none [@media(pointer:coarse)]:min-h-11">
       <span className="min-w-0">{alwaysOpen ? t("sidebar.show_less") : foldedLabel(plan.folded)}</span>
@@ -505,7 +508,6 @@ function SidebarDefault({ route, onSearch, onNewAgent, onNavigate, workspaceActi
     <>
       {recent.map(recentRow)}
       {plan.foldAt === "recent" && alwaysFold}
-      {allChatsFooter}
     </>
   );
   // a held row moves within and between the groups and Recent: one list for the drag (hold-arrange.ts)
@@ -616,12 +618,18 @@ function SidebarDefault({ route, onSearch, onNewAgent, onNavigate, workspaceActi
                 <SectionAdd icon="compose" label={t("sidebar.new_chat")} to={{ name: "persona-new" }} go={go} active={activeKey === "j:new"} />
               </>
             }
-            pinnedAfter={!narrow ? (
-              <div className="mt-0.5">
+            // The main conversation is the section's first row (the owner, 2026-12-12, round 2): it lives in `pinned`,
+            // outside the fold body, so folding "Persona chats" still leaves it reachable. View all follows it, then the
+            // other chats below.
+            pinned={!narrow ? (
+              <div className="mb-1">
                 <SidebarMainChatTasks id={assistant?.main} row={(leading) => <PersonaRow {...mainChat} row leading={leading} />} reg={reg} hover={hover} go={go} onNavigate={onNavigate} />
               </div>
             ) : undefined}
           >
+            {/* View all chats is the section's second row, directly under the main conversation and above the list. It
+                stays inside the fold body, so folding the whole Persona section hides it as before. */}
+            {allChatsFooter}
             {/* A flat list starts at the title's edge. Pinned directions, tags and Recent sit a level in; 等你回复 alone moves nothing in. */}
             <div className={indented ? "sidebar-indent" : undefined}>
               <SidebarDirectionsSection directions={directions} nameOf={directionName} renderRow={directionRow} reg={reg} hover={hover} go={go} onNavigate={onNavigate} onReorder={onReorderDirections} />
@@ -673,12 +681,9 @@ function SidebarDefault({ route, onSearch, onNewAgent, onNavigate, workspaceActi
                       {recentContent}
                     </div>
                   </InGroupFill.Provider>
-                ) : allChatsFooter}
+                ) : null}
               </div>
             </div>
-            {/* The main conversation is the section's last row: every other Persona chat is listed above it (the owner,
-                2026-12-11). It lives in pinnedAfter, outside the fold body, so folding "Persona chats" still leaves it
-                reachable (ui-fix1). */}
           </Section>
           </div>
         )}

@@ -15,7 +15,8 @@ const day = new Date(2026, 10, 12).getTime();
 const at = (hour: number, minute = 0, d = 12) => new Date(2026, 10, d, hour, minute).getTime();
 const iso = (ms: number) => new Date(ms).toISOString();
 const todo = (id: string, extra: Partial<Todo> = {}): Todo => ({ id, title: id, agents: [], ...extra }) as Todo;
-const planFor = (todos: Todo[]) => planAxis([day], calendarEntries(todos, { showDone: false, from: day, to: day + 86_400_000, now: Date.now() }), Date.now());
+// The component draws the full 24-hour grid (finding 3), so the helper plan must match that geometry.
+const planFor = (todos: Todo[]) => planAxis([day], calendarEntries(todos, { showDone: false, from: day, to: day + 86_400_000, now: Date.now() }), Date.now(), { showAllHours: true });
 const yOf = (todos: Todo[], minutes: number) => axisY(planFor(todos), minutes);
 
 let host: HTMLDivElement;

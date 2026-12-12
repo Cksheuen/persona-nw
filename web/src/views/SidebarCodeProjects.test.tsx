@@ -245,7 +245,13 @@ for (const paged of [false, true]) {
       expect(repoChats()).toHaveLength(0);
       expect(recentHeading()?.getAttribute("aria-expanded")).toBe("true");
       expect(historyLinks()).toHaveLength(1);
-      expect(historyLinks()[0]?.parentElement).toBe(conversationLink(chatApp.session_id)?.closest(".sidebar-indent"));
+      // round 2 order: View all is the fold body's first row, above the indented chat list (the chat's nearest
+      // .sidebar-indent is Recent's own inner wrapper, nested under the list indent)
+      const history = historyLinks()[0]!;
+      const indent = conversationLink(chatApp.session_id)?.closest(".sidebar-indent")!;
+      expect(history.parentElement?.firstElementChild).toBe(history);
+      expect(history.parentElement?.contains(indent)).toBe(true);
+      expect(history.compareDocumentPosition(indent) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(location.pathname).toBe(rowHref(chatApp.session_id));
       expect(conversationLink(chatApp.session_id)?.getAttribute("aria-current")).toBe("page");
       expect(localStorage.getItem("persona.agentGrouping")).toBe("machine");

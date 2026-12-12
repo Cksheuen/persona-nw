@@ -312,16 +312,18 @@ function hourOf(e: CalendarEntry, day: number): number {
   return Math.min(23, Math.max(0, Math.floor(minutesInto(e.start, day) / 60)));
 }
 
-/** Lays out the axis of `days` (#27121). `open`: hours opened from a band; `full`: hours showing all their lines. In the
- * moment's hour the lines due before it stack above its line and the rest below; the line sits at its share of the
- * hour, moved only as far as those lines need. */
+/** Lays out the axis of `days` (#27121). `open`: hours opened from a band; `full`: hours showing all their lines;
+ * `showAllHours`: every hour stays a real row (used for a day that has nothing on it yet, so the timeline — and the
+ * click/drag area — is visible immediately instead of one collapsed 20 px band). In the moment's hour the lines due
+ * before it stack above its line and the rest below; the line sits at its share of the hour, moved only as far as those
+ * lines need. */
 export function planAxis(
   days: readonly number[],
   timed: readonly CalendarEntry[],
   now: number,
-  opts: { open?: ReadonlySet<number>; full?: ReadonlySet<number> } = {},
+  opts: { open?: ReadonlySet<number>; full?: ReadonlySet<number>; showAllHours?: boolean } = {},
 ): AxisPlan {
-  const { open, full } = opts;
+  const { open, full, showAllHours } = opts;
   const today = days.find((d) => sameDay(d, now));
   const nowAt = today === undefined ? undefined : minutesInto(now, today);
   const nowHour = nowAt === undefined ? undefined : Math.min(23, Math.max(0, Math.floor(nowAt / 60)));
@@ -353,7 +355,7 @@ export function planAxis(
     h === nowHour
       ? above + below + nowBlocks
       : most(h, (x) => x.before.length + x.after.length + (x.hidden.length ? 1 : 0) + x.blocks);
-  const empty = (h: number) => h !== nowHour && !open?.has(h) && slots(h) === 0;
+  const empty = (h: number) => !showAllHours && h !== nowHour && !open?.has(h) && slots(h) === 0;
 
   const segments: AxisSegment[] = [];
   let top = 0;

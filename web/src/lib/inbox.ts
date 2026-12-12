@@ -180,7 +180,12 @@ export interface InboxItem extends InboxItemOffers {
    *  are the same words without the marks. Older hubs leave it out. */
   body?: string;
   reason?: string;
+  /** Source-evidence read receipt (a read receipt in the source, mail opened, read-elsewhere merge): drives triage and
+   *  source filing. Persona opening never sets this. */
   read?: boolean;
+  /** Listed only: the owner opened the item's current move in Persona (the hub's `opened_of` matches the move).
+   *  A newer incoming move clears it, so the dot returns; an older hub omits it. */
+  seen?: boolean;
   done_at?: string | null;
   done_by?: string | null;
   /** What it holds now, as listed: a bulk "Done" sends it back (an item with new messages since stays open). */
@@ -344,6 +349,14 @@ export function triage(it: InboxItem): Tier {
 
 export function isDone(it: InboxItem): boolean {
   return Boolean(it.done_at);
+}
+
+/** The row's unread dot: open, not source-read and not yet opened in Persona for the current move. A new move (a new
+ *  message) clears the Persona-seen marker server-side, so the dot comes back even if the row was opened before.
+ *  The sidebar badge intentionally keeps counting source `read` only (badgeCount): opening in Persona must not change
+ *  Needs-you counts or auto-filing. */
+export function isUnread(it: InboxItem): boolean {
+  return !isDone(it) && !it.read && !it.seen;
 }
 
 export function isLark(it: InboxItem): boolean {
@@ -856,6 +869,14 @@ type MarkEntry = { mark: DoneMark; tookAt?: number };
  * reloads). A mark is laid over every list while its request is out, and once the hub took it, over the lists that left
  * before that. The newest mark of an item wins. */
 const pendingDone = new Map<string, MarkEntry>();
+/** Item keys with a mark-read request in flight: opening the same item repeatedly fires one call. */
+const readOut = new Set<string>();
+/** A Persona-open (seen) mark still being sent or taken, scoped to the move (`version`) the owner opened. It overlays
+ *  only `seen`: a list carrying a newer version never gets the overlay, so a new move restores the dot. `local` pins
+ *  the mark for a hub from before /read (404/405) for this session; `confirmed` says a hub list/push while the request
+ *  was out already carried authoritative seen/read truth for this move. */
+type SeenEntry = { version?: string; tookAt?: number; local?: boolean; confirmed?: boolean };
+const pendingSeen = new Map<string, SeenEntry>();
 /** Numbers the list requests (reloadInbox, refreshInbox) in the order they leave; listsOut holds those not back yet. */
 let listSeq = 0;
 const listsOut = new Set<number>();
@@ -877,6 +898,10 @@ function pruneMarks() {
     if (e.tookAt === undefined) continue;
     if (![...listsOut].some((s) => s <= e.tookAt!)) pendingDone.delete(id);
   }
+  for (const [id, e] of pendingSeen) {
+    if (e.local || e.tookAt === undefined) continue;
+    if (![...listsOut].some((s) => s <= e.tookAt!)) pendingSeen.delete(id);
+  }
 }
 
 /** Whether an item has a mark whose request is still out. */
@@ -885,15 +910,38 @@ function markOut(id: string): boolean {
   return !!e && e.tookAt === undefined;
 }
 
+/** The seen overlay belongs to the move the owner opened: an item with a newer version must keep its own dot. Items
+ * and entries from older hubs may lack a version, in which case the marker still applies. */
+function seenVersionMatches(e: SeenEntry, it: InboxItem): boolean {
+  return !e.version || !it.version || e.version === it.version;
+}
+
+function seenLays(e: SeenEntry, it: InboxItem, seq?: number): boolean {
+  if (!seenVersionMatches(e, it)) return false;
+  if (e.local) return true;
+  if (e.tookAt === undefined) return true;
+  return seq !== undefined && seq <= e.tookAt;
+}
+
 /** Lays the marks over a list from the hub. Without a request number (an answer that came after the hub took the
  * marks) only the marks still out are laid. */
 function withPending(items: InboxItem[], seq?: number): InboxItem[] {
-  if (!pendingDone.size) return items;
+  if (!pendingDone.size && !pendingSeen.size) return items;
   return items.map((it) => {
+    let out = it;
     const e = pendingDone.get(inboxLookupKey(it));
-    if (!e) return it;
-    const lay = e.tookAt === undefined || (seq !== undefined && seq <= e.tookAt);
-    return lay ? { ...it, ...e.mark } : it;
+    if (e) {
+      const lay = e.tookAt === undefined || (seq !== undefined && seq <= e.tookAt);
+      if (lay) out = { ...out, ...e.mark };
+    }
+    const s = pendingSeen.get(inboxLookupKey(it));
+    if (s && seenLays(s, it, seq)) {
+      // A hub list/push the overlay covers already reports this move as source-read or Persona-seen: a failed POST's
+      // rollback must not undo that authoritative truth.
+      if (!s.confirmed && (it.read || it.seen) && seenVersionMatches(s, it)) s.confirmed = true;
+      out = { ...out, seen: true };
+    }
+    return out;
   });
 }
 
@@ -912,6 +960,14 @@ function settleMark(key: string, mark: DoneMark, taken: boolean, hub?: InboxItem
     e.tookAt = listSeq;
     if (hub) e.mark = { done_at: hub.done_at, done_by: hub.done_by };
   } else pendingDone.delete(key);
+  pruneMarks();
+}
+
+/** The seen mark reached the hub: hold the overlay over lists that left before now, then let the hub's own item win. */
+function settleSeen(key: string) {
+  const e = pendingSeen.get(key);
+  if (!e || e.local) return;
+  e.tookAt = listSeq;
   pruneMarks();
 }
 
@@ -1112,6 +1168,62 @@ export async function setDone(item: InboxItem, done: boolean): Promise<boolean> 
     undoMarks(new Map([[key, before]]));
     toast(t(done ? "lib-inbox.done_failed" : "lib-inbox.undone_failed", { error: errorText(e) }), "error");
     return false;
+  }
+}
+
+/**
+ * Opening an item in Persona marks the owner's current move as seen on the hub (`opened_of`), durably: the dot clears
+ * at once and a failure rolls the overlay back. This is Persona-local evidence: it never sets the source `read` flag
+ * (which still drives triage and source filing), and only a newer incoming move changes the marker so the dot returns.
+ * The POST carries the move's version (and updated_at for sources without a position); if the item moved on meanwhile
+ * the hub no-ops and answers the current item, so the dot comes back instead of marking the wrong move. Resolves to
+ * whether the item is seen/read now.
+ */
+export async function markInboxRead(item: InboxItem): Promise<boolean> {
+  const before = storedItem(item);
+  if (!before || before.read || before.seen || isDone(before)) return true;
+  const key = inboxLookupKey(before);
+  if (readOut.has(key)) return true;
+  readOut.add(key);
+  pendingSeen.set(key, { version: before.version });
+  patchItem(before, (it) => ({ ...it, seen: true }));
+  try {
+    const body: { version?: string; updated_at?: string } = {};
+    if (before.version) body.version = before.version;
+    if (before.updated_at) body.updated_at = before.updated_at;
+    const r = await api<InboxItem>(`${itemPath(item.id)}/read`, { method: "POST", json: body, headers: itemRequest(before) });
+    const hub = r?.id === item.id ? keepStamp(r, before) : undefined;
+    const movedOn = !!hub?.version && !!before.version && hub.version !== before.version;
+    if (hub && movedOn) {
+      // The hub no-op'd because the item has a newer move: drop the stale overlay and adopt the current truth, dot and all.
+      pendingSeen.delete(key);
+      replaceItem(hub);
+      return Boolean(hub.seen || hub.read);
+    }
+    settleSeen(key);
+    if (hub) replaceItem(withPending([hub])[0]);
+    return true;
+  } catch (e) {
+    const entry = pendingSeen.get(key);
+    // A hub from before /read (404 / 405) has no seen state: keep the local overlay for this session without a failure
+    // toast; a newer hub persists the marker.
+    if (e instanceof ApiError && (e.status === 404 || e.status === 405)) {
+      pendingSeen.set(key, { version: before.version, local: true });
+      return true;
+    }
+    pendingSeen.delete(key);
+    const confirmed = entry?.confirmed === true;
+    patchItem(before, (it) => {
+      // A hub push/list meanwhile proved the move source-read or Persona-seen, or the item moved to a newer version:
+      // keep that authoritative truth instead of undoing it with the optimistic mark.
+      if (confirmed || it.read) return it;
+      if (before.version && it.version && it.version !== before.version) return it;
+      return { ...it, seen: false };
+    });
+    toast(t("lib-inbox.read_failed", { error: errorText(e) }), "error");
+    return false;
+  } finally {
+    readOut.delete(key);
   }
 }
 
@@ -1738,6 +1850,8 @@ export function resetInboxForTests() {
   lastList = null;
   deltaRetry = undefined;
   pendingDone.clear();
+  pendingSeen.clear();
+  readOut.clear();
   listsOut.clear();
   listSeq = 0;
   unsentReplies.clear();

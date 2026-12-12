@@ -158,7 +158,9 @@ async function renderSidebar(route?: Parameters<typeof Sidebar>[0]["route"]) {
 
 describe("Sidebar Recent keeps the open conversation in view", () => {
   const row = (id: string) => host.querySelector<HTMLAnchorElement>(`a[href="/persona/${id}"]`);
-  const recentIds = () => [...(host.querySelector('a[href="/history"]')?.parentElement
+  // Recent's own row container carries data-arrange-group="" (tag groups carry their tag); View all chats now sits
+  // above this container rather than inside it.
+  const recentIds = () => [...(host.querySelector('[data-arrange-group=""]')
     ?.querySelectorAll<HTMLAnchorElement>('a[href^="/persona/"]') ?? [])].map((a) => a.pathname.split("/").at(-1));
   const toggle = (label: string) => [...host.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")]
     .find((button) => button.textContent === label);
@@ -334,7 +336,7 @@ describe("Sidebar Recent keeps the open conversation in view", () => {
 });
 
 describe("Sidebar collapsible pinned tag groups", () => {
-  it("keeps the history footer in Recent when tags group every recent chat", async () => {
+  it("keeps View all chats above Recent when tags group every recent chat", async () => {
     assistantBody.leaders = [];
     assistantBody.conversation_tag_filters = ["planning", "trip"];
     assistantBody.conversations = assistantBody.conversations.filter((c) => c.session_id !== "c-plain");
@@ -345,13 +347,16 @@ describe("Sidebar collapsible pinned tag groups", () => {
     const help = () => host.querySelector(`button[aria-label="${t("ui-atoms.about", { name: t("sidebar.recent_chats") })}"]`);
     expect(recent.getAttribute("aria-expanded")).toBe("false");
     expect(help()).toBeNull();
-    expect(host.querySelector('a[href="/history"]')).toBeNull();
+    // round 2: View all sits above the list, so it stays drawn while Recent is folded
+    const footer = host.querySelector<HTMLAnchorElement>('a[href="/history"]')!;
+    expect(footer).not.toBeNull();
+    expect(footer.closest("[inert]")).toBeNull();
     expect(groupLinks("trip")).toContain("c-trip");
     act(() => recent.click());
-    const footer = host.querySelector<HTMLAnchorElement>('a[href="/history"]')!;
     expect(footer.textContent).toContain(t("sidebar.view_all_chats"));
-    expect(footer.parentElement!.children).toHaveLength(1);
+    // the footer is its own row at the top of the section body, not inside a tag group or Recent's container
     expect(footer.closest("[data-tag-group]")).toBeNull();
+    expect(footer.parentElement!.firstElementChild).toBe(footer);
     expect(recent.parentElement!.parentElement!.contains(help())).toBe(true);
   });
 

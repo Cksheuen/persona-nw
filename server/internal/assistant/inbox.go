@@ -131,7 +131,10 @@ type InboxItem struct {
 	// The event's part (inbox_events.go, inbox_handling.go): its section (listed only), urgent (someone waits, a
 	// deadline is near), the manager's recap, the processing conversation, the one current suggestion, the handling chain
 	// and the items related to it across atoms.
+	// Status is the source/handling state; Seen is listed only: the owner opened the item's current move in Persona
+	// (OpenedOf matches the move marker). It is never persisted on the stored item itself.
 	Status             string                    `json:"status,omitempty"`
+	Seen               bool                      `json:"seen,omitempty"`
 	Urgent             bool                      `json:"urgent,omitempty"`
 	Recap              string                    `json:"recap,omitempty"`
 	Handling           *InboxHandling            `json:"handling,omitempty"`
@@ -151,7 +154,11 @@ type InboxItem struct {
 	assistantwire.InboxItemProjection
 
 	// Bookkeeping: persisted, not listed (GET /api/v1/inbox/{id} returns Context).
-	Last      string `json:"last,omitempty"`       // newest message position / mail uid in the item
+	Last string `json:"last,omitempty"` // newest message position / mail uid in the item
+	// OpenedOf is the move marker (Last, or an "at:<updated_at>" stamp for sources without a position) the owner opened
+	// in Persona. Unlike Read it is Persona-local evidence only: it never drives triage or source filing, and a new
+	// move changes the marker so the dot returns (docs/assistant/inbox.md "Read state and the unread dot").
+	OpenedOf  string `json:"opened_of,omitempty"`
 	Context   string `json:"context,omitempty"`    // the conversation as text, for triage and "Hand to AI"
 	TriagedAt string `json:"triaged_at,omitempty"` // Last when it was triaged
 	BodyOf    string `json:"body_of,omitempty"`    // mail: Last when the full text was read into Preview / Context
@@ -256,6 +263,20 @@ type InboxMail struct {
 // open: not filed, and not a member of a merged row (inbox_merge.go): a member is hidden and its survivor stands for it.
 func (it *InboxItem) open() bool { return it.DoneAt == nil && it.MergedInto == "" }
 
+// openedMoveMarker identifies the move the owner opened in Persona: the newest source position when the source has
+// one, otherwise the update stamp. A newer message changes it, which brings the unread dot back.
+func (it *InboxItem) openedMoveMarker() string {
+	if it.Last != "" {
+		return it.Last
+	}
+	return "at:" + it.UpdatedAt.UTC().Format(time.RFC3339Nano)
+}
+
+// openedForCurrentMove reports whether the owner opened exactly the move the item holds now.
+func (it *InboxItem) openedForCurrentMove() bool {
+	return it.OpenedOf != "" && it.OpenedOf == it.openedMoveMarker()
+}
+
 // tiered: the item has a tier for what it holds now, the model's (TriagedAt) or, while the model fails on it, the
 // rules' (RuleOf).
 func (it *InboxItem) tiered() bool { return it.TriagedAt == it.Last || it.RuleOf == it.Last }
@@ -301,7 +322,7 @@ func (it *InboxItem) shown() InboxItem {
 func (it *InboxItem) listed() InboxItem {
 	c := *it
 	c.SuggestionAttempts = listedSuggestionAttempts(it.SuggestionAttempts)
-	c.Context, c.Last, c.TriagedAt, c.BodyOf, c.JudgedAt, c.Rules, c.ArrivedOf, c.FolderOf = "", "", "", "", "", "", "", ""
+	c.Context, c.Last, c.OpenedOf, c.TriagedAt, c.BodyOf, c.JudgedAt, c.Rules, c.ArrivedOf, c.FolderOf = "", "", "", "", "", "", "", "", ""
 	c.TriageRev, c.SettledOf, c.TaskEventMarks, c.RuleOf, c.RepliedOf = 0, "", nil, "", ""
 	c.GroupSummaryPending = false
 	c.OwnerResponse = nil
@@ -358,6 +379,7 @@ func (it *InboxItem) listed() InboxItem {
 	c.Mutes = mutesOf(it)
 	c.InboxItemOffers = itemOffers(it)
 	c.Version = inboxVersion(it)
+	c.Seen = it.openedForCurrentMove()
 	c.Conversation = conversationOf(it)
 	if it.Source == "lark" && it.Lark != nil {
 		c.AvatarURL = extwire.LarkAvatarURL(it.Avatar, it.Lark.AccountID)

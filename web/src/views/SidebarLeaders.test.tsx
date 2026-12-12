@@ -65,6 +65,7 @@ const row = (sid: string) => host.querySelector<HTMLAnchorElement>(`a[href="/per
 const directionRow = (id: string) => host.querySelector<HTMLElement>(`[data-direction="${id}"]`)!;
 const historyLink = () => host.querySelector<HTMLAnchorElement>('a[href="/history"]:not([inert] *)');
 const recentHeading = () => [...host.querySelectorAll<HTMLButtonElement>('[role="heading"] button')].find((b) => b.textContent === t("sidebar.recent_chats"))!;
+const personaHeading = () => [...host.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")].find((b) => b.textContent?.includes(t("sidebar.persona_chats")))!;
 const recentHelp = () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("ui-atoms.about", { name: t("sidebar.recent_chats") })}"]`);
 
 beforeEach(() => {
@@ -131,7 +132,7 @@ class FakeSocket {
 const push = (msg: unknown) => act(() => FakeSocket.last!.onmessage?.({ data: JSON.stringify(msg) }));
 
 describe("the leader conversations in the sidebar", () => {
-  it("shows pinned directions in hub order, followed by Recent and its history footer", async () => {
+  it("shows pinned directions in hub order, with View all chats directly under the main row and above Recent", async () => {
     await renderSidebar();
     expect(rowIds()).toEqual(["lead-a", "lead-b", "newest", "mine"]);
     expect(headings()).toEqual([t("sidebar.directions"), t("sidebar.recent_chats")]);
@@ -156,8 +157,12 @@ describe("the leader conversations in the sidebar", () => {
     // 常驻 is marked only by its heading and counts (#6214): no pin glyph on the row that could read as a button
     const allChats = historyLink()!;
     expect(allChats.textContent).toContain("查看全部对话");
-    expect(allChats.parentElement).toBe(row("mine").closest(".sidebar-indent"));
-    expect(allChats.parentElement!.lastElementChild).toBe(allChats);
+    // round 2 order: View all is the fold body's first row, directly under the main chat and above the indented list
+    const foldBody = allChats.parentElement!;
+    expect(foldBody.classList.contains("flex")).toBe(true);
+    expect(foldBody.firstElementChild).toBe(allChats);
+    expect(allChats.compareDocumentPosition(row("mine")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(allChats.compareDocumentPosition(directionRow("lead-a")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(recentHeading().hasAttribute("title")).toBe(false);
     const help = recentHelp()!;
     await act(async () => {
@@ -299,38 +304,59 @@ describe("the leader conversations in the sidebar", () => {
     expect(row("lead-a").textContent).toContain("Growth");
   });
 
-  it("leave one list of chats ending in 全部对话 when the hub has none", async () => {
+  it("puts View all chats above the one flat list when the hub has no leaders", async () => {
     leaders = undefined;
     await renderSidebar();
     expect(rowIds()).toEqual(["newest", "lead-a", "lead-b", "mine"]);
-    // with no 常驻 there is no 最近 heading to tell the two apart: the chats sit on one group's fill, All chats its last row
+    // with no 常驻 there is no 最近 heading to tell the two apart: the chats sit on one group's fill
     expect(headings()).toEqual([]);
     const allChats = host.querySelector<HTMLAnchorElement>('a[href="/history"]')!;
     expect(allChats).not.toBeNull();
-    const fill = allChats.closest<HTMLElement>(".bg-surface")!;
+    // round 2: View all moved above the fill; the fill itself holds only the chats
+    const fill = allChats.parentElement!.querySelector<HTMLElement>(".bg-surface")!;
     expect(fill).not.toBeNull();
     const links = [...fill.querySelectorAll("a")].map((a) => a.getAttribute("href"));
-    expect(links).toEqual([...["newest", "lead-a", "lead-b", "mine"].map((id) => `/persona/${id}`), "/history"]);
+    expect(links).toEqual([...["newest", "lead-a", "lead-b", "mine"].map((id) => `/persona/${id}`)]);
+    expect(allChats.compareDocumentPosition(fill) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it("keeps history accessible inside Recent when every other chat is pinned", async () => {
+  it("keeps View all chats reachable above a folded Recent when every other chat is pinned", async () => {
     conversations = base.filter((c) => c.session_id === "main" || c.session_id.startsWith("lead-"));
     localStorage.setItem("fold:recent-chats", "1");
     await renderSidebar();
     expect(rowIds()).toEqual(["lead-a", "lead-b"]);
     expect(recentHeading().getAttribute("aria-expanded")).toBe("false");
-    expect(historyLink()).toBeNull();
-    act(() => recentHeading().click());
-    expect(historyLink()?.textContent).toContain(t("sidebar.view_all_chats"));
+    // round 2: View all sits above the chat list, outside Recent's fold, so it stays reachable while Recent is folded
+    const link = historyLink();
+    expect(link?.textContent).toContain(t("sidebar.view_all_chats"));
     await act(async () => {
-      historyLink()!.click();
+      link!.click();
       await vi.dynamicImportSettled();
     });
     const popover = document.querySelector('[data-all-chats][role="dialog"]');
     expect(popover?.getAttribute("aria-label")).toBe(t("sidebar.all_chats"));
     expect(popover?.querySelector('a[href="/history"]')).not.toBeNull();
     expect(historyLink()?.getAttribute("aria-current")).toBe("page");
+    // toggling Recent does not unmount the section-level link, so the popover stays open
     act(() => recentHeading().click());
+    expect(document.querySelector("[data-all-chats]")).not.toBeNull();
+  });
+
+  it("closes the All chats popover when the Persona section folds", async () => {
+    await renderSidebar();
+    const link = historyLink()!;
+    await act(async () => {
+      link.click();
+      await vi.dynamicImportSettled();
+    });
+    expect(document.querySelector('[data-all-chats][role="dialog"]')).not.toBeNull();
+    // .click() dispatches no pointerdown, so the popover's outside-pointer dismissal does not fire: this proves the
+    // fold-driven auto-close (the only path left once View all moved out of Recent)
+    act(() => personaHeading().click());
+    expect(personaHeading().getAttribute("aria-expanded")).toBe("false");
+    expect(document.querySelector("[data-all-chats]")).toBeNull();
+    // reopening the section does not resurrect the closed popover
+    act(() => personaHeading().click());
     expect(document.querySelector("[data-all-chats]")).toBeNull();
   });
 
@@ -343,10 +369,13 @@ describe("the leader conversations in the sidebar", () => {
     expect(historyLink()?.textContent).toBe(t("sidebar.view_all_chats"));
   });
 
-  it("reveals and highlights the history footer on a direct visit without changing the saved fold", async () => {
+  it("highlights the history footer on a direct visit while leaving a folded Recent folded", async () => {
     localStorage.setItem("fold:recent-chats", "1");
     await renderSidebar({ name: "history" });
-    expect(recentHeading().getAttribute("aria-expanded")).toBe("true");
+    // round 2 review: View all lives above Recent, so /history opens the Persona section and lights the link but no
+    // longer force-opens a user-folded Recent (the saved fold is untouched)
+    expect(personaHeading().getAttribute("aria-expanded")).toBe("true");
+    expect(recentHeading().getAttribute("aria-expanded")).toBe("false");
     expect(historyLink()?.getAttribute("aria-current")).toBe("page");
     expect(localStorage.getItem("fold:recent-chats")).toBe("1");
   });
@@ -515,8 +544,9 @@ describe("the leader conversations in the sidebar", () => {
       // it looks like View all chats: a chevron after the words, turned around while the rest shows
       const chevron = () => foldRow()!.querySelector("svg")!;
       expect(chevron().getAttribute("class")).not.toContain("rotate-180");
-      // at the end of Recent, before View all chats
-      expect(foldRow()!.nextElementSibling?.getAttribute("href")).toBe("/history");
+      // the fold row stays the last row of Recent's list; round 2 moved View all chats above the whole list
+      expect(foldRow()!.parentElement!.lastElementChild).toBe(foldRow()!);
+      expect(historyLink()!.compareDocumentPosition(foldRow()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       act(() => foldRow()!.click());
       expect(rowIds()).toEqual(["lead-a", "lead-b", "c20", "c19", "twin", "newest", "wx", "mine", ...nums(18, 6)]);
       expect(foldRow()!.textContent).toBe(t("sidebar.show_less"));
@@ -572,10 +602,15 @@ describe("the leader conversations in the sidebar", () => {
       expect(heading.getAttribute("aria-expanded")).toBe("false");
       expect(localStorage.getItem("fold:recent-chats")).toBe("1");
       expect(recentBox().style.gridTemplateRows).toBe("0fr");
-      expect(historyLink()).toBeNull();
+      // round 2: View all is above Recent, so folding Recent no longer hides it
+      expect(historyLink()).not.toBeNull();
       expect(recentHelp()).toBeNull();
+      // the unarchived count no longer lives under Recent's heading: it rides on the View all link above the list,
+      // which stays visible while Recent is folded
       const countLabel = t("sidebar.unarchived_chat_count", { count: conversations.length });
-      expect(heading.parentElement!.parentElement!.querySelector(`[title="${countLabel}"]`)).toBeNull();
+      const countOnViewAll = historyLink()?.querySelector<HTMLElement>(`[title="${countLabel}"]`);
+      expect(countOnViewAll).not.toBeNull();
+      expect(countOnViewAll?.querySelector("[aria-hidden]")?.textContent).toBe(String(conversations.length));
       act(() => root.unmount());
       root = createRoot(host);
       await renderSidebar();

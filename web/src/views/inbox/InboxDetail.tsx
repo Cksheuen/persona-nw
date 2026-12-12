@@ -13,7 +13,7 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { ItemManager, useKnownDefault } from "../../lib/manager-choice";
 import { hasEvent, itemAtUid } from "../../lib/inbox-events";
-import { agentDraft, isDone, itemKey, itemRoute, kindLabel, muteItem, sameItem, setAllDone, setDone, useInbox, useUnsentReply, type InboxItem } from "../../lib/inbox";
+import { agentDraft, isDone, itemKey, itemRoute, kindLabel, markInboxRead, muteItem, sameItem, setAllDone, setDone, useInbox, useUnsentReply, type InboxItem } from "../../lib/inbox";
 import type { InboxChatStack } from "../../lib/inbox-groups";
 import { lineSummary } from "../../lib/inbox-markdown";
 import { agentWorking, canDraft, labelIsUrgent, muteShortName, muteTitle, openTitle, openURL, policyMenuTitle, sourceLine } from "../../lib/inbox-page";
@@ -147,6 +147,15 @@ function ItemDetail({ item, loaded, keys }: { item?: InboxItem; loaded: boolean;
     setPins(false);
     setSource(null);
   }, [item?.id]);
+  // Opening an item reports the owner's current move as seen on the hub so the left dot clears durably (Feishu gives
+  // no read receipt; the connector can only infer source-read from who sent the last message). This sets Persona's
+  // opened marker, not the source read flag; a newer move restores the dot. markInboxRead is optimistic, deduped per
+  // item and rolls back on failure; done items carry no dot and are not marked. Keyed on the opened item alone:
+  // polls/stamps replace the item object and must not re-fire the call (a failed call retries only on the next open).
+  useEffect(() => {
+    if (item && !item.read && !item.seen && !isDone(item)) void markInboxRead(item);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [originalKey]);
   const prefs = useTranslatePrefs();
   const allItems = useInbox((s) => s.items);
   const foldersShown = useFoldersShown(allItems);

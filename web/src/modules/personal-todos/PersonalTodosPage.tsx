@@ -14,7 +14,7 @@ import { Icon } from "../../ui/icons";
 import { dayKey, type CalendarMode, type DuePatch } from "../../lib/todo-calendar";
 import type { TodoBoardDue } from "../../lib/todo-board-wire";
 import { useDueBoundary } from "../../features/tasks/due-groups";
-import type { CalendarSlot } from "../../views/TodoCalendar";
+import type { CalendarDraftInput, CalendarSlot } from "../../views/TodoCalendar";
 import { SearchField } from "../../ui/SearchField";
 import { Empty, Field, Segmented, fieldClass, inputClass, textareaClass } from "../../views/assistant/parts";
 import {
@@ -163,7 +163,7 @@ export function PersonalTodosPage({ path, manager: routeManager, onToggleSidebar
           name: "module",
           module: "personal-todos",
           base: "personal-todos",
-          path: next === "list" ? [] : [next],
+          path: [next],
           manager: routeManager,
         },
         true,
@@ -369,7 +369,7 @@ export function PersonalTodosPage({ path, manager: routeManager, onToggleSidebar
         name: "module",
         module: "personal-todos",
         base: "personal-todos",
-        path: view === "list" ? [] : [view],
+        path: [view],
         manager: routeManager,
       }, true);
     }
@@ -570,7 +570,8 @@ export function PersonalTodosPage({ path, manager: routeManager, onToggleSidebar
     }
   };
 
-  /** A click on an empty slot: the quick add, due there (its time in a day or a week). A range drag also sets the end. */
+  /** A click on an empty slot: the quick add, due there (its time in a day or a week). A range drag also sets the end.
+   * Kept for the All day row and the legacy slot path; timed-axis clicks and drags use the light draft popover instead. */
   const handleAddForCalendarSlot = (slot: CalendarSlot) => {
     handleChangeView("list");
     setFilter("active");
@@ -584,6 +585,32 @@ export function PersonalTodosPage({ path, manager: routeManager, onToggleSidebar
     setQuickEndAt(slot.endAt !== undefined ? new Date(slot.endAt).toISOString() : "");
     setShowQuickDetails(true);
     requestAnimationFrame(() => quickInputRef.current?.focus());
+  };
+
+  /** The axis draft popover saves a timed to-do in place: due_at the range start, end_at its end, with no navigation. */
+  const handleCreateCalendarDraft = async (input: CalendarDraftInput): Promise<PersonalTodo | null> => {
+    const title = input.title.trim();
+    if (!title) return null;
+    const gen = scopeGen.current;
+    try {
+      const created = await createPersonalTodo(
+        {
+          title,
+          ...(input.notes ? { notes: input.notes } : {}),
+          due_at: new Date(input.startAt).toISOString(),
+          end_at: new Date(input.endAt).toISOString(),
+        },
+        manager,
+      );
+      if (scopeGen.current !== gen) return null;
+      upsertItem(created);
+      setFilter("active");
+      bumpRefresh();
+      return created;
+    } catch (err) {
+      if (scopeGen.current === gen) toast(errorText(err));
+      return null;
+    }
   };
 
   /** The calendar's level and day, in the address (/personal-todos/calendar/<mode>/<day>); a new day replaces it. */
@@ -791,9 +818,9 @@ export function PersonalTodosPage({ path, manager: routeManager, onToggleSidebar
             label={t("personal-todos.view_mode")}
             value={view}
             options={[
+              { v: "calendar", label: t("personal-todos.view_calendar") },
               { v: "list", label: t("personal-todos.view_list") },
               { v: "board", label: t("personal-todos.view_board") },
-              { v: "calendar", label: t("personal-todos.view_calendar") },
             ]}
             onChange={handleChangeView}
           />
@@ -872,6 +899,7 @@ export function PersonalTodosPage({ path, manager: routeManager, onToggleSidebar
                 onToggleDone={(entry, done) => void handleToggleCalendarEntryDone(entry, done)}
                 onMove={handleMoveCalendarEntry}
                 onAdd={handleAddForCalendarSlot}
+                onCreate={handleCreateCalendarDraft}
                 onShowList={() => handleChangeView("list")}
               />
             ) : view === "board" ? (

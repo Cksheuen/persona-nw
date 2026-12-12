@@ -2,8 +2,9 @@
 // Dragging a to-do on the calendar (#2045, views/TodoCalendar.tsx): a mouse drag on the axis shows where it would land
 // and saves due_at there; a click without a move still opens it; Escape puts it back; it is drawn at the new time while
 // saving, and back where it was when saving fails; the All day row and a day of the month take it as a whole; a touch
-// that moves before it is held is the page's swipe; held over a band of empty hours, it opens them (#27121). jsdom has no
-// layout: the column and the block say where they are, and the axis is where planAxis lays it out (as the page does).
+// that moves before it is held is the page's swipe; dragging over an empty afternoon stretch lands there on the always
+// full 24-hour grid (review round 2 #3). jsdom has no layout: the column and the block say where they are, and the
+// axis is where planAxis lays it out (as the page does).
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
@@ -16,8 +17,8 @@ import { TodoCalendar, type CalendarSlot } from "./TodoCalendar";
 const day = new Date(2026, 10, 12).getTime();
 const at = (hour: number, minute = 0, d = 12) => new Date(2026, 10, d, hour, minute).getTime();
 const todo = (id: string, extra: Partial<Todo>): Todo => ({ id, title: id, agents: [], ...extra }) as Todo;
-/** The day's axis as the page lays it out for these to-dos now (#27121): where a time is, where a to-do's line is. */
-const planFor = (todos: Todo[]) => planAxis([day], calendarEntries(todos, { showDone: false, from: day, to: day + 86_400_000, now: Date.now() }), Date.now());
+/** The day's axis as the page lays it out: the component always draws the full 24-hour grid now (review round 2 #3). */
+const planFor = (todos: Todo[]) => planAxis([day], calendarEntries(todos, { showDone: false, from: day, to: day + 86_400_000, now: Date.now() }), Date.now(), { showAllHours: true });
 const yOf = (todos: Todo[], minutes: number) => axisY(planFor(todos), minutes);
 const lineOf = (todos: Todo[], id: string) => planFor(todos).columns[0].lines.find((l) => l.entry.todoId === id)!.top;
 
@@ -114,15 +115,18 @@ describe("dragging a to-do on the calendar (#2045)", () => {
     await act(async () => {});
   });
 
-  it("over a band of empty hours: the time there, and held there the band opens into its hours", async () => {
+  it("over an empty afternoon stretch: the full grid is real rows (no bands), and the drag lands at the quarter there", async () => {
     const todos = [todo("a", { due_at: new Date(at(10)).toISOString() })];
     draw(todos);
     const bands = () => [...host.querySelectorAll<HTMLElement>('[data-testid="todo-calendar-band"]')].map((b) => b.dataset.from);
-    expect(bands()).toEqual(["0", "11"]);
+    // Finding 3: even with a single 10:00 item the axis keeps every hour row; empty runs no longer collapse to bands.
+    expect(bands()).toEqual([]);
+    expect(host.querySelectorAll('[data-testid="todo-calendar-hour-line"]').length).toBe(24);
     dragTo(todos, "a", yOf(todos, 14 * 60 + 15) + 10);
     expect(parseFloat(ghost()!.style.top)).toBe(yOf(todos, 14 * 60 + 15));
+    // Holding over the empty stretch must not open anything because there is no band to open.
     act(() => void vi.advanceTimersByTime(500));
-    expect(bands()).toEqual(["0"]);
+    expect(bands()).toEqual([]);
     pointer(window, "pointerup", yOf(todos, 14 * 60 + 15) + 10);
     expect(onMove).toHaveBeenCalledWith("a", { due_at: new Date(at(14, 15)).toISOString() });
     await act(async () => {});

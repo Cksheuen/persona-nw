@@ -259,11 +259,14 @@ func (b *inboxBook) applyMigrated(id string, things []connector.InboxThing, now 
 				wrote = true
 				fillMigrated(open, t)
 				b.setConnectorExternalPath(open, t)
+				// Reset the seen state before noteReceived: captureExternalInbox skips Read items, so a source-read
+				// owner must still get external routing for the next message.
+				open.Read = false
+				open.OpenedOf = ""
 				b.noteReceived(open, prev, nil)
 				if t.Tier != "" {
 					b.noteTriaged(open)
 				}
-				open.Read = false
 				changed = append(changed, open)
 			case blocksDiffer(open, t.Extra):
 				// The same move, read further (a chat's read position) or read again (a document's rows): blocks and a

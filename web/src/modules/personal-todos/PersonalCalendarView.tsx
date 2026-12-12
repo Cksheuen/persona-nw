@@ -13,7 +13,7 @@ import { calendarRange, dayKey, schedulePatch, startOfDay, type AxisPlan, type C
 import type { SessionLookup, Todo } from "../../lib/todos";
 import { Button } from "../../ui/atoms";
 import { t } from "../../i18n";
-import { TodoCalendar, type CalendarSlot, type ExternalDrop } from "../../views/TodoCalendar";
+import { TodoCalendar, type CalendarDraftInput, type CalendarSlot, type ExternalDrop } from "../../views/TodoCalendar";
 import { fetchPersonalCalendar, isItemReminding, type PersonalCalendarEntry, type PersonalTodo } from "./api";
 import { ListDragGhost, TodayWorkList, selectTodayWork, useListAxisDrag } from "./TodayWorkList";
 
@@ -81,6 +81,7 @@ export function PersonalCalendarView({
   onToggleDone,
   onMove,
   onAdd,
+  onCreate,
   onShowList,
 }: {
   manager?: string;
@@ -97,6 +98,8 @@ export function PersonalCalendarView({
   /** Saves a move through the module: true once saved; a failure the page says, and the calendar puts the to-do back. */
   onMove: (entry: PersonalCalendarEntry, patch: DuePatch) => Promise<boolean>;
   onAdd: (slot: CalendarSlot) => void;
+  /** Creates a timed to-do from the axis draft popover; resolves the saved item, or null when it failed. */
+  onCreate: (input: CalendarDraftInput) => Promise<PersonalTodo | null>;
   onShowList: () => void;
 }) {
   const shown = useShownManager();
@@ -171,6 +174,17 @@ export function PersonalCalendarView({
     [anchorDay, onMove],
   );
   const listDrag = useListAxisDrag(axisPlanRef, scheduleItem);
+  // The draft popover saved: create through the page and draw the new block at once; the refresh read confirms it.
+  const createDraft = useCallback(
+    async (input: CalendarDraftInput): Promise<boolean> => {
+      const created = await onCreate(input);
+      if (!created) return false;
+      const entry = itemToCalendarEntry(created, startOfDay(input.startAt));
+      setEntries((list) => (list.some((e) => e.id === created.id) ? list : [...list, entry]));
+      return true;
+    },
+    [onCreate],
+  );
   const openItem = useCallback((item: PersonalTodo) => onOpen(itemToCalendarEntry(item, anchorDay)), [anchorDay, onOpen]);
   const toggleItem = useCallback(
     (item: PersonalTodo, done: boolean) => onToggleDone(itemToCalendarEntry(item, anchorDay), done),
@@ -217,6 +231,7 @@ export function PersonalCalendarView({
             if (entry) onOpen(entry);
           }}
           onAdd={onAdd}
+          onCreateDraft={createDraft}
           onShowList={onShowList}
           onMove={async (id, patch) => {
             const entry = byId.get(id);
