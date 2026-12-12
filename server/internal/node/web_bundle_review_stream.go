@@ -1,21 +1,55 @@
 package node
 
 import (
-	"bytes"
+	"bufio"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
+	"io"
+	"iter"
 
 	"github.com/nwverse/persona/server/internal/extwire"
 )
 
+const (
+	webBundleReviewLineLimit   = 1 << 20
+	webBundleReviewStreamLimit = 32 << 20
+)
+
+func readWebBundleReview(stdout io.Reader, agent, cliID string) (result extwire.WebBundleReviewResult, stoppedEarly bool) {
+	input := &io.LimitedReader{R: stdout, N: webBundleReviewStreamLimit + 1}
+	scanner := bufio.NewScanner(input)
+	scanner.Buffer(nil, webBundleReviewLineLimit+1)
+	var eof bool
+	lines := func(yield func([]byte) bool) {
+		for scanner.Scan() {
+			if len(scanner.Bytes()) > webBundleReviewLineLimit || !yield(scanner.Bytes()) {
+				return
+			}
+		}
+		eof = scanner.Err() == nil && input.N > 0
+	}
+	switch agent {
+	case "claude":
+		result = readClaudeWebBundleReview(lines, cliID)
+	case "codex":
+		result = readCodexWebBundleReview(lines)
+	case agyAgent:
+		result = readAgyWebBundleReview(lines)
+	}
+	if !eof && result.Failure != extwire.ReviewIsolation {
+		result = extwire.IncompleteWebBundleReview(extwire.ReviewTruncated)
+	}
+	return result, !eof
+}
+
 // Codex exec emits one JSON line for each tool, message and turn event. Only
 // text and reasoning items are allowed in this run, including items that
 // began but never completed.
-func decodeCodexWebBundleReview(raw []byte) extwire.WebBundleReviewResult {
+func readCodexWebBundleReview(lines iter.Seq[[]byte]) extwire.WebBundleReviewResult {
 	incomplete := extwire.IncompleteWebBundleReview
 	var thread, turn, complete bool
 	var answer string
-	for line := range bytes.SplitSeq(bytes.TrimSpace(raw), []byte{'\n'}) {
+	for line := range lines {
 		var e struct {
 			Type string `json:"type"`
 			Item struct {
@@ -77,11 +111,11 @@ func decodeCodexWebBundleReview(raw []byte) extwire.WebBundleReviewResult {
 // agy stream-json identifies the active agent and permission mode at init.
 // Its tool list is the process-wide inventory. The isolated agent's config
 // sets the allowlist, and any emitted tool or subagent step invalidates its verdict.
-func decodeAgyWebBundleReview(raw []byte) extwire.WebBundleReviewResult {
+func readAgyWebBundleReview(lines iter.Seq[[]byte]) extwire.WebBundleReviewResult {
 	incomplete := extwire.IncompleteWebBundleReview
 	var isolated, complete bool
 	var answer string
-	for line := range bytes.SplitSeq(bytes.TrimSpace(raw), []byte{'\n'}) {
+	for line := range lines {
 		var e struct {
 			Event string `json:"event"`
 			Init  struct {

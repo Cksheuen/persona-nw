@@ -406,3 +406,23 @@ func mustGo(t *testing.T, dir string, args ...string) {
 		t.Fatalf("go %s in the rewritten toy: %v\n%s", strings.Join(args, " "), err, out)
 	}
 }
+
+// A new package under a directory that holds no Go package (internal/assistant/todo above todo/categories) is named
+// after its nearest ancestor that does, and the rewritten toy imports it there and builds.
+func TestRewriteIntoADirectoryThatIsNoPackage(t *testing.T) {
+	dir := copyToy(t)
+	o := toyOptions()
+	o.to, o.field = "svc/notes/knowledge", "knowledge"
+	o.base = "example.com/toy/svc/platform.Base"
+	var b bytes.Buffer
+	if err := run(o, "rewrite", &b); err != nil {
+		t.Fatalf("rewrite: %v", err)
+	}
+	if got := readFile(t, filepath.Join(dir, "svc/notes/knowledge/kb.go")); !strings.Contains(got, "package knowledge") {
+		t.Errorf("the moved file:\n%s", got)
+	}
+	if got := readFile(t, filepath.Join(dir, "svc/service.go")); !strings.Contains(got, `"example.com/toy/svc/notes/knowledge"`) {
+		t.Errorf("service.go does not import the new package by its path:\n%s", got)
+	}
+	mustGo(t, dir, "build", "./...")
+}

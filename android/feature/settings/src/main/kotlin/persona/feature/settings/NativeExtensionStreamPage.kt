@@ -86,7 +86,9 @@ internal fun NativeExtensionStreamPage(adapter: NativeExtensionStreamAdapter, ti
     showBack: Boolean = true,
     onPush: (persona.core.contracts.api.ExtensionViewPush) -> Unit = {},
     presentations: kotlinx.coroutines.flow.Flow<NativeStreamPresentation>? = null,
-    onOpenTarget: ((AssistantOpenTarget) -> Unit)? = null) {
+    onOpenTarget: ((AssistantOpenTarget) -> Unit)? = null,
+    /** Opens Settings › Connectors › This Phone for the exact [ExtensionViewText.PHONE_SETTINGS_URL]; null: ignored. */
+    onPhoneSettings: (() -> Unit)? = null) {
     val session = adapter.session
     val native by session.state.collectAsState()
     val state = nativeExtensionDisplay(native)
@@ -106,6 +108,7 @@ internal fun NativeExtensionStreamPage(adapter: NativeExtensionStreamAdapter, ti
     val push by rememberUpdatedState(onPush)
     val back by rememberUpdatedState(onBack)
     val openTarget by rememberUpdatedState(onOpenTarget)
+    val phoneSettings by rememberUpdatedState(onPhoneSettings)
     LaunchedEffect(session, presentations, adapter.shown) {
         if (!adapter.shown) return@LaunchedEffect
         presentations?.collect { presentation ->
@@ -115,7 +118,10 @@ internal fun NativeExtensionStreamPage(adapter: NativeExtensionStreamAdapter, ti
                 if (tree === presentation.tree) done(nativeStreamTargetResult(presentation))
             }
             result.toast?.let { feedback?.notice(it) }
-            result.openUrl?.takeIf(ExtensionViewText::isHttps)?.let { runCatching { uri.openUri(it) } }
+            result.openUrl?.let { url ->
+                if (ExtensionViewText.isPhoneSettings(url)) phoneSettings?.invoke()
+                else if (ExtensionViewText.isHttps(url)) { val _ = runCatching { uri.openUri(url) } }
+            }
             result.push?.let { push(persona.core.contracts.api.ExtensionViewPush(ui = it.ui, state = it.state, title = it.title)) }
             if (result.pop == true) back()
         }

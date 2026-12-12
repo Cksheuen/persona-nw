@@ -4,9 +4,9 @@ Subscriptions like Codex and Claude Code have "5-hour" and "weekly" usage window
 The UI is at the bottom of the web sidebar (`docs/web/web.md` ("Subscription usage")), on the iOS Machines page and at the bottom of the Mac section column ("UI (iOS / Mac)" below). The data comes from the node on each computer, and from account-pool gateways the manager queries (such as relay gateways, see "Account-pool gateways" below, #2595).
 Collection, merging and the gateways all belong to the **manager** (the one that connects computers, the assistant process `personad assistant`, see "Who owns this" below); the hub only forwards the API.
 
-## Read-only collection without access to credentials
+## Read-only collection and display metadata
 
-Persona collects usage on each computer without reading or handling agent login credentials.
+Persona obtains quota windows through local agent output, without making authenticated provider requests itself. Codex account labels additionally read allowlisted display claims from local login metadata, as described below.
 
 | Source | How it is obtained | Used? |
 | --- | --- | --- |
@@ -15,12 +15,19 @@ Persona collects usage on each computer without reading or handling agent login 
 | Claude Code stream (#12855) | After a model reply, Claude Code's stream-json output carries a `rate_limit_event` whose `rate_limit_info.unifiedWindows` holds `five_hour` / `seven_day`, each with `utilization` (a fraction) and `resetsAt` (seconds). The node reads it in the Claude assistant conversations it runs (`readAssistant`) and keeps the newest per launcher and config directory choice; an event without `unifiedWindows` (an API key or a gateway) adds nothing. When available, the node enriches the account's plan tier from non-secret `oauthAccount` metadata (`planDisplayName`, `userRateLimitTier`, `organizationRateLimitTier`, `organizationType`, `seatTier`) in that profile's local `.claude.json` (`~/.claude.json` for the default profile, or `$CLAUDE_CONFIG_DIR/.claude.json`), never reading credentials, tokens, or emails (#26051) | Yes, for the conversations Persona runs: no setup, no extra process or request |
 | Claude Code CLI (`get_usage` / `/usage`, #12412) | In a bounded background poll (`usagewindows_claude.go`), the node invokes each local Claude Code config directory through the computer's built-in `claude` launcher in the login shell (matching shell functions, aliases, and PATH wrappers), reading subscription windows via the stream-json `get_usage` control request (falling back to `claude -p /usage --output-format json --verbose` when `get_usage` is unsupported or returns no windows). No login credentials are read and no model request is started; the probe ends its claude by closing its input, so Claude Code removes its own `sessions/<pid>.json`, and kills it only when it has not exited within 5 seconds (an immediate kill left one behind per probe, #19447). That claude is started with a private 0600 `--settings` file carrying the sign-in keys of that directory's own `settings.json` (`env`, the login keys and the model, never the file's hooks, plugins, permissions or status line) and hooks off, so a launcher that keeps its gateway, proxy, certificates or credential there is probed with them instead of falling back to the default credential store (#25907). After the first poll, each directory is re-read only after Claude Code activity since the last probe finished (the probe's own writes are not activity) or a window reset (at most once every 5 minutes); a directory that answered no windows is re-read at most every 30 minutes even while it is active, since activity there cannot make a probe that cannot sign in succeed (#25907). Complements the stream source for computers without active Persona conversations and also supplies plan names (enriched from the directory's non-secret `.claude.json` `oauthAccount` tier metadata when available, #26051) and per-model windows | Preferred (complements stream) |
 | Claude Code status line | Claude Code puts `rate_limits` (`five_hour` / `seven_day`, each with `used_percentage`, `resets_at`) in the **JSON input of the status line command** (see its changelog), and writes it to neither the transcript nor any other file. A wrapper dropping it into `~/.persona/usage/claude*.json` still works and wins over the CLI probe when fresh (within 15 minutes) | Optional override |
+| Local usage snapshot | A local collector writes one account per file under the node's `usage/sources/` directory. The node reads quota windows or a prepaid balance from the file. See [Local usage snapshots](#local-usage-snapshots) | Optional |
 | Antigravity native quota summary | The agy companion asks a live local ACP worker for `RetrieveUserQuotaSummary` with `forceRefresh: false`, so agy's own cache controls upstream reads. Where no worker is running, agy 1.5.22 and later answer the zero-token `agy usage --json` instead (no language server, no model request; about 4 s on agy 1.5.24): `command.data.groups[].buckets[]` (and any top-level `data.buckets`) with `id`, `window`, `remaining_fraction` and `reset_time` go through the same rules below, the group `name` standing in for `displayName`. That answer carries no account or plan, so it is used only while an account read from `GetUserStatus` is cached (see "Antigravity terminal activity"); an agy before 1.5.22 exits with `unexpected argument "usage"` and is read through ACP, without asking again for a day. It can start a worker on demand for a running or recently updated native conversation, including in a terminal. See "Antigravity terminal activity" below. Valid buckets and groups become usage windows using `remainingFraction`, `window`, `resetTime` and the optional model. `window` is read as a duration (`18000s`), a span (`5h`, `7d`) or a name (`daily`, `weekly`); a bucket whose `window` is none of these falls back to its bucket id (`…-5h`, `…-weekly`). agy 1.5.14 sends names (`5h`, `weekly`), checked against a real agy on Linux on 2026-11-22 (#12910). On the same live worker it also makes a best-effort read-only `GetUserStatus` (`{"metadata":{}}`) call to populate the signed-in account name (`userStatus.email`, falling back to `userStatus.name` and then `"Antigravity"`) and subscription plan (`userStatus.userTier.name`, falling back to `planInfo.planName` or `userTier.id`), checked against a real agy 1.5.18 on Linux on 2026-11-26 (#16277); failures degrade to `"Antigravity"` without blocking quota publication. No conversation or model request is started, and no OAuth token or credential file is read | Yes |
-| Codex account usage API (ChatGPT's `wham/usage`) | Needs the login token in `~/.codex/auth.json` | **No**. Moshi uses it; Persona does not read `auth.json` |
+| Codex account usage API (ChatGPT's `wham/usage`) | Needs the login token in `~/.codex/auth.json` | **No**. Persona never uses access tokens, refresh tokens, or API keys to call this endpoint |
 | Claude account usage API (`/api/oauth/usage`) and the `anthropic-ratelimit-*` response headers | Needs Claude's OAuth token (Keychain / `.credentials.json`); the headers also need a request of your own | **No**, same reason |
 | Others (Kimi, Grok, GLM / MiniMax API key plans) | All need an account API or a key | Not doing |
 
 The app-server starts no conversation or model request. The account ID applies only to the usage returned in that response, so a saved rollout from a previous login is never assigned to the current account.
+
+Quota cards use `name` for the product and plan title (for example, `Google AI Ultra` or `Codex Prolite`), with optional `account_label` for a readable secondary account identifier. The plan remains available separately and Web suppresses a duplicate plan pill. Antigravity keeps its existing email-derived account key, and legacy email/name titles remain recognized during collection and merging. Claude uses the existing `persona_account.email` label when supplied; no Claude credential file is read.
+
+For a live Codex app-server snapshot with an `accountId`, the node reads at most 64 KiB of that home's `auth.json` and extracts only `tokens.account_id` and the ID token's `email` or `name` claim. The account must match the snapshot; a conflicting account claim, missing identity, malformed token or oversized file omits the label. Claims are unverified display metadata, never authentication or deduplication evidence. Access tokens, refresh tokens, API keys and the ID token are never sent or persisted. Saved rollout readings are not relabeled from the current login. Labels are bounded to 128 UTF-8 bytes, persisted with the quota snapshot, and merged newest-first; an unlabeled observation can retain the newest available label from the same account group. Claude private account details remain authoritative for their own label.
+
+The new field is additive and optional: older clients ignore it, new Web accepts responses without it, and opaque account/source keys retain their existing meaning. Native secondary-label rendering is tracked in `spec/cross-client-tracking.yaml` under issue #28999.
 
 ### Antigravity terminal activity
 
@@ -50,6 +57,64 @@ The gateway's `rate_limits.spend_limit` (an amount of money) is not a window and
 
 > Not verified: the status line field format comes from Claude Code's changelog ("5-hour and 7-day windows with `used_percentage` and `resets_at`"),
 > and the unit tests use samples written from it; the unit of `resets_at` has not been checked against real status line input from a Claude session.
+
+### Local usage snapshots
+
+On Unix, an operator can send measurements from a local collector by writing one JSON account per file at
+`<node state dir>/usage/sources/<id>.json`. The default node state directory is `~/.persona/`. Creating this directory and
+publishing a file opts in that source. Persona reads the data without running the collector or any commands. The node
+associates the file ID with its machine and keeps the source distinct from built-in collectors and other local files.
+These registrations supply usage views. Launcher scheduling still uses its existing account and credential sources.
+
+- The ID is 1 to 64 lowercase ASCII letters, digits, hyphens, or underscores and starts with a letter or digit. Give
+  each account a stable ID and keep the same filename when its quota resets.
+- `provider` follows the same format as the file ID. `name` is the account's display name and `plan` is optional.
+  Set `sampled_at` to the original reading time in RFC3339 format. Keep that timestamp if a collector republishes a reading.
+  The node accepts readings up to three days old and up to five minutes ahead of its clock.
+- `windows` holds up to 32 entries. Each entry has a positive integer `window_minutes` up to 5,256,000 and numeric
+  `used_percent` from 0 through 100. Add `resets_at` as an RFC3339 timestamp when the provider gives a reset time.
+  `model` is optional. The node accepts up to 128 UTF-8 bytes per `name`, `plan`, or `model` field after trimming spaces.
+- For a prepaid balance, use `balance` with an `amount` decimal string up to 48 bytes and a three-letter uppercase
+  `currency` code, for example `{"amount":"12.50","currency":"USD"}`. A file can include both windows and a balance.
+  To give each its own row in the compact usage strip, register them in separate files. Use only the fields listed here.
+- The node's effective user must own `usage/`, `usage/sources/`, and every input file. Both directories must have mode
+  `0700`. Files must be regular, have mode `0600`, and have one link. The node skips symlinks and files over 64 KiB.
+  Each scan inspects up to 128 directory entries, reads at most 32 files, and has a two-second time limit. The node
+  keeps the 32 most recent file sources when file IDs are rotated.
+
+Publish by writing a private temporary file in the source directory, then atomically rename it over the previous file.
+For example, run this as the node's user to publish a sample 15-day quota window with 27.5% used. A real collector
+supplies its provider's measurements and reset time when available.
+
+```sh
+set -eu
+umask 077
+usage_dir="${PERSONA_HOME:-$HOME/.persona}/usage"
+source_dir="$usage_dir/sources"
+[ ! -L "$usage_dir" ] && [ ! -L "$source_dir" ] || exit 1
+mkdir -p "$source_dir"
+chmod 700 "$usage_dir" "$source_dir"
+tmp=$(mktemp "$source_dir/.sample.XXXXXX")
+trap 'rm -f "$tmp"' 0
+chmod 600 "$tmp"
+sampled_at=$(date -u +'%Y-%m-%dT%H:%M:%SZ')
+cat > "$tmp" <<EOF
+{
+  "provider": "example-provider",
+  "name": "Example Subscription",
+  "plan": "Standard",
+  "sampled_at": "$sampled_at",
+  "windows": [{"window_minutes":21600,"used_percent":27.5}]
+}
+EOF
+mv -f "$tmp" "$source_dir/example-account.json"
+```
+
+The node scans these files during its scheduled collection and when the user selects **Refresh now**. Ordinary usage
+reads use the cached sample. A missing, deleted, malformed, or older file leaves the last good sample in place until it
+expires. To clear a source immediately on the next scan, publish an explicit `"windows": []` without `balance` and use
+a `sampled_at` later than the previous sample. A reading turns stale after 30 minutes and expires after 3 days. Windows
+also expire at their reset time. The computer's existing `usage_windows` switch applies to these sources.
 
 ### Account details
 
@@ -82,15 +147,15 @@ passes them to the manager on the node RPC only (`UsageNodeAccount.persona_accou
   named seat and an unnamed row the merging kept apart never fold into one extension row together.
 - **What the apps see**: `GET /api/v1/usage/windows` keeps the account's usual name ("Claude", "Claude 2") and adds only
   `has_account_details: true`. The web's usage dialog then asks `GET /api/v1/usage/windows/details`, the same answer with
-  each such account named by its email and plan, `Cache-Control: private, no-store`. The hub answers it only for one of
+  each such account titled by product and plan with its email in `account_label`, `Cache-Control: private, no-store`. The hub answers it only for one of
   the user's own signed-in devices (not the hub's token, a pairing code, an extension's token or a read-only device).
-  A name the user gave the account in the dialog still wins over the email.
+  A name the user gave the account in the dialog still overrides the title; the secondary account label remains visible.
 - Keep the collector's files private to the node's user: they name the account.
 
 ## Collection and merging
 
 - **node** (`server/internal/node/usagewindows.go`, `usagewindows_codex.go`, `usagewindows_claude.go`, `usagewindows_claudestream.go`): refreshes every 5 minutes (the first time 20 seconds after connecting to the hub, so the hub's `node.configure` delivers the switch first).
-  Each source (one Codex home, one Claude config directory, one `claude*.json`, one local runtime id, or the Claude conversations of one launcher and config directory choice) keeps its last sample, kept even when the source goes quiet, and dropped after 3 days.
+  Each source keeps its last sample even when it goes quiet. This includes a Codex home, a Claude config directory, a `claude*.json` drop, a local usage snapshot, a local runtime ID, or the Claude conversations of one launcher and config directory choice. Samples expire after 3 days.
   The node saves these samples in `usage/windows.json` under its state directory and restores them after a restart within 3 days of sampling (turning off usage windows on the hub deletes the file).
   Windows whose `resets_at` has passed are dropped (those numbers belong to the previous period);
   a source whose windows have all passed is not listed. A local runtime reports through the optional `usage.windows` event when the node advertises `usage_windows`; its runtime id replaces the same source after a companion restart, and a valid empty snapshot clears it. `usage.windows` uses the cache or local files without waiting for the Codex app-server or Claude CLI, and reconciles same-account Claude CLI readings with fresh status-line drops and stream samples.
@@ -101,6 +166,7 @@ passes them to the manager on the node RPC only (`UsageNodeAccount.persona_accou
   - **Codex**: samples with the same upstream personal account ID form one row, with the newest sample's windows and the names of the computers that reported it. Without a personal account ID, each source gets its own row with its source label. A shared workspace ID does not identify a member's allowance. A reset time describes a window and plays no part in Codex account grouping.
   - **Antigravity** (#13964, #14585) uses the provider ID `antigravity` for both the companion's `agy` and external sources. The manager first pairs local and external rows by model scope, window length and exact reset second. Each side must match exactly one row on the other side within that scope.
     A local window without a reset can then fill a missing duration or combine with an external window that also lacks a reset. This requires a known scope whose comparable timed windows agree. A full window keeps its 100% remaining and has no countdown. Gemini and Claude/GPT match independently. Ambiguous seats and conflicting windows stay separate. The display keeps external row identity and window metadata, prefers fresh readings, and uses the external value on a tie. The gateway poll cache keeps its original windows.
+  - **Local usage snapshots**: the machine and file ID identify the row, so it stays stable across quota resets.
   - **Other providers**: samples for one provider can merge when they have a plan window with the same length and the same reset second. Each window length takes the newest sample with that window.
   - **Prepaid balances** (#11825): an official DeepSeek launcher reports money left, not an allowance window. One row per launcher key carries `balance` instead of `windows` (below); it takes no place among the two fullest window bars, and the popover lists it beside them.
   - Samples older than 30 minutes are marked `stale` (sorted last, faded in the UI and labeled "out of date"); windows older than 3 days or past their reset time are dropped.
@@ -258,6 +324,8 @@ The same read round (above) keeps a list on the side, stored in the manager's me
  "accounts": [{"source": "src-…", "account_id": "<gateway's id>", "name": "", "provider": "kiro", "plan": "free", "plan_raw": "", "plan_display_name": "",
    "status": "active", "schedulable": true, "reason": "", "cooldown_until": null,
    "windows": [{"kind": "monthly", "scope": "account", "scoped_model": "", "used_ratio": 0.18, "limit": 50, "remaining": 41, "resets_at": "…"}],
+   "model_availability": [{"model": "<model id>", "selectable": "yes", "state": "available", "capability": "supported",
+     "cooldown_until": "…", "available_at": "…", "public_models": ["<public alias>"]}],
    "checked_at": "…", "cached": true, "stale": false}]}
 ```
 
@@ -265,6 +333,8 @@ The same read round (above) keeps a list on the side, stored in the manager's me
 - `status` is the relay's as-is (`active`, `cooldown`, `exhausted`, `refresh_required`, `quarantined`, `expired`, `disabled`); when the gateway does not say, `schedulable` is treated as `true`.
 - `reason` is the part of `last_error` before the first `:`, kept **only when it is a short word matching `^[a-z_]{1,32}$`** (`quarantine`, `sign_in_required`, cooldown reasons); the text after it may be upstream's own words (addresses, messages containing accounts) and is neither forwarded nor logged.
 - **Windows are passed through as-is, whatever the `kind`**: `five_hour`, `weekly`, `monthly`, `kiro_bonus`, `kiro_free_trial`, `kiro_overage` (no numbers when uncapped), per-model windows (`scope: "model"`)… Missing numbers are `null`, never 0.
+- **`model_availability` is optional per account**, present only when the gateway's account list answers per model. Each entry carries `model`, optional `selectable` (`yes` / `no` / `unknown`; the relay decoder also accepts a boolean), `state` (`available`, `cooldown`, `exhausted`, `restricted`, `unsupported`, `unavailable`, `unknown`), `capability` (`supported` / `unsupported` / `unknown`), a short `reason`, `cooldown_until` / `available_at` / `checked_at`, `stale`, and optional `public_models` aliases. Unknown status values become `unknown`; free text is dropped exactly as for the account `reason`. An absent or empty list means **no per-model answer**, and consumers keep the account-level behavior. A non-empty list is a roster: for dispatch headroom, a requested model with no entry is not assumed selectable. At most 128 raw entries are kept for one account; a longer list is ignored as unreported so a truncated roster cannot prove absence.
+  The candidate-headroom inventory fallback matches the requested model against `model` and `public_models`, not against a channel model's `quota_pool` window-group name. An explicit `no` / `unknown`, unsupported state or capability, or missing entry adds no headroom; a selectable account still counts its normal start share. Recovery uses the model's `cooldown_until` / `available_at`, the account cooldown, and — for a temporary quota hold — only account-scoped windows or model windows naming that model. An unsupported or unknown model does not inherit another model's reset time.
 - **Disabled accounts are included too**: the usage endpoint does not read them, so their windows come from `quota_summary` in the account list (`kind`, `scoped_model`, `used_ratio`, `resets_at`), marked `stale: true`. Accounts beyond 500 that the usage endpoint did not read are handled the same way.
 - `error` is only a `usagesource` error code; when the last read failed, the list is kept with every account marked `stale`. When a source changes its address or key, the list is cleared until the next round.
 - `listed` is the number of distinct account ids read this round (an account appearing on two pages counts once), matching the number of this source's entries in `accounts`.
@@ -349,8 +419,8 @@ upgrade, answers the press 404, which the dialog shows as a failed refresh). It 
 hub answers it only for one of the user's own signed-in devices, as the details above). The manager does not answer from
 its kept result: after a poll already in flight, it asks every online computer for `usage.windows.refresh`, for up to 90
 seconds each; a press while another is in flight takes that one's answer, and an ordinary read meanwhile gets the kept
-answer at once. The manager cancels a computer's call when it stops waiting. The node runs one polling round as its schedule does (Codex app-server, rollouts, the status line drops, the
-Claude probe within its own minimum interval, and Antigravity wrapper probes bypassing their interval/backoff to re-verify cached wrapper identities via ACP, #26807) and answers the new snapshot. A node from before this method answers
+answer at once. The manager cancels a computer's call when it stops waiting. The node runs one polling round as its schedule does (Codex app-server, rollouts, status line drops,
+local usage snapshots, the Claude probe within its own minimum interval, and Antigravity wrapper probes bypassing their interval/backoff to re-verify cached wrapper identities via ACP, #26807) and answers the new snapshot. A node from before this method answers
 "unknown method" and is read as usual. The answer is the ordinary one plus `details`, the same accounts as the details
 route names them; the shared sidebar takes only `accounts`.
 

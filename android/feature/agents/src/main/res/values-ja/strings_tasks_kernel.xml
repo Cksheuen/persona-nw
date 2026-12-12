@@ -80,6 +80,7 @@
     <string name="agents_tasks_kernel_add_action">追加</string>
     <string name="agents_tasks_kernel_complete">完了にする</string>
     <string name="agents_tasks_kernel_reopen">再開する</string>
+    <string name="agents_tasks_kernel_open_detail">タスクを開く</string>
     <string name="agents_tasks_kernel_task_actions">その他の操作</string>
 
     <string name="agents_tasks_kernel_mark_seen">確認済みにする</string>

@@ -48,7 +48,16 @@ internal data class ConversationGroups(
     val externalDirections: Map<String, ExternalDirection> = emptyMap(),
     /** Active leader session ids before query filtering on [directions], so search rows know leader state too. */
     val leaderIds: Set<String> = directions.mapTo(HashSet()) { it.sessionId },
-)
+    val conversationTreeEnabled: Boolean = false,
+    val mainSession: SessionKey? = main?.key,
+) {
+    val conversationHomes get() = tree?.takeIf { conversationTreeEnabled && it.conversationHomes }
+
+    val secretary get() = conversationHomes?.secretary?.takeIf { it.id == mainSession?.sessionId }
+
+    fun conversationHome(session: Session) =
+        conversationHomes?.conversation(session.sessionId)?.takeUnless { session.archived }
+}
 
 /** How many chats the drawer's Recent lists (#4922, the web's `RECENT_LIMIT`, iOS). */
 internal const val RECENT_LIMIT = 5
@@ -90,7 +99,7 @@ internal fun AssistantConversationOrigin.accessibilityLabel(resources: android.c
  * task's own chat (#6228: the Scheduled Tasks entry and All chats keep those), newest first, equal times by session id,
  * at most [limit]. The other automatic chats carry their source's mark; only the supervisor stays in All chats.
  */
-internal fun recentConversations(snapshot: AssistantSnapshot, limit: Int = RECENT_LIMIT): List<Session> {
+internal fun recentConversations(snapshot: AssistantSnapshot, limit: Int = RECENT_LIMIT, conversationTreeEnabled: Boolean = false): List<Session> {
     val leaders = snapshot.leaders.toSet()
     return snapshot.conversations.distinctBy { it.key }
         .filter { !it.deleted && it.key != snapshot.mainSession && it.sessionId !in leaders && !it.archived &&
@@ -100,7 +109,14 @@ internal fun recentConversations(snapshot: AssistantSnapshot, limit: Int = RECEN
         .sortedWith(compareByDescending<Pair<Session, java.time.Instant?>> { it.second }.thenBy { it.first.sessionId })
         .map { it.first }
         .let { orderConversations(it, snapshot.conversationOrder) }
-        .take(limit)
+        .let { ordered ->
+            val tree = snapshot.directionTree?.takeIf { conversationTreeEnabled && it.conversationHomes }
+            if (tree == null) ordered.take(limit)
+            else {
+                val running = tree.conversations.filter { it.running }.mapTo(HashSet()) { it.id }
+                ordered.filterIndexed { index, session -> index < limit || session.sessionId in running }
+            }
+        }
 }
 
 /** Saved chats first; unknown saved ids are skipped here, and new chats follow in the existing activity-time order. */
@@ -117,6 +133,7 @@ internal fun conversationGroups(
     query: String,
     words: ConversationWords,
     activeTag: String? = null,
+    conversationTreeEnabled: Boolean = false,
 ): ConversationGroups {
     // Filter the source snapshot once so main, directions, Recent and All chats all use the same exact tag match.
     val filtered = if (activeTag.isNullOrEmpty()) snapshot
@@ -163,10 +180,12 @@ internal fun conversationGroups(
         filtered.conversations.firstOrNull { it.key == filtered.mainSession && !it.archived },
         directions, others, names, filtered.leaderCounts,
         tree = filtered.directionTree,
-        recent = if (query.isBlank()) recentConversations(filtered) else emptyList(),
+        recent = if (query.isBlank()) recentConversations(filtered, conversationTreeEnabled = conversationTreeEnabled) else emptyList(),
         background = background,
         externalDirections = shownExternal,
         leaderIds = leaderIds,
+        conversationTreeEnabled = conversationTreeEnabled,
+        mainSession = filtered.mainSession,
     )
 }
 

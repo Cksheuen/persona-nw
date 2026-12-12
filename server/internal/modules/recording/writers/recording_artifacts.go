@@ -155,21 +155,12 @@ func cleanArtifactURL(raw string) string {
 	return clip(u.String(), MaxArtifactURL)
 }
 
-func canonicalArtifactURL(raw string) string {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Host == "" {
-		return strings.TrimSpace(raw)
-	}
-	u.Scheme = strings.ToLower(u.Scheme)
-	u.Host = strings.ToLower(u.Host)
-	u.Fragment = ""
-	u.Path = strings.TrimRight(u.Path, "/")
-	return u.String()
-}
+// ArtifactRoomCoalesceWindow bounds how frequently repeated content updates to an already-delivered
+// shared artifact start a new live meeting room turn (stored content and Version still update at once).
+var ArtifactRoomCoalesceWindow = 2 * time.Minute
 
 func sameArtifactURL(a, b string) bool {
-	ca, cb := canonicalArtifactURL(a), canonicalArtifactURL(b)
-	return ca != "" && ca == cb
+	return recordingwire.SameArtifactURL(a, b)
 }
 
 func findExistingArtifact(list []storedArtifact, in ArtifactUpsert) int {
@@ -226,6 +217,7 @@ func (e *engine) artifactUpsert(id string, in ArtifactUpsert, now time.Time) (ar
 
 	if idx >= 0 {
 		cur := b.Artifacts[idx]
+		prevHadContent := strings.TrimSpace(cur.Content) != "" || cur.HasImage
 		changed := false
 		// Upgrade link -> doc when magic-share or doc reading identifies the same URL as a document.
 		if cur.Kind == recordingwire.ArtifactLink && in.Kind == recordingwire.ArtifactDoc {
@@ -234,6 +226,10 @@ func (e *engine) artifactUpsert(id string, in ArtifactUpsert, now time.Time) (ar
 		}
 		if cur.Source == recordingwire.ArtifactSourceChat && in.Source == recordingwire.ArtifactSourceMagicShare {
 			cur.Source = recordingwire.ArtifactSourceMagicShare
+			changed = true
+		}
+		if in.OwnerShared && !cur.OwnerShared {
+			cur.OwnerShared = true
 			changed = true
 		}
 		if cur.ShareID == "" && in.ShareID != "" {
@@ -304,6 +300,21 @@ func (e *engine) artifactUpsert(id string, in ArtifactUpsert, now time.Time) (ar
 		if !changed {
 			return cur.Artifact(st.citedArtifacts(id)), false, false, nil
 		}
+		if material {
+			if cur.Version < 1 {
+				cur.Version = 1
+			}
+			cur.Version++
+			cur.RoomQueued = true
+			coalesced := cur.RoomSentVersion > 0 && prevHadContent && !cur.LastRoomQueuedAt.IsZero() &&
+				ArtifactRoomCoalesceWindow > 0 && now.Sub(cur.LastRoomQueuedAt) < ArtifactRoomCoalesceWindow
+			if coalesced {
+				cur.RoomNotBefore = cur.LastRoomQueuedAt.Add(ArtifactRoomCoalesceWindow).UTC()
+			} else {
+				cur.RoomNotBefore = time.Time{}
+				cur.LastRoomQueuedAt = now.UTC()
+			}
+		}
 		b.Artifacts[idx] = cur
 		b.Rev++
 		target = cur
@@ -328,6 +339,10 @@ func (e *engine) artifactUpsert(id string, in ArtifactUpsert, now time.Time) (ar
 			Note:             in.Note,
 			UnreadableReason: in.UnreadableReason,
 			AddedAt:          now.UTC().Truncate(time.Second),
+			Version:          1,
+			RoomQueued:       true,
+			LastRoomQueuedAt: now.UTC(),
+			OwnerShared:      in.OwnerShared,
 		}
 		if !in.SharedAt.IsZero() {
 			a.SharedAt = in.SharedAt.UTC().Truncate(time.Second)
@@ -393,4 +408,87 @@ func artifactCitedChanged(b artifactBook, before, after map[int]bool) bool {
 		}
 	}
 	return false
+}
+
+// ArtifactsForRoom returns recording rawID's shared artifacts queued for delivery to its live meeting room,
+// oldest first, whose latest Version has not yet been delivered.
+func (e *engine) ArtifactsForRoom(rawID string) []recordingwire.RoomArtifact {
+	id, ok := RecordingID(rawID)
+	if !ok {
+		return nil
+	}
+	st := e.Store
+	st.recMu.Lock()
+	defer st.recMu.Unlock()
+	b, err := st.readArtifacts(id)
+	if err != nil {
+		return nil
+	}
+	cited := st.citedArtifacts(id)
+	var out []recordingwire.RoomArtifact
+	for _, a := range b.Artifacts {
+		ver := max(a.Version, 1)
+		if !a.RoomQueued || a.RoomSentVersion >= ver {
+			continue
+		}
+		var notBefore time.Time
+		if ArtifactRoomCoalesceWindow > 0 && !a.RoomNotBefore.IsZero() {
+			notBefore = a.RoomNotBefore
+			if !a.LastRoomQueuedAt.IsZero() {
+				if capAt := a.LastRoomQueuedAt.Add(ArtifactRoomCoalesceWindow).UTC(); capAt.Before(notBefore) {
+					notBefore = capAt
+				}
+			}
+		}
+		out = append(out, recordingwire.RoomArtifact{
+			Artifact:  a.Artifact(cited),
+			Version:   ver,
+			Updated:   a.RoomSentVersion > 0,
+			NotBefore: notBefore,
+		})
+	}
+	return out
+}
+
+// ArtifactForwarded records that version of artifact n was delivered to recording rawID's meeting room.
+func (e *engine) ArtifactForwarded(rawID string, n, version int) error {
+	id, ok := RecordingID(rawID)
+	if !ok {
+		return ErrNotFound
+	}
+	st := e.Store
+	st.recMu.Lock()
+	defer st.recMu.Unlock()
+	r, ok := st.Recording(id)
+	if !ok {
+		return ErrNotFound
+	}
+	if st.ReadOnly() {
+		return ErrReadOnly
+	}
+	b, err := st.readArtifacts(id)
+	if err != nil {
+		return err
+	}
+	idx := b.Index(n)
+	if idx < 0 {
+		return ErrArtifactNotFound
+	}
+	a := &b.Artifacts[idx]
+	ver := max(a.Version, 1)
+	if version < 1 {
+		version = ver
+	}
+	if version > a.RoomSentVersion {
+		a.RoomSentVersion = version
+	}
+	if a.RoomSentVersion >= ver {
+		a.RoomQueued = false
+		a.RoomNotBefore = time.Time{}
+		a.LastRoomQueuedAt = time.Now().UTC()
+	}
+	zone := st.Zone()
+	st.recFilesMu.Lock()
+	defer st.recFilesMu.Unlock()
+	return st.putArtifactsLocked(id, &b, r.StartedAt, zone)
 }

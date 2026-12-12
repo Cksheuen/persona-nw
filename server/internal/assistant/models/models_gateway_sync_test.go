@@ -24,6 +24,7 @@ import (
 type gatewaySyncTestHost struct {
 	*launcherInventoryHost
 	store       platform.Store
+	agent       string
 	agentModels []proto.AgentModel
 	presets     []LauncherPreset
 }
@@ -48,7 +49,11 @@ func (*gatewaySyncTestHost) HistoryTimeout() time.Duration                     {
 
 func (h *gatewaySyncTestHost) Call(ctx context.Context, device, method string, params, out any) error {
 	if method == assistantwire.DeviceLaunchersModels {
-		*out.(*proto.LauncherModels) = proto.LauncherModels{Agent: "claude", Models: slices.Clone(h.agentModels)}
+		agent := h.agent
+		if agent == "" {
+			agent = "claude"
+		}
+		*out.(*proto.LauncherModels) = proto.LauncherModels{Agent: agent, Models: slices.Clone(h.agentModels)}
 		return nil
 	}
 	return h.launcherInventoryHost.Call(ctx, device, method, params, out)
@@ -369,5 +374,55 @@ func TestManagedGatewayModelSyncDoesNotOverwriteConcurrentSave(t *testing.T) {
 		t.Fatalf("new gateway did not get its own refresh: %+v", v)
 	} else if got := modelIDs(v.Models); !slices.Equal(got, []string{"typed-model", "new-manual"}) {
 		t.Fatalf("refresh changed the saved selection after concurrent save: %v", got)
+	}
+}
+
+// AskLauncherModels backfills effort_rule and effort_options on legacy Cursor node responses while leaving other
+// launchers' catalog fields untouched.
+func TestAskLauncherModelsCursorEffortOptionsBackfill(t *testing.T) {
+	s, h := newGatewaySyncTest(t, nil)
+	h.agent = "cursor"
+	h.agentModels = []proto.AgentModel{
+		{ID: "auto", Name: "Auto", Default: true},
+		{
+			ID:            "gpt-5.3-codex",
+			Name:          "Codex 5.3",
+			Efforts:       []string{"low", "medium", "high"},
+			DefaultEffort: "high",
+			EffortModels: map[string]string{
+				"low":    "gpt-5.3-codex-low",
+				"medium": "gpt-5.3-codex",
+				"high":   "gpt-5.3-codex-high",
+			},
+		},
+	}
+	got, err := s.AskLauncherModels(t.Context(), "devbox", "cursor", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.EffortRule != proto.EffortRuleListed {
+		t.Fatalf("EffortRule = %q, want %q", got.EffortRule, proto.EffortRuleListed)
+	}
+	if len(got.Models) != 2 || len(got.Models[0].EffortOptions) != 0 {
+		t.Fatalf("unexpected auto row: %+v", got.Models)
+	}
+	wantOpts := []proto.ModelEffortOption{
+		{ID: "low", Model: "gpt-5.3-codex-low"},
+		{ID: "medium", Model: "gpt-5.3-codex"},
+		{ID: "high", Model: "gpt-5.3-codex-high"},
+	}
+	if !slices.Equal(got.Models[1].EffortOptions, wantOpts) {
+		t.Fatalf("EffortOptions = %+v, want %+v", got.Models[1].EffortOptions, wantOpts)
+	}
+
+	// Non-Cursor launchers (e.g. codex) do not get synthetic Cursor fields.
+	h.agent = "codex"
+	h.agentModels = []proto.AgentModel{{ID: "gpt-5", Efforts: []string{"low", "high"}}}
+	codexGot, err := s.AskLauncherModels(t.Context(), "devbox", "codex", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if codexGot.EffortRule != "" || len(codexGot.Models[0].EffortOptions) != 0 {
+		t.Fatalf("non-Cursor launcher unexpectedly mutated: %+v", codexGot)
 	}
 }

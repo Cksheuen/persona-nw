@@ -1157,8 +1157,16 @@ private struct QuietMarkdown: ViewModifier {
 
 struct CopyButton: View {
     var text: String
+    var asMarkdown = false
     var body: some View {
-        Button { UIPasteboard.general.string = text; Haptics.success() } label: { Label("Copy [Readiness Views d37380]", systemImage: Theme.Icon.copy) }
+        Button {
+            if asMarkdown {
+                RichClipboard.copyMarkdown(text)
+            } else {
+                UIPasteboard.general.string = text
+            }
+            Haptics.success()
+        } label: { Label("Copy [Readiness Views d37380]", systemImage: Theme.Icon.copy) }
         ShareLink(item: text) { Label("Share", systemImage: Theme.Icon.share) }
     }
 }
@@ -1270,9 +1278,17 @@ nonisolated enum ModeChangeWords {
     }
 
     static func who(_ c: APIClient.ModeChange) -> String {
-        if c.actorKind == "hub" { return String(localized: "The hub [mode change]") }
+        if c.actorKind == "hub" { return spacedBeforeChinese(String(localized: "The hub [mode change]")) }
         let name = c.deviceName?.trimmingCharacters(in: .whitespaces) ?? ""
-        return name.isEmpty ? String(localized: "A device [mode change]") : name
+        return spacedBeforeChinese(name.isEmpty ? String(localized: "A device [mode change]") : name)
+    }
+
+    /// Chinese puts no space after the name in these lines (「Persona 服务器把…」); a name that ends in a Latin letter or a
+    /// digit keeps one before the Chinese that follows (「MacBook 把…」). English and Japanese word their own spacing.
+    static func spacedBeforeChinese(_ name: String, language: String = LanguageStore.shared.launched) -> String {
+        guard language.hasPrefix("zh"), let last = name.unicodeScalars.last, last.isASCII,
+              CharacterSet.alphanumerics.contains(last) else { return name }
+        return name + " "
     }
 
     static func why(_ code: String?) -> String? {
@@ -1576,7 +1592,7 @@ struct RecapCard: View {
         }
         .buttonStyle(.plain)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .contextMenu { CopyButton(text: newest.text ?? "") }
+        .contextMenu { CopyButton(text: newest.text ?? "", asMarkdown: true) }
         .accessibilityLabel(items.count > 1 ? String(localized: "\(items.count) recaps while you were away, tap to view") : String(localized: "Recap while you were away, tap to view"))
         .sheet(isPresented: $open) { RecapDrawer(items: items) }
         #if DEBUG
@@ -1624,7 +1640,7 @@ struct RecapStrip: View {
             .contentShape(.rect(cornerRadius: Theme.Radius.card))
         }
         .buttonStyle(.plain)
-        .contextMenu { CopyButton(text: item.text ?? "") }
+        .contextMenu { CopyButton(text: item.text ?? "", asMarkdown: true) }
         .accessibilityLabel(String(localized: "Recap while you were away: \(recap). Tap to close"))
         .accessibilityIdentifier("chat.recapStrip")
     }

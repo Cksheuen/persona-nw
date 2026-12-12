@@ -14,12 +14,19 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// A local alias on another computer is a different provider, even when its name matches Main chat's.
-// Resolve inheritance before applying task overrides; an explicit task choice is never substituted.
 func (c *Component) TaskModelBaseline(ctx context.Context, machine string) (assistantwire.ModelBinding, error) {
 	b, err := c.host.Models().ResolveModel(ctx, "assistant")
-	if err != nil || machine == "" || machine == c.host.SettingsMachineID(ctx) {
+	if err != nil {
 		return b, err
+	}
+	return c.TaskModelOn(ctx, machine, b)
+}
+
+// TaskModelOn projects the inherited binding onto the execution machine. A local alias on another computer is a
+// different provider even when its name matches Main chat's. The caller applies any explicit task choice afterward.
+func (c *Component) TaskModelOn(ctx context.Context, machine string, b assistantwire.ModelBinding) (assistantwire.ModelBinding, error) {
+	if machine == "" || machine == c.host.SettingsMachineID(ctx) {
+		return b, nil
 	}
 	name := strings.TrimPrefix(b.Provider, "launcher.")
 	if managed, ok := c.host.Models().ManagedNamed(ctx, name); ok && c.host.Models().UsableOn(ctx, managed, machine) {

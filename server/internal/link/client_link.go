@@ -201,7 +201,7 @@ func (l *link) serve(ctx context.Context, c *Config, o Options, rep *reporter, m
 	l.setEndpoints(c.Endpoints)
 	ctx, cancel := context.WithCancelCause(ctx)
 	directReady := o.directReady
-	if directReady == nil {
+	if cap(directReady) < 1 {
 		directReady = make(chan *directHandoff, 1)
 	}
 	var monitor sync.WaitGroup
@@ -249,11 +249,14 @@ func (l *link) serve(ctx context.Context, c *Config, o Options, rep *reporter, m
 	for {
 		data, err := l.readControl(ctx)
 		if err != nil {
-			if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) {
-				if errors.Is(cause, errDirectReady) {
-					// The publisher sets this cause before sending the accepted candidate.
-					return <-directReady, cause
+			if ctx.Err() == nil {
+				select {
+				case handoff := <-directReady:
+					return handoff, errDirectReady
+				default:
 				}
+			}
+			if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) {
 				return nil, cause
 			}
 			return nil, err
@@ -317,6 +320,9 @@ func (l *link) monitor(ctx context.Context, cancel context.CancelCauseFunc, c *C
 	defer pairT.Stop()
 	// Fallback recovery is independent of the slower automatic direct measurements.
 	fallback := (l.ep.Kind == KindProxy && !c.ProxyAlways) || (l.ep.Kind == KindSSH && c.SSH != nil && !c.SSH.Always)
+	if c.ProxyFirst {
+		fallback = l.ep.Kind != KindProxy && !c.ProxyAlways && (c.SSH == nil || !c.SSH.Always)
+	}
 	followProxy := fallback || l.ep.Kind == KindProxy
 	var directC <-chan time.Time
 	if fallback {
@@ -343,7 +349,7 @@ func (l *link) monitor(ctx context.Context, cancel context.CancelCauseFunc, c *C
 	var generation uint64
 	interval := cmp.Or(o.directRecheckEvery, directRecheckEvery)
 	peers := func() []Endpoint {
-		if memory == nil || c.ProxyAlways || (c.SSH != nil && c.SSH.Always) {
+		if memory == nil || c.ProxyAlways || c.ProxyFirst || (c.SSH != nil && c.SSH.Always) {
 			return nil
 		}
 		return directPeers(*l.eps.Load(), l.ep)
@@ -391,12 +397,12 @@ func (l *link) monitor(ctx context.Context, cancel context.CancelCauseFunc, c *C
 			}
 		}()
 	}
-	startCandidate := func(eps []Endpoint) {
+	startCandidate := func(eps []Endpoint, proxy *url.URL) {
 		result := make(chan *link, 1)
 		directProbe = result
 		timeout := hb.check()
 		go func() {
-			candidate, _ := dialViaNetwork(ctx, &probeCfg, eps, nil, memory)
+			candidate, _ := dialViaNetwork(ctx, &probeCfg, eps, proxy, memory)
 			if !fallback && candidate != nil {
 				if err := candidate.verifyReady(ctx, timeout); err != nil {
 					candidate = nil
@@ -405,7 +411,7 @@ func (l *link) monitor(ctx context.Context, cancel context.CancelCauseFunc, c *C
 			result <- candidate
 		}()
 	}
-	tryDirect := func() {
+	tryPrimary := func() {
 		if !fallback || directProbe != nil {
 			return
 		}
@@ -413,7 +419,15 @@ func (l *link) monitor(ctx context.Context, cancel context.CancelCauseFunc, c *C
 		if len(eps) == 0 {
 			return
 		}
-		startCandidate(eps)
+		var proxy *url.URL
+		if c.ProxyFirst {
+			var err error
+			proxy, eps, err = proxyRoute(&Config{Endpoints: eps, Proxy: c.Proxy})
+			if proxy == nil || err != nil {
+				return
+			}
+		}
+		startCandidate(eps, proxy)
 	}
 	startRecheck := func() {
 		if rttRound != nil || directProbe != nil {
@@ -468,12 +482,12 @@ func (l *link) monitor(ctx context.Context, cancel context.CancelCauseFunc, c *C
 				candidate.closeNow()
 				reconnect(errRepaired)
 				return
+			} else if c.ProxyFirst {
+				o.Logf("link: proxy reachable again; switching back to proxy")
 			} else {
 				o.Logf("link: direct hub reachable again; switching off %s", l.ep.Kind)
 			}
-			cancel(errDirectReady)
-			if !errors.Is(context.Cause(ctx), errDirectReady) {
-				// Cancellation preceded the transfer, so the probe still owns this candidate.
+			if ctx.Err() != nil {
 				candidate.closeNow()
 				return
 			}
@@ -481,7 +495,7 @@ func (l *link) monitor(ctx context.Context, cancel context.CancelCauseFunc, c *C
 			_ = l.conn.Close(websocket.StatusNormalClosure, "reconnect")
 			return
 		case <-directC:
-			tryDirect()
+			tryPrimary()
 		case <-rttTick:
 			startRecheck()
 		case samples := <-rttRound:
@@ -505,7 +519,7 @@ func (l *link) monitor(ctx context.Context, cancel context.CancelCauseFunc, c *C
 				next := directHandoffConfig(o.Path, c, challenger)
 				if next != nil && slices.Equal(roundScope.peers, directPeers(next.Endpoints, l.ep)) {
 					dialScope = roundScope
-					startCandidate([]Endpoint{challenger})
+					startCandidate([]Endpoint{challenger}, nil)
 				}
 			}
 		case p := <-pongs:
@@ -543,7 +557,7 @@ func (l *link) monitor(ctx context.Context, cancel context.CancelCauseFunc, c *C
 				checking = true
 				ping(true, hb.check())
 			}
-			tryDirect()
+			tryPrimary()
 			if rttTicker != nil {
 				if now := memory.directNetwork(); now == "" || now != network {
 					network = now
@@ -575,9 +589,19 @@ func (l *link) monitor(ctx context.Context, cancel context.CancelCauseFunc, c *C
 // Check the direct endpoint and its pairing and policy against disk before handover.
 func directHandoffConfig(path string, current *Config, ep Endpoint) *Config {
 	next, err := Load(path)
-	if err != nil || next.CurrentMode() != ModeActive || !next.sameActivePairing(current) || next.ProxyAlways ||
-		(next.SSH != nil && next.SSH.Always) ||
-		!slices.Contains(next.Endpoints, ep) {
+	if err != nil || next.CurrentMode() != ModeActive || !next.sameActivePairing(current) || next.ProxyAlways || current.ProxyAlways ||
+		next.ProxyFirst != current.ProxyFirst || next.Proxy != current.Proxy || (next.SSH != nil && next.SSH.Always) {
+		return nil
+	}
+	candidates := next.Endpoints
+	if next.ProxyFirst {
+		proxy, eps, err := proxyRoute(next)
+		if err != nil || proxy == nil {
+			return nil
+		}
+		candidates = eps
+	}
+	if !slices.Contains(candidates, ep) {
 		return nil
 	}
 	return next
@@ -658,7 +682,7 @@ func repaired(path string, c *Config, followProxy bool) bool {
 		return errors.Is(err, os.ErrNotExist)
 	}
 	return !f.sameActivePairing(c) ||
-		f.ProxyAlways != c.ProxyAlways || (followProxy && f.Proxy != c.Proxy)
+		f.ProxyFirst != c.ProxyFirst || f.ProxyAlways != c.ProxyAlways || (followProxy && f.Proxy != c.Proxy)
 }
 
 // heartbeat is how a link is pinged: every, and how long a pong may take; hub: the hub said so (endpoints).

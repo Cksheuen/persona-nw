@@ -363,9 +363,7 @@ func parseCodexLine(seq int, line []byte, meta *Meta) []proto.Item {
 		if p.ThreadSettings == nil {
 			return nil
 		}
-		previous := meta.Model
-		meta.observeCodexSettings(*p.ThreadSettings, l.Timestamp)
-		if previous != "" && p.ThreadSettings.Model != "" && previous != meta.Model {
+		if previous := meta.applyCodexSettings(*p.ThreadSettings, l.Timestamp); previous != "" {
 			it := mk(0, "", "system", "model_change")
 			it.Text, it.Model = previous, meta.Model
 			return []proto.Item{it}
@@ -592,10 +590,10 @@ func codexItemLines(seq int, ts time.Time, turnID string, it *codexItem, meta *M
 				quoted = replies
 			}
 		}
-		text := strings.TrimSpace(strings.Join(parts, "\n"))
-		items, paseo := paseoInput(func(n int, role, kind string) proto.Item { return mk(n, it.ID, role, kind) }, 0, text)
+		rawText := strings.TrimSpace(strings.Join(parts, "\n"))
+		meta.observeUserText(rawText, false)
+		items, paseo := paseoInput(func(n int, role, kind string) proto.Item { return mk(n, it.ID, role, kind) }, 0, rawText)
 		if paseo && (len(images) == 0 || attachImages(items, images)) {
-			meta.observeUserText(text, false)
 			if len(images) > 0 {
 				meta.ContextStats.ConversationBytes += int64(len(images)) * imageTokenBytesEstimate
 			}
@@ -615,11 +613,10 @@ func codexItemLines(seq int, ts time.Time, turnID string, it *codexItem, meta *M
 			}
 			return items
 		}
-		fullText := strings.TrimSpace(text + imagesNote(images))
+		fullText := strings.TrimSpace(StripAutomaticPromptContext(rawText) + imagesNote(images))
 		if fullText == "" {
 			return nil
 		}
-		meta.observeUserText(text, false)
 		if len(images) > 0 {
 			meta.ContextStats.ConversationBytes += int64(len(images)) * imageTokenBytesEstimate
 		}

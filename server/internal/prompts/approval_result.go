@@ -5,6 +5,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -81,6 +82,26 @@ func parseApprovalResultMarker(head, body string) (approvalResultMetadata, bool)
 	// Re-encoding rejects null, missing or duplicate keys and literal XML tags.
 	canonical, _ := json.Marshal(meta)
 	return meta, raw == string(canonical) && meta.state() != ""
+}
+
+// ApprovalResultIdentity returns the interaction ID and approval_* state from a terminal result relay.
+// Unlike the display-only Injected metadata, the canonical marker retains the ID needed to attribute a retry.
+func ApprovalResultIdentity(text string) (id, state string) {
+	text = strings.TrimSpace(text)
+	if _, end := compat.FindLeadingContextBlocks(text); end > 0 {
+		text = strings.TrimSpace(text[end:])
+	}
+	head, body, _ := strings.Cut(text, "\n")
+	if meta, ok := parseApprovalResultMarker(head, body); ok {
+		return meta.ID, meta.state()
+	}
+	if in := parseLegacyApprovalResult(text); in != nil {
+		fields := strings.Fields(text)
+		if len(fields) > 1 && approvalResultIDRe.MatchString(fields[1]) {
+			return fields[1], in.State
+		}
+	}
+	return "", ""
 }
 
 // ApprovalResultBody lets an in-flight result match its transcript across versions.

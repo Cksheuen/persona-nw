@@ -32,7 +32,7 @@ func TestAcceptRouteSaysTheTerminalDialogBlocksIt(t *testing.T) {
 		f.mu.Unlock()
 		asked, _ := json.Marshal(a.AskedAt)
 		status, body := serveJSON(t, s, "POST", "/api/v1/todos/"+todo.ID+"/accept", string(lang), `{"asked_at":`+string(asked)+`}`)
-		want := i18n.T(lang, "rpc-errors.dialog_open")
+		want := i18n.T(lang, "rpc-errors.dialog_open_agent", i18n.Args{"agent": body["session_id"], "dialog": "Approaching rate limits"})
 		if status != http.StatusLocked || body["code"] != "dialog_open" || body["error"] != want ||
 			body["delivered"] != "none" || body["recorded"] != true { // nothing typed, the answer kept (#25289)
 			t.Fatalf("%s: %d %v, want 423 dialog_open %q, recorded, delivered none", lang, status, body, want)
@@ -73,7 +73,7 @@ func TestAcceptRouteKeepsDecisionWhenPromptIsNotDelivered(t *testing.T) {
 
 // The owner's OK on a decision whose Agent's node answers "Authentication required" (no code) is made anyway (#17431):
 // it used to be 502 accept_not_taken, which the web app showed as "the service could not complete this request (HTTP
-// 502)" on every one of seven presses, and nothing was kept. Now the decision is recorded, the round ends, the
+// 502)" on repeated presses, and nothing was kept. Now the decision is recorded, the round ends, the
 // supervisor is handed it with the reason, and the reply says it did not reach the Agent. Nothing is sent again.
 func TestAcceptRouteRecordsADecisionWhoseAgentCannotTakeIt(t *testing.T) {
 	database := todoTestDB(t)
@@ -113,9 +113,9 @@ func TestAcceptRouteRecordsADecisionWhoseAgentCannotTakeIt(t *testing.T) {
 	s.waitWorkEvents()
 }
 
-// rateLimitScreen is Codex 0.169's "Approaching rate limits" picker as session.screen reads it.
+// rateLimitScreen is Codex 0.175's "Approaching rate limits" picker as session.screen reads it.
 func rateLimitScreen(t *testing.T) string {
-	b, err := os.ReadFile(filepath.Join("..", "screen", "testdata", "codex-0.169-rate-limit-picker.txt"))
+	b, err := os.ReadFile(filepath.Join("..", "screen", "testdata", "codex-0.175-rate-limit-picker.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}

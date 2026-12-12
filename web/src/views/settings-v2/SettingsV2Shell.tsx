@@ -74,6 +74,7 @@ import { useWebShells } from "../settings/WebShellPicker";
 import { AssistantScopeBar } from "./AssistantScopeBar";
 import { CategoryContent, type CategoryNavigationOptions } from "./CategoryContent";
 import type { ContinuousScrollApi } from "./ContinuousScrollStream";
+import { clearLastSettingsPage, hasExplicitDestination, restoredSettingsPage, writeLastSettingsPage } from "./last-page";
 import {
   categoryHint,
   categoryLabel,
@@ -94,12 +95,14 @@ const ContinuousScrollStream = lazyPage(() =>
 /** Minimum scroller width (px) to show the Settings v2 right-rail TOC without cramping forms or clipping labels. */
 export const SETTINGS_V2_TOC_RAIL_MIN_WIDTH = 840;
 
-function readLoc() {
+function readLoc(restored: URL | null = null) {
+  const current = restored ?? location;
   return {
-    path: stripBase(location.pathname),
-    search: location.search,
-    hash: location.hash,
+    path: stripBase(current.pathname),
+    search: current.search,
+    hash: current.hash,
     state: history.state as unknown,
+    restored,
   };
 }
 
@@ -116,13 +119,6 @@ function buildV2Href(
   return preserveSafeUi(`/settings?${q.toString()}${hash}`, location);
 }
 
-function hasExplicitDestination(path: string, search: string, hash: string): boolean {
-  const q = new URLSearchParams(search);
-  if (q.get("tab") || q.get("page")) return true;
-  if (path !== "/settings" && path !== "/settings/") return true;
-  return hash.length > 1;
-}
-
 export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => void }) {
   const moduleStates = useModuleStates();
   const phone = useMedia(SHEET_QUERY);
@@ -134,7 +130,10 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
   const scrollMode = useSyncExternalStore(subscribeSettingsScrollMode, readSettingsScrollMode, () => false);
   const focusMode = useSyncExternalStore(subscribeSettingsFocusMode, readSettingsFocusMode, () => false);
 
-  const [loc, setLoc] = useState(readLoc);
+  const [loc, setLoc] = useState(() => readLoc(restoredSettingsPage(location, picked)));
+  useLayoutEffect(() => {
+    if (loc.restored) history.replaceState(loc.state, "", loc.restored);
+  }, [loc]);
   const queryParams = useMemo(() => new URLSearchParams(loc.search), [loc.search]);
   const linkedManager = queryParams.get("manager") ?? undefined;
   const [query, setQuery] = useState("");
@@ -142,6 +141,7 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
   const [extensionPageWide, setExtensionPageWide] = useState(false);
   const [wideIntegrations, setWideIntegrations] = useState(false);
   const [spiedCategory, setSpiedCategory] = useState<V2CategoryId | null>(null);
+  const [layoutReturn, setLayoutReturn] = useState<{ sourceLabel: string } | null>(null);
   const resolvedRoute = useMemo(() => {
     return resolveSettingsV2Route(new URL(loc.path + loc.search + loc.hash, "https://example.invalid"), { taskWorkspace });
   }, [loc.path, loc.search, loc.hash, taskWorkspace]);
@@ -164,14 +164,6 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
   const searchInputRef = useRef<HTMLInputElement>(null);
   const streamApiRef = useRef<ContinuousScrollApi>(null);
   const contentId = useId();
-
-  useLayoutEffect(() => {
-    if (!integrationAddress) return;
-    const destination = redirectIntegrationAddress(loc.search, loc.hash, loc.path, integrationAddress);
-    if (!destination) return;
-    history.replaceState(history.state, "", BASE + destination);
-    setLoc(readLoc());
-  }, [integrationAddress, loc.search, loc.path, loc.hash]);
 
   // Toggle outer desktop sidebar visibility only when full-screen focus mode is explicitly enabled on desktop.
   useLayoutEffect(() => {
@@ -240,12 +232,23 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
 
   const previousPick = useRef(picked);
   useLayoutEffect(() => {
-    if (previousPick.current === picked) return;
+    const changed = previousPick.current !== picked;
     previousPick.current = picked;
-    if (routeCategory !== "integrations" || integrationUnavailable) return;
-    history.replaceState(categoryState(history.state), "", BASE + buildV2Href("integrations"));
-    setLoc(readLoc());
-  }, [picked, routeCategory, integrationUnavailable]);
+    if (integrationUnavailable) return;
+    if (changed && routeCategory === "integrations") {
+      history.replaceState(categoryState(history.state), "", BASE + buildV2Href("integrations"));
+      setLoc(readLoc());
+      return;
+    }
+    const redirect = integrationAddress && redirectIntegrationAddress(loc.search, loc.hash, loc.path, integrationAddress);
+    if (redirect) {
+      history.replaceState(history.state, "", BASE + redirect);
+      setLoc(readLoc());
+      return;
+    }
+    if (listed) clearLastSettingsPage();
+    else writeLastSettingsPage(loc, picked);
+  }, [loc, listed, picked, routeCategory, integrationUnavailable, integrationAddress]);
 
   useEffect(() => {
     if (!streamActive) setSpiedCategory(null);
@@ -335,6 +338,7 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
   }, [loc, routeCategory, resolvedRoute?.anchor, listed, streamActive, integrationUnavailable]);
 
   const navigateCategory = (cat: V2CategoryId, opts?: CategoryNavigationOptions) => {
+    setLayoutReturn(cat === "interface-layout" ? null : (opts?.returnToLayout ?? null));
     const to = buildV2Href(cat, opts);
     if (streamActive && !opts?.manager && !opts?.sub && !opts?.view && opts?.anchor !== "hub-recovery" && opts?.anchor !== "admission") {
       history.replaceState(categoryState(history.state), "", BASE + to);
@@ -440,7 +444,7 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
   // Integrations owns its detail routes and keeps their shared host mounted as the address changes.
   const page = routeCategory === "integrations" ? routeCategory : `${routeCategory}/${sub ?? ""}`;
   const pageKey = effectiveAssistantScoped ? `${page}@${explicitManager ?? targetManager}` : page;
-  const widePage = routeCategory === "integrations";
+  const widePage = routeCategory === "integrations" || routeCategory === "interface-layout";
   const useTocLayout = !listed && !widePage && !streamActive;
   // An anchor scroll must measure the page without the entrance transform.
   const pageAnimation = resolvedRoute?.anchor ? undefined : { animation: `fade-up 240ms ${EASE} both` };
@@ -518,6 +522,34 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
       </Button>
     </div>
   ) : null;
+
+  const layoutReturnBanner =
+    layoutReturn && routeCategory !== "interface-layout" ? (
+      <div
+        data-layout-return-banner=""
+        className="mb-4 flex items-center justify-between gap-2 rounded-control border border-line bg-inset px-3 py-2 text-label text-ink-2"
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <button
+            type="button"
+            className="inline-flex items-center gap-1 font-medium text-accent-ink hover:underline"
+            onClick={() => navigateCategory("interface-layout")}
+          >
+            <Icon name="chevronLeft" size={12} stroke={2.2} />
+            <span>{t("settings-v2.back_to_interface_layout")}</span>
+          </button>
+          <span className="text-ink-3" aria-hidden="true">·</span>
+          <span className="truncate">{t("settings-v2.return_layout_from", { source: layoutReturn.sourceLabel })}</span>
+        </div>
+        <IconButton
+          icon="x"
+          label={t("settings.clear")}
+          size={24}
+          iconSize={12}
+          onClick={() => setLayoutReturn(null)}
+        />
+      </div>
+    ) : null;
 
   const pageHeader = !phone ? (
     <div data-settings-page-header="" className="sv2-page-header">
@@ -682,18 +714,24 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
                 contentStyle={pageAnimation}
               >
                 {safeUiBanner}
+                {layoutReturnBanner}
                 {scopeBar}
                 {renderCategory(routeCategory, true)}
               </SettingsTocLayout>
             ) : (
               <div
                 key={pageKey}
-                data-extra-wide={integration?.view.kind === "page" && extensionPageWide ? "true" : undefined}
+                data-extra-wide={
+                  (integration?.view.kind === "page" && extensionPageWide) || routeCategory === "interface-layout"
+                    ? "true"
+                    : undefined
+                }
                 className={integrationsSplit ? "flex h-full min-h-0 min-w-0 flex-1 overflow-hidden" : "sv2-wide-wrap"}
                 style={pageAnimation}
               >
                 <div className="min-w-0 flex-1">
                   {!integrationsSplit && pageHeader && <div className="mb-5">{pageHeader}</div>}
+                  {!integrationsSplit && layoutReturnBanner}
                   {integrationUnavailable ? (
                     <Group>
                       <div className="px-4 py-3" data-integrations-unavailable="">

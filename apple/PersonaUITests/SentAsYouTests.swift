@@ -81,7 +81,7 @@ final class SentAsYouTests: XCTestCase {
     /// On an older hub, Integrations opens Connectors, whose bottom entry opens the ledger.
     @MainActor func testTheEntryComesAfterConnectors() throws {
         let app = launch(try freshMock(), ["-tab", "settings", "-dev.openChat", ""])
-        let list = any(app, "settings-list")
+        let list = app.settingsHome
         XCTAssertTrue(list.waitForExistence(timeout: 15))
         XCTAssertFalse(app.buttons["settings.sent"].exists)
         try app.settingsLegacyIntegrationRow("connectors").tap()

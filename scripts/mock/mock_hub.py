@@ -29,6 +29,8 @@ if os.environ.get("MOCK_PASEO_NOT_LOADED"):
     os.environ.setdefault("MOCK_PASEO", "1")
 # MOCK_TEAM=1 (#5180) builds on MOCK_TAB_PANES's tab of three: it adds a worker's request, a third worker and a stopped pane.
 MOCK_TEAM = bool(os.environ.get("MOCK_TEAM"))
+# MOCK_MODEL_ROLES=1 (#30331): the live collaboration-role catalog in Settings › Models, for screenshots.
+MODEL_ROLES_FIXTURE = bool(os.environ.get("MOCK_MODEL_ROLES"))
 if MOCK_TEAM:
     os.environ.setdefault("MOCK_TAB_PANES", "1")
 NOW = datetime.now(timezone.utc)
@@ -73,7 +75,8 @@ def features():
                  ["look_uploads", "look_uploads_states"])) + (
                 [] if os.environ.get("MOCK_TODO_IMAGES") == "off" else ["todo_images"]) + (
                 # The default manager keeps the pages pinned to a phone's tab bar (#24479); not the hubs from before.
-                [] if os.environ.get("MOCK_NAVIGATION") in ("off", "no-overview") else ["navigation_tabs"])
+                [] if os.environ.get("MOCK_NAVIGATION") in ("off", "no-overview") else ["navigation_tabs"]) + (
+                ["model_roles"] if MODEL_ROLES_FIXTURE else [])
     return code_intel_mock.features(text_lookup_mock.features(base))
 
 
@@ -389,6 +392,7 @@ def mock_workspaces():
 # GET /api/v1/machines/{mid}/doctor and POST …/doctor/fix: the report `personad node doctor` prints, as the hub relays it.
 #   MOCK_TOKENS=none (a hub without per-machine token usage: no card tokens, the usage route 404s) | empty (nothing ran)
 #               | lopsided (the server ran nearly everything, the others a thousandth as much)
+#               | older-ranges (usage/projects' ranges without their machines and agents: a hub before #29451)
 #   MOCK_DOCTOR=healthy (default) | stale (hooks and MCP files out of date, "Repair" puts them right) | broken (node.sock gone)
 #                | mixed (stale files, the user's own PermissionRequest hook, no runtime.sock) | old (the node has no such method)
 #                | error (the check fails) | slow (the check takes MOCK_DOCTOR_SECONDS, default 3)
@@ -408,13 +412,13 @@ def doctor_report(mid, fixed=None):
     for n in DOCTOR_NAMES:
         if n == "node.sock":
             c = doctor_check(n, detail="已应答") if mode != "broken" else doctor_check(
-                n, "fail", detail="不存在", hint="没有 node 在监听：hook 和 MCP 会静默退回终端。确认 hub 已连上这台电脑；node 重启会重建")
+                n, "fail", detail="不存在", hint="这台电脑上的 Persona 没在监听：hook 和 MCP 会静默退回终端。确认 Persona 服务器已连上这台电脑；重启这台电脑上的 Persona 会重建")
         elif n == "runtime.sock":
             c = doctor_check(n, detail="可连接") if not mode.startswith("mixed") else doctor_check(
-                n, "warn", detail="不存在", hint="没有 node 在监听：DSH、pi 这类 runtime 连不上；没用到可忽略")
+                n, "warn", detail="不存在", hint="这台电脑上的 Persona 没在监听：DSH、pi 这类 runtime 连不上；没用到可忽略")
         elif n in generated:
             if mode in ("stale", "mixed") and n in ("claude-settings.json", "claude-hooks", "mcp.json"):
-                c = doctor_check(n, "warn", "stale", "过期：2 处不同（differs claude-settings.json）", "重启 node 会重写；或运行 personad node doctor --fix",
+                c = doctor_check(n, "warn", "stale", "过期：2 处不同（differs claude-settings.json）", "重启这台电脑上的 Persona 会重写；或运行 personad node doctor --fix",
                                  ["differs " + n, "differs " + n.replace(".json", "") + "/hooks/hooks.json"])
             else:
                 c = doctor_check(n, detail="和当前二进制会写的一致", state="current")
@@ -902,7 +906,15 @@ def usage_projects():
                      "tokens": per[key]}
                     for key, kind, group, name, host, _, machines in MOCK_PROJECTS if mock_tokens_total(per[key]) > 0]
         projects.sort(key=lambda x: -mock_tokens_total(x["tokens"]))
-        ranges.append({"days": n, "total": total, "projects": projects, "not_split": not_split})
+        # the same range by machine and by agent (#29451), the hours' shares, largest first
+        weights = {m["id"]: USAGE_SCALE[m["id"]] for m in MACHINES if m["id"] in USAGE_SCALE}
+        all_w = sum(weights.values()) or 1
+        machines = sorted(({"key": m["id"], "name": m["name"], "tokens": mock_scaled(total, weights[m["id"]] / all_w)}
+                           for m in MACHINES if m["id"] in weights), key=lambda x: -mock_tokens_total(x["tokens"]))
+        agents = [{"key": a, "tokens": mock_scaled(total, f)}
+                  for a, f in (("claude", 0.62), ("codex", 0.21), ("opencode", 0.08), ("pi", 0.05), ("", 0.04))]
+        ranges.append({"days": n, "total": total, "projects": projects, "not_split": not_split,
+                       **({} if MOCK_TOKENS == "older-ranges" else {"machines": machines, "agents": agents})})
     out = {"zone": time.strftime("%Z") or "UTC", "ranges": ranges, "stored": True}
     if USAGE_MODELS:
         usage_models(out, days)
@@ -1100,10 +1112,14 @@ _WIDGET_SUBAGENTS = ([
 
 # MOCK_BG_MONITOR=1 (#10852): the widget chat also runs a Monitor started a minute ago whose start result names no output
 # file, as a Monitor's does until its first event; GET /mock/monitor_event names it, as that event would (the hub's
-# taskFinished). The background command's and the Monitor's output files have a few lines (FILES).
+# taskFinished). The background command's and the Monitor's output files have a few lines (FILES); a watch command that
+# has printed nothing yet has an empty one (#28980).
 MOCK_BG_MONITOR = os.environ.get("MOCK_BG_MONITOR") == "1"
 BG_MONITOR = {"id": "bm1", "kind": "monitor", "description": "盯小组件构建日志里的报错",
               "command": 'tail -n 0 -f logs/widget-build.log | grep --line-buffered -E "error|warning"', "started_at": ago(minutes=1)}
+# A watch command that prints only when CI goes red: its output file is there and empty (#28980).
+BG_QUIET = {"id": "bq1", "kind": "shell", "description": "盯 CI，变红了才提醒", "command": "./watch-ci.sh --quiet",
+            "output_file": "/tmp/claude/bq1.output", "started_at": ago(minutes=40)}
 
 SESSIONS = [
     sess("macbook", WIDGET, "给天气 App 加主屏幕小组件", "/Users/me/code/weather", "working", "working", "weather", 1, "widget", 1, 0,
@@ -1117,7 +1133,7 @@ SESSIONS = [
          background=[{"id": "b1", "kind": "shell", "description": "跑小组件快照测试",
                       "command": "xcodebuild test -scheme WeatherWidget -only-testing:SnapshotTests",
                       "output_file": "/tmp/claude/b1.output", "started_at": ago(minutes=4)}]
-                    + ([dict(BG_MONITOR)] if MOCK_BG_MONITOR else [])
+                    + ([dict(BG_MONITOR), dict(BG_QUIET)] if MOCK_BG_MONITOR else [])
                     # MOCK_WORKFLOWS=1|legacy (#2935): a background workflow running; legacy: a hub without workflows
                     + ([{"id": "wdemo1", "kind": "workflow", "description": "widget-audit", "run_id": "wf_demo1", "started_at": ago(minutes=14)}]
                        if os.environ.get("MOCK_WORKFLOWS") in ("1", "legacy") else []),
@@ -2403,7 +2419,7 @@ if os.environ.get("MOCK_AGENTS_SORT_BY_ACTIVITY") in ("0", "1"):
 if os.environ.get("MOCK_AGENTS_SORT") in AGENTS_SORTS:
     AGENTS_DISPLAY["sort"] = os.environ["MOCK_AGENTS_SORT"]
     AGENTS_DISPLAY["sort_by_activity"] = AGENTS_DISPLAY["sort"] == "updated"
-# GET /api/v1/agents/botmux-owner-candidates (server/internal/assistant/agents_botmux_owner.go): made-up union_ids only
+# GET /api/v1/agents/botmux-owner-candidates (server/internal/assistant/botmuxowner/agents_botmux_owner.go): made-up union_ids only
 BOTMUX_OWNER_CANDIDATES = [{"union_id": "on_0123456789abcdef0123456789abcdef", "bots": 3, "sole": 3, "machines": 1}]
 
 
@@ -2597,9 +2613,9 @@ if os.environ.get("MOCK_LEADERS") == "1":
         MOCK_DIRECTION_NAMES[c["session_id"]] = name
         if i == 0:
             MOCK_DIRECTION_PROJECTS[c["session_id"]] = "persona-app"
-            MOCK_DIRECTION_NOTES[c["session_id"]] = ("Readings that count: the deployed build number and the test totals.\n"
-                                                     "- Every change goes issue → PR → local checks → merge.\n"
-                                                     "- Ask before touching the hub machine.")
+            MOCK_DIRECTION_NOTES[c["session_id"]] = ("Readings that count: a green test run and a clear summary.\n"
+                                                     "- Ship only after the checks pass.\n"
+                                                     "- Ask before changing shared test data.")
 
 
 def mock_leaders_list():
@@ -3076,6 +3092,8 @@ def assistant_state(space="", archived=False):
         out.update({k: cfg[k] for k in ("meeting_quiet_minutes", "meeting_limit_minutes", "meeting_quiet_auto_end") if k in cfg})
     if MOCK_LEADERS and not space:
         out["leaders"] = MOCK_LEADERS
+    if MODEL_ROLES_FIXTURE and not space:
+        out["collaboration_roles"] = True
     return out
 
 
@@ -5279,9 +5297,14 @@ def manager_moves_route(h, method, p, raw):
     return h.send_json({"source": src, "manager": m["id"], "from": body.get("from") or MANAGERS["default"]}) or True
 
 
+def _client_wants(client, feature):
+    # Like client.wants in server/internal/hub/clientmeta.go, opt-in events accept either declaration.
+    return feature in client["asked"] or feature in client["features"]
+
+
 def _managers_changed():
     with FAULT_LOCK:
-        targets = [c["send"] for c in CLIENTS.values() if "managers" in c["features"]]
+        targets = [c["send"] for c in CLIENTS.values() if _client_wants(c, "managers")]
     for send in targets:
         try: send({"type": "managers"})
         except OSError: pass
@@ -9173,7 +9196,9 @@ if MOCK_TASKS:
     # =pair: one task (the widget fix) and one agent opened by hand that waits for the user (the photo sync; the
     # /orders agent and the unit tests' go idle), the main conversation's dock with a task pill and an agent pill (#1113);
     # =many: four more tasks going on (working, needing you, two still opening), for a dock wider than the screen;
-    # =long: only two tasks whose titles are wider than a pill.
+    # =long: only two tasks whose titles are wider than a pill;
+    # =mentions: forty more tasks (forty-six in all, forty open) for the composer's @ list, which stays a compact list
+    # over the composer that scrolls and closes (PersonaUITests/TaskMentionMenuTests).
     # Without it the dock has the four tasks not done and, after them, the two agents opened by hand (photo sync, /orders).
     _dock = os.environ.get("MOCK_TASKS_DOCK", "")
     if _dock == "2":
@@ -9196,6 +9221,20 @@ if MOCK_TASKS:
             dict(_task_todo("todo_task_pay", "接入支付回调", "", "macbook", "", "/Users/me/code/shop-api", 1, "plan_mock_2"), agents=[]),
             dict(_task_todo("todo_task_skeleton", "首页加骨架屏", "", "macbook", "", "/Users/me/code/weather", 1, "plan_mock_2"), agents=[]),
         ]
+    elif _dock == "mentions":
+        # Their Agents are the mock's own sessions, so each row has a computer and a folder: the idle PR review's and the
+        # finished blog move's, and task 12 the photo sync's (needs you), task 24 the /orders one's (working). Every fifth
+        # title is long (its row truncates it), every seventh task is done (the @ list leaves it out until a typed word
+        # matches it).
+        _places = [("macbook", REVIEW, "/Users/me/code/weather"), ("studio", BLOG, "/Users/me/code/blog")]
+        for _i in range(1, 41):
+            _mid, _sid, _cwd = {12: ("studio", PHOTOS, "/Users/me/code/photo-sync"),
+                                24: ("server", ORDERS, "/home/me/code/shop-api")}.get(_i, _places[_i % len(_places)])
+            _title = f"Agent task {_i:02d}" + (": move settings sync to the new store and keep the old one readable" if _i % 5 == 0 else "")
+            _t = _task_todo(f"todo_task_mention_{_i:02d}", _title, "", _mid, _sid, _cwd, 60 + _i, "plan_mock_2")
+            if _i % 7 == 0:
+                _t["done_at"] = ago(minutes=30 + _i)
+            TODOS_INIT.append(_t)
     elif _dock == "long":  # only two tasks whose titles are wider than a pill, side by side (#3010: their capsules overlapped)
         TODOS_INIT[:] = [t for t in TODOS_INIT if t.get("origin") != ASK1] + [
             dict(_task_todo("todo_task_long1", "Apple 端支持后台工作流：任务卡、通知、实时活动和手表", "", "macbook", "",
@@ -9411,7 +9450,7 @@ if MOCK_TASKS:
              "text": "Let Persona answer agents' own-call questions: 5 times you answered an agent's question with exactly what "
                      "the conversation supervising it recommended; Persona would have answered those for you. Cost: one model "
                      "call per question, and the answer reaches the agent before you see it. Where: there is no switch for it "
-                     "in the apps yet; it is turned on in the assistant's configuration file on the hub's computer "
+                     "in the apps yet; it is turned on in the assistant's configuration file on the computer running the Persona server "
                      "(agents.delegate, enabled: true), as the configuration guide describes."}]
     # MOCK_TASKS_REPORTS=1: supervised tasks whose agents report to Persona (#5112): the widget task's latest progress
     # on its card, the tests task's question and Persona cutting in on it in the feed; reviews (#3124): the widget fix
@@ -15004,6 +15043,46 @@ def lark_churn(feed, rounds, ms, new=False, inbox=False):
 
 
 
+# MOCK_MODEL_ROLES=1 (#30331): the live collaboration roles in Settings › Models › By purpose. The roles show the
+# contract this mock is here for: a read-only role that always delegates, an ordered fallback chain, and a simple
+# writing role, alongside the built-in supervisor.
+def model_roles_catalog():
+    roles = {
+        "dev": {
+            "launcher": "claude", "model": "claude-sonnet-5-5", "effort": "high",
+            "display_name": "Development", "description": "Implements, debugs and verifies code changes.",
+            "prompt": "Work in the requested repository and return the tests you ran.",
+            "delegation_mode": "always", "readonly": True, "permission_mode": "plan",
+            "candidates": [
+                {"launcher": "claude", "model": "claude-sonnet-5-5", "effort": "high"},
+                {"launcher": "claude", "model": "claude-haiku-5-5", "effort": "medium"},
+            ],
+            "effective_resolved": {"provider": "launcher.claude", "model": "claude-sonnet-5-5", "model_name": "Claude Sonnet 5.5", "effort": "high"},
+        },
+        "review": {
+            "launcher": "codex", "model": "gpt-5.5", "candidate_policy": "ordered",
+            "display_name": "Deep review", "description": "Checks evidence and trade-offs in a change.",
+            "candidates": [
+                {"launcher": "codex", "model": "gpt-5.5"},
+                {"launcher": "claude", "model": "claude-sonnet-5-5"},
+            ],
+            "effective_resolved": {"provider": "launcher.codex", "model": "gpt-5.5", "model_name": "GPT-5.5"},
+        },
+        "writing": {
+            "launcher": "claude", "model": "claude-haiku-5-5", "effort": "medium",
+            "display_name": "Writing", "description": "Drafts and edits prose without changing code.",
+            "effective_resolved": {"provider": "launcher.claude", "model": "claude-haiku-5-5", "model_name": "Claude Haiku 5.5", "effort": "medium"},
+        },
+        "supervise": {
+            "launcher": "claude", "model": "claude-sonnet-5-5", "role_kind": "system", "built_in": True,
+            "display_name": "Supervise", "description": "Reviews work in the conversation; Persona starts it.",
+            "effective_resolved": {"provider": "launcher.claude", "model": "claude-sonnet-5-5", "model_name": "Claude Sonnet 5.5"},
+        },
+    }
+    return {"revision": 7, "default_role": "dev", "effective_default_role": "dev",
+            "roles": copy.deepcopy(roles)}
+
+
 # Unified model configuration uses only made-up providers and purposes.
 MODEL_BINDINGS = {}
 MODEL_CONFIG_LOCK = threading.RLock()
@@ -15746,7 +15825,7 @@ def import_route(h, method, q, body):
     machine = (q.get("machine") or [""])[0] if method == "GET" else b.get("machine", "")
     alias = (q.get("alias") or [""])[0] if method == "GET" else b.get("alias", "")
     if machine == "studio":
-        h.send_json({"code": "node_outdated", "error": "这台机器上的 personad 太旧，不能读取 alias，需要更新 node"}, 409); return
+        h.send_json({"code": "node_outdated", "error": "这台电脑上的 Persona 太旧，不能读取 ~/.zshrc，需要更新"}, 409); return
     if not machine_online(machine):
         h.send_json({"code": "offline", "error": "这台机器离线，连上后再导入"}, 503); return
     if method == "GET":
@@ -18905,10 +18984,13 @@ def port_listening(port):
 
 # MOCK_LINKS=1: links in the Persona tab's main conversation and in an inbox item, to open in the link sheet
 # (docs/android/android.md "Terminal and links"): a plain web page, a persona:// link that only navigates, and a javascript: link that is dropped.
+# The main conversation also links to /mock/app-handoff, a test page with three ways to open a maps:// URL.
 if os.environ.get("MOCK_LINKS") == "1":
+    # Use IPv4-mapped loopback so the chat opens the fixture as a webpage instead of forwarding a machine's dev port.
     ITEMS[ASK1] = ITEMS[ASK1] + [it("assistant", "text", 1, text=(
         "资料在 [示例页面](https://example.com/) 里；要看那个 Agent 就点 [这里](persona://session/macbook/" + RICH +
-        ")。这个不会打开：[脚本](javascript:alert(1))。"))]
+        ")。这个不会打开：[脚本](javascript:alert(1))。\n\n"
+        f"[App handoff test page](http://[::ffff:127.0.0.1]:{PORT}/mock/app-handoff)"))]
     INBOX.insert(0, {"id": "mail:links:1", "source": "mail", "kind": "mail", "account": "work", "account_name": "工作邮箱",
                      "title": "评审材料", "sender": "Lucy Wang", "preview": "材料在 https://example.org/ ，评审前看一下",
                      "count": 1, "started_at": ago(minutes=8), "updated_at": ago(minutes=8), "tier": "action",
@@ -18969,13 +19051,22 @@ def viewed_images(run, page):
 
 
 def fold_task_snapshots(items):
-    """Capture successful TodoWrite snapshots used by the conversation fixtures."""
+    """Capture successful TodoWrite snapshots, and TaskCreate / TaskUpdate entries, used by the conversation fixtures."""
     uses = {x.get("tool_use_id"): x for x in items if x["kind"] == "tool_use"}
     snapshots = []
     for result in items:
         if result["kind"] != "tool_result" or result.get("is_error"):
             continue
         use = uses.get(result.get("tool_use_id"))
+        if use and use.get("tool_name") in ("TaskCreate", "TaskUpdate"):
+            inp = use.get("tool_input") or {}
+            made = re.search(r"Task #(\w+) created successfully", result.get("text") or "")
+            tid = made.group(1) if use["tool_name"] == "TaskCreate" and made else inp.get("taskId")
+            if tid:
+                entry = {"id": "task:%s" % tid, **{k: inp[k] for k in ("subject", "description", "status") if isinstance(inp.get(k), str)}}
+                snapshots.append({**({"fallback_status": "pending"} if use["tool_name"] == "TaskCreate" else {}), "entries": [entry],
+                                  "source_item_id": use["id"], "source_tool_use_id": use["tool_use_id"], "source_seq": use["seq"]})
+            continue
         if not use or use.get("tool_name") != "TodoWrite":
             continue
         try:
@@ -19195,6 +19286,7 @@ def fold_work(items):
             out += run
         else:
             tasks, images = fold_task_snapshots(run), viewed_images(run, items)
+            plan_snapshot = next((x["plan_snapshot"] for x in reversed(run) if x.get("plan_snapshot")), None)
             latest = next((x for x in reversed(run) if x["kind"] == "thinking" and (x.get("text") or "").strip()), None)
             narration = {}
             if latest:
@@ -19208,7 +19300,8 @@ def fold_work(items):
                         "fold": {"items": len(run), "tools": sum(x["kind"] == "tool_use" for x in run),
                                  "thoughts": sum(x["kind"] == "thinking" and bool((x.get("text") or "").strip()) for x in run),
                                  "until": run[-1]["ts"], "through_seq": run[-1]["seq"], "through_id": run[-1]["id"],
-                                 **({"tasks": tasks} if tasks else {}), **({"images": images} if images else {}), **narration,
+                                 **({"tasks": tasks} if tasks else {}), **({"plan_snapshot": plan_snapshot} if plan_snapshot else {}),
+                                 **({"images": images} if images else {}), **narration,
                                  "changes": fold_changes(run), **({"usage": usage} if usage else {}),
                                  **({"sources": sources} if sources else {})}})
         i = j
@@ -19766,6 +19859,7 @@ if MOCK_BG_MONITOR:  # the background command's output, and the Monitor's before
                                       b"Test Case 'HourlyTimelineTests.testRainChanceFormat' passed (0.012 seconds)\n"
                                       b"Test Case 'HourlyTimelineTests.testEntryBudget' passed (0.034 seconds)\n")
     FILES["/tmp/claude/bm1.output"] = b"warning: Timeline entries exceed the refresh budget (42 of 40)\n"
+    FILES["/tmp/claude/bq1.output"] = b""
 VIDEO_READS = []
 VIDEO_READ_LOCK = threading.Lock()
 FILE_PAGE = 2 << 20
@@ -20927,7 +21021,7 @@ def look_uploads_route(handler, method, p, raw):
         if mpath is None or not os.path.isfile(mpath) or lid.startswith("."):
             if any(x["id"] == lid for x in personas()):
                 return _look_err(handler, 409, "not_uploaded", "Only avatars made from an uploaded image can be edited here")
-            return _look_err(handler, 404, "not_found", "This avatar is no longer on the hub")
+            return _look_err(handler, 404, "not_found", "This avatar is no longer on the Persona server")
         m = json.load(open(mpath))
         if (m.get("source") or {}).get("kind") != "upload":
             return _look_err(handler, 409, "not_uploaded", "Only avatars made from an uploaded image can be edited here")
@@ -21067,7 +21161,7 @@ def look_uploads_route(handler, method, p, raw):
         if root is None or not os.path.isdir(root) or lid.startswith("."):
             if any(x["id"] == lid for x in personas()):  # a package of the hub's not made from an upload
                 return _look_err(handler, 409, "not_uploaded", "这里只能删除用上传的图片做的形象")
-            return _look_err(handler, 404, "not_found", "这个形象已经不在 hub 上了")
+            return _look_err(handler, 404, "not_found", "这个形象已经不在 Persona 服务器上了")
         shutil.rmtree(root)
         _push_live({"type": "personas"})
         if LOOK_CHOICE["id"] == lid:
@@ -21639,7 +21733,7 @@ def search_index_text(item):
     return text if text.strip() else None
 
 
-# A reply's Markdown as the chat shows it (#7072): the manager's searchPlain (server/internal/assistant/chatsearch/text.go),
+# A reply's Markdown as the chat shows it (#7072): the manager's searchPlain (server/internal/chatsearch/text.go),
 # pattern for pattern; spec/fixtures/chat-search checks both.
 _PLAIN_FENCE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
 _PLAIN_RULE = re.compile(r"^[ \t]{0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$")
@@ -23952,6 +24046,62 @@ def set_session_state(query):
     return {"session": stamp_row(with_fold(decorated_session(session)))}, 200
 
 
+# GET /mock/session_send?mid=&sid=&send=0|1: a session that cannot take messages now (send=0: `capabilities.send` false,
+# a view-only session), then can again (send=1: the capabilities it had before), pushed in its computer's sessions as
+# the hub pushes them. The composer of a view-only session is disabled, its model button included (#29052).
+SEND_BEFORE = {}  # each session's capabilities before session_send changed them (absent: it had none)
+
+
+def set_session_send(query):
+    if set(query) != {"mid", "sid", "send"} or any(len(values) != 1 or not values[0].strip() for values in query.values()):
+        return {"error": "Provide exactly one mid, sid and send"}, 400
+    mid, sid, send = (query[key][0] for key in ("mid", "sid", "send"))
+    if send not in ("0", "1"):
+        return {"error": "send is 0 or 1"}, 400
+    session = next((s for s in SESSIONS + ASSISTANT if s["machine_id"] == mid and s["session_id"] == sid), None)
+    if session is None:
+        return {"error": "Session not found"}, 404
+    key = (mid, sid)
+    if send == "0":
+        if key not in SEND_BEFORE: SEND_BEFORE[key] = copy.deepcopy(session.get("capabilities"))
+        caps = dict(session.get("capabilities") or {"read": True, "interrupt": True, "approve": True, "answer_questions": True,
+                                                    "terminal": True, "attach": True})
+        session["capabilities"] = dict(caps, send=False)
+    elif key in SEND_BEFORE:
+        before = SEND_BEFORE.pop(key)
+        if before is None: session.pop("capabilities", None)
+        else: session["capabilities"] = before
+    now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    session.update(updated_at=now, rev=(session.get("rev") or 0) + 1)
+    push_machine(mid)
+    return {"session": stamp_row(with_fold(decorated_session(session)))}, 200
+
+
+# GET /mock/manager_online?id=<manager>&online=0|1: a manager goes offline or comes back, as the hub tells the clients:
+# the `managers` push to clients that declared it in the WebSocket URL or client_hello (they read the roster again),
+# then the computers and the sessions with their manager's state.
+# While it is offline, nothing goes to its conversations: their composer is disabled (#29052).
+def set_manager_online(query):
+    if set(query) != {"id", "online"} or any(len(values) != 1 or not values[0].strip() for values in query.values()):
+        return {"error": "Provide exactly one id and online"}, 400
+    mid, online = query["id"][0], query["online"][0]
+    if online not in ("0", "1"):
+        return {"error": "online is 0 or 1"}, 400
+    manager = next((m for m in MANAGERS["list"] if m["id"] == mid), None)
+    if manager is None:
+        return {"error": "Manager not found"}, 404
+    manager["online"] = online == "1"
+    if manager["online"]: manager.pop("last_seen", None)
+    else: manager["last_seen"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    _managers_changed()
+    for send, _ in list(LIVE):
+        try: send({"type": "machines", "machines": out_machines()})
+        except Exception: pass
+    for m in MACHINES:
+        if machine_manager(m["id"]) == mid: push_machine(m["id"])
+    return {"manager": roster_entry(manager)}, 200
+
+
 def incoming_message(query):
     """A new reply in any real fixture conversation, even when no chat is subscribed."""
     if set(query) != {"mid", "sid", "text"} or any(len(values) != 1 or not values[0].strip() for values in query.values()):
@@ -25225,7 +25375,7 @@ _NOTES_FORM = [
         {"name": "host", "type": "string", "title": "主机", "format": "hostname"},
         {"name": "port", "type": "integer", "title": "端口", "default": 8080}]},
 ]
-_RUNS = {"key": "runs_code", "title": "在 hub 机器上运行程序", "detail": "以 hub 的系统用户运行，能读写这个用户能读写的文件；不在沙箱里"}
+_RUNS = {"key": "runs_code", "title": "在运行 Persona 服务器的电脑上运行程序", "detail": "以运行 Persona 服务器的系统用户身份运行，能读写这个用户能读写的文件；不在沙箱里"}
 # A gateway quota extension's settings (#5906): the gateway's address, which key it is, the key (shown by its last
 # four characters once set). Saving the key is checked first, as settings.check does: a key with "bad" in it is refused
 # by the gateway, an address with "wrong" in it is not a gateway, one with "down" in it does not answer.
@@ -25275,10 +25425,10 @@ PLUGINS = {
               "detail": "拿到 hub 的地址和 token，能做 hub 主人能做的一切：读知识库、驱动各台电脑上的 Agent……"}]},
     "example-quota": {"id": "example-quota", "name": "Example 额度", "kind": "quota", "status": "disabled", "version": "0.3.1", "source": "installed",
                       "enabled": False, "description": "查 Example 网关的余额和用量。", "contributes": {},
-                      "warnings": ["contributes.quota: this hub has no such extension point (a newer hub's?); it does not take effect"],
+                      "warnings": ["contributes.quota: this Persona server has no such extension point (one from a newer Persona server?); it does not take effect"],
                       "form": {"fields": []}, "config": {}, "secrets": [], "permissions": [_RUNS]},
     "example-weather": {"id": "example-weather", "name": "Example 天气", "kind": "connectors", "status": "incompatible", "version": "2.0.0",
-                        "source": "installed", "enabled": True, "error": "这个扩展要 hub 的构建号 >=202612010000，这台是 202611041200",
+                        "source": "installed", "enabled": True, "error": "这个扩展要 Persona 服务器的构建号 >=202612010000，这台是 202611041200",
                         "contributes": {"connectors": ["exampleweather"]}, "form": {"fields": []}, "config": {}, "secrets": [], "permissions": [_RUNS]},
 }
 import volc_mock  # noqa: E402  MOCK_VOLC: the built-in Volcengine speech extension (docs/extensions/volcengine-speech.md)
@@ -25286,6 +25436,8 @@ if volc_mock.ENABLED:
     PLUGINS[volc_mock.EXT] = volc_mock.plugin(_RUNS)
     if os.environ.get("MOCK_VOICE") == "setup" and "voice" in PLUGINS:  # no realtime service yet: the calls offer shows (#23457)
         PLUGINS["voice"].update(status="needs_setup", needs_setup=["实时语音服务的地址和 Key"])
+
+
 PLUGINS["example-gateway"] = {
     "id": "example-gateway", "name": "Example 网关面板", "kind": "ui", "status": "running", "version": "1.0.0", "source": "installed",
     "enabled": True, "description": "在启动器页上显示 Example 网关的余额、Key 和用量。", "contributes": {"ui": ["home", "panel", "usage", "today", "gpu", "notes"]},
@@ -25369,13 +25521,13 @@ PLUGINS["example-helper"] = {
     "publisher": "example", "origin": "market:3f2a9c1d0b/example-helper", "node_machines": "computers",
     "form": {"fields": [{"name": "computers", "type": "array", "title": "在哪些电脑上运行", "unique_items": True,
                          "description": "打开的电脑上会运行这个扩展的程序；开关即时生效",
-                         "confirm": "将在这台电脑上运行「Example 助手」的程序：以 node 的系统用户运行，不在沙箱里。",
+                         "confirm": "将在这台电脑上运行「Example 助手」的程序：以与 Persona 相同的系统用户运行，不在沙箱里。",
                          "items": {"name": "items", "type": "string", "format": "machine", "os": ["darwin", "linux"]}}]},
     "config": {"computers": ["macbook", "studio"]}, "secrets": [{"name": "api_key", "title": "API Key", "set": True}],
     "nodes": [{"machine_id": "macbook", "version": "1.0.0", "state": "running"},
               {"machine_id": "studio", "version": "1.0.0", "state": "error", "error": "1.0.0 没有起来：exit status 3"}],
     "permissions": [{"key": "secrets", "title": "使用你填的密钥", "detail": "API Key"},
-                    {"key": "node_runs_code", "title": "在你选的电脑上运行程序", "detail": "Mac、Linux 电脑；每台打开时会再问一次。以 node 的系统用户运行，能读写这个用户能读写的文件；不在沙箱里"},
+                    {"key": "node_runs_code", "title": "在你选的电脑上运行程序", "detail": "Mac、Linux 电脑；每台打开时会再问一次。以与 Persona 相同的系统用户运行，能读写这个用户能读写的文件；不在沙箱里"},
                     {"key": "node_network", "title": "在这些电脑上访问网络", "detail": "api.example.com"},
                     {"key": "node_files", "title": "读写这些电脑上的文件", "detail": "不只是它自己的数据目录"},
                     {"key": "node_secrets", "title": "把密钥发给这些电脑", "detail": "API Key"}]}
@@ -25395,7 +25547,7 @@ if MOCK_COMPUTER:
                            "description": "打开的 Mac，助手才能操控。开关即时生效，和它机器页上的「允许助手操控这台电脑」是同一个",
                            "items": {"name": "items", "type": "string", "format": "machine", "os": ["darwin"]}},
                           {"name": "confirm", "type": "boolean", "title": "操作前在手机上确认", "default": False,
-                           "description": "打开后，助手每次点击、输入、按键、打开或关闭 App 之前先在手机上问你；关着时直接做，记进 hub 的日志"},
+                           "description": "打开后，助手每次点击、输入、按键、打开或关闭 App 之前先在手机上问你；关着时直接做，记进 Persona 服务器的日志"},
                           {"name": "app_approval", "type": "boolean", "title": "第一次操作一个 App 时先问", "default": True,
                            "description": "助手第一次在一台 Mac 上操作某个 App（或看整个屏幕）时在手机上问一次，选「一直允许」后记住，在机器页可以移除；终端、系统设置、钥匙串访问、密码管理器和 Persona 每次都问"},
                           {"name": "no_auto_lock", "type": "array", "title": "插件开着时不自动锁屏", "unique_items": True,
@@ -25425,7 +25577,7 @@ if MOCK_BROWSER:
                            "description": "打开的 Mac 上，助手才能用 ego lite。开关即时生效，和它机器页上的「允许助手用这台的浏览器」是同一个",
                            "items": {"name": "items", "type": "string", "format": "machine", "os": ["darwin"]}},
                           {"name": "confirm", "type": "boolean", "title": "操作前在手机上确认", "default": False,
-                           "description": "打开后，助手每次在浏览器里跑脚本（打开网页、点按、填表）之前先在手机上问你；关着时直接做，记进 hub 的日志"}]},
+                           "description": "打开后，助手每次在浏览器里跑脚本（打开网页、点按、填表）之前先在手机上问你；关着时直接做，记进 Persona 服务器的日志"}]},
                       "config": {"machines": ["macbook"]}, "secrets": [], "permissions": []}
 
 
@@ -25755,9 +25907,9 @@ CATALOG = [
      "publisher": "example", "tags": ["笔记"], "contributes": {"connectors": ["examplenotes"]}, "permissions": PLUGINS["example-notes"]["permissions"]},
     {"market": _MARKET_B, "id": "team-digest", "name": "每日摘要", "version": "2.3.0", "description": "每天早上把收件箱和 Agent 的进展总结成一条消息。",
      "publisher": "team", "tags": ["摘要", "事件"], "contributes": {"events": ["digest"]},
-     "permissions": [_RUNS, {"key": "events", "title": "收到 hub 的事件", "detail": "收件箱里有新的或更新了的条目（来源、种类、标题）；有 Agent 做完了（哪台电脑、哪个会话、标题）"}]},
+     "permissions": [_RUNS, {"key": "events", "title": "收到 Persona 服务器的事件", "detail": "收件箱里有新的或更新了的条目（来源、种类、标题）；有 Agent 做完了（哪台电脑、哪个会话、标题）"}]},
     {"market": _MARKET_B, "id": "team-windows", "name": "Windows 工具", "version": "0.2.0", "description": "只有 Windows 版的包。",
-     "publisher": "team", "tags": [], "contributes": {"assistant": ["tools"]}, "permissions": [_RUNS], "problem": "没有这台 hub（linux-amd64）能用的包"},
+     "publisher": "team", "tags": [], "contributes": {"assistant": ["tools"]}, "permissions": [_RUNS], "problem": "没有这台 Persona 服务器（linux-amd64）能用的包"},
 ]
 # MOCK_EXTENSION_PACK=1 (with MOCK_EXTENSIONS): extension packs (#4072, #4122). Example 合集 is installed from the first
 # market with four members: Example Notes, Example 助手 and example-gateway installed, example-mail not (it keeps its id).
@@ -26309,7 +26461,7 @@ def markets_route(handler, p, body):
         handler.send_json({k: v for k, v in _plugin_needs(_ext_install(c)).items() if v is not None}); return True
     if method == "DELETE" and len(parts) >= 6 and parts[3] == "plugins" and parts[5] == "-" and parts[6:] in ([], [""]) and parts[4] in PLUGINS:
         if not PLUGINS[parts[4]].get("origin", "").startswith("market:"):
-            handler.send_json({"error": "这个扩展只能在 hub 机器上（personad extension …）或 hub 的管理界面里装、升级和卸载；手机上只能装扩展市场里的",
+            handler.send_json({"error": "这个扩展只能在运行 Persona 服务器的电脑上（personad extension …）或 Persona 服务器的管理界面里装、升级和卸载；手机上只能装扩展市场里的",
                                "code": "this_machine_only"}, 403); return True
         if parts[4] == "example-pack" and q.get("members") == "1":  # MOCK_EXTENSION_PACK: stopped part way, nothing changed
             handler.send_json({"ok": False, "code": "partial_uninstall", "error": "卸载未完成。已卸载成员：example-notes；未卸载：example-helper。合集仍保留，可以重试。",  # i18n-ignore: the hub's words
@@ -27887,6 +28039,24 @@ class H(BaseHTTPRequestHandler):
             self.end_headers(); self.wfile.write(data)
             return True
         if p == "/mock/share-page": return self.send_share_page()
+        if p == "/mock/app-handoff":
+            page = b"""<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>App handoff</title></head>
+<body>
+<p id="page-state">Ready to open Maps</p>
+<p><a href="maps://?q=Cupertino"
+      onclick="document.getElementById('page-state').textContent = 'Maps link selected'">Open Maps link</a></p>
+<p><button type="button" onclick="location.href = 'maps://?q=Cupertino'">Open Maps with script</button></p>
+<p><a href="maps://?q=Cupertino" target="_blank">Open Maps in new window</a></p>
+</body>
+</html>"""
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(page)))
+            self.end_headers()
+            self.wfile.write(page)
+            return
         if p == "/mock/sent_to": return self.send_json({"sent": SENT_TO})
         if p == "/mock/lark_reads": return self.send_json({"reads": LARK_READS})
         if p == "/mock/mail_sent": return self.send_json({"sent": MAIL_SENT})
@@ -27997,6 +28167,12 @@ class H(BaseHTTPRequestHandler):
         if p == "/mock/session_state":
             body, status = set_session_state(q)
             return self.send_json(body, status)
+        if p == "/mock/session_send":
+            body, status = set_session_send(q)
+            return self.send_json(body, status)
+        if p == "/mock/manager_online":
+            body, status = set_manager_online(q)
+            return self.send_json(body, status)
         if p == "/mock/incoming":
             body, status = incoming_message(q)
             return self.send_json(body, status)
@@ -28091,6 +28267,9 @@ class H(BaseHTTPRequestHandler):
                 return self.send_json(report)
             return self.send_json(assistant_state(q.get("space", [""])[0], q.get("archived", [""])[0] == "1"))
         if rule_suggestions_area(self, "GET", p): return  # the standing authorizations Always granted
+        if p == "/api/v1/model-roles":
+            if not MODEL_ROLES_FIXTURE: return self.send_json({"error": "not found"}, 404)
+            return self.send_json(model_roles_catalog())
         if p == "/api/v1/model-config": return self.send_json(listed_model_configuration(cron_lang(self.headers.get("Accept-Language"))))
         if p == "/api/v1/model-config/purposes/" + SUPERVISE_PURPOSE and (own := supervise_model_purpose()):
             return self.send_json(own)
@@ -28160,14 +28339,15 @@ class H(BaseHTTPRequestHandler):
             if header:
                 match = re.fullmatch(r"bytes=(\d+)-(\d*)", header)
                 suffix = re.fullmatch(r"bytes=-(\d+)", header)  # the last n bytes: a background task's output (#10852)
-                if suffix and int(suffix[1]) and value:
+                if suffix and int(suffix[1]):
+                    # Of an empty file too: 206 with "bytes 0--1/0", as Go's http.ServeContent answers for the hub.
                     start = max(0, len(value) - int(suffix[1]))
                 elif not match or int(match[1]) >= len(value):
                     return self.send_json({"error": "invalid range"}, 416)
                 else:
                     start = int(match[1])
                     end = min(int(match[2]) + 1 if match[2] else len(value), len(value))
-                if end <= start: return self.send_json({"error": "invalid range"}, 416)
+                    if end <= start: return self.send_json({"error": "invalid range"}, 416)
             read = {"start": start, "end": end, "sent": 0, "active": True, "cancelled": False}
             with VIDEO_READ_LOCK: VIDEO_READS.append(read)
             self.send_response(206 if header else 200)
@@ -28711,7 +28891,7 @@ class H(BaseHTTPRequestHandler):
             return self.send_json({"error": "文件超过 200 MB", "code": "too_large", "limit": 200 << 20}, 413)
         if os.environ.get("MOCK_UPLOAD_OLD_NODE"):
             self.body()
-            return self.send_json({"error": "MacBook 上的 personad 太旧，不能接收文件，需要重新部署", "code": "node_outdated"}, 409)
+            return self.send_json({"error": "MacBook 上的 Persona 太旧，不能接收文件，需要重新部署", "code": "node_outdated"}, 409)
         if (q.get("dest") or [""])[0] == "dir":
             return file_ops_upload(self, q, n)
         kept = (q.get("dest") or [""])[0] == "attachment"  # #8361: kept beside the chat's pictures under its own name
@@ -30850,10 +31030,8 @@ class H(BaseHTTPRequestHandler):
                 self.wfile.write(bytes([0x88, len(body)]) + body); self.wfile.flush()
             self.connection.shutdown(socket.SHUT_RDWR)
 
-        # ?features=managers: the roster event (hub/managers.go); the rest of ?features= keeps its old meaning here,
-        # and stays in asked for the opt-in events a hub sends on either declaration (todo_view_mock.py)
-        client = {"send": send, "features": {"managers"} if "managers" in asked else set(), "asked": set(asked),
-                  "close": close_going_away}
+        # Keep client_hello capabilities separate from URL opt-ins.
+        client = {"send": send, "features": set(), "asked": set(asked), "close": close_going_away}
         ws_token = self.headers.get("Authorization", "").removeprefix("Bearer ").strip() or ws_auth.token(self.headers)
         if not ws_token:
             ws_token = (parse_qs(urlparse(self.path).query).get("token") or [""])[0]
@@ -31075,10 +31253,11 @@ class H(BaseHTTPRequestHandler):
                 if msg.get("type") == "subscribe":
                     sid, mid = msg.get("session_id"), msg.get("machine_id")
                     subscribed.add(sid)
-                    if LIVE_STATUS and "session_live" in asked:
-                        live_status_subscribe(send, mid, sid)
-                    if WORK_TIMELINE and "session_live" in asked:
-                        work_timeline_live(send, mid, sid)
+                    if _client_wants(client, "session_live"):
+                        if LIVE_STATUS:
+                            live_status_subscribe(send, mid, sid)
+                        if WORK_TIMELINE:
+                            work_timeline_live(send, mid, sid)
                     items = find_items(sid)
                     since = msg.get("since_seq") or 0
                     if GAP and sid == SESSIONS[0]["session_id"] and not GAP_STATE["started"]:
@@ -31242,7 +31421,8 @@ def _channel_view(c, manager):
 
 def _channel_detail(c, manager):
     d = dict(_channel_view(c, manager))
-    override = {"per_topic": "topics", "per_group_and_topic": "groups_and_topics"}.get(d.get("thread_mode"))
+    override = {"per_topic": "topics", "per_group_and_topic": "groups_and_topics",
+                "per_chat_and_topic": "chats_and_topics"}.get(d.get("thread_mode"))
     if override and MANAGER_INTEGRATIONS_V2.get(manager, INTEGRATIONS_V2_DEFAULT):
         d["target_override"] = {"mode": override}
     d["waiting"] = {"answers": 1 if c["id"] == "wechat" else 0, "asks": 0}
@@ -31280,7 +31460,7 @@ def channels_route(handler, p, body):
                    if req.get(k) is not None and not os.environ.get("MOCK_LEGACY_HUB")}
         if routing and c["source"] != "plugin":
             return handler.send_json({"error": "Routing requires an extension channel", "code": "invalid"}, 400) or True
-        if "thread_mode" in routing and routing["thread_mode"] not in ("channel_default", "per_group_and_topic", "per_topic"):
+        if "thread_mode" in routing and routing["thread_mode"] not in ("channel_default", "per_group_and_topic", "per_topic", "per_chat_and_topic"):
             return handler.send_json({"error": "Invalid thread_mode", "code": "invalid"}, 400) or True
         if "thread_idle_hours" in routing and (type(routing["thread_idle_hours"]) is not int or not 0 <= routing["thread_idle_hours"] <= 87600):
             return handler.send_json({"error": "Invalid thread_idle_hours", "code": "invalid"}, 400) or True
@@ -31366,8 +31546,9 @@ def features():
             + (["inbox_sources", "inbox_sources_graph"] if SUBSCRIPTION_INBOX and SUBSCRIPTION_INBOX != "old" else []))
 
 
+MOCK_HELP.append("MOCK_MODEL_ROLES=1  Settings › Models › By purpose shows collaboration roles: a read-only, always-delegating Development role; an ordered Deep review role; a Writing role; and the built-in supervisor (#30331)")
 MOCK_HELP.append("MOCK_TASKS_CONTINUED=1|starting  (with MOCK_TASKS=1) One to-do two later plans continued: two released Agents and a running one, each plan's hand-off card its own Agent (#11854); starting: the newest Agent not linked yet")
-MOCK_HELP.append("MOCK_BG_MONITOR=1 The widget chat's Background tasks also list a running Monitor whose output file is not known yet (#10852); GET /mock/monitor_event names it, as its first event would")
+MOCK_HELP.append("MOCK_BG_MONITOR=1 The widget chat's Background tasks also list a running Monitor whose output file is not known yet (#10852); GET /mock/monitor_event names it, as its first event would; a watch command beside them has printed nothing yet (an empty output file, #28980)")
 MOCK_HELP.append("MOCK_SIDEBAR_GROUPS=1  (with MOCK_EXTENSIONS=1 MOCK_EXTENSION_COLUMNS=1) Today, Lark and Calendar name the sidebar group 工作台, Assets 资产 and Home devices 家里 (#9071)")
 MOCK_HELP.append("MOCK_NAVIGATION=off  A hub (or default manager) from before the start page (#9071): GET / PUT /api/v1/navigation answer 404, so the web keeps the choice in the browser")
 MOCK_HELP.append("MOCK_NAVIGATION=no-overview  A default manager from before Overview's card arrangement (#9745): a PUT of only `overview` is 400 and no answer has it, so the web keeps the arrangement in the browser")
@@ -31754,7 +31935,7 @@ MOCK_HELP.append("MOCK_INBOX_ITEM_UI=1  （和 MOCK_EXTENSIONS=1 一起）收件
 
 
 # ---------- MOCK_LIVE_STATUS: a working Claude's status line (session.live, #1963) ----------
-# MOCK_LIVE_STATUS=1: a connection that declared session_live (?features=) and subscribes to a Claude session gets a
+# MOCK_LIVE_STATUS=1: a connection that declared session_live (URL or client_hello) and subscribes to a Claude session gets a
 # run of `live` pushes for it, one per MOCK_LIVE_STATUS_TICK seconds (default 1): thinking, "thought for 3s", tokens
 # growing, the verb changing, the count holding still for a tick; then `live: null` and the session goes idle (the
 # turn is over). Subscribing again once it is over starts another run (the session working again).

@@ -30,6 +30,7 @@ type fakeFeishuServer struct {
 
 	mu                 sync.Mutex
 	botOpenID          string
+	botName            string
 	joinMeetingID      string
 	joinCalls          []map[string]any
 	joinErrCode        int
@@ -107,8 +108,12 @@ func (f *fakeFeishuServer) handle(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/open-apis/bot/v3/info":
 		f.mu.Lock()
 		oid := f.botOpenID
+		name := f.botName
 		f.mu.Unlock()
-		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "bot": map[string]any{"open_id": oid, "app_name": "Persona"}})
+		if name == "" {
+			name = "Persona"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "bot": map[string]any{"open_id": oid, "app_name": name}})
 	case r.Method == http.MethodPost && r.URL.Path == "/open-apis/vc/v1/bots/join":
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
@@ -351,19 +356,20 @@ type fakeSpeakingEvent struct {
 }
 
 type fakeCaptureFeed struct {
-	mu       sync.Mutex
-	cb       recordingwire.CaptureCallbacks
-	started  bool
-	ended    bool
-	closed   bool
-	endAt    float64
-	audio    [][]byte
-	seeks    []float64
-	roles    []fakeRoleEvent
-	speaking []fakeSpeakingEvent
-	canSpeak bool
-	speakWhy []recordingwire.SpeakUnavailable
-	done     chan struct{}
+	mu        sync.Mutex
+	cb        recordingwire.CaptureCallbacks
+	readyFrom float64
+	started   bool
+	ended     bool
+	closed    bool
+	endAt     float64
+	audio     [][]byte
+	seeks     []float64
+	roles     []fakeRoleEvent
+	speaking  []fakeSpeakingEvent
+	canSpeak  bool
+	speakWhy  []recordingwire.SpeakUnavailable
+	done      chan struct{}
 }
 
 func newFakeCaptureFeed(cb recordingwire.CaptureCallbacks) *fakeCaptureFeed {
@@ -372,8 +378,13 @@ func newFakeCaptureFeed(cb recordingwire.CaptureCallbacks) *fakeCaptureFeed {
 
 func (f *fakeCaptureFeed) Start(*recordingwire.Timeline) error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.started = true
+	cb := f.cb.OnReady
+	from := f.readyFrom
+	f.mu.Unlock()
+	if cb != nil {
+		go cb(recordingwire.CaptureReady{From: from})
+	}
 	return nil
 }
 func (f *fakeCaptureFeed) Audio(pcm []byte) error {
@@ -441,6 +452,7 @@ func (f *fakeCaptureFeed) triggerStop() {
 type fakeCapturePort struct {
 	mu             sync.Mutex
 	hubReady       bool
+	readyFrom      float64
 	puts           []recordingwire.RecordingUpload
 	putIDs         []string
 	revs           map[string]int64
@@ -566,6 +578,7 @@ func (c *fakeCapturePort) OpenFeed(_ context.Context, id string, cb recordingwir
 		return nil, recordingwire.ErrNotHub
 	}
 	f := newFakeCaptureFeed(cb)
+	f.readyFrom = c.readyFrom
 	c.feeds[id] = f
 	select {
 	case c.lastFeedOpened <- f:
@@ -684,6 +697,9 @@ func (c *fakeCapturePort) LiveSnapshot(_ context.Context, id string) (recordingw
 func (c *fakeCapturePort) RegisterMinutesHandler(_ recordingwire.CaptureKind, _ func(context.Context, recordingwire.Recording, recordingwire.Minutes) bool) {
 }
 
+func (c *fakeCapturePort) RegisterDocReader(_ recordingwire.CaptureKind, _ recordingwire.CaptureDocReader) {
+}
+
 func (c *fakeCapturePort) ActiveCaptures(_ context.Context, kind recordingwire.CaptureKind) ([]recordingwire.ActiveCapture, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -728,6 +744,9 @@ func (c *fakeCapturePort) UpsertArtifact(_ context.Context, id string, in record
 				list[i].Height = in.Height
 				list[i].UnreadableReason = ""
 			}
+			if in.OwnerShared {
+				list[i].OwnerShared = true
+			}
 			c.artifacts[id] = list
 			return list[i], true, nil
 		}
@@ -753,6 +772,7 @@ func (c *fakeCapturePort) UpsertArtifact(_ context.Context, id string, in record
 		Width:            in.Width,
 		Height:           in.Height,
 		AddedAt:          time.Now().UTC(),
+		OwnerShared:      in.OwnerShared,
 	}
 	c.artifacts[id] = append(list, art)
 	return art, true, nil
@@ -1500,4 +1520,109 @@ func TestSessionSwitchOffAndNonOwnerIgnoredAndShutdownDetaches(t *testing.T) {
 			t.Fatalf("shutdown should not leave meeting, got %d leave calls", feishu.leaveCount())
 		}
 	})
+}
+
+func TestSessionOpenFeedSeedsAudioPositionFromOnReady(t *testing.T) {
+	capPort := newFakeCapturePort(true)
+	capPort.readyFrom = 42.5
+	svc := NewService(&fakeHost{
+		t: t, runCtx: t.Context(), ownerOpenID: "ou_owner", enabled: true, cap: capPort,
+	})
+	sess := &session{
+		svc:         svc,
+		capture:     capPort,
+		recordingID: "rec-resume-seed",
+		attendance:  recordingwire.AttendanceListener,
+		startedAt:   time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC),
+		endCh:       make(chan string, 1),
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer func() {
+		cancel()
+		sess.stopAudioStream()
+	}()
+	if err := sess.openFeed(ctx, sess.recordingID, recordingwire.AttendanceListener); err != nil {
+		t.Fatalf("openFeed: %v", err)
+	}
+	if got := sess.audioPositionSec(); got < 42.5 {
+		t.Fatalf("audioPositionSec after openFeed = %v, want >= 42.5", got)
+	}
+
+	// A role switch right after resume must land at >= ready.From on the audio timeline.
+	sess.setAttendance(recordingwire.AttendanceParticipant)
+	feed := capPort.feeds[sess.recordingID]
+	feed.mu.Lock()
+	roles := append([]fakeRoleEvent(nil), feed.roles...)
+	feed.mu.Unlock()
+	if len(roles) != 1 || roles[0].at < 42.5 || roles[0].attendance != recordingwire.AttendanceParticipant {
+		t.Fatalf("feed.roles = %+v, want role switch at >= 42.5", roles)
+	}
+
+	// Audio arriving after OnReady continues from the seeded offset rather than resetting to 0.
+	sess.advanceAudioSamples(audioSampleRateHz * 2) // +1.0 s
+	if got := sess.audioPositionSec(); got < 43.49 || got > 43.51 {
+		t.Fatalf("audioPositionSec after 1s audio = %v, want ~43.5", got)
+	}
+}
+
+func TestSessionCompleteUploadCalibratesArrivalCaptions(t *testing.T) {
+	joined := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	firstAudio := joined.Add(16 * time.Second)
+
+	capPort := newFakeCapturePort(true)
+	svc := NewService(&fakeHost{
+		t: t, runCtx: t.Context(), ownerOpenID: "ou_owner", enabled: true, cap: capPort,
+	})
+	svc.now = func() time.Time { return joined.Add(3 * time.Minute) }
+
+	clk := newCaptionClock(joined)
+	clk.SetAudioAnchor(firstAudio)
+	sess := &session{
+		svc:         svc,
+		capture:     capPort,
+		recordingID: "rec-short-calibrate-final",
+		meetingID:   "7000123",
+		attendance:  recordingwire.AttendanceListener,
+		startedAt:   joined,
+		clock:       clk,
+		endCh:       make(chan string, 1),
+		captions: []captionEntry{
+			{sentenceID: "s1", text: "Let us review the deployment timeline today.", seenAt: firstAudio.Add(40 * time.Second)},
+			{sentenceID: "s2", text: "Alice will verify the staging rollout tomorrow.", seenAt: firstAudio.Add(55 * time.Second)},
+			{sentenceID: "s3", text: "We should keep the default feature flag off.", seenAt: firstAudio.Add(70 * time.Second)},
+		},
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer func() {
+		cancel()
+		sess.stopAudioStream()
+	}()
+	if err := sess.openFeed(ctx, sess.recordingID, recordingwire.AttendanceListener); err != nil {
+		t.Fatalf("openFeed: %v", err)
+	}
+	feed := capPort.feeds[sess.recordingID]
+	feed.cb.OnLine(recordingwire.CaptureLine{N: 1, Start: 5.0, End: 8.0, Text: "Let us review the deployment timeline today"})
+	feed.cb.OnLine(recordingwire.CaptureLine{N: 2, Start: 20.0, End: 24.0, Text: "Alice will verify the staging rollout tomorrow."})
+	feed.cb.OnLine(recordingwire.CaptureLine{N: 3, Start: 35.0, End: 39.0, Text: "We should keep the default feature flag off!"})
+
+	// Before 5 minutes, an interim upload does not calibrate yet.
+	sess.mu.Lock()
+	interim := sess.buildUploadLocked(joined.Add(3*time.Minute), false)
+	finalUpload := sess.buildUploadLocked(joined.Add(3*time.Minute), true)
+	sess.mu.Unlock()
+
+	if len(interim.Segments) != 3 || interim.Segments[0].Start < 39.0 {
+		t.Fatalf("interim segments = %+v, want uncalibrated ~40s before complete", interim.Segments)
+	}
+	if len(finalUpload.Segments) != 3 {
+		t.Fatalf("finalUpload segments = %+v, want 3", finalUpload.Segments)
+	}
+	if finalUpload.Segments[0].Start < 4.9 || finalUpload.Segments[0].Start > 5.1 ||
+		finalUpload.Segments[1].Start < 19.9 || finalUpload.Segments[1].Start > 20.1 ||
+		finalUpload.Segments[2].Start < 34.9 || finalUpload.Segments[2].Start > 35.1 {
+		t.Fatalf("finalUpload segment starts = [%v, %v, %v], want ~[5, 20, 35]",
+			finalUpload.Segments[0].Start, finalUpload.Segments[1].Start, finalUpload.Segments[2].Start)
+	}
 }

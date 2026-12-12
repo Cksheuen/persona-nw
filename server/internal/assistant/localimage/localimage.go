@@ -25,7 +25,9 @@ const MaxBytes = botcard.MaxUploadImageBytes
 // OS openat boundary), normalizes both relative paths and macOS symlink-aliased absolute roots (e.g. /var vs
 // /private/var), rejects non-regular files such as FIFOs/directories before and after open (O_NONBLOCK on Unix), and
 // enforces the MaxBytes cap and PNG/JPEG/WebP/GIF magic bytes. It returns the file's path relative to root and its
-// bytes, or a code (invalid_path, invalid_format, too_large, read_failed) and the error.
+// bytes, or a stable code and the error: invalid_path, invalid_format, too_large, not_found for a confirmed absent
+// file, or local_unreadable for another local open/stat/read failure. An unavailable root is invalid_path because it
+// is not a usable allowed location, not a transient node outage.
 func Read(root, relOrAbs string) (string, []byte, string, error) {
 	cleanRoot := filepath.Clean(root)
 	realRoot, err := filepath.EvalSymlinks(cleanRoot)
@@ -50,7 +52,7 @@ func Read(root, relOrAbs string) (string, []byte, string, error) {
 		if isRootEscapeError(err) {
 			return "", nil, "invalid_path", errors.New("symlink target escapes artifact root")
 		}
-		return "", nil, "read_failed", err
+		return "", nil, localReadCode(err), err
 	}
 	if !fi.Mode().IsRegular() {
 		return "", nil, "invalid_path", errors.New("image path is not a regular file")
@@ -67,14 +69,14 @@ func Read(root, relOrAbs string) (string, []byte, string, error) {
 		if isRootEscapeError(err) {
 			return "", nil, "invalid_path", errors.New("symlink target escapes artifact root")
 		}
-		return "", nil, "read_failed", err
+		return "", nil, localReadCode(err), err
 	}
 	defer f.Close()
 
 	// Post-open fstat eliminates TOCTOU swaps to FIFOs/devices or oversize files.
 	ofi, err := f.Stat()
 	if err != nil {
-		return "", nil, "read_failed", err
+		return "", nil, localReadCode(err), err
 	}
 	if !ofi.Mode().IsRegular() {
 		return "", nil, "invalid_path", errors.New("image path is not a regular file")
@@ -88,7 +90,7 @@ func Read(root, relOrAbs string) (string, []byte, string, error) {
 
 	data, err := io.ReadAll(io.LimitReader(f, MaxBytes+1))
 	if err != nil {
-		return "", nil, "read_failed", err
+		return "", nil, localReadCode(err), err
 	}
 	if len(data) == 0 {
 		return "", nil, "invalid_format", errors.New("image file is empty")
@@ -121,7 +123,31 @@ func resolveRelUnderRoot(cleanRoot, realRoot, relOrAbs string) (string, bool) {
 			return rel, true
 		}
 	}
+	// The path may name the real directory through another alias of one of its parents (on macOS, /var for
+	// /private/var while root is a link to that directory): compare its parent's real path too. The file itself is
+	// left unresolved, and os.Root still refuses a link that leads out.
+	if dir, err := filepath.EvalSymlinks(filepath.Dir(cleaned)); err == nil {
+		if rel, err := filepath.Rel(realRoot, filepath.Join(dir, filepath.Base(cleaned))); err == nil && isStrictRel(rel) {
+			return rel, true
+		}
+	}
 	return "", false
+}
+
+// WithinRoot reports whether relOrAbs names a location strictly inside root without opening
+// the file or evaluating the target. Symlink escapes are not cleared by this lexical check;
+// Read still refuses them through os.Root.
+func WithinRoot(root, relOrAbs string) bool {
+	cleanRoot := filepath.Clean(root)
+	_, ok := resolveRelUnderRoot(cleanRoot, cleanRoot, relOrAbs)
+	return ok
+}
+
+func localReadCode(err error) string {
+	if errors.Is(err, os.ErrNotExist) {
+		return "not_found"
+	}
+	return "local_unreadable"
 }
 
 func isRootEscapeError(err error) bool {

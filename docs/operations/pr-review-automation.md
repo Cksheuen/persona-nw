@@ -86,7 +86,7 @@ Each repository entry has:
 | `close_stale` | Opt-in stale-PR closure; `false` keeps a repository out of this cleanup. The live maintainer configuration enables it separately |
 | `respect_human_reviews` | Opt-in, default `false`: real-user reviews on the exact head can replace the watcher's own semantic review (approval skips it but keeps every other gate; change requests and comment-only heads park without merging). See "Respect human reviews on the exact head" |
 | `require_issue_link` | Default `true`: a PR must link an issue in its own repository before merging, and a fork repair opens its continuation PR with the link. Set it to `false` only for a repository whose contribution rules have no issue workflow; a merge-time gate only, so turning it off does not discard exact-head review or verification evidence |
-| `verify.profile` | `persona`, `extensions`, or an explicit `commands` array |
+| `verify.profile` | `persona`, `extensions`, `semantic_only` (semantic review plus exact-head privacy/documentation guards only; supported for `nwverse/persona` and `nwverse/persona-extensions`), or an explicit `commands` array |
 | `verify.timeout_seconds` | Bound for each command, 60–21600 seconds |
 | `privacy` | Optional public-content scanner for a generic repository, not a path to another checkout's private configuration |
 | `notify_command` | Optional trusted argv adapter, called with repository, number, head and outcome |

@@ -9,20 +9,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/delivered"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/todo/topology"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 )
 
-// Deterministic todo.after dependency auto-advance (#12606).
-//
-// When a prerequisite to-do completes (todo_complete / task_review accepted / autoDoneTodo) or its bound delivery PRs
-// transition to MERGED (applyPRStatus), the hub deterministically checks open, unstarted dependent to-dos whose after
-// list names that prerequisite. When every prerequisite in a dependent's after list is satisfied, the hub emits one
-// durable, idempotent todo_ready supervision signal to the dependent's owning supervisor conversation (Main chat or
-// Leader). It never auto-starts unapproved work silently.
+// todo_ready tells the owning supervisor when all after prerequisites are satisfied or a settled round needs a decision.
 
 const todoReadyWakesKey = "assistant.todo_ready_wakes"
 
@@ -280,11 +276,22 @@ func todoPrerequisiteAccepted(t Todo) bool {
 	return t.DoneAt != nil && t.DoneBy == db.DoneByReview && t.Supervision != nil && t.Supervision.state(t) == reviewAccepted
 }
 
+func (s *Service) todoAfterOutcomes(result todoReadiness) []prompts.SupervisePrerequisite {
+	return taskapp.AfterOutcomes(result.prerequisiteIDs, result.prerequisites, func(id string) prompts.SupervisePrerequisite {
+		dep, _ := s.todoNow(id)
+		p := prompts.SupervisePrerequisite{ID: id, Title: dep.Title}
+		if dep.DoneAt != nil || dep.Cancelled() || dep.StartError != "" {
+			p.Reason, _ = parentCloseoutChildOutcome(dep)
+		}
+		return p
+	})
+}
+
 // checkTodoAfterReady checks whether candidate is an open, unstarted dependent to-do whose after prerequisites are
 // all satisfied, distinguishing a transient store read failure (err != nil) from a genuinely unready/ineligible to-do.
 func (s *Service) checkTodoAfterReady(ctx context.Context, candidate Todo) ([]prompts.SupervisePrerequisite, bool, error) {
 	prereqs, key, err := s.checkTodoAfterReadyRound(ctx, candidate)
-	return prereqs, key != "", err
+	return prereqs, key != "" && !slices.ContainsFunc(prereqs, prompts.SupervisePrerequisite.NeedsAttention), err
 }
 
 func (s *Service) checkTodoAfterReadyRound(ctx context.Context, candidate Todo) ([]prompts.SupervisePrerequisite, string, error) {
@@ -296,12 +303,23 @@ func (s *Service) checkTodoAfterReadyRound(ctx context.Context, candidate Todo) 
 		return nil, "", nil
 	}
 	task, err := s.readinessPlan(ctx, candidate)
-	if err != nil || task.Queue != nil && (task.RequestGate != "" || task.Queue.Workspace != nil) {
+	if err != nil {
 		return nil, "", err
 	}
 	result, err := s.readTodoReadiness(ctx, candidate, task, false)
-	if err != nil || !result.ready() || len(result.prerequisites) == 0 {
+	if err != nil {
 		return nil, "", err
+	}
+	if !result.ready() || len(result.prerequisites) == 0 {
+		outcomes := s.todoAfterOutcomes(result)
+		if suffix := taskapp.AfterAttentionKey(outcomes); suffix != "" {
+			candidate.After = result.prerequisiteIDs
+			return outcomes, s.todoReadyRound(candidate, "") + suffix, nil
+		}
+		return nil, "", nil
+	}
+	if task.Queue != nil && (task.RequestGate != "" || task.Queue.Workspace != nil) {
+		return nil, "", nil
 	}
 	if s.todoBlockerDB() != nil {
 		candidate.After = make([]string, 0, len(result.prerequisites))
@@ -316,6 +334,102 @@ func (s *Service) checkTodoAfterReadyRound(ctx context.Context, candidate Todo) 
 func (s *Service) todoAfterReadyState(ctx context.Context, candidate Todo) ([]prompts.SupervisePrerequisite, bool) {
 	prereqs, ready, err := s.checkTodoAfterReady(ctx, candidate)
 	return prereqs, ready && err == nil
+}
+
+// checkTodoDeliveredRound is the non-strict companion of checkTodoAfterReadyRound (#29998). It reports a dependent
+// whose every ORDINARY after prerequisite is either finally closed (DoneAt) or supervisor-accepted and waiting for
+// the owner's Pass (user_check), with at least one of the latter. The result is an advisory only: it must not be used
+// by dispatch or automatic candidate selection, which keep using ready()/the blocker SQL on terminal closure.
+//
+// Acceptance-gated edges (request gate, RequireAcceptedAfter, gated part_of) are deliberately excluded: they keep
+// requiring a real owner Pass. A prerequisite that is merely open work, cancelled or failed blocks the advisory.
+// Merged-PR-but-not-closed prerequisites stay on the strict PR-merge wake path and are conservatively not counted
+// here, so this round needs no repository/forge reads and stays cheap on every sweep.
+func (s *Service) checkTodoDeliveredRound(ctx context.Context, candidate Todo) ([]prompts.SupervisePrerequisite, string, error) {
+	if candidate.DoneAt != nil || candidate.Cancelled() || candidate.StartError != "" ||
+		candidate.isConcern() || isAskTodo(candidate.ID) {
+		return nil, "", nil
+	}
+	if todoHasActiveAgent(candidate) {
+		return nil, "", nil
+	}
+	task, err := s.readinessPlan(ctx, candidate)
+	if err != nil {
+		return nil, "", err
+	}
+	if task.Queue != nil && (task.RequestGate != "" || task.Queue.Workspace != nil) {
+		return nil, "", nil
+	}
+	if task.RequestGate != "" || candidate.RequireAcceptedAfter {
+		return nil, "", nil
+	}
+	if candidate.PartOf != "" && s.hasRequestGate(candidate.PartOf) {
+		return nil, "", nil
+	}
+	ids := cleanIDs(slices.Concat(candidate.After, task.After))
+	if len(ids) == 0 {
+		return nil, "", nil
+	}
+	// Cheap in-memory prefilter: a delivered advisory needs at least one prerequisite currently in user_check. Most
+	// open dependents do not, so the periodic sweep skips the per-prerequisite repository reads below for them.
+	hasUserCheck := false
+	for _, id := range ids {
+		if dep, ok := s.todoNow(id); ok && dep.Supervision != nil && dep.Supervision.state(dep) == reviewUserCheck {
+			hasUserCheck = true
+			break
+		}
+	}
+	if !hasUserCheck {
+		return nil, "", nil
+	}
+	edges := make([]delivered.Edge, 0, len(ids))
+	for _, id := range ids {
+		dep, ok := s.todoNow(id)
+		if !ok {
+			return nil, "", nil
+		}
+		// Edges the strict rule already satisfies (DoneAt or a merged delivery PR) are resolved and must not be
+		// listed as delivered: otherwise a user_check prerequisite with a merged PR would emit both levels in the
+		// same round. They still enter the key's id set so the round names the whole edge set. This reads only
+		// local bindings/observations (no network).
+		if _, strictOK, err := s.prerequisiteSatisfied(ctx, dep, false, true); err != nil {
+			return nil, "", err
+		} else if strictOK {
+			edges = append(edges, delivered.NewEdge(dep.ID, dep.Title, delivered.NewFacts(true, false, "", false), time.Time{}))
+			continue
+		}
+		userCheck := dep.Supervision != nil && dep.Supervision.state(dep) == reviewUserCheck
+		edges = append(edges, delivered.NewEdge(dep.ID, dep.Title,
+			delivered.NewFacts(dep.DoneAt != nil, dep.Cancelled(), dep.StartError, userCheck), todoUserCheckRoundAt(dep)))
+	}
+	prereqs, key, ok := delivered.Advisory(edges, timeOrZero(candidate.ReopenedAt))
+	if !ok {
+		return nil, "", nil
+	}
+	out := make([]prompts.SupervisePrerequisite, 0, len(prereqs))
+	for _, p := range prereqs {
+		out = append(out, prompts.SupervisePrerequisite{ID: p.ID(), Title: p.Title(), Reason: delivered.ReasonUserCheck})
+	}
+	return out, key, nil
+}
+
+// todoUserCheckRoundAt names the owner-verification round a user_check prerequisite is in: the acceptance review
+// that opened it when available, else the supervision ledger's last update.
+func todoUserCheckRoundAt(t Todo) time.Time {
+	if t.Supervision == nil {
+		return time.Time{}
+	}
+	if r := triageLatestReview(t.Supervision); r != nil && r.Verdict == reviewAccepted && r.UserCheck && !r.At.IsZero() {
+		return r.At
+	}
+	return t.Supervision.UpdatedAt
+}
+
+func timeOrZero(t *time.Time) time.Time {
+	if t == nil {
+		return time.Time{}
+	}
+	return *t
 }
 
 // clearSentTodoReady removes in-memory sent markers for sigTodoReady signals that were dropped before delivery, so a
@@ -437,6 +551,9 @@ func (s *Service) todoReadySupervisor(ctx context.Context, cfg Settings, candida
 		if orig == cfg.Main {
 			return cfg.Main
 		}
+	}
+	if undispatchedExternalWait(candidate) && (candidate.ConversationID == cfg.Main || isLiveConversation(candidate.ConversationID)) {
+		return candidate.ConversationID
 	}
 	if candidate.PartOf != "" {
 		if root, ok := s.todoNow(candidate.PartOf); ok {
@@ -614,8 +731,17 @@ func (s *Service) maybeEmitTodoReady(ctx context.Context, candidate Todo) {
 
 func (s *Service) todoReadySignal(ctx context.Context, candidate Todo) (superviseSignal, bool, error) {
 	prereqs, key, err := s.checkTodoAfterReadyRound(ctx, candidate)
-	if err != nil || key == "" {
+	if err != nil {
 		return superviseSignal{}, false, err
+	}
+	if key == "" {
+		// Strict satisfaction is absent. Offer the narrower delivered advisory for ordinary after edges whose
+		// prerequisites are closed or supervisor-accepted in user_check (#29998). It is supervisor-only and never
+		// feeds dispatch; the key namespace keeps it distinct from the strict round.
+		prereqs, key, err = s.checkTodoDeliveredRound(ctx, candidate)
+		if err != nil || key == "" {
+			return superviseSignal{}, false, err
+		}
 	}
 	if recorded, err := s.todoReadyWakeRecorded(ctx, candidate.ID, key); recorded || err != nil {
 		return superviseSignal{}, recorded, err
@@ -658,9 +784,12 @@ func (s *Service) evaluateTodoAfterDependents(ctx context.Context, prereqID stri
 		return
 	}
 	if s.todoBlockerDB() != nil {
-		if _, err := s.ReconcileTodoBlockers(ctx, prereqID); err != nil {
+		summary, err := s.ReconcileTodoBlockers(ctx, prereqID)
+		if err != nil {
 			s.logf("todo %s: observe upstream completion: %v", prereqID, err)
 		}
+		// Failed and delivered prerequisites leave their blockers active, with no resolution receipt.
+		s.evaluateTodoAdvisories(ctx, prereqID, summary.failedDependents)
 		return
 	}
 	s.todos.mu.RLock()
@@ -704,20 +833,48 @@ func (s *Service) sweepTodoAfterReady(ctx context.Context) {
 		return
 	}
 	s.pruneTodoReadyWakes(ctx)
-	if s.todoBlockerDB() != nil {
-		return
+	var failed map[string]bool
+	if st := s.todoBlockerDB(); st != nil {
+		rows, err := st.ListActiveTodoBlockers(ctx)
+		if err != nil {
+			s.logf("todo_ready: read active blockers: %v", err)
+			return
+		}
+		failed = s.failedTodoDependents(rows)
 	}
+	s.evaluateTodoAdvisories(ctx, "", failed)
+}
+
+// failedTodoDependents includes canonical edges that are absent from the in-memory After list.
+func (s *Service) failedTodoDependents(rows []db.TodoBlockerRow) map[string]bool {
+	s.todos.mu.RLock()
+	defer s.todos.mu.RUnlock()
+	failed := make(map[string]bool)
+	for _, row := range rows {
+		if row.Kind == topology.TodoDone {
+			if dep := s.todos.todos[row.TargetRef]; dep != nil && (dep.Cancelled() || dep.StartError != "") {
+				failed[row.TodoID] = true
+			}
+		}
+	}
+	return failed
+}
+
+func (s *Service) evaluateTodoDeliveredDependents(ctx context.Context, prereqID string) {
+	s.evaluateTodoAdvisories(ctx, prereqID, nil)
+}
+
+// evaluateTodoAdvisories checks each candidate once, including all legacy edges on a full sweep.
+func (s *Service) evaluateTodoAdvisories(ctx context.Context, prereqID string, failed map[string]bool) {
 	s.todos.mu.RLock()
 	var candidates []Todo
 	for _, t := range s.todos.todos {
-		if t.DoneAt == nil && len(t.After) > 0 {
+		legacy := len(t.After) > 0 && (prereqID == "" || slices.Contains(t.After, prereqID))
+		if t.DoneAt == nil && (legacy || failed[t.ID]) {
 			candidates = append(candidates, copyTodoLocked(t))
 		}
 	}
 	s.todos.mu.RUnlock()
-	if len(candidates) == 0 {
-		return
-	}
 	sort.Slice(candidates, func(i, j int) bool { return candidates[i].ID < candidates[j].ID })
 	for _, c := range candidates {
 		s.maybeEmitTodoReady(ctx, c)

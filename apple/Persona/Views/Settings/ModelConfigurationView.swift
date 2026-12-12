@@ -137,6 +137,11 @@ struct ModelConfigurationView: View {
                             }
                             .lineLimit(1)
                             .accessibilityIdentifier("settings-model-providers")
+                            NavigationLink(value: DiscoveredToolsRoute()) {
+                                SettingsRow(title: String(localized: "Discovered local tools"), symbol: Theme.Icon.machines, tint: Theme.ai)
+                            }
+                            .lineLimit(1)
+                            .accessibilityIdentifier("settings-discovered-tools")
                         }
                     } label: {
                         // On the label: on the whole section it would replace the scope's and the providers row's own.

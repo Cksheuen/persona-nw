@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
@@ -21,101 +20,6 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-func TestModelProfilesCaptureCurrentConfiguration(t *testing.T) {
-	s, f, st := modelService(t)
-	ctx := context.Background()
-	sealed, err := s.models().SealKey("test-secret-key")
-	if err != nil {
-		t.Fatal(err)
-	}
-	l := models.StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "current", Model: "test-current", SmallModel: "test-small",
-		SubagentModel: "test-subagent", OpusModel: "test-opus", SonnetModel: "test-sonnet", HaikuModel: "test-haiku",
-		FableModel: "test-fable", Effort: "high", BaseURL: "https://example.invalid", Args: []string{"test-argument"}}, KeySealed: sealed}
-	putLaunchers(t, s, l)
-	for id, binding := range map[string]ModelBinding{
-		"assistant":      {Provider: "launcher.current", Model: "test-chat", ConfigDir: models.AssistantConfigDirLegacy},
-		"agent.new":      {Provider: "launcher.current", Model: "test-agents"},
-		"agent.delegate": {Model: "test-delegate"},
-	} {
-		if err := st.PutSetting(ctx, models.ModelRecordKey(id), models.ModelRecord{Revision: 3, Binding: binding}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	before, puts := profileStoreSnapshot(st.memStore)
-	for revision, id := range []string{"performance", "economy"} {
-		body := fmt.Sprintf(`{"revision":%d,"name":%q,"capture":true}`, revision, id)
-		if r := request(s, http.MethodPut, "/api/v1/model-profiles/"+id, body); r.Code != http.StatusOK {
-			t.Fatalf("creating a profile from current settings: %d %s", r.Code, r.Body.String())
-		}
-	}
-	v := profilesOf(t, s)
-	if v.Revision != 2 || v.Active != "" || v.Rollback != nil || len(v.Events) != 2 || v.Events[0].Action != "save" ||
-		len(v.Profiles) != 2 {
-		t.Fatalf("captured profiles: %+v", v)
-	}
-	for _, p := range v.Profiles {
-		if p.Purposes["assistant"].Model != "test-chat" || p.Purposes["assistant"].ConfigDir != "" ||
-			p.Purposes["agent.delegate"].Model != "test-delegate" || len(p.Changes) != 0 {
-			t.Fatalf("capture differs from the current model-only configuration: %+v", p)
-		}
-		m := p.Launchers["current"]
-		for _, field := range models.LauncherModelFields(&m, &l.ManagedLauncher) {
-			if *field.Set == nil || **field.Set != *field.Launcher {
-				t.Fatalf("capture lost launcher field %s", field.Name)
-			}
-		}
-		// With Roles off, core follows Main chat and dev follows New Agents.
-		core, dev := p.Tiers["core"], p.Tiers["dev"]
-		if core.Description == "" || dev.Description == "" || len(p.Tiers) != 2 {
-			t.Fatalf("captured tiers lack descriptions: %+v", p.Tiers)
-		}
-		core.Description, dev.Description = "", ""
-		core.DisplayName, dev.DisplayName = "", ""
-		// Each answers to its older name too, as a migrated one does (#15010).
-		if !core.Equal(models.ModelTier{Launcher: "current", Model: "test-chat", Aliases: []string{"strong"}}) ||
-			!dev.Equal(models.ModelTier{Launcher: "current", Model: "test-agents", Aliases: []string{"standard"}}) {
-			t.Fatalf("tiers are not the current configuration: %+v", p.Tiers)
-		}
-	}
-	after, n := profileStoreSnapshot(st.memStore)
-	delete(after, models.ModelProfilesKey)
-	delete(after, models.ModelProfileStateKey)
-	if !reflect.DeepEqual(before, after) || n != puts+4 {
-		t.Fatal("capturing reset model defaults or changed another setting")
-	}
-	if f.eventTypes() != "model_profile model_profile" || len(f.managed) != 0 {
-		t.Fatal("capturing did not publish catalog changes or pushed launcher settings")
-	}
-	before, puts = profileStoreSnapshot(st.memStore)
-	profilesOf(t, s)
-	requireProfileStoreUnchanged(t, st.memStore, before, puts)
-
-	// Recapturing an existing profile with Roles off leaves its tier definitions intact.
-	if err := st.PutSetting(ctx, models.ModelRecordKey("assistant"), models.ModelRecord{Revision: 4,
-		Binding: ModelBinding{Provider: "launcher.current", Model: "test-later", ConfigDir: models.AssistantConfigDirLegacy}}); err != nil {
-		t.Fatal(err)
-	}
-	customTiers := map[string]models.ModelTier{"custom": {Launcher: "current", Model: "test-custom"}}
-	if _, err := s.models().SaveModelProfile(ctx, nil, "performance", models.ProfileActor{Kind: "hub"}, func(p *models.ModelProfile, _ bool) error {
-		p.Tiers = customTiers
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	r := request(s, "PUT", "/api/v1/model-profiles/performance", `{"revision":3,"name":"Captured","capture":true}`)
-	if r.Code != http.StatusOK {
-		t.Fatalf("capture: %d %s", r.Code, r.Body.String())
-	}
-	v = profilesOf(t, s)
-	if v.Profiles[0].Purposes["assistant"].Model != "test-later" ||
-		!reflect.DeepEqual(v.Profiles[0].Tiers, customTiers) || v.Profiles[1].Purposes["assistant"].Model != "test-chat" || v.Active != "" {
-		t.Fatalf("capture applied or overwrote other profile data: %+v", v)
-	}
-	if got, err := s.models().ModelRecord(ctx, "assistant"); err != nil || got.Binding.Model != "test-later" || got.Revision != 4 {
-		t.Fatalf("capture changed running configuration: %+v %v", got, err)
-	}
-}
 
 func TestModelProfileSwitchRollbackPreservesSecretsAndNewConversationProfile(t *testing.T) {
 	s, f, st := modelService(t)
@@ -242,43 +146,6 @@ func TestModelProfileSwitchRollbackPreservesSecretsAndNewConversationProfile(t *
 	}
 	if view.Active != "economy" || len(view.Events) != 3 || view.Events[0].Action != "rollback" {
 		t.Fatalf("rollback/redo history: %+v", view)
-	}
-}
-
-func TestModelProfilesInheritedOverridesAndValidation(t *testing.T) {
-	for _, tt := range []struct {
-		name      string
-		b         ModelBinding
-		want      ModelBinding
-		api       string
-		wantError bool
-	}{
-		{"inherited model", ModelBinding{Model: "test-selected"}, ModelBinding{Provider: "legacy.triage", Model: "test-selected"}, "responses", false},
-		{"inherited effort", ModelBinding{Effort: "high"}, ModelBinding{Effort: "high"}, "responses", false},
-		{"messages effort", ModelBinding{Effort: "high"}, ModelBinding{Effort: "high"}, "messages", false},
-		{"chat effort", ModelBinding{Effort: "high"}, ModelBinding{Effort: "high"}, "chat", false},
-		{"missing provider", ModelBinding{Provider: "launcher.missing", Model: "test-selected"}, ModelBinding{}, "responses", true},
-		{"bad effort", ModelBinding{Effort: "invalid"}, ModelBinding{}, "responses", true},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			s, f, st := modelService(t)
-			ctx := context.Background()
-			f.hello.Models.AI = ai.Config{API: tt.api, BaseURL: "https://example.invalid", APIKey: "test-key", Model: "test-original"}
-			storeProfiles(t, st, models.ModelProfile{ID: "selected", Name: "Selected", Purposes: map[string]ModelBinding{"inbox.triage": tt.b}})
-			before, puts := profileStoreSnapshot(st.memStore)
-			_, err := s.models().ApplyModelProfile(ctx, "selected", models.ProfileActor{Kind: "hub"})
-			if (err != nil) != tt.wantError {
-				t.Fatalf("switch error: %v", err)
-			}
-			if tt.wantError {
-				requireProfileStoreUnchanged(t, st.memStore, before, puts)
-				if f.eventTypes() != "" {
-					t.Fatal("failed validation broadcast an event")
-				}
-			} else if r, err := s.models().ModelRecord(ctx, "inbox.triage"); err != nil || r.Binding != tt.want {
-				t.Fatalf("binding = %+v, want %+v (err=%v)", r, tt.want, err)
-			}
-		})
 	}
 }
 
@@ -554,27 +421,6 @@ func TestPresetHostSettingsApproval(t *testing.T) {
 	tier, ok := tierOf(ps, "economy", "agy-work")
 	if !ok || tier.StartHost() != "herdr" {
 		t.Fatalf("saved tier = %+v, want host herdr", tier)
-	}
-}
-
-// Editing or deleting a profile tells the apps, as a switch does.
-func TestProfileEditTellsTheApps(t *testing.T) {
-	s, f, _ := modelService(t)
-	ctx := context.Background()
-	if _, err := s.models().SaveModelProfile(ctx, nil, "custom", models.ProfileActor{Kind: "hub"}, func(p *models.ModelProfile, _ bool) error {
-		p.Name = "Custom"
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if got := f.eventTypes(); got != "model_profile" {
-		t.Fatalf("save: %q", got)
-	}
-	if err := s.models().DeleteModelProfile(ctx, nil, "custom", models.ProfileActor{Kind: "hub"}); err != nil {
-		t.Fatal(err)
-	}
-	if got := f.eventTypes(); got != "model_profile model_profile" {
-		t.Fatalf("delete: %q", got)
 	}
 }
 

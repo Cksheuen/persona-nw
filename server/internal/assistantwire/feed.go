@@ -7,11 +7,13 @@ import (
 
 // FeedItem is one item the hub inserted into an assistant conversation. Clients merge it with the transcript by At.
 type FeedItem struct {
-	ID           string          `json:"id"`
-	Conversation string          `json:"conversation"`
-	At           time.Time       `json:"at"`
-	Kind         string          `json:"kind"`
-	Ref          string          `json:"ref,omitempty"`
+	ID           string    `json:"id"`
+	Conversation string    `json:"conversation"`
+	At           time.Time `json:"at"`
+	Kind         string    `json:"kind"`
+	Ref          string    `json:"ref,omitempty"`
+	// TodoWriteSeq is the to-do write high-water mark when this task or plan item was published; older hubs omit it.
+	TodoWriteSeq uint64          `json:"todo_write_seq,omitempty"`
 	Body         json.RawMessage `json:"body,omitempty"`
 }
 

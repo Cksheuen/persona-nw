@@ -218,6 +218,7 @@ class MessagePointerMenuTest {
                         rule.waitForIdle()
                         assertEquals("rewind:${target.id}:${RewindRestore.CodeAndConversation}", events.last())
                     }
+                    MessageAction.RewindCode, MessageAction.Usage -> error("Only available as placed actions")
                     MessageAction.Delete -> assertEquals("delete:${target.id}", events.last())
                 }
             }

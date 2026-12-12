@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/assistant/infotag"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -231,8 +232,8 @@ func (s *Service) sortCapture(ctx context.Context, st captureStore, c db.Capture
 		if c.Attempts+1 >= captureMaxAttempts {
 			status = string(assistantwire.CaptureFailed)
 		}
-		s.logf("captures: sort %s: %v", c.ID, infoTagFailure(err))
-		if _, err := st.SetCaptureResult(ctx, c.ID, status, nil, nil, infoTagFailure(err), true); err != nil {
+		s.logf("captures: sort %s: %v", c.ID, infotag.Failure(err))
+		if _, err := st.SetCaptureResult(ctx, c.ID, status, nil, nil, infotag.Failure(err), true); err != nil {
 			s.logf("captures: keep %s: %v", c.ID, err)
 		}
 		return
@@ -263,18 +264,18 @@ func (s *Service) sortCapture(ctx context.Context, st captureStore, c db.Capture
 	}
 }
 
-// keepCaptureTags keeps capture id's categories (infoNoneTagged for none) and answers whether they were kept.
+// keepCaptureTags keeps capture id's categories (infotag.NoneTagged for none) and answers whether they were kept.
 func (s *Service) keepCaptureTags(ctx context.Context, id string, cats []string, model string) bool {
-	st, ok := s.store().(infoCategoryStore)
+	st, ok := s.store().(infotag.CategoryStore)
 	if !ok {
 		return false
 	}
 	if len(cats) == 0 {
-		cats = []string{infoNoneTagged}
+		cats = []string{infotag.NoneTagged}
 	}
-	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), infoCategoryStoreTimeout)
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), infotag.StoreTimeout)
 	defer cancel()
-	if err := st.AddInfoCategories(wctx, db.InfoCategoryCapture, id, cats, infoTaggedByModel, model); err != nil {
+	if err := st.AddInfoCategories(wctx, db.InfoCategoryCapture, id, cats, infotag.ByModel, model); err != nil {
 		s.logf("captures: tag %s: %v", id, err)
 		return false
 	}

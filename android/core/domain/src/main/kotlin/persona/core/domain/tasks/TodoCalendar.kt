@@ -81,6 +81,12 @@ fun undatedCount(todos: List<Todo>): Int = todos.count { !it.isDone && parseTime
 val CalendarDrawOrder: Comparator<CalendarEntry> =
     compareBy<CalendarEntry>({ !it.allDay }, { it.time }, { it.done }, { it.title }, { it.todoId })
 
+/** Open entries first, with overdue ones at the top. Use drawing order within each group. */
+val CalendarDaySheetOrder: Comparator<CalendarEntry> =
+    compareBy<CalendarEntry> { it.done }
+        .thenByDescending { !it.done && it.overdue }
+        .then(CalendarDrawOrder)
+
 /** What a day of the month shows in [lines] lines: all of them when they fit, else a line fewer and how many more. */
 data class DayFit<T>(val shown: List<T>, val more: Int)
 

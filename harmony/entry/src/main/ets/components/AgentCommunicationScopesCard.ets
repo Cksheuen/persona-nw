@@ -51,6 +51,8 @@ export struct AgentCommunicationScopesCard {
   @Require @Param model: ClientModel;
   @Param elevated: boolean = false;
   @Param showSwitch: boolean = true;
+  @Param collapsible: boolean = false;
+  @Local private expanded: boolean = false;
   @Param todoId: string = '';
   @Param machineId: string = '';
   @Param sessionId: string = '';
@@ -74,6 +76,7 @@ export struct AgentCommunicationScopesCard {
   @Local private revokeError: string = '';
 
   private mounted: boolean = false;
+  private scopeEpoch: number = 0;
   private loadSeq: number = 0;
   private pollTimer: number = -1;
   private pollStartedMs: number = 0;
@@ -86,17 +89,30 @@ export struct AgentCommunicationScopesCard {
 
   aboutToDisappear(): void {
     this.mounted = false;
-    this.stopPolling();
+    this.resetScope();
   }
 
-  @Monitor('model', 'model.connected', 'model.profile', 'managerOverride', 'todoId', 'machineId', 'sessionId')
+  @Monitor('model', 'model.connected', 'model.profile', 'model.rosterDefaultId', 'model.demo', 'showSwitch', 'collapsible', 'managerOverride', 'todoId', 'machineId', 'sessionId')
   onScopeChanged(): void {
+    this.resetScope();
+    void this.reloadAll();
+  }
+
+  private resetScope(): void {
+    this.scopeEpoch++;
+    this.loadSeq++;
     this.stopPolling();
+    this.expanded = false;
+    this.grants = [];
+    this.outbound = { identity: 'bot', privacy: '', agentCommunication: false, approvalId: '' };
+    this.loading = false;
+    this.loadError = '';
+    this.toggleSubmitting = false;
+    this.revokingId = '';
     this.pendingApprovalId = '';
     this.toggleNotice = '';
     this.toggleError = '';
     this.revokeError = '';
-    void this.reloadAll();
   }
 
   private activeManager(): string {
@@ -119,7 +135,23 @@ export struct AgentCommunicationScopesCard {
     }
   }
 
+  private hasScope(): boolean {
+    return this.showSwitch || !!this.todoId.trim() || (!!this.machineId.trim() && !!this.sessionId.trim());
+  }
+
+  private scopeGuard(): () => boolean {
+    const epoch = this.scopeEpoch;
+    const model = this.model;
+    const manager = this.activeManager();
+    const todo = this.todoId, machine = this.machineId, session = this.sessionId;
+    const generation = model.connectionGeneration(), scope = model.scope();
+    return (): boolean => this.mounted && this.hasScope() && this.scopeEpoch === epoch &&
+      model === this.model && model.connected && !model.demo && model.owns(generation, scope) &&
+      manager === this.activeManager() && todo === this.todoId && machine === this.machineId && session === this.sessionId;
+  }
+
   @Computed get visibleGrants(): AgentCommunicationGrant[] {
+    if (!this.hasScope()) return [];
     const filter: AgentCommunicationScopeFilter = {
       todoId: this.todoId,
       machineId: this.machineId,
@@ -142,18 +174,16 @@ export struct AgentCommunicationScopesCard {
   }
 
   private async reloadAll(): Promise<void> {
-    if (!this.mounted || !this.model.connected || this.model.demo) {
+    if (!this.mounted || (!this.expanded && this.collapsible) || !this.hasScope() || !this.model.connected || this.model.demo) {
       this.loading = false;
       return;
     }
     const owner = this.model;
-    const generation = owner.connectionGeneration();
-    const scope = owner.scope();
     const manager = this.activeManager();
     const headers = agentCommunicationHeaders(manager);
     const seq = ++this.loadSeq;
-    const valid = (): boolean =>
-      this.mounted && seq === this.loadSeq && owner === this.model && owner.owns(generation, scope);
+    const current = this.scopeGuard();
+    const valid = (): boolean => seq === this.loadSeq && current();
 
     this.loading = true;
     this.loadError = '';
@@ -161,14 +191,14 @@ export struct AgentCommunicationScopesCard {
       const repo = owner.repo();
       const emptyOutbound: Record<string, Object> = {};
       const outboundPromise: Promise<Record<string, Object>> = this.showSwitch
-        ? repo.call(outboundMessagesPath(), 'GET', undefined, '', undefined, false, undefined, false, undefined, headers)
+        ? repo.call(outboundMessagesPath(), 'GET', undefined, '', valid, false, undefined, false, undefined, headers)
         : Promise.resolve(emptyOutbound);
       const grantsPromise: Promise<Record<string, Object>> = repo.call(
         agentCommunicationGrantsPath(),
         'GET',
         undefined,
         '',
-        undefined,
+        valid,
         false,
         undefined,
         false,
@@ -287,8 +317,7 @@ export struct AgentCommunicationScopesCard {
       return;
     }
     const owner = this.model;
-    const generation = owner.connectionGeneration();
-    const scope = owner.scope();
+    const current = this.scopeGuard();
     const headers = agentCommunicationHeaders(this.activeManager());
     this.toggleSubmitting = true;
     this.toggleError = '';
@@ -299,14 +328,14 @@ export struct AgentCommunicationScopesCard {
         'POST',
         buildToggleAgentCommunicationPayload(nextEnabled),
         '',
-        undefined,
+        current,
         false,
         undefined,
         false,
         undefined,
         headers
       );
-      if (!this.mounted || owner !== this.model || !owner.owns(generation, scope)) return;
+      if (!current()) return;
       const parsed = parseOutboundTogglePostResponse(res);
       if (parsed.status === 'pending' && parsed.approvalId) {
         Haptics.tap();
@@ -317,7 +346,7 @@ export struct AgentCommunicationScopesCard {
         await this.reloadAll();
       }
     } catch (err) {
-      if (!this.mounted || owner !== this.model || !owner.owns(generation, scope)) return;
+      if (!current()) return;
       Haptics.error();
       const info = httpErrorCode(err as Object);
       const kind = classifyOutboundError(info.status, info.code, info.rawBody);
@@ -325,7 +354,7 @@ export struct AgentCommunicationScopesCard {
         ? tr(this.errorKeyForKind(kind))
         : (info.code ? trError(info.code) : tr('failed'));
     } finally {
-      if (this.mounted) {
+      if (current()) {
         this.toggleSubmitting = false;
       }
     }
@@ -333,13 +362,16 @@ export struct AgentCommunicationScopesCard {
 
   private confirmRevokeGrant(grant: AgentCommunicationGrant): void {
     if (this.revokingId || !this.model.connected || this.model.demo) return;
-    const owner = this.model;
-    const generation = owner.connectionGeneration();
-    const scope = owner.scope();
+    const current = this.scopeGuard();
     const targetId = grant.id;
-    const summaryLine = (grant.delegation.topic ? grant.delegation.topic + '\n' : '') +
-      (grant.delegation.recipients.length > 0 ? grant.delegation.recipients.join(', ') + '\n' : '') +
-      tr('agent_comm_revoke_confirm_body');
+    const confirmedKey = this.grantKey(grant);
+    const d = grant.delegation;
+    const summaryLine = [d.topic, grant.channel, grant.target, grant.scenario, grant.actions.join(', '),
+      tr(grant.identity === 'user' ? 'agent_comm_identity_user' : 'agent_comm_identity_bot'),
+      d.recipients.join(', '), [d.machineId, d.sessionId].filter((part: string) => !!part).join(' / '), d.todoId,
+      this.deadlineText(grant), d.allowGroups ? tr('agent_comm_allow_groups') : '',
+      d.allowEveryone ? tr('agent_comm_allow_everyone') : '', tr('agent_comm_revoke_confirm_body')]
+      .filter((part: string) => !!part).join('\n');
 
     this.getUIContext().showAlertDialog({
       title: tr('agent_comm_revoke_confirm_title'),
@@ -354,7 +386,7 @@ export struct AgentCommunicationScopesCard {
         value: tr('agent_comm_revoke'),
         fontColor: Colors.danger,
         action: () => {
-          if (!this.mounted || owner !== this.model || !owner.owns(generation, scope)) return;
+          if (!current() || !this.visibleGrants.some((item: AgentCommunicationGrant) => this.grantKey(item) === confirmedKey)) return;
           void this.performRevokeGrant(targetId);
         }
       }
@@ -364,31 +396,31 @@ export struct AgentCommunicationScopesCard {
   private async performRevokeGrant(grantId: string): Promise<void> {
     if (!grantId || this.revokingId || !this.model.connected || this.model.demo) return;
     const owner = this.model;
-    const generation = owner.connectionGeneration();
-    const scope = owner.scope();
+    const current = this.scopeGuard();
     const headers = agentCommunicationHeaders(this.activeManager());
     this.revokingId = grantId;
     this.revokeError = '';
     try {
-      await owner.repo().call(
+      const reply = await owner.repo().call(
         revokeAgentCommunicationGrantPath(grantId),
         'DELETE',
         undefined,
         '',
-        undefined,
+        current,
         false,
         undefined,
         false,
         undefined,
         headers
       );
-      if (!this.mounted || owner !== this.model || !owner.owns(generation, scope)) return;
+      if (!current()) return;
+      if (reply['ok'] !== true) throw new Error('failed');
       this.grants = removeRevokedAgentCommunicationGrant(this.grants, grantId);
       Haptics.success();
       toastCenter.success(tr('agent_comm_revoked_toast'));
       void this.reloadAll();
     } catch (err) {
-      if (!this.mounted || owner !== this.model || !owner.owns(generation, scope)) return;
+      if (!current()) return;
       const info = httpErrorCode(err as Object);
       const kind = classifyRevokeAgentCommunicationError(info.status, info.code, info.rawBody);
       if (kind === 'already_removed') {
@@ -405,7 +437,7 @@ export struct AgentCommunicationScopesCard {
           : (info.code ? trError(info.code) : tr('failed'));
       }
     } finally {
-      if (this.mounted) {
+      if (current()) {
         this.revokingId = '';
       }
     }
@@ -425,6 +457,13 @@ export struct AgentCommunicationScopesCard {
     }
     const label = info.aheadText ? `${info.exactTime} · ${info.aheadText}` : info.exactTime;
     return tr('agent_comm_expires_active').replace('{when}', label);
+  }
+
+  private grantKey(grant: AgentCommunicationGrant): string {
+    const d = grant.delegation;
+    return [grant.id, grant.identity, grant.channel, grant.target, grant.scenario, d.machineId, d.sessionId,
+      d.todoId, d.topic, d.expiresAt, String(d.allowGroups), String(d.allowEveryone),
+      String(grant.actions.length), ...grant.actions, ...d.recipients].map((part: string) => encodeURIComponent(part)).join('|');
   }
 
   @Builder grantCard(grant: AgentCommunicationGrant) {
@@ -457,6 +496,13 @@ export struct AgentCommunicationScopesCard {
         }
       }
       .width('100%')
+
+      if (grant.channel || grant.target || grant.scenario || grant.actions.length) {
+        Text([grant.channel, grant.target, grant.scenario, grant.actions.join(', ')].filter((part: string) => !!part).join(' · '))
+          .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary'))
+          .fontColor(Colors.ink).width('100%')
+      }
 
       if (grant.delegation.topic) {
         Column({ space: 2 }) {
@@ -582,8 +628,24 @@ export struct AgentCommunicationScopesCard {
   }
 
   build() {
+    Column({ space: Tokens.spaceS }) {
+      if (this.collapsible) {
+        Button(tr('agent_comm_scopes_title'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+          .fontSize(Tokens.typeSize('buttonSecondary', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('buttonSecondary')).maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
+          .constraintSize({ minHeight: Tokens.touch }).accessibilityText(tr('agent_comm_scopes_title'))
+          .onClick(() => {
+            if (this.expanded) this.resetScope();
+            else { this.expanded = true; void this.reloadAll(); }
+          })
+      }
+      if (!this.collapsible || this.expanded) this.panel()
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder panel() {
     Column({ space: Tokens.spaceM }) {
-      PersonaSectionLabel({ text: tr('agent_comm_title') })
+      if (this.showSwitch) PersonaSectionLabel({ text: tr('agent_comm_title') })
 
       if (this.showSwitch) {
         Column({ space: Tokens.spaceS }) {
@@ -615,7 +677,7 @@ export struct AgentCommunicationScopesCard {
                 .enabled(
                   this.model.connected &&
                   !this.model.demo &&
-                  !this.toggleSubmitting &&
+                  !this.toggleSubmitting && !this.loading && !this.loadError &&
                   this.pendingApprovalId === ''
                 )
                 .accessibilityText(tr('agent_comm_switch_title'))
@@ -732,7 +794,7 @@ export struct AgentCommunicationScopesCard {
             .width('100%')
         }
 
-        if (this.visibleGrants.length === 0 && !this.loading) {
+        if (this.visibleGrants.length === 0 && !this.loading && !this.loadError) {
           Text(tr('agent_comm_empty'))
             .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
             .minFontScale(Tokens.typeMinScale('caption'))
@@ -747,8 +809,7 @@ export struct AgentCommunicationScopesCard {
               (grant: AgentCommunicationGrant) => {
                 this.grantCard(grant);
               },
-              (grant: AgentCommunicationGrant, ix: number) =>
-                grant.id + ':' + grant.delegation.expiresAt + ':' + String(grant.delegation.recipients.length) + ':' + String(ix)
+              (grant: AgentCommunicationGrant) => this.grantKey(grant)
             )
           }
           .width('100%')

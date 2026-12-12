@@ -80,6 +80,7 @@
     <string name="agents_tasks_kernel_add_action">Add</string>
     <string name="agents_tasks_kernel_complete">Mark done</string>
     <string name="agents_tasks_kernel_reopen">Reopen</string>
+    <string name="agents_tasks_kernel_open_detail">Open task</string>
     <string name="agents_tasks_kernel_task_actions">More actions</string>
 
     <string name="agents_tasks_kernel_mark_seen">Mark as seen</string>

@@ -1,3 +1,5 @@
+import PersonaWire
+
 public struct NavigationPageID: RawRepresentable, Hashable, Sendable, Codable {
     public let rawValue: String
 
@@ -9,9 +11,27 @@ public struct NavigationArrangement: Equatable, Sendable, Codable {
         public let id: String
         public let title: String?
 
+        private var extra: [String: JSONValue] = [:]
+
         public init(id: String, title: String? = nil) {
             self.id = id
             self.title = title
+        }
+
+        private enum CodingKeys: String, CodingKey { case id, title }
+
+        public init(from decoder: any Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            id = try fields.decode(String.self, forKey: .id)
+            title = try fields.decodeIfPresent(String.self, forKey: .title)
+            extra = try decoder.otherFields(excluding: CodingKeys.self)
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            try extra.encode(to: encoder)
+            var fields = encoder.container(keyedBy: CodingKeys.self)
+            try fields.encode(id, forKey: .id)
+            try fields.encodeIfPresent(title, forKey: .title)
         }
     }
 
@@ -26,6 +46,7 @@ public struct NavigationArrangement: Equatable, Sendable, Codable {
     public let groups: [Group]?
     public let assign: [String: String]?
     public let removed: [String]?
+    private var extra: [String: JSONValue] = [:]
 
     public init(
         order: [NavigationPageID] = [],
@@ -59,6 +80,19 @@ public struct NavigationArrangement: Equatable, Sendable, Codable {
         groups = try fields.decodeIfPresent([Group].self, forKey: .groups)
         assign = try fields.decodeIfPresent([String: String].self, forKey: .assign)
         removed = try fields.decodeIfPresent([String].self, forKey: .removed)
+        extra = try decoder.otherFields(excluding: CodingKeys.self)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        try extra.encode(to: encoder)
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encode(order, forKey: .order)
+        try fields.encode(shown, forKey: .shown)
+        try fields.encode(hidden, forKey: .hidden)
+        try fields.encodeIfPresent(more, forKey: .more)
+        try fields.encodeIfPresent(groups, forKey: .groups)
+        try fields.encodeIfPresent(assign, forKey: .assign)
+        try fields.encodeIfPresent(removed, forKey: .removed)
     }
 
     /// Whether nothing is arranged: the defaults every app draws (the web's Reset writes this).
@@ -97,6 +131,7 @@ public struct NavigationArrangement: Equatable, Sendable, Codable {
             result.order.append(contentsOf: IteratorSequence(remaining))
         case .reset:
             result = NavigationArrangement()
+            result.extra = extra
         case .setVisibility(let page, let visibility):
             result.shown.removeAll { $0 == page }
             result.hidden.removeAll { $0 == page }

@@ -11,10 +11,11 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// A child's report waits while its parent is on a turn or busy; it is kept here for the parent's next Persona tool
-// call with the delivery text (budgetA2AReceipt), claimed before showing so tool-call and ordinary delivery never
-// both show it. The same book carries chain and to-do cards: showing one removes its queued relay or supervision entry
-// (heldAsks) and starts the rung's hold (cardShownInTurn). Several entries become one block (inturn.Merge, M3).
+// A child's report (completion, question, stuck state or progress) waits while its parent is on a turn (up to
+// ownerTurnMax) or busy; it is kept here for the parent's next Persona tool call after the tool's own result, with the
+// delivery text (budgetA2AReceipt), and claimed before showing so tool-call and ordinary delivery never both show it.
+// The same book carries chain and to-do cards: showing one removes its queued relay or supervision entry (heldAsks)
+// and starts the rung's hold (cardShownInTurn). Several entries become one block (inturn.Merge).
 
 // inTurnNote is one in-turn entry: a child report, a held card, or a conversation relay (conv); each carries its
 // delivery text, and the conv kind claims its durable relay queue entry by id when shown.
@@ -44,7 +45,7 @@ func (s *Service) a2aHoldInTurn(ctx context.Context, t *a2aTask, i int, to, from
 		text: a2aPrompt(t, &event, from, string(s.lang(ctx)), "")})
 }
 
-// holdConversationInTurn holds a queued conversation_send relay for the receiver's next in-turn tool block (X7/G22);
+// holdConversationInTurn holds a queued conversation_send relay for the receiver's next in-turn tool block;
 // showing the note claims the durable queue entry and renders the same text as end-of-turn delivery.
 func (s *Service) holdConversationInTurn(ctx context.Context, to string, msg relayMsg) {
 	if to == "" || msg.Tool != "conversation_send" {
@@ -89,7 +90,7 @@ func (s *Service) inTurnBlock(ctx context.Context, session string, includeConv b
 			once := relayMsgID(session, m)
 			// Claim by stable id; dropQueued yields to a drain already in progress so end-of-turn delivery wins.
 			if s.dropQueued(session, func(q relayMsg) bool {
-				return q.Tool == "conversation_send" && relayMsgID(session, q) == once
+				return q.Tool == "conversation_send" && q.TriedAt.IsZero() && relayMsgID(session, q) == once
 			}) > 0 {
 				s.relayDelivered(ctx, session, m)
 				s.publish(ctx)

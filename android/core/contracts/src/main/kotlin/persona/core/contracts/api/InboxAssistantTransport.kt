@@ -172,11 +172,12 @@ interface InboxAssistantTransport {
     /**
      * The direction tree of the default manager (`GET /api/v1/assistant/directions/tree`, #4352): `{directions: [{id,
      * name, secretary?, counts: {working, needs_you, stuck, review}, external?, machine_id?, session_id?}]}`, the current
-     * directions in the leaders' order. Outside metadata is additive and absent from older hubs.
+     * directions in the leaders' order. With [conversationHomes], the hub can also return ordinary conversations
+     * as separate task homes. Older hubs omit `conversations` and keep their original task placement.
      * The hub answers it for the default manager alone. A transport without it says so (as an older hub's 404 does), and
      * the drawer keeps the flat direction rows.
      */
-    suspend fun directionsTreeOf(manager: String?): JsonObject =
+    suspend fun directionsTreeOf(manager: String?, conversationHomes: Boolean = false): JsonObject =
         throw UnsupportedOperationException("Direction tree unavailable")
     /** [createConversation] for one manager (null: the default), as [assistantOf]. */
     suspend fun createConversationOf(manager: String?, main: Boolean, launcher: String? = null): JsonObject =

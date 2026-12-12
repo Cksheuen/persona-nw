@@ -145,11 +145,17 @@ func (n *Node) processSession(pane string) string {
 
 // bindPane records which session runs in a pane (from start() and from hook events).
 func (n *Node) bindPane(pane, id string) {
-	if pane == "" || !validID(id) {
+	if pane == "" || (!validID(id) && !isCursorSessionID(id)) {
 		return
 	}
 	n.mu.Lock()
+	if n.panes == nil {
+		n.panes = map[string]string{}
+	}
 	previous := n.panes[pane]
+	if previous != id {
+		n.revokePaneReportsLocked(pane)
+	}
 	for oldPane, oldID := range n.panes {
 		if oldPane != pane && oldID == id {
 			delete(n.panes, oldPane)
@@ -190,6 +196,7 @@ func (n *Node) forgetPane(pane string) {
 	}
 	n.mu.Lock()
 	delete(n.panes, pane)
+	n.revokePaneReportsLocked(pane)
 	n.mu.Unlock()
 	if n.state != nil {
 		n.state.forgetPane(pane)

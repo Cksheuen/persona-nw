@@ -4,6 +4,9 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	kitoutcome "github.com/nwverse/persona/server/internal/domainkit/outcome"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -116,5 +119,176 @@ func TestFoldEffortVariantsOneRowPerModel(t *testing.T) {
 	if l := []proto.AgentModel{{ID: "a-high"}, {ID: "b"}}; !slices.EqualFunc(foldEffortVariants(l, []proto.ProviderModel{{ID: "a-high"}}), l,
 		func(a, b proto.AgentModel) bool { return a.ID == b.ID }) {
 		t.Fatal("a lone suffixed id was folded")
+	}
+}
+
+// Cursor models discovered via `cursor-agent --list-models` fold effort variants onto each AgentModel's
+// EffortOptions / EffortModels (including irregular mappings like gpt-5.5 -> gpt-5.5-extra-high and
+// gpt-5.3-codex -> gpt-5.3-codex). Launch resolution must preserve that mapping, fold model+effort into
+// the concrete Cursor model ID, and never drop the requested effort with a "default effort dropped" notice.
+func TestCursorAgentModelsPreserveEffortOptionsAndFoldToConcreteModel(t *testing.T) {
+	cursorModels := []proto.AgentModel{
+		{ID: "auto", Name: "Auto", Default: true},
+		{
+			ID: "gemini-4-neon", Name: "Gemini 4 Neon",
+			Efforts: []string{"low", "medium", "high", "xhigh"}, DefaultEffort: "high",
+			EffortModels: map[string]string{
+				"low":    "gemini-4-neon-low",
+				"medium": "gemini-4-neon-medium",
+				"high":   "gemini-4-neon-high",
+				"xhigh":  "gemini-4-neon-xhigh",
+			},
+			EffortOptions: []proto.ModelEffortOption{
+				{ID: "low", Model: "gemini-4-neon-low"},
+				{ID: "medium", Model: "gemini-4-neon-medium"},
+				{ID: "high", Model: "gemini-4-neon-high"},
+				{ID: "xhigh", Model: "gemini-4-neon-xhigh"},
+			},
+		},
+		{
+			ID: "gpt-5.5", Name: "GPT-5.5",
+			Efforts: []string{"low", "medium", "high", "xhigh"}, DefaultEffort: "medium",
+			EffortModels: map[string]string{
+				"low":    "gpt-5.5-low",
+				"medium": "gpt-5.5",
+				"high":   "gpt-5.5-high",
+				"xhigh":  "gpt-5.5-extra-high",
+			},
+			EffortOptions: []proto.ModelEffortOption{
+				{ID: "low", Model: "gpt-5.5-low"},
+				{ID: "medium", Model: "gpt-5.5"},
+				{ID: "high", Model: "gpt-5.5-high"},
+				{ID: "xhigh", Model: "gpt-5.5-extra-high"},
+			},
+		},
+		{
+			ID: "gpt-5.3-codex", Name: "Codex 5.3",
+			Efforts: []string{"low", "medium", "high", "xhigh"}, DefaultEffort: "medium",
+			EffortModels: map[string]string{
+				"low":    "gpt-5.3-codex-low",
+				"medium": "gpt-5.3-codex",
+				"high":   "gpt-5.3-codex-high",
+				"xhigh":  "gpt-5.3-codex-xhigh",
+			},
+			EffortOptions: []proto.ModelEffortOption{
+				{ID: "low", Model: "gpt-5.3-codex-low"},
+				{ID: "medium", Model: "gpt-5.3-codex"},
+				{ID: "high", Model: "gpt-5.3-codex-high"},
+				{ID: "xhigh", Model: "gpt-5.3-codex-xhigh"},
+			},
+		},
+	}
+
+	runtimes := MergeRuntimeCaps(BuiltinRuntimeCaps(), nil)
+	runtimes["cursor"] = proto.RuntimeCapability{Runtime: "cursor"}
+	d := ExecDecl{
+		Runtimes: runtimes,
+		Channels: map[string]proto.ChannelSupply{
+			proto.NativeChannel("cursor"): {
+				Name:    proto.NativeChannel("cursor"),
+				Kind:    proto.ChannelNative,
+				Runtime: "cursor",
+				Models:  agentModelsToChannelModels(cursorModels),
+			},
+		},
+		Aliases: []ExecAlias{{Name: "cursor", Spec: proto.ExecutionSpec{Runtime: "cursor", Channel: proto.NativeChannel("cursor")}}},
+		Machines: map[string]proto.MachineReadiness{
+			"m1": {
+				Machine:  "m1",
+				Name:     "devbox",
+				Online:   true,
+				Known:    true,
+				Runtimes: []string{"cursor"},
+				Channels: []string{proto.NativeChannel("cursor")},
+			},
+		},
+	}
+
+	cases := []struct {
+		model     string
+		effort    string
+		wantWire  string
+		wantFold  bool
+		wantNoDrp bool
+	}{
+		{"gemini-4-neon", "high", "gemini-4-neon-high", true, true},
+		{"gemini-4-neon", "xhigh", "gemini-4-neon-xhigh", true, true},
+		{"gpt-5.5", "xhigh", "gpt-5.5-extra-high", true, true},
+		{"gpt-5.3-codex", "medium", "gpt-5.3-codex", true, true},
+		{"auto", "high", "auto", false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.model+"+"+tc.effort, func(t *testing.T) {
+			v := d.Judge(proto.ExecutionSpec{
+				Runtime: "cursor",
+				Channel: proto.NativeChannel("cursor"),
+				Model:   tc.model,
+				Effort:  tc.effort,
+			}, "")
+			if v.Blocked() {
+				t.Fatalf("unexpectedly blocked: %+v", v)
+			}
+			if v.WireModel != tc.wantWire {
+				t.Fatalf("WireModel = %q, want %q (verdict=%+v)", v.WireModel, tc.wantWire, v)
+			}
+			if v.Folded != tc.wantFold {
+				t.Fatalf("Folded = %v, want %v (verdict=%+v)", v.Folded, tc.wantFold, v)
+			}
+			if tc.wantNoDrp {
+				if v.Spec.Effort != tc.effort {
+					t.Fatalf("Spec.Effort = %q, want %q (effort was dropped!)", v.Spec.Effort, tc.effort)
+				}
+				for _, r := range v.Reasons {
+					if r.Code == proto.ReasonEffortIgnored || r.Code == proto.ReasonEffortClamped {
+						t.Fatalf("unexpected effort-drop reason: %+v", v.Reasons)
+					}
+				}
+			}
+
+			// Also verify the exact agent_start launch.Resolve path (which previously emitted
+			// "default_effort_dropped" and stripped effort="high" from cursor launches).
+			facts := d.factsSnapshot("")
+			facts.Caller = assistantwire.LaunchCallerInput{Ceiling: "full"}
+			in := assistantwire.LaunchResolveInput{
+				Draft: assistantwire.LaunchDraftInput{
+					Machine: "m1",
+					Runtime: "cursor",
+					Model:   tc.model,
+					Effort:  tc.effort,
+				},
+				Facts: facts,
+			}
+			wire, fail := kitoutcome.Unpack(launchadapt.ResolveDraft(launchadapt.DraftFromAgentStart, in))
+			if fail != nil {
+				t.Fatalf("ResolveDraft failed: %v", fail)
+			}
+			if wire.WireModel != tc.wantWire {
+				t.Fatalf("ResolveDraft WireModel = %q, want %q (wire=%+v)", wire.WireModel, tc.wantWire, wire)
+			}
+			if wire.Folded != tc.wantFold {
+				t.Fatalf("ResolveDraft Folded = %v, want %v (wire=%+v)", wire.Folded, tc.wantFold, wire)
+			}
+			if tc.wantNoDrp {
+				if wire.Effort != tc.effort {
+					t.Fatalf("ResolveDraft Effort = %q, want %q (notices=%+v)", wire.Effort, tc.effort, wire.Notices)
+				}
+				for _, n := range wire.Notices {
+					if n.Kind == "default_effort_dropped" {
+						t.Fatalf("ResolveDraft unexpectedly dropped effort: notices=%+v", wire.Notices)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestCursorPermissionModesSupported(t *testing.T) {
+	for _, mode := range []string{proto.ModeDefault, "acceptEdits", proto.ModePlan, proto.ModeBypass} {
+		if !PermissionModeSupported("cursor", 0, mode) {
+			t.Errorf("PermissionModeSupported(\"cursor\", 0, %q) = false, want true", mode)
+		}
+	}
+	if PermissionModeSupported("cursor", 0, "auto") {
+		t.Errorf("PermissionModeSupported(\"cursor\", 0, \"auto\") = true, want false")
 	}
 }

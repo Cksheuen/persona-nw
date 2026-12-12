@@ -173,8 +173,7 @@ final class AssistantSwipeToQuoteTests: XCTestCase {
         let settings = app.drawerSettingsButton
         XCTAssertTrue(settings.waitForExistence(timeout: 5))
         settings.tapCenter()
-        XCTAssertTrue(app.openSettingsAdvancedPage())
-        let appearance = app.settingsAdvancedRow("settings-appearance")
+        let appearance = app.settingsEntry("settings-appearance")
         XCTAssertTrue(appearance.waitForExistence(timeout: 10))
         appearance.tap()
         let navigation = element("settings-navigation")

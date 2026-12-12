@@ -49,8 +49,8 @@ func (s *Service) spaceCwd(ctx context.Context, d Device, space string) string {
 	return ""
 }
 
-// healthClaudeMD is the health space's CLAUDE.md for machine here (prompts/assistant/health_claude_md.md).
-func (s *Service) healthClaudeMD(ctx context.Context, here string) string {
+// healthPrompt is what the health space's CLAUDE.md for machine here is rendered from (prompts/assistant/health_claude_md.md).
+func (s *Service) healthPrompt(ctx context.Context, here string) prompts.AssistantHealthClaudeMD {
 	hello := s.hello(ctx)
 	d := prompts.AssistantHealthClaudeMD{Owner: strings.TrimSpace(hello.Owner), Assistant: hello.AssistantName, Notes: s.notes(ctx), Language: answerLanguage(hello.Locale)}
 	if items, present, err := s.healthItems(ctx); err != nil {
@@ -70,7 +70,7 @@ func (s *Service) healthClaudeMD(ctx context.Context, here string) string {
 			d.StateDir = path.Dir(cwd)
 		}
 	}
-	return prompts.RenderAssistantHealthClaudeMD(d)
+	return d
 }
 
 // spaceOf is the space of an assistant conversation: its own Space when the hub set it, else its directory's.

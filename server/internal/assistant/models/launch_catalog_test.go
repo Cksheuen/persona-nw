@@ -97,6 +97,76 @@ func TestTaskLaunchModelEffortPreflight(t *testing.T) {
 	}
 }
 
+func TestTaskTierEffortFallback(t *testing.T) {
+	const gateway = "example-gateway"
+	const noThinking = "example-no-thinking"
+	const codexModel = "example-codex"
+	c, h := newRoleLaunchComponent(t, proto.Launcher{Name: gateway, Agent: "claude", Source: "persona"})
+	if err := h.MemStore().PutSetting(t.Context(), LaunchersManagedKey, []StoredLauncher{{ManagedLauncher: proto.ManagedLauncher{
+		Name: gateway, Kind: "launcher", Agent: "claude", BaseURL: "https://api.example.com",
+		Model: noThinking, Effort: "medium",
+		Models: []proto.ProviderModel{{ID: noThinking, NoEffort: true}, {ID: "example-thinking", Efforts: []string{"low"}}},
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	c.models.Rows = map[string][]proto.AgentModel{"box\x00codex": {{ID: codexModel, Efforts: []string{"medium"}}}}
+	c.models.RowsAt = map[string]time.Time{"box\x00codex": time.Now()}
+	for _, tc := range []struct {
+		name, tier, model, effort, secondEffort, explicitEffort string
+		wantCandidate                                           int
+		wantEffort, wantNote                                    string
+	}{
+		{name: "dev with launcher default", tier: "dev", model: noThinking, secondEffort: "medium", wantEffort: "none", wantNote: "only runs without thinking"},
+		{name: "core with tier default", tier: "core", model: noThinking, effort: "high", secondEffort: "medium", wantEffort: "none", wantNote: "only runs without thinking"},
+		{name: "core with saved none", tier: "core", model: noThinking, effort: "none", secondEffort: "medium", wantEffort: "none"},
+		{name: "next compatible candidate", tier: "core", model: "example-thinking", effort: "high", secondEffort: "medium", wantCandidate: 1, wantEffort: "medium", wantNote: "after an incompatible thinking level"},
+		{name: "all incompatible", tier: "core", model: "example-thinking", effort: "high", secondEffort: "high", wantCandidate: -1},
+		{name: "explicit effort keeps its refusal", tier: "core", model: noThinking, secondEffort: "medium", explicitEffort: "high", wantCandidate: -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tier := ModelTier{CandidatePolicy: CandidatePolicyOrdered, Candidates: []TierCandidate{
+				{Launcher: gateway, Model: tc.model, Effort: tc.effort},
+				{Launcher: "codex", Model: codexModel, Effort: tc.secondEffort},
+			}}
+			tier.Normalize()
+			putRoleLaunchProfile(t, h, map[string]ModelTier{tc.tier: tier})
+			req := LaunchResolveReq{Lang: i18n.En, DraftFn: launchadapt.DraftFromTaskPlan, TaskDispatch: true, FailClosedReadonly: true,
+				Draft: assistantwire.LaunchDraftInput{Machine: "box", Preset: tc.tier, Effort: tc.explicitEffort, ReadonlyWork: true}}
+			wire, pick, err := c.ResolveLaunch(t.Context(), req)
+			if tc.wantCandidate < 0 {
+				if !IsEffortRefusal(err) {
+					t.Fatalf("expected incompatible effort refusal, got %+v, %v", wire, err)
+				}
+				if tc.name == "all incompatible" && (!strings.Contains(err.Error(), tc.model) || !strings.Contains(err.Error(), codexModel)) {
+					t.Fatalf("refusal omitted a candidate: %v", err)
+				}
+				return
+			}
+			wantModel := tier.Candidates[tc.wantCandidate].Model
+			if err != nil || pick == nil || pick.Candidate != tc.wantCandidate || wire.Effort != tc.wantEffort ||
+				wire.EffectiveModel() != wantModel || wire.Capability != "readonly" {
+				t.Fatalf("launch = %+v, pick = %+v, error = %v", wire, pick, err)
+			}
+			if tc.wantEffort == "none" && wire.WireEffort != "" {
+				t.Fatalf("no-thinking model received wire effort %q", wire.WireEffort)
+			}
+			if tc.wantNote != "" {
+				var receipt strings.Builder
+				pick.Dispatch().WriteReceiptNotes(&receipt, tc.tier)
+				if !strings.Contains(receipt.String(), tc.wantNote) || !strings.Contains(receipt.String(), wantModel) {
+					t.Fatalf("receipt = %q", receipt.String())
+				}
+			}
+			if tc.model == noThinking {
+				view, _, err := c.ActiveModelProfileResolved(t.Context())
+				if err != nil || view == nil || view.Tiers[tc.tier].Effort != "none" {
+					t.Fatalf("snapshot = %+v, error = %v", view, err)
+				}
+			}
+		})
+	}
+}
+
 func TestDispatchEffortPreflightReadsTargetCatalog(t *testing.T) {
 	c, h := newRoleLaunchComponent(t)
 	putRoleLaunchProfile(t, h, map[string]ModelTier{"dev": {Launcher: "claude", Model: "preset-model"}})

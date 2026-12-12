@@ -11,6 +11,7 @@ export function ReplyTranslationButton({ translation, touch }: { translation: Re
   const on = translation.shown;
   return (
     <>
+      {/* ui-placement-ok: renders the reply translation placement */}
       <button
         type="button"
         data-testid="reply-translate"

@@ -284,7 +284,8 @@ func (c *Component) OwnService(ctx context.Context, machine, agent string) proto
 
 // UsableOn: provider l may be listed on machine's pickers (its scope, and its own-service rule as the node says).
 func (c *Component) UsableOn(ctx context.Context, l StoredLauncher, machine string) bool {
-	return c.usableOnAsking(ctx, l, machine, true)
+	_, snapshot := inheritanceSnapshotFrom(ctx)
+	return c.usableOnAsking(ctx, l, machine, !snapshot)
 }
 
 // usableOnAsking is usableOn; with ask false its own-service rule goes by what machine's node said before only

@@ -21,7 +21,7 @@ import (
 // lists none of it, so the tool answers "no setting ..."), it is not an MCP tool argument, and it is not in
 // extwire.RouteScopes, so an extension's, a scoped, a read-only or an answer-only credential is refused on the route
 // by auth before a handler runs. It is written straight into the manager's own file (never into hub.json, Postgres, or
-// the hello), which is where the manager reads it (assistant/ownconfig.go) — so the hub cannot turn it on by itself
+// the hello), which is where the manager reads it (assistant/ownconfig) — so the hub cannot turn it on by itself
 // either, and a hub.json that claims it changes nothing.
 //
 // Every switch of it is recorded: a durable record under hub_settings (one per change, plus the last one the page

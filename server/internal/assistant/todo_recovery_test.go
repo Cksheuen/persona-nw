@@ -59,8 +59,8 @@ func TestRestartRecoveryBootEpochIsStable(t *testing.T) {
 			t.Fatalf("manager boot epochs = %v", epochs)
 		}
 	}
-	d := recoveryDelivery{s: &Service{}}
-	if !d.sessionReady(proto.Session{ModelFallback: &proto.ModelRefusal{Category: proto.ModelRecoveryReasonSafeguards}, TurnError: "API Error: 503 Service Unavailable"}) || d.sessionReady(proto.Session{PendingInteractions: 1}) {
+	d := taskRecoveryOf(&Service{})
+	if !d.SessionReady(proto.Session{ModelFallback: &proto.ModelRefusal{Category: proto.ModelRecoveryReasonSafeguards}, TurnError: "API Error: 503 Service Unavailable"}) || d.SessionReady(proto.Session{PendingInteractions: 1}) {
 		t.Fatal("unexpected restart recovery sessionReady result")
 	}
 }

@@ -62,7 +62,7 @@ func TestLarkAgentExistingBusyConversationQueuesOneSwitch(t *testing.T) {
 	r.s.originSet(ctx, "server", sid, OriginLarkAgent, "lark-extension", "lark-extension")
 	setModel(t, r.s, models.PurposeLarkAgent, ModelBinding{Provider: "launcher.codex", Model: "new-model", Effort: "high"})
 	for i := 0; i < 2; i++ {
-		if err := r.s.larkAgentStartSwitch(ctx, "server", sid, models.ConversationExecution{Machine: "server", Launcher: "codex", Model: "new-model", Effort: "high"}); err != nil {
+		if err := r.s.larkAgentModel().QueueSwitch(ctx, "server", sid, models.ConversationExecution{Machine: "server", Launcher: "codex", Model: "new-model", Effort: "high"}); err != nil {
 			t.Fatal(err)
 		}
 	}

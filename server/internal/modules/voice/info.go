@@ -21,6 +21,8 @@ const (
 	codeMeetingRoom = "meeting_room"
 	// fatal: another of the owner's devices ended this call (live_call.go, #21320).
 	codeEndedElsewhere = "ended_elsewhere"
+	// GET /avatar/ws (404): no call has that avatar token (avatar_stage.go).
+	codeAvatarNotFound = "avatar_not_found"
 )
 
 // infoProtocol is the voice wire this plugin speaks (docs/assistant/voice.md "Version negotiation"): 1 is the frames of

@@ -230,9 +230,9 @@ func TestAdmissionLimitAndHandleBus(t *testing.T) {
 	}, nil); err != nil {
 		t.Fatal(err)
 	}
-	name, launchers, capVal, ok := svc.AdmissionLimit(ctx, "coding", "gw-codex")
-	if !ok || name != "pool:coding" || capVal != 3 || !slices.Equal(launchers, []string{"gw-codex"}) {
-		t.Fatalf("AdmissionLimit = (%q, %v, %d, %v)", name, launchers, capVal, ok)
+	name, launchers, machines, scoped, capVal, ok := svc.AdmissionLimit(ctx, "coding", "gw-codex")
+	if !ok || name != "pool:coding" || capVal != 3 || !scoped || !slices.Equal(machines, []string{"m1", "m2"}) || !slices.Equal(launchers, []string{"gw-codex"}) {
+		t.Fatalf("AdmissionLimit = (%q, %v, %v, %v, %d, %v)", name, launchers, machines, scoped, capVal, ok)
 	}
 
 	raw, _ := json.Marshal(assistantwire.ExecutionPoolResolveParams{
@@ -340,9 +340,9 @@ func TestAdmissionLimitChannelLaunchersAndCountParity(t *testing.T) {
 	// 1. Single-channel multi-launcher pool expands all sibling launchers regardless of caller launcher.
 	wantGwAny := []string{"gw-claude", "gw-codex", "gw-codex-fast"}
 	for _, caller := range []string{"gw-claude", "gw-codex", "gw-codex-fast", ""} {
-		name, launchers, capVal, ok := svc.AdmissionLimit(ctx, "gw-any", caller)
-		if !ok || name != "pool:gw-any" || capVal != 2 || !slices.Equal(launchers, wantGwAny) {
-			t.Fatalf("gw-any caller=%q: got (%q, %v, %d, %v), want (%q, %v, 2, true)", caller, name, launchers, capVal, ok, "pool:gw-any", wantGwAny)
+		name, launchers, machines, scoped, capVal, ok := svc.AdmissionLimit(ctx, "gw-any", caller)
+		if !ok || name != "pool:gw-any" || capVal != 2 || !scoped || !slices.Equal(machines, []string{"m1"}) || !slices.Equal(launchers, wantGwAny) {
+			t.Fatalf("gw-any caller=%q: got (%q, %v, %v, %v, %d, %v), want (%q, %v, [m1], true, 2, true)", caller, name, launchers, machines, scoped, capVal, ok, "pool:gw-any", wantGwAny)
 		}
 		if slices.Contains(launchers, "claude") || slices.Contains(launchers, "codex") {
 			t.Fatalf("gw-any polluted with native runtime: %v", launchers)
@@ -352,9 +352,9 @@ func TestAdmissionLimitChannelLaunchersAndCountParity(t *testing.T) {
 	// 2. Multi-channel candidate pool expands and deduplicates every channel's launchers across candidates.
 	wantMulti := []string{"gw-claude", "gw-codex", "gw-codex-fast", "gw2-claude", "gw2-codex"}
 	for _, caller := range []string{"gw-claude", "gw2-codex", ""} {
-		name, launchers, capVal, ok := svc.AdmissionLimit(ctx, "multi-gw", caller)
-		if !ok || name != "pool:multi-gw" || capVal != 3 || !slices.Equal(launchers, wantMulti) {
-			t.Fatalf("multi-gw caller=%q: got (%q, %v, %d, %v), want (%q, %v, 3, true)", caller, name, launchers, capVal, ok, "pool:multi-gw", wantMulti)
+		name, launchers, machines, scoped, capVal, ok := svc.AdmissionLimit(ctx, "multi-gw", caller)
+		if !ok || name != "pool:multi-gw" || capVal != 3 || !scoped || !slices.Equal(machines, []string{"m1"}) || !slices.Equal(launchers, wantMulti) {
+			t.Fatalf("multi-gw caller=%q: got (%q, %v, %v, %v, %d, %v), want (%q, %v, [m1], true, 3, true)", caller, name, launchers, machines, scoped, capVal, ok, "pool:multi-gw", wantMulti)
 		}
 		if slices.Contains(launchers, "claude") || slices.Contains(launchers, "codex") {
 			t.Fatalf("multi-gw polluted with native runtime: %v", launchers)
@@ -364,9 +364,9 @@ func TestAdmissionLimitChannelLaunchersAndCountParity(t *testing.T) {
 	// 3. Gateway channel with explicit runtime includes only matching gateway launchers and never native runtime.
 	wantGwCodex := []string{"gw-codex", "gw-codex-fast"}
 	for _, caller := range []string{"gw-codex", "gw-codex-fast", ""} {
-		name, launchers, capVal, ok := svc.AdmissionLimit(ctx, "gw-codex-unprojected", caller)
-		if !ok || name != "pool:gw-codex-unprojected" || capVal != 1 || !slices.Equal(launchers, wantGwCodex) {
-			t.Fatalf("gw-codex-unprojected caller=%q: got (%q, %v, %d, %v), want (%q, %v, 1, true)", caller, name, launchers, capVal, ok, "pool:gw-codex-unprojected", wantGwCodex)
+		name, launchers, machines, scoped, capVal, ok := svc.AdmissionLimit(ctx, "gw-codex-unprojected", caller)
+		if !ok || name != "pool:gw-codex-unprojected" || capVal != 1 || !scoped || !slices.Equal(machines, []string{"m1"}) || !slices.Equal(launchers, wantGwCodex) {
+			t.Fatalf("gw-codex-unprojected caller=%q: got (%q, %v, %v, %v, %d, %v), want (%q, %v, [m1], true, 1, true)", caller, name, launchers, machines, scoped, capVal, ok, "pool:gw-codex-unprojected", wantGwCodex)
 		}
 		if slices.Contains(launchers, "codex") || slices.Contains(launchers, "gw-claude") {
 			t.Fatalf("gw-codex-unprojected leaked unrelated launcher: %v", launchers)
@@ -374,19 +374,19 @@ func TestAdmissionLimitChannelLaunchersAndCountParity(t *testing.T) {
 	}
 
 	// 4. Native channel resolves to the native launcher and does not pull in gateway launchers.
-	name, launchers, capVal, ok := svc.AdmissionLimit(ctx, "native-claude", "claude")
-	if !ok || name != "pool:native-claude" || capVal != 2 || !slices.Equal(launchers, []string{"claude"}) {
-		t.Fatalf("native-claude: got (%q, %v, %d, %v), want (pool:native-claude, [claude], 2, true)", name, launchers, capVal, ok)
+	name, launchers, machines, scoped, capVal, ok := svc.AdmissionLimit(ctx, "native-claude", "claude")
+	if !ok || name != "pool:native-claude" || capVal != 2 || !scoped || !slices.Equal(machines, []string{"m1"}) || !slices.Equal(launchers, []string{"claude"}) {
+		t.Fatalf("native-claude: got (%q, %v, %v, %v, %d, %v), want (pool:native-claude, [claude], [m1], true, 2, true)", name, launchers, machines, scoped, capVal, ok)
 	}
 
 	// 5. Empty-channel runtime-only candidate keeps the original runtime fallback plus caller launcher.
-	name, launchers, capVal, ok = svc.AdmissionLimit(ctx, "runtime-only-claude", "")
-	if !ok || name != "pool:runtime-only-claude" || capVal != 2 || !slices.Equal(launchers, []string{"claude"}) {
-		t.Fatalf("runtime-only-claude caller=\"\": got (%q, %v, %d, %v)", name, launchers, capVal, ok)
+	name, launchers, machines, scoped, capVal, ok = svc.AdmissionLimit(ctx, "runtime-only-claude", "")
+	if !ok || name != "pool:runtime-only-claude" || capVal != 2 || !scoped || !slices.Equal(machines, []string{"m1"}) || !slices.Equal(launchers, []string{"claude"}) {
+		t.Fatalf("runtime-only-claude caller=\"\": got (%q, %v, %v, %v, %d, %v)", name, launchers, machines, scoped, capVal, ok)
 	}
-	name, launchers, capVal, ok = svc.AdmissionLimit(ctx, "runtime-only-claude", "gw-claude")
-	if !ok || name != "pool:runtime-only-claude" || capVal != 2 || !slices.Equal(launchers, []string{"claude", "gw-claude"}) {
-		t.Fatalf("runtime-only-claude caller=gw-claude: got (%q, %v, %d, %v)", name, launchers, capVal, ok)
+	name, launchers, machines, scoped, capVal, ok = svc.AdmissionLimit(ctx, "runtime-only-claude", "gw-claude")
+	if !ok || name != "pool:runtime-only-claude" || capVal != 2 || !scoped || !slices.Equal(machines, []string{"m1"}) || !slices.Equal(launchers, []string{"claude", "gw-claude"}) {
+		t.Fatalf("runtime-only-claude caller=gw-claude: got (%q, %v, %v, %v, %d, %v)", name, launchers, machines, scoped, capVal, ok)
 	}
 
 	// 5b. Saved runtime-optional + mixed candidates through saveExecutionPool keep deduplicated channel expansion.
@@ -405,8 +405,8 @@ func TestAdmissionLimitChannelLaunchersAndCountParity(t *testing.T) {
 		t.Fatalf("saveExecutionPool saved-mixed: %v", err)
 	}
 	wantMixed := []string{"gw-codex", "gw-claude", "gw-codex-fast", "claude"}
-	if name, launchers, capVal, ok := svc.AdmissionLimit(ctx, "saved-mixed", "gw-claude"); !ok || name != "pool:saved-mixed" || capVal != 2 || !slices.Equal(launchers, wantMixed) {
-		t.Fatalf("saved-mixed: got (%q, %v, %d, %v), want (%q, %v, 2, true)", name, launchers, capVal, ok, "pool:saved-mixed", wantMixed)
+	if name, launchers, machines, scoped, capVal, ok := svc.AdmissionLimit(ctx, "saved-mixed", "gw-claude"); !ok || name != "pool:saved-mixed" || capVal != 2 || !scoped || !slices.Equal(machines, []string{"m1"}) || !slices.Equal(launchers, wantMixed) {
+		t.Fatalf("saved-mixed: got (%q, %v, %v, %v, %d, %v), want (%q, %v, [m1], true, 2, true)", name, launchers, machines, scoped, capVal, ok, "pool:saved-mixed", wantMixed)
 	}
 
 	// 6. Cross-check parity with countPoolActiveTasks across the same pools and working sessions.
@@ -424,7 +424,7 @@ func TestAdmissionLimitChannelLaunchersAndCountParity(t *testing.T) {
 		if !found {
 			t.Fatalf("lookupEffectivePool(%q) not found", poolID)
 		}
-		_, admLaunchers, _, ok := svc.AdmissionLimit(ctx, poolID, "")
+		_, admLaunchers, _, _, _, ok := svc.AdmissionLimit(ctx, poolID, "")
 		if !ok {
 			t.Fatalf("AdmissionLimit(%q) unexpectedly false", poolID)
 		}
@@ -449,9 +449,9 @@ func TestAdmissionLimitChannelLaunchersAndCountParity(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for range 20 {
-				_, got, _, ok := svc.AdmissionLimit(ctx, "multi-gw", "gw2-codex")
-				if !ok || !slices.Equal(got, wantMulti) {
-					t.Errorf("concurrent AdmissionLimit = (%v, %v), want (%v, true)", got, ok, wantMulti)
+				_, got, machines, scoped, _, ok := svc.AdmissionLimit(ctx, "multi-gw", "gw2-codex")
+				if !ok || !scoped || !slices.Equal(machines, []string{"m1"}) || !slices.Equal(got, wantMulti) {
+					t.Errorf("concurrent AdmissionLimit = (%v, %v, %v, %v), want (%v, [m1], true, true)", got, machines, scoped, ok, wantMulti)
 					return
 				}
 			}
@@ -529,34 +529,34 @@ func TestAdmissionLimitNilAndEmptyExecDeclSafety(t *testing.T) {
 			svc := New(dh)
 
 			// Explicit-launcher and empty-channel runtime pools do not invoke ExecDecl.
-			if _, launchers, _, ok := svc.AdmissionLimit(baseCtx, "explicit-pool", ""); !ok || !slices.Equal(launchers, []string{"gw-codex"}) {
-				t.Fatalf("explicit-pool = (%v, %v)", launchers, ok)
+			if _, launchers, machines, scoped, _, ok := svc.AdmissionLimit(baseCtx, "explicit-pool", ""); !ok || !scoped || !slices.Equal(machines, []string{"m1"}) || !slices.Equal(launchers, []string{"gw-codex"}) {
+				t.Fatalf("explicit-pool = (%v, %v, %v, %v)", launchers, machines, scoped, ok)
 			}
-			if _, launchers, _, ok := svc.AdmissionLimit(baseCtx, "runtime-only", ""); !ok || !slices.Equal(launchers, []string{"codex"}) {
-				t.Fatalf("runtime-only = (%v, %v)", launchers, ok)
+			if _, launchers, machines, scoped, _, ok := svc.AdmissionLimit(baseCtx, "runtime-only", ""); !ok || !scoped || !slices.Equal(machines, []string{"m1"}) || !slices.Equal(launchers, []string{"codex"}) {
+				t.Fatalf("runtime-only = (%v, %v, %v, %v)", launchers, machines, scoped, ok)
 			}
 			if calls, _ := dh.calls(); calls != 0 {
 				t.Fatalf("ExecDecl called %d times for non-channel pools, want 0", calls)
 			}
 
 			// Multi-candidate gateway pool loads ExecDecl once with the caller ctx and never falls back to native "codex".
-			name, launchers, capVal, ok := svc.AdmissionLimit(baseCtx, "gw-codex-pool", "gw-codex")
-			if !ok || name != "pool:gw-codex-pool" || capVal != 2 || !slices.Equal(launchers, []string{"gw-codex"}) {
-				t.Fatalf("gw-codex-pool with caller launcher = (%q, %v, %d, %v)", name, launchers, capVal, ok)
+			name, launchers, machines, scoped, capVal, ok := svc.AdmissionLimit(baseCtx, "gw-codex-pool", "gw-codex")
+			if !ok || name != "pool:gw-codex-pool" || capVal != 2 || !scoped || !slices.Equal(machines, []string{"m1"}) || !slices.Equal(launchers, []string{"gw-codex"}) {
+				t.Fatalf("gw-codex-pool with caller launcher = (%q, %v, %v, %v, %d, %v)", name, launchers, machines, scoped, capVal, ok)
 			}
 			if calls, gotCtx := dh.calls(); calls != 1 || gotCtx != baseCtx {
 				t.Fatalf("ExecDecl calls=%d ctx=%v, want 1 and caller ctx", calls, gotCtx)
 			}
-			if name, launchers, capVal, ok := svc.AdmissionLimit(baseCtx, "gw-codex-pool", ""); ok || name != "" || len(launchers) != 0 || capVal != 0 {
-				t.Fatalf("gw-codex-pool without caller launcher = (%q, %v, %d, %v), want empty/false", name, launchers, capVal, ok)
+			if name, launchers, machines, scoped, capVal, ok := svc.AdmissionLimit(baseCtx, "gw-codex-pool", ""); ok || name != "" || len(launchers) != 0 || len(machines) != 0 || scoped || capVal != 0 {
+				t.Fatalf("gw-codex-pool without caller launcher = (%q, %v, %v, %v, %d, %v), want empty/false", name, launchers, machines, scoped, capVal, ok)
 			}
 
 			// Native channel and shell channel degrade cleanly to their implied launcher names.
-			if _, launchers, _, ok := svc.AdmissionLimit(baseCtx, "native-codex", ""); !ok || !slices.Equal(launchers, []string{"codex"}) {
-				t.Fatalf("native-codex = (%v, %v), want ([codex], true)", launchers, ok)
+			if _, launchers, machines, scoped, _, ok := svc.AdmissionLimit(baseCtx, "native-codex", ""); !ok || !scoped || !slices.Equal(machines, []string{"m1"}) || !slices.Equal(launchers, []string{"codex"}) {
+				t.Fatalf("native-codex = (%v, %v, %v, %v), want ([codex], [m1], true, true)", launchers, machines, scoped, ok)
 			}
-			if _, launchers, _, ok := svc.AdmissionLimit(baseCtx, "shell-pool", ""); !ok || !slices.Equal(launchers, []string{"custom-claude"}) {
-				t.Fatalf("shell-pool = (%v, %v), want ([custom-claude], true)", launchers, ok)
+			if _, launchers, machines, scoped, _, ok := svc.AdmissionLimit(baseCtx, "shell-pool", ""); !ok || !scoped || !slices.Equal(machines, []string{"m1"}) || !slices.Equal(launchers, []string{"custom-claude"}) {
+				t.Fatalf("shell-pool = (%v, %v, %v, %v), want ([custom-claude], [m1], true, true)", launchers, machines, scoped, ok)
 			}
 
 			// countPoolActiveTasks also stays panic-free and never counts native codex sessions against gw-codex-pool.
@@ -952,5 +952,174 @@ func TestResolveProjectPlacementPrefersMostSpecificMatch(t *testing.T) {
 	}, i18n.En)
 	if err != nil || resExact.MatchedProject != "work" || resExact.Machine != "m1" {
 		t.Fatalf("exact id resolve = %+v, err=%v; want MatchedProject=work Machine=m1", resExact, err)
+	}
+}
+
+func TestAdmissionLimitMachineScopeAndAliasDeduplication(t *testing.T) {
+	h := newFakeHost(t)
+	ctx := context.Background()
+
+	// Seed explicit, auto_matching, empty-explicit, and alias-bearing pools directly in storage.
+	if err := h.settings.PutSetting(ctx, execPoolsKey, []storedExecutionPool{
+		{proto.ExecutionPoolConfig{
+			ID:                 "pool-explicit",
+			Kind:               proto.ExecutionPoolNode,
+			MemberMode:         proto.PoolMembersExplicit,
+			Machines:           []string{" box-2 ", "m2", "box-2", "offline-host", ""},
+			Launcher:           "gw-codex",
+			MaxConcurrentTasks: 2,
+		}},
+		{proto.ExecutionPoolConfig{
+			ID:                 "pool-auto",
+			Kind:               proto.ExecutionPoolNode,
+			MemberMode:         proto.PoolMembersAutoMatching,
+			Machines:           []string{"m1"},
+			Launcher:           "gw-codex",
+			MaxConcurrentTasks: 4,
+		}},
+		{proto.ExecutionPoolConfig{
+			ID:                 "pool-empty-explicit",
+			Kind:               proto.ExecutionPoolNode,
+			MemberMode:         proto.PoolMembersExplicit,
+			Machines:           nil,
+			Launcher:           "gw-codex",
+			MaxConcurrentTasks: 2,
+		}},
+		{proto.ExecutionPoolConfig{
+			ID:                 "pool-inferred-explicit",
+			Kind:               proto.ExecutionPoolNode,
+			MemberMode:         "",
+			Machines:           []string{"box-1"},
+			Launcher:           "gw-codex",
+			MaxConcurrentTasks: 3,
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(h)
+
+	// 1. Explicit pool resolves display names, deduplicates aliases, preserves unknown/offline trimmed names.
+	name, launchers, machines, scoped, capVal, ok := svc.AdmissionLimit(ctx, "pool-explicit", "gw-codex")
+	if !ok || name != "pool:pool-explicit" || capVal != 2 || !scoped || !slices.Equal(launchers, []string{"gw-codex"}) || !slices.Equal(machines, []string{"m2", "offline-host"}) {
+		t.Fatalf("pool-explicit = (%q, %v, %v, %v, %d, %v)", name, launchers, machines, scoped, capVal, ok)
+	}
+
+	// 2. auto_matching pool stays unscoped (machineScoped=false, machines=nil).
+	name, launchers, machines, scoped, capVal, ok = svc.AdmissionLimit(ctx, "pool-auto", "gw-codex")
+	if !ok || name != "pool:pool-auto" || capVal != 4 || scoped || len(machines) != 0 || !slices.Equal(launchers, []string{"gw-codex"}) {
+		t.Fatalf("pool-auto = (%q, %v, %v, %v, %d, %v)", name, launchers, machines, scoped, capVal, ok)
+	}
+
+	// 3. Explicit pool with 0 machines still reports machineScoped=true and machines=nil (never degrades to unscoped).
+	name, launchers, machines, scoped, capVal, ok = svc.AdmissionLimit(ctx, "pool-empty-explicit", "gw-codex")
+	if !ok || name != "pool:pool-empty-explicit" || capVal != 2 || !scoped || len(machines) != 0 || !slices.Equal(launchers, []string{"gw-codex"}) {
+		t.Fatalf("pool-empty-explicit = (%q, %v, %v, %v, %d, %v)", name, launchers, machines, scoped, capVal, ok)
+	}
+
+	// 4. Empty member_mode with non-empty machines normalizes to explicit and resolves aliases.
+	name, _, machines, scoped, capVal, ok = svc.AdmissionLimit(ctx, "pool-inferred-explicit", "gw-codex")
+	if !ok || name != "pool:pool-inferred-explicit" || capVal != 3 || !scoped || !slices.Equal(machines, []string{"m1"}) {
+		t.Fatalf("pool-inferred-explicit = (%q, %v, %v, %d, %v)", name, machines, scoped, capVal, ok)
+	}
+
+	// 5. countPoolActiveTasks uses the exact same display-name resolution & deduplication (no miss on display name, no double count on alias+ID).
+	h.sessions["m1"] = []proto.Session{
+		{State: proto.StateWorking, Launcher: "gw-codex", Agent: "codex"},
+		{State: proto.StateWorking, Launcher: "gw-codex", Agent: "codex"},
+	}
+	h.sessions["m2"] = []proto.Session{
+		{State: proto.StateWorking, Launcher: "gw-codex", Agent: "codex"},
+	}
+	epExplicit, _ := svc.lookupEffectivePool(ctx, "pool-explicit")
+	if got := svc.countPoolActiveTasks(ctx, epExplicit.config); got != 1 {
+		t.Fatalf("pool-explicit countPoolActiveTasks = %d, want 1 (resolved & deduped m2, ignoring m1)", got)
+	}
+	epInferred, _ := svc.lookupEffectivePool(ctx, "pool-inferred-explicit")
+	if got := svc.countPoolActiveTasks(ctx, epInferred.config); got != 2 {
+		t.Fatalf("pool-inferred-explicit countPoolActiveTasks = %d, want 2 (resolved box-1 -> m1)", got)
+	}
+	epAuto, _ := svc.lookupEffectivePool(ctx, "pool-auto")
+	if got := svc.countPoolActiveTasks(ctx, epAuto.config); got != 3 {
+		t.Fatalf("pool-auto countPoolActiveTasks = %d, want 3 (all machines)", got)
+	}
+	epEmpty, _ := svc.lookupEffectivePool(ctx, "pool-empty-explicit")
+	if got := svc.countPoolActiveTasks(ctx, epEmpty.config); got != 0 {
+		t.Fatalf("pool-empty-explicit countPoolActiveTasks = %d, want 0", got)
+	}
+
+	// 6. Nil host in countPoolActiveTasks stays panic-free even for explicit pools with non-empty machines.
+	if got := New(nil).countPoolActiveTasks(ctx, proto.ExecutionPoolConfig{
+		Kind:       proto.ExecutionPoolNode,
+		MemberMode: proto.PoolMembersExplicit,
+		Machines:   []string{"m1"},
+		Launcher:   "gw-codex",
+	}); got != 0 {
+		t.Fatalf("nil-host countPoolActiveTasks = %d, want 0", got)
+	}
+
+	// 7. normalizePoolConfig trims/drops whitespace-only machines before inferring member_mode.
+	normWS := normalizePoolConfig(proto.ExecutionPoolConfig{
+		ID:         "ws-machines",
+		Kind:       proto.ExecutionPoolNode,
+		MemberMode: "",
+		Machines:   []string{"", "   "},
+		Launcher:   "gw-codex",
+	})
+	if normWS.MemberMode != proto.PoolMembersAutoMatching || len(normWS.Machines) != 0 {
+		t.Fatalf("normalizePoolConfig whitespace machines = mode=%q machines=%v, want auto_matching/empty", normWS.MemberMode, normWS.Machines)
+	}
+
+	// 8. Alias/ID namespace parity across pool.Machines, req.AllowedMachines, and topology project_routes.
+	if code, body := callRoute(t, svc, http.MethodPut, "/api/v1/execution/topology", `{
+		"zones": [{"id": "zone-b", "name": "Zone B", "machines": ["box-2"]}],
+		"project_routes": [{"id": "proj-b", "name": "Project B", "zone": "zone-b"}]
+	}`, "full"); code != http.StatusOK {
+		t.Fatalf("PUT topology = %d %s", code, body)
+	}
+	for _, tc := range []struct {
+		name    string
+		req     proto.ExecutionPoolResolveRequest
+		wantID  string
+		wantWhy string
+	}{
+		{
+			name:   "display_name_in_pool_and_allowed",
+			req:    proto.ExecutionPoolResolveRequest{Pool: "pool-explicit", AllowedMachines: []string{"box-2"}},
+			wantID: "m2",
+		},
+		{
+			name:   "display_name_in_pool_canonical_in_allowed",
+			req:    proto.ExecutionPoolResolveRequest{Pool: "pool-explicit", AllowedMachines: []string{"m2"}},
+			wantID: "m2",
+		},
+		{
+			name:   "canonical_in_pool_display_name_in_allowed",
+			req:    proto.ExecutionPoolResolveRequest{Pool: "pool-inferred-explicit", AllowedMachines: []string{"box-1"}},
+			wantID: "m1",
+		},
+		{
+			name:   "display_name_in_pool_and_topology_zone",
+			req:    proto.ExecutionPoolResolveRequest{Pool: "pool-explicit", Project: "proj-b"},
+			wantID: "m2",
+		},
+		{
+			name:    "whitespace_allowed_still_fails_closed",
+			req:     proto.ExecutionPoolResolveRequest{Pool: "pool-explicit", AllowedMachines: []string{"   "}},
+			wantID:  "",
+			wantWhy: poolReasonNoReadyMachine,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := svc.resolveExecutionPool(ctx, tc.req, i18n.En)
+			if err != nil {
+				t.Fatalf("resolveExecutionPool: %v", err)
+			}
+			if res.Machine != tc.wantID {
+				t.Fatalf("Machine = %q (reason=%q), want %q", res.Machine, res.Reason, tc.wantID)
+			}
+			if tc.wantWhy != "" && res.Reason != tc.wantWhy {
+				t.Fatalf("Reason = %q, want %q", res.Reason, tc.wantWhy)
+			}
+		})
 	}
 }

@@ -15,10 +15,11 @@ import (
 	"github.com/nwverse/persona/server/internal/osproc"
 )
 
+var socketCheckEvery = 15 * time.Second
+
 const (
-	socketCheckEvery = 15 * time.Second
-	socketProbeWait  = 300 * time.Millisecond
-	socketLockWait   = 2 * time.Second
+	socketProbeWait = 300 * time.Millisecond
+	socketLockWait  = 2 * time.Second
 )
 
 // socketOwner serializes writes to the local endpoints. A resident holds the
@@ -27,8 +28,26 @@ type socketOwner struct {
 	mu        sync.Mutex
 	lockPath  string
 	lock      *os.File
+	logf      func(string, ...any)
 	closed    bool
 	endpoints map[string]*socketEndpoint
+}
+
+func (o *socketOwner) setLogf(logf func(string, ...any)) {
+	if logf == nil {
+		return
+	}
+	o.mu.Lock()
+	o.logf = logf
+	o.mu.Unlock()
+}
+
+func (o *socketOwner) logfLocked(format string, args ...any) {
+	if o.logf != nil {
+		o.logf(format, args...)
+		return
+	}
+	fmt.Fprintf(os.Stderr, "node: "+format+"\n", args...)
 }
 
 // Each endpoint keeps its first accept loop through directory-entry repair.
@@ -224,6 +243,13 @@ func (b *socketBinding) discard() {
 	_ = removeSocketEntry(b.path, b.boundFileInfo)
 }
 
+func (o *socketOwner) hasEndpoint(path string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	_, ok := o.endpoints[path]
+	return ok
+}
+
 func (o *socketOwner) binding(path string) *socketBinding {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -231,10 +257,16 @@ func (o *socketOwner) binding(path string) *socketBinding {
 }
 
 func (o *socketOwner) check(ctx context.Context, path string, hook bool, wait time.Duration) error {
+	_, err := o.checkReason(ctx, path, hook, wait)
+	return err
+}
+
+func (o *socketOwner) checkReason(ctx context.Context, path string, hook bool, wait time.Duration) (string, error) {
 	if b := o.binding(path); b != nil && b.matchesPath() {
-		return nil
+		return "", nil
 	}
-	return o.write(ctx, wait, func() error {
+	var reason string
+	err := o.write(ctx, wait, func() error {
 		// A resident starting beside a standalone may take a hook path that
 		// accepts connections but no longer answers. Repair of an owned
 		// path always preserves a live replacement.
@@ -242,29 +274,44 @@ func (o *socketOwner) check(ctx context.Context, path string, hook bool, wait ti
 		if hook && o.lock != nil && o.endpoints[path].binding == nil {
 			ping = answersPing
 		}
-		return o.listenLocked(ctx, path, hook, ping)
+		var err error
+		reason, err = o.listenReasonLocked(ctx, path, hook, ping)
+		return err
 	})
+	return reason, err
 }
 
 func (o *socketOwner) listenLocked(ctx context.Context, path string, hook bool, ping func(net.Conn) bool) error {
+	_, err := o.listenReasonLocked(ctx, path, hook, ping)
+	return err
+}
+
+func (o *socketOwner) listenReasonLocked(ctx context.Context, path string, hook bool, ping func(net.Conn) bool) (string, error) {
 	fi, err := socketEntry(path)
 	if err != nil {
-		return err
+		return "", err
 	}
-	if b := o.endpoints[path].binding; b != nil && os.SameFile(fi, b.boundFileInfo) {
-		return nil
+	old := o.endpoints[path].binding
+	if old != nil && os.SameFile(fi, old.boundFileInfo) {
+		return "", nil
 	}
 	if fi != nil {
 		if err := probeSocket(ctx, path, ping); err != nil {
-			return err
+			return "", err
 		}
 	}
 	b, err := bindSocket(ctx, path, fi, hook)
 	if err != nil {
-		return err
+		return "", err
 	}
 	o.installLocked(b)
-	return nil
+	if old == nil {
+		return "", nil
+	}
+	if fi == nil {
+		return "vanished", nil
+	}
+	return "replaced by one nothing answers on", nil
 }
 
 func (o *socketOwner) installLocked(b *socketBinding) {

@@ -83,7 +83,7 @@ func (s *Service) ownerResultRelayTurn(ctx context.Context, to string, msg relay
 }
 
 // checkOwnerResultBeforeAccept separates delivery of an investigation from requests for owner action.
-// The group Inbox and explicit owner gates still take precedence over visible replies.
+// Group Inbox links and existing owner gates take precedence over audience.
 func (s *Service) checkOwnerResultBeforeAccept(ctx context.Context, self string, t Todo, in conclusionInput) (*ownerResultDelivery, error) {
 	// A selected option in the current review is an owner action. An expired, superseded or previous
 	// decision does not establish that the owner settled the current result.
@@ -111,11 +111,14 @@ func (s *Service) checkOwnerResultBeforeAccept(ctx context.Context, self string,
 	if err != nil {
 		return nil, fmt.Errorf("read task assignment before accepting: %w", err)
 	}
-	if !p.Tasks[i].Readonly || !p.Tasks[i].UserRequested {
+	if !p.Tasks[i].Readonly || (!p.Tasks[i].UserRequested && t.Audience != db.AudienceHuman) {
 		return nil, nil
 	}
 	if state := t.Supervision.state(t); state == reviewUserCheck || state == reviewNeedsUser {
 		return nil, errOwnerResultNeedsReview
+	}
+	if t.Audience == db.AudienceAutonomous {
+		return nil, nil
 	}
 	if space, inSpace := s.selfSpace(ctx, self); reviewgate.CanCloseSpaceReadonlyResult(space, inSpace, self == t.Origin, p.Tasks[i].Readonly, in.Reason, in.Note) {
 		return nil, nil
@@ -740,12 +743,12 @@ func ownerResultIncompleteItemSafe(it proto.Item, uses map[string]proto.Item, ch
 			return true
 		}
 		use, ok := uses[it.ToolUseID]
-		return ok && !transcript.IsSupervisionToolName(use.ToolName)
+		return ok && !transcript.ToolUseMayAffectSupervision(use)
 	case proto.KindToolUse:
 		if !checkSupervisionTools {
 			return true
 		}
-		return !transcript.IsSupervisionToolName(it.ToolName)
+		return !transcript.ToolUseMayAffectSupervision(it)
 	case proto.KindThinking:
 		return true
 	case proto.KindImage, proto.KindVisualization:

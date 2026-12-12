@@ -161,11 +161,11 @@ object MainChatWidgetState {
         val tree = assistant.directionTree
         val hasSelectedGroupAnchor = mainKey != null ||
             assistant.conversations.isNotEmpty() ||
-            tree?.directions?.any { direction -> direction.tasks.any { task -> task.agents.isNotEmpty() } } == true
+            tree?.homes?.any { direction -> direction.tasks.any { task -> task.agents.isNotEmpty() } } == true
         val selectedNamespace: String? = when {
             mainKey != null -> GroupKeys.namespaceOf(mainKey.machineId)
             assistant.conversations.isNotEmpty() -> GroupKeys.namespaceOf(assistant.conversations.first().machineId)
-            else -> tree?.directions.orEmpty()
+            else -> tree?.homes.orEmpty()
                 .asSequence()
                 .flatMap { it.tasks.asSequence() }
                 .flatMap { it.agents.asSequence() }
@@ -184,7 +184,9 @@ object MainChatWidgetState {
         if (mainKey != null) {
             val _ = mainOwnedKeys.add(mainKey)
         }
-        tree?.secretary?.tasks.orEmpty()
+        // The device's sidebar display preference must leave the widget's Main chat task scope intact.
+        val mainTasks = tree?.secretary?.tasks.orEmpty() + tree?.conversations.orEmpty().flatMap { it.tasks }
+        mainTasks
             .flatMap { it.agents }
             .flatMap { it.flatten() }
             .forEach { agent ->
@@ -283,7 +285,7 @@ object MainChatWidgetState {
         val summary = MainChatText.sanitize(rawSummary, maxChars = SUMMARY_MAX_CHARS)
         val updatedAt = mainSession?.updatedAt ?: mainSession?.activityAt ?: mainSession?.stateSince
 
-        val todos = pickUrgentTodos(tree?.secretary?.tasks.orEmpty(), tree?.leaders.orEmpty().flatMap { it.tasks })
+        val todos = pickUrgentTodos(mainTasks, tree?.leaders.orEmpty().flatMap { it.tasks })
 
         return MainChatWidgetSnapshot(
             paired = true,

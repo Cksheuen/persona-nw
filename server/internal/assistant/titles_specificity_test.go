@@ -70,6 +70,49 @@ func TestAutoTitleCanNameFromContextAlone(t *testing.T) {
 	}
 }
 
+func TestAutoTitleIgnoresAutomaticPromptContext(t *testing.T) {
+	for _, lang := range []struct{ segment, relay string }{
+		{"en", "English"}, {"zh-Hans", "简体中文"}, {"ja", "日本語"},
+	} {
+		relay := prompts.RenderRelayLater(prompts.RelayLater{
+			Language: lang.relay,
+			Items:    []prompts.RelayLaterItem{{FromTitle: "Background chat", Text: "A quiet note"}},
+		})
+		segment := prompts.RenderSegmentHandoff(prompts.SegmentHandoff{Language: lang.segment, Summary: "Earlier work"})
+		for _, tc := range []struct{ name, block string }{{"relay", relay}, {"segment", segment}} {
+			t.Run(lang.segment+"/"+tc.name, func(t *testing.T) {
+				const user = "Please check the invoice."
+				const quote = `<persona-context kind="quote" title="Selection" url="https://example.com/quote">Invoice total</persona-context>`
+				handoff := prompts.RenderSessionHandoff("The user selected this conversation.", nil)
+				raw := tc.block + "\n" + quote + "\n" + handoff + "\n" + user
+				input := prepareTitleInput([]titleExchange{{user: raw}}, "").Exchanges[0]
+				if len(input.Contexts) != 2 || input.Contexts[0].Title != "Selection" || input.Contexts[0].Excerpt != "Invoice total" ||
+					input.Contexts[1].Title != "Previous conversation" || !strings.Contains(input.Contexts[1].Excerpt, "The user selected this conversation.") {
+					t.Errorf("title contexts = %+v, want the selection and explicit handoff", input.Contexts)
+				}
+				if !strings.HasSuffix(input.User, user) {
+					t.Errorf("title user text = %q, want it to end in %q", input.User, user)
+				}
+			})
+		}
+	}
+}
+
+func TestAutoTitleIgnoresClippedAutomaticContextInSavedHistory(t *testing.T) {
+	const reply = "I will check the invoice."
+	prompt := prompts.RenderSegmentHandoff(prompts.SegmentHandoff{Language: "en", Summary: "Earlier work", Text: "Check the invoice."})
+	preview, _, _ := strings.Cut(prompt, "\n\n")
+	items := titleTestExchange(preview, reply)
+	items[0].Stored = &proto.StoredItem{SourceBytes: len(prompt)}
+	s, f := titleService(t, nil)
+	f.setItems(items...)
+
+	exchanges, ok := s.titleExchanges(t.Context(), "server", "conversation", 2)
+	if !ok || len(exchanges) != 1 || exchanges[0].user != "" || exchanges[0].reply != reply {
+		t.Fatalf("saved title exchanges = %+v, read=%v, want only the reply in the first exchange", exchanges, ok)
+	}
+}
+
 func TestAutoTitleUsesInboxSubjectWithoutToolGuidance(t *testing.T) {
 	s, f := titleService(t, []string{"评审 | 发票核对"})
 	f.setItems(titleTestExchange(`<persona-context kind="context" title="Inbox matter · Invoice reconciliation">

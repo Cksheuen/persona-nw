@@ -12,6 +12,7 @@ vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof impor
 import { initI18n, t } from "../../i18n";
 import { toast } from "../../ui/atoms";
 import type { ModelBinding, ModelProvider, ModelPurpose } from "../../lib/model-config";
+import { modelPurposeID } from "../../lib/model-inheritance-wire";
 import { getState, reset } from "../../lib/store";
 import type { Session } from "../../lib/types";
 import { ModelConfiguration } from "./ModelConfiguration";
@@ -491,7 +492,7 @@ describe("a provider this use can't pick", () => {
   it("does not misclassify an offline or outdated compatible runtime on Lark /agent as incompatible", async () => {
     use = LARK;
     readonly = { ...child(), id: TWIN.id, name: "Inbox Agent", fields: [] };
-    for (const statusText of ["Machine offline", "Node needs an update"]) {
+    for (const statusText of ["Machine offline", "Persona on that computer needs an update"]) {
       current = {
         ...child(),
         effective: { provider: "launcher.grok" },
@@ -792,7 +793,7 @@ describe("Server-resolved defaults, origins, warnings, and jump links (#18754)",
     expect(button(t("common.save"), dialog()).disabled).toBe(false);
   });
 
-  it("shows assistant_default slot when assistant.main differs and supports undo on reset", async () => {
+  it("shows compact Main chat shortcut under Persona chat default and supports signed-receipt undo on reset", async () => {
     await initI18n("en");
     let mainChat: ModelPurpose = {
       id: "assistant.main",
@@ -806,6 +807,19 @@ describe("Server-resolved defaults, origins, warnings, and jump links (#18754)",
       revision: 1,
       fields: ["provider", "model", "effort"],
       provider_ids: ["launcher.default", "launcher.claude"],
+      inheritance: {
+        kind: "child",
+        root_id: "assistant",
+        parent_id: modelPurposeID("assistant"),
+        model_state: "overridden",
+        overridden_fields: ["provider", "model"],
+        reset: {
+          target_kind: "purpose",
+          target_id: modelPurposeID("assistant"),
+          effective_resolved: { provider: "launcher.default", provider_name: "Default launcher", model: "default-model" },
+          compatible: true,
+        },
+      },
     };
     const assistantDefault: ModelPurpose = {
       id: "assistant",
@@ -818,24 +832,88 @@ describe("Server-resolved defaults, origins, warnings, and jump links (#18754)",
       revision: 2,
       fields: ["provider", "model", "effort"],
       provider_ids: ["launcher.default", "launcher.claude"],
+      inheritance: {
+        kind: "root",
+        root_id: "assistant",
+        model_state: "overridden",
+        overridden_fields: ["provider"],
+      },
     };
-    const patches: Record<string, unknown>[] = [];
+    const commands: { path: string; body: Record<string, unknown> }[] = [];
+    let overridesRevision = "rev-1";
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input).split("?")[0];
-      if (path.endsWith("/purposes/assistant.main") && init?.method === "PATCH") {
+      if (path.endsWith("/overrides/reset") && init?.method === "POST") {
         const body = JSON.parse(String(init.body)) as Record<string, unknown>;
-        patches.push(body);
+        commands.push({ path, body });
+        overridesRevision = "rev-2";
         mainChat = {
           ...mainChat,
-          override: body.provider ? { provider: String(body.provider), model: body.model ? String(body.model) : undefined } : {},
-          effective: body.provider ? { provider: String(body.provider), model: body.model ? String(body.model) : undefined } : { ...assistantDefault.effective },
-          revision: mainChat.revision + 1,
+          override: {},
+          effective: { ...assistantDefault.effective },
+          revision: 2,
+          inheritance: {
+            kind: "child",
+            root_id: "assistant",
+            parent_id: modelPurposeID("assistant"),
+            model_state: "inherited",
+            overridden_fields: [],
+          },
         };
-        return json({ purpose: mainChat, providers });
+        return json({
+          revision: overridesRevision,
+          planned: [{ id: "assistant.main", target_id: "assistant", effective_resolved: { provider: "launcher.default", model: "default-model" } }],
+          applied: [{ id: "assistant.main", after_revision: 2 }],
+          skipped: [],
+          unchanged: [],
+          counts: { total: 0, by_root: { assistant: 0, "agent.new": 0, kb: 0 }, plugins: 0 },
+          undo_receipt: "signed-receipt-1",
+        });
       }
-      if (path.endsWith("/purposes/assistant.main")) return json({ purpose: mainChat, providers });
-      if (path.endsWith("/model-config")) return json({ purposes: [assistantDefault, mainChat, agents], providers });
-      if (path.endsWith("/purposes/assistant.supervise")) return json({ error: "not found" }, 404);
+      if (path.endsWith("/overrides/restore") && init?.method === "POST") {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        commands.push({ path, body });
+        overridesRevision = "rev-3";
+        mainChat = {
+          ...mainChat,
+          override: { provider: "launcher.claude", model: "claude-opus" },
+          effective: { provider: "launcher.claude", model: "claude-opus" },
+          revision: 3,
+          inheritance: {
+            kind: "child",
+            root_id: "assistant",
+            parent_id: modelPurposeID("assistant"),
+            model_state: "overridden",
+            overridden_fields: ["provider", "model"],
+            reset: {
+              target_kind: "purpose",
+              target_id: modelPurposeID("assistant"),
+              effective_resolved: { provider: "launcher.default", provider_name: "Default launcher", model: "default-model" },
+              compatible: true,
+            },
+          },
+        };
+        return json({
+          revision: overridesRevision,
+          restored: [{ id: "assistant.main", after_revision: 3 }],
+          counts: { total: 1, by_root: { assistant: 1, "agent.new": 0, kb: 0 }, plugins: 0 },
+        });
+      }
+      if (path.endsWith("/model-config")) {
+        const count = mainChat.inheritance?.overridden_fields.length ? 1 : 0;
+        return json({
+          layout_version: 1,
+          overrides_revision: overridesRevision,
+          override_writes: true,
+          counts: { total: count, by_root: { assistant: count, "agent.new": 0, kb: 0 }, plugins: 0 },
+          purposes: [
+            assistantDefault,
+            mainChat,
+            { ...agents, inheritance: { kind: "root", root_id: "agent.new", model_state: "overridden", overridden_fields: ["provider"] } },
+          ],
+          providers,
+        });
+      }
       return json({ error: "unexpected" }, 404);
     }));
     vi.mocked(toast).mockClear();
@@ -847,25 +925,30 @@ describe("Server-resolved defaults, origins, warnings, and jump links (#18754)",
       await flush();
 
       const overview = host.querySelector('[data-testid="model-effective-overview"]');
-      expect(overview?.querySelector('[data-testid="overview-slot-main_chat"]')).not.toBeNull();
-      expect(overview?.querySelector('[data-testid="overview-slot-assistant_default"]')).not.toBeNull();
-      expect(overview?.querySelector('[data-testid="overview-slot-assistant_default"]')?.textContent).toContain(t("settings-modelconfiguration.overview_assistant_default"));
+      expect(overview?.querySelector('[data-testid="overview-slot-assistant"]')).not.toBeNull();
+      expect(overview?.querySelector('[data-testid="overview-main-chat-shortcut"]')).not.toBeNull();
+      expect(overview?.querySelector('[data-testid="overview-slot-assistant"]')?.textContent).toContain(t("settings-modelconfiguration.root_assistant_name"));
 
       const resetBtn = overview?.querySelector<HTMLButtonElement>('[data-testid="reset-pinned-assistant.main"]')!;
       expect(resetBtn).not.toBeNull();
-      expect(resetBtn.textContent).toContain(t("settings-modelconfiguration.overview_assistant_default"));
+      expect(resetBtn.textContent).toContain(t("settings-modelconfiguration.root_assistant_name"));
 
       await act(async () => resetBtn.click());
       await flush();
-      expect(patches).toHaveLength(1);
-      expect(patches[0]).toMatchObject({ provider: null, model: null });
+      expect(commands).toEqual([{
+        path: "/api/v1/model-config/overrides/reset",
+        body: { scope: { kind: "purpose", id: "assistant.main" }, expected_revision: "rev-1", dry_run: false },
+      }]);
 
       const undoAction = vi.mocked(toast).mock.calls[0]?.[2];
       expect(undoAction?.label).toBe(t("settings-modelconfiguration.undo"));
       await act(async () => undoAction!.run());
       await flush();
-      expect(patches).toHaveLength(2);
-      expect(patches[1]).toMatchObject({ provider: "launcher.claude", model: "claude-opus" });
+      expect(commands).toHaveLength(2);
+      expect(commands[1]).toEqual({
+        path: "/api/v1/model-config/overrides/restore",
+        body: { undo_receipt: "signed-receipt-1" },
+      });
     } finally {
       await act(async () => root.unmount());
       host.remove();

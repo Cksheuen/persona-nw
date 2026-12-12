@@ -287,7 +287,7 @@ object SessionModes {
     fun takesModes(session: Session): Boolean = session.capabilities?.modes ?: session.isClaude
 
     /** The efforts [model] takes, as the sheet lists them: Claude Code's and Codex's by their names, any other by its id. */
-    fun modelEffortOptions(model: AgentModel?): List<Option> = model?.efforts.orEmpty().map { id ->
+    fun modelEffortOptions(model: AgentModel?): List<Option> = model?.selectableEfforts.orEmpty().map { id ->
         effortLevels.firstOrNull { it.id == id } ?: codexEffortLevels.firstOrNull { it.id == id } ?: Option(id, 0, 0, raw = id)
     }
 

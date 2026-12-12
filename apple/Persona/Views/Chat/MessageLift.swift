@@ -1,4 +1,6 @@
 import SwiftUI
+import PersonaModuleAPI
+import PersonaWire
 
 // MARK: - A pressed message, lifted over the dimmed chat (#603)
 
@@ -18,9 +20,7 @@ struct MessageBarInfo {
     var from: String? = nil
     var delete: MessageBarDelete? = nil
     var starItem: Item? = nil
-    var starredAction: StarredMenuAction? = nil
-    /// Translate, on a reply whose footer has no button for it (`ReplyTranslations.menuAction`, #21695).
-    var translate: (() -> Void)? = nil
+    var showsShortcuts = true
 }
 
 /// The bar's last item on a message that is only on this phone (`PendingMessage.onlyHere`, #4626), in the danger color:
@@ -604,8 +604,8 @@ extension View {
 }
 
 extension View {
-    /// The chat page under `MessageLiftLayer`: blurred a little while a message is lifted over it. The radius goes to
-    /// zero rather than the modifier away, so the page keeps its identity (and its scroll position).
+    /// The chat page under `MessageLiftLayer`: blurred a little while a message is lifted and Reduce Motion is off.
+    /// Keeping the modifier at a zero radius preserves the page's identity and scroll position.
     func liftBlur(_ menu: MessageMenu?) -> some View { modifier(LiftBlur(menu: menu)) }
 
     /// `liftBlur` for the menu a page's chat hands its `MessageLiftHost`, read here rather than in the page's body: the
@@ -634,10 +634,11 @@ struct MessageLiftHostLayer: View {
 
 private struct LiftBlur: ViewModifier {
     var menu: MessageMenu?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
         // Not opaque: the page's background is behind this view, not in it, and an opaque blur fills what is clear with black.
-        content.blur(radius: menu?.raised == true ? Theme.Lift.blur : 0)
+        content.blur(radius: !reduceMotion && menu?.raised == true ? Theme.Lift.blur : 0)
     }
 }
 
@@ -717,6 +718,7 @@ struct LiftLinesReader: ViewModifier {
 /// The dimmed chat, the lifted message and its bar, over the whole chat page while a message is pressed.
 struct MessageLiftLayer: View {
     var menu: MessageMenu
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         if menu.raised {
@@ -731,7 +733,7 @@ struct MessageLiftLayer: View {
                 }
             }
             .ignoresSafeArea()
-            .transition(.opacity)
+            .transition(reduceMotion ? .opacity.animation(Theme.Motion.tabFade) : .opacity)
         }
     }
 }
@@ -815,12 +817,33 @@ private struct LiftedMessage: View {
         let above = lift.part != nil ? partTop ?? 0 : 0
         let message = CGRect(x: f.minX - pad.leading, y: f.minY - pad.top - above, width: f.width + pad.leading + pad.trailing,
                              height: height > 0 ? height : f.height + pad.top + pad.bottom)
-        let count = MessageActionBar.count(id: lift.bar.id, isUser: lift.bar.isUser, menu: menu, pending: lift.bar.pending,
-                                           deletes: lift.bar.delete != nil) + (lift.bar.translate != nil ? 1 : 0)
-        let barWidth = min(MessageActionBar.width(count: count), bounds.width - 2 * Theme.Space.s)
+        #if os(iOS)
+        let placement = lift.environment?.messagePlacementHub?.uiPlacementProjection(in: MessageFooterPlacement.region.id)
+        let star = lift.environment?.starredChat?.action(for: lift.bar)
+        #else
+        let placement: UIPlacementProjection? = nil
+        let star: StarredMenuAction? = nil
+        #endif
+        let translate = ReplyTranslations.shared.menuAction(
+            for: lift.bar, in: lift.environment,
+            includesFooter: placement?.deviceVisibility(of: MessageFooterPlacement.translate.id) == .more)
+        let actions = MessageActionBar.actions(for: lift.bar, menu: menu, placement: placement,
+                                               translate: translate, usage: lift.environment?.replyUsage[lift.bar.id])
         let selects = MessageActionBar.selects(id: lift.bar.id, menu: menu, pending: lift.bar.pending)
-        let star = lift.bar.starredAction
-        let bar = CGSize(width: barWidth, height: MessageActionBar.height(selects: selects, stars: star != nil))
+        let shownStar = placement?.deviceVisibility(of: MessageFooterPlacement.star.id) ?? .more
+        let menuStar = shownStar == .more ? star : nil
+        let customized = placement?.entries.contains { $0.deviceVisibility != nil } == true
+        let columns = if customized {
+            min(max(actions.count, 1), max(1, Int(bounds.width / Theme.Size.tapTarget)))
+        } else {
+            MessageActionBar.count(id: lift.bar.id, isUser: lift.bar.isUser, menu: menu, pending: lift.bar.pending,
+                                   deletes: lift.bar.delete != nil) + (translate == nil ? 0 : 1)
+        }
+        // Select Messages and Star use a full row even when the owner hides the icons above them.
+        let minimumColumns = selects || menuStar != nil ? 3 : 1
+        let barWidth = min(MessageActionBar.width(count: max(columns, minimumColumns)), bounds.width - 2 * Theme.Space.s)
+        let rows = (actions.count + columns - 1) / columns
+        let bar = CGSize(width: barWidth, height: MessageActionBar.height(selects: selects, stars: menuStar != nil, rows: rows))
         let p = LiftLayout.place(message: message, press: lift.press.y + pad.top + above, bar: bar, bounds: bounds,
                                  margin: Theme.Space.s, gap: Theme.Space.s, trailing: lift.bar.isUser,
                                  part: lift.part != nil ? above : nil, pressInSight: Theme.Size.tapTarget)
@@ -837,13 +860,12 @@ private struct LiftedMessage: View {
                 .frame(width: p.preview.width, height: p.preview.height)
                 .position(x: p.preview.midX, y: p.preview.midY)
             // Out of the way of the edit menu while the words are selected.
-            if !selecting {
-                MessageActionBar(id: lift.bar.id, text: lift.bar.text, isUser: lift.bar.isUser, date: lift.bar.date, menu: menu,
-                                 pending: lift.bar.pending, from: lift.bar.from, delete: lift.bar.delete,
-                                 itemWidth: MessageActionBar.itemWidth(barWidth, count: count),
-                                 starredAction: star, translate: lift.bar.translate)
+            if !selecting, !actions.isEmpty || menuStar != nil || selects {
+                MessageActionBar(id: lift.bar.id, menu: menu, width: barWidth, columns: columns,
+                                 actions: actions, starredAction: menuStar, selects: selects)
                     .position(x: p.bar.midX, y: p.bar.midY)
-                    .transition(.scale(scale: 0.85, anchor: p.below ? .top : .bottom).combined(with: .opacity))
+                    .transition(reduceMotion ? .opacity.animation(Theme.Motion.tabFade)
+                                : .scale(scale: 0.85, anchor: p.below ? .top : .bottom).combined(with: .opacity))
             }
         }
         .accessibilityAddTraits(.isModal)

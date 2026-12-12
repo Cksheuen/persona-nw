@@ -117,6 +117,9 @@ func TestAnExtensionsTokenActsOnlyAsItsManager(t *testing.T) {
 		{"names A by query: a manager route", "GET", "/api/v1/assistant?manager=assistant", "", nil},
 		{"names A: a naming preview", "POST", "/api/v1/assistant/workspace-naming/preview", `{"machine_id":"mb","layout":"root"}`, namesA},
 		{"names A by query: a naming preview", "POST", "/api/v1/assistant/workspace-naming/preview?manager=assistant", `{"machine_id":"mb","layout":"root"}`, nil},
+		{"names A: source to-do", "POST", "/api/v1/todos/from-source", `{}`, namesA},
+		{"names A: to-do confirmation", "POST", "/api/v1/bots/feishu/todo-confirmations", `{}`, namesA},
+		{"names A: read to-do confirmation", "GET", "/api/v1/bots/feishu/todo-confirmations/confirmation", "", namesA},
 		{"names A: an inbox reply", "POST", "/api/v1/inbox/item-1/reply", `{"text":"x"}`, namesA},
 		{"names A: an inbox retry", "POST", "/api/v1/inbox/item-1/retry", "", namesA},
 		{"names A: the knowledge base", "GET", "/api/v1/kb/people", "", namesA},
@@ -420,7 +423,7 @@ func TestEveryExtensionRouteIsBounded(t *testing.T) {
 		"GET /api/v1/inbox": "manager", "GET /api/v1/inbox/done": "manager", "GET /api/v1/inbox/done/days": "manager", "GET /api/v1/inbox/{id}": "manager", "GET /api/v1/inbox/mutes": "manager",
 		"GET /api/v1/inbox/policies": "manager", "POST /api/v1/inbox/done": "manager", "POST /api/v1/inbox/bulk": "manager",
 		"POST /api/v1/inbox/merge": "manager", "POST /api/v1/inbox/merge/undo": "manager", "POST /api/v1/inbox/todo": "manager", "POST /api/v1/inbox/todo/undo": "manager",
-		"POST /api/v1/inbox/{id}/done": "manager", "POST /api/v1/inbox/{id}/draft": "manager", "POST /api/v1/inbox/{id}/reply": "manager",
+		"POST /api/v1/inbox/{id}/done": "manager", "POST /api/v1/inbox/{id}/draft": "manager", "POST /api/v1/inbox/{id}/draft-agent": "manager", "POST /api/v1/inbox/{id}/reply": "manager",
 		"POST /api/v1/inbox/{id}/suggestion": "manager", "POST /api/v1/inbox/{id}/handoff": "manager", "POST /api/v1/inbox/{id}/doc/status": "manager",
 		"POST /api/v1/inbox/{id}/task-link/recheck": "manager", "POST /api/v1/inbox/{id}/retry": "manager", // relayed like done (inboxRoutesRelayed)
 		"PUT /api/v1/inbox/{id}/parent": "manager", "GET /api/v1/inbox/tree/{kind}/{id...}": "manager",
@@ -561,6 +564,9 @@ func TestEveryExtensionRouteIsBounded(t *testing.T) {
 		// The paired bot is the owner's; the manager reads its public identity and bounds every handoff (bots_handoff.go).
 		"GET /api/v1/bots/feishu/identity":                  "manager",
 		"POST /api/v1/bots/feishu/handoffs":                 "manager",
+		"POST /api/v1/todos/from-source":                    "manager",
+		"POST /api/v1/bots/feishu/todo-confirmations":       "manager",
+		"GET /api/v1/bots/feishu/todo-confirmations/{id}":   "manager",
 		"POST /api/v1/decisions":                            "manager",
 		"GET /api/v1/decisions/{id}":                        "manager",
 		"POST /api/v1/decisions/{id}/withdraw":              "manager",

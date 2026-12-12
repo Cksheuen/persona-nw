@@ -23,7 +23,7 @@ func ValidModelRunEffort(agent, effort string) bool {
 	switch agent {
 	case "codex":
 		return effort == "auto" || slices.Contains(CodexEffortLevels, effort)
-	case "traex":
+	case "traex", "cursor":
 		return slices.Contains(CodexEffortLevels, effort)
 	case "agy":
 		return slices.Contains(EffortLevels, effort)

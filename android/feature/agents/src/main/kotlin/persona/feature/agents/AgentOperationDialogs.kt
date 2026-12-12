@@ -1,5 +1,8 @@
 package persona.feature.agents
 
+import persona.core.moduleapi.SecondaryAction.*
+import persona.core.moduleapi.SecondaryPlacementRegion
+import persona.core.moduleapi.rememberSecondaryPlacement
 import persona.core.designsystem.dense
 import persona.core.designsystem.text
 import persona.core.designsystem.*
@@ -176,14 +179,13 @@ internal fun AgentSpaceMenu(session: Session, pinned: Boolean, muted: Boolean, b
     onPin: () -> Unit, onMute: () -> Unit, onRename: () -> Unit, onMarkRead: (() -> Unit)? = null,
     onOpen: (() -> Unit)? = null, compact: Boolean = false, todo: SpaceTodoActions? = null, extra: List<JAction> = emptyList(),
     hostAbilities: HostAbilitiesSnapshot = LocalHostAbilities.current) {
-    val named = !session.spaceName.isNullOrBlank()
-    if (!named && onOpen == null && onMarkRead == null && todo == null && extra.isEmpty()) return
+    val items = agentSpaceActions(session, pinned, muted, busy, onPin, onMute, onRename, onMarkRead, onOpen, todo, hostAbilities) + extra
+    if (items.isEmpty()) return
     var menu by remember { mutableStateOf(false) }
     val actions = stringResource(R.string.agents_space_actions)
     if (compact) HeadingAction(PersonaIcons.more, actions, onClick = { menu = true })
     else JIconButton(PersonaIcons.more, actions, { menu = true })
-    if (menu) JActionSheet(agentSpaceActions(session, pinned, muted, busy, onPin, onMute, onRename, onMarkRead, onOpen, todo, hostAbilities) + extra,
-        { menu = false }, title = session.spaceName?.takeIf { it.isNotBlank() } ?: actions)
+    if (menu) JActionSheet(items, { menu = false }, title = session.spaceName?.takeIf { it.isNotBlank() } ?: actions)
 }
 
 /**
@@ -195,7 +197,9 @@ internal fun agentSpaceActions(session: Session, pinned: Boolean, muted: Boolean
     onPin: () -> Unit, onMute: () -> Unit, onRename: () -> Unit, onMarkRead: (() -> Unit)? = null,
     onOpen: (() -> Unit)? = null, todo: SpaceTodoActions? = null,
     hostAbilities: HostAbilitiesSnapshot = LocalHostAbilities.current): List<JAction> = buildList {
+    val placement = rememberSecondaryPlacement(SecondaryPlacementRegion.AgentsDirectory)
     if (onOpen != null) add(JAction(stringResource(R.string.agents_space_open), PersonaIcons.allMachines, onClick = onOpen))
+    if (!placement.shown(DirectoryGroupActions)) return@buildList
     if (onMarkRead != null) add(JAction(stringResource(R.string.agents_mark_all_read), PersonaIcons.done, onClick = onMarkRead))
     if (!session.spaceName.isNullOrBlank()) {
         add(JAction(stringResource(if (pinned) R.string.agents_space_unpin else R.string.agents_space_pin), PersonaIcons.highPriority, enabled = !busy, onClick = onPin))

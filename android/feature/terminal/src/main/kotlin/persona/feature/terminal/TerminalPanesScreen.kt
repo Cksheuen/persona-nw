@@ -14,6 +14,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import persona.core.contracts.generated.UIPlacementVisibility
+import persona.core.moduleapi.SecondaryAction
+import persona.core.moduleapi.SecondaryPlacementRegion
+import persona.core.moduleapi.rememberSecondaryPlacement
 import persona.core.contracts.AgentState
 import persona.core.contracts.api.isPaneAddress
 import persona.core.designsystem.*
@@ -52,6 +56,7 @@ fun TerminalPanesScreen(model: TerminalPanesViewModel, navigator: Navigator) {
         }
     }
     val untitled = stringResource(R.string.terminal_panes_untitled)
+    val newPlacement = rememberSecondaryPlacement(SecondaryPlacementRegion.Terminal).choice(SecondaryAction.TerminalNew)
     JListPage(
         title = stringResource(R.string.terminal_panes_title), summary = stringResource(R.string.terminal_panes_summary),
         onBack = if (persona.core.designsystem.LocalIsSidebarRoot.current) null else navigator::back, refreshing = state.busy, onRefresh = model::refresh,
@@ -86,13 +91,13 @@ fun TerminalPanesScreen(model: TerminalPanesViewModel, navigator: Navigator) {
                         Note(stringResource(if (kind == null) R.string.terminal_panes_no_panes_agent else R.string.terminal_panes_no_panes),
                             Modifier.weight(1f))
                         if (kind != null) OpenButton(stringResource(R.string.terminal_panes_new_terminal), opening = state.opening != null,
-                            thisOne = state.opening == homeOpeningKey(machine.id, kind)) { model.newTerminal(machine.id, kind) }
+                            thisOne = state.opening == homeOpeningKey(machine.id, kind), placement = newPlacement) { model.newTerminal(machine.id, kind) }
                     }
                 }
             }
             for (space in entry.spaces) {
                 item(spaceItemKey(machine.id, space), contentType = "space") {
-                    SpaceHeader(space, opening = state.opening != null, thisOne = state.opening == openingKey(machine.id, space)) {
+                    SpaceHeader(space, opening = state.opening != null, thisOne = state.opening == openingKey(machine.id, space), placement = newPlacement) {
                         model.newTab(machine.id, space)
                     }
                 }
@@ -147,7 +152,7 @@ internal fun FinishedPreview(confirmed: FinishedConfirmation, untitled: String) 
 }
 
 @Composable
-private fun SpaceHeader(space: TermSpace, opening: Boolean, thisOne: Boolean, onNewTab: () -> Unit) {
+private fun SpaceHeader(space: TermSpace, opening: Boolean, thisOne: Boolean, placement: UIPlacementVisibility, onNewTab: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(top = Tokens.Space.m, bottom = Tokens.Space.xs, start = Tokens.Space.xs),
         verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
@@ -155,14 +160,23 @@ private fun SpaceHeader(space: TermSpace, opening: Boolean, thisOne: Boolean, on
             if (space.branch.isNotEmpty()) Text(space.branch, style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink3, maxLines = 1,
                 overflow = TextOverflow.Ellipsis)
         }
-        if (space.canOpen) OpenButton(stringResource(R.string.terminal_panes_new_tab), opening, thisOne, onNewTab)
+        if (space.canOpen) OpenButton(stringResource(R.string.terminal_panes_new_tab), opening, thisOne, placement, onNewTab)
     }
 }
 
 @Composable
-private fun OpenButton(label: String, opening: Boolean, thisOne: Boolean, onClick: () -> Unit) {
-    if (thisOne) JSpinner(Modifier.size(Tokens.Space.Standard.l))
-    else JTextButton(label, onClick, enabled = !opening, icon = PhIcons.Plus)
+private fun OpenButton(label: String, opening: Boolean, thisOne: Boolean, placement: UIPlacementVisibility, onClick: () -> Unit) {
+    if (thisOne) {
+        JSpinner(Modifier.size(Tokens.Space.Standard.l))
+    } else if (placement == UIPlacementVisibility.Pinned) {
+        JTextButton(label, onClick, enabled = !opening, icon = PersonaIcons.add)
+    } else if (placement == UIPlacementVisibility.More) {
+        var open by remember { mutableStateOf(false) }
+        Box {
+            JIconButton(PersonaIcons.moreMenu, label, { open = true }, enabled = !opening)
+            JMenu(open, { open = false }, listOf(JAction(label, PersonaIcons.add, onClick = onClick)))
+        }
+    }
 }
 
 @Composable

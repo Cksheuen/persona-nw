@@ -1,5 +1,13 @@
 # Lessons: extension settings lifecycle
 
+- A module switch that removes a connector must join its workers even if the connector preference already canceled
+  them (#28871). The registry keeps those workers joinable after cancellation. Apply the saved switch and token source
+  before starting a new connector, and leave an extension holding the same id in place.
+
+- Re-run module-switch bus tests with a real database when a manifest changes its hot-reload policy (#28871).
+  `TestAssistantModulesOverBus` skips without `PERSONA_TEST_DATABASE_URL`, even with `PERSONA_SLOW_TESTS=1`. Assert the
+  loaded module and restart receipt after the write through the selected manager.
+
 - A built-in manager running as its own service or in a separate network namespace must not derive extension Hub access from a shared `hub.json` copy's `listen` (#27964). Only the Hub child is direct; every other deployment sets `extmgr.Options.HubRemote` and uses the manager-scoped relay, whose target is `Options.HubURL`. `hubURL()` is the single source for `PERSONA_HUB_URL`, initialize and the sandbox egress `HubAddr`; never add a `127.0.0.1:18660` fallback for a manager. The Hub's proof and `extensions.authorize` path treats `assistant` like any other manager, so test the real relay request and its proof for that id.
 
 - Record the previous sealed page when producing Web bundle review lineage (#24161). A privileged first install
@@ -112,7 +120,7 @@
 
 ## Lark sender-name backfill
 
-- A one-time repair that makes paced API calls needs a resumable position, not just a bigger budget. Backfill v3 read up to 500 member pages per large group within a 2-minute budget at 5 requests a second (about 600 calls). Two large groups whose unnamed senders had left could never fit, and with no position saved every run started again at page 0. The `context.DeadlineExceeded` it returned was classified `other`, so the binding's health showed `failing` and the deploy was rolled back. Make a budget-limited step stop partial and save its cursor. Let only owner-fixable errors (scope, auth) change health. Reproduce with the real family rate on the fake clock (`TestResolveNamesCompletesTwoLargeGroupsOfLeftSenders`), not with the test syncer's unlimited rate.
+- A one-time repair that makes paced API calls needs a resumable position, not just a bigger budget. Backfill v3 could not finish very large groups within one time budget at the family request rate. Two large groups whose unnamed senders had left could never fit, and with no position saved every run started again at page 0. The `context.DeadlineExceeded` it returned was classified `other`, so the binding's health showed `failing`. Make a budget-limited step stop partial and save its cursor. Let only owner-fixable errors (scope, auth) change health. Reproduce with the standard family rate on the fake clock (`TestResolveNamesCompletesTwoLargeGroupsOfLeftSenders`), not with the test syncer's unlimited rate.
 
 - Tightening who an event reaches must not silently cut off extensions already installed (#19435). Putting a scope on
   `agent.finished` would have stopped every older notifier at the next start. Record an implied grant of exactly the

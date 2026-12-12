@@ -105,7 +105,7 @@ func dialAssistantWithModulesOff(t *testing.T, h *Hub, url string, schedule bool
 		}
 		s, _ := h.store.(assistant.Store)
 		return s
-	}, KB: testKBOf(h), AgentDirs: testAgentDirsOf(h), ModulesOff: modulesOff}) // the knowledge base and hidden folders a test gave it
+	}, KB: testKBOf(h), AgentDirs: testAgentDirsOf(h), ModulesOff: modulesOff, RepositoryConfig: o.ConfigFile})
 	if d, ok := testAgentDirs.Load(h); ok {
 		d := d.(*hubAgentDirs)
 		d.mu.Lock()
@@ -351,8 +351,8 @@ func useModel(t *testing.T, h *Hub, c ai.Config) {
 	setManagerJSON(t, h, "ai", c)
 }
 
-// managerFiles are the test managers' manager.json, by hub: the sections the hub used to hand over (ownconfig.go in
-// the assistant).
+// managerFiles are the test managers' manager.json, by hub: the sections the hub used to hand over (read by
+// assistant/ownconfig).
 var managerFiles sync.Map // *Hub → string
 
 // managerFileOf is h's test manager's manager.json (made empty the first time).

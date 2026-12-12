@@ -104,8 +104,8 @@ test('plain Assistant snapshots are wrapped as resource content without changing
   ])
 })
 
-test('Agents share their own worker; a stall, recycle, or crash there does not interrupt an Assistant', async (t) => {
-  const { node, runtime, assistantDir, calls, pids, start, call, request } = await fixture(t, { promptInactivityMs: 200 })
+test('Agents share their own worker; a foreground handoff or crash leaves Assistant workers intact', async (t) => {
+  const { node, runtime, assistantDir, calls, pids, start, call, request } = await fixture(t, { foregroundLimitMs: 200 })
   const assistant = await start({ cwd: assistantDir })
   const otherAssistant = await start({ assistant: true })
   const agent = await start()
@@ -123,18 +123,16 @@ test('Agents share their own worker; a stall, recycle, or crash there does not i
   await call('send', assistant, { text: 'ask' })
   await until('Assistant permission', () => node.asked.some((card) => card.session_id === assistant))
   await call('send', agent, { text: 'hold' })
-  await until('Agent inactivity reported', () => node.last('runtime.sessions')?.sessions.some((row) => row.session_id === agent && row.turn_error))
+  await until('Agent unknown result reported', () => node.last('runtime.sessions')?.sessions.some((row) => row.session_id === agent && row.turn_error))
   await call('modes', otherAgent, { model: 'test-model' })
-  const recycled = request('session/set_model', otherAgent).worker
-  assert.notEqual(recycled, shared)
-  assert.throws(() => process.kill(shared, 0), { code: 'ESRCH' })
-  process.kill(recycled, 'SIGKILL')
+  assert.equal(request('session/set_model', otherAgent).worker, shared)
+  process.kill(shared, 'SIGKILL')
   await until('crashed Agent worker replaced', async () => {
     try {
       await call('modes', agent, { model: 'test-model' })
-      return request('session/set_model', agent).worker !== recycled
+      return request('session/set_model', agent).worker !== shared
     } catch (error) {
-      if (!/agy acp (exited|process|stdin)|write EPIPE/.test(error.message)) throw error
+      if (!/agy acp (exited|process|stdin)|write EPIPE|Antigravity session is busy/.test(error.message)) throw error
       return false
     }
   })
@@ -721,18 +719,20 @@ test('a native session that never settles cannot starve a new message', async (t
   assert.ok(logs.some(m => m.includes('"outcome":"timeout"')))
 })
 
-test('promptInactivityMs immediately recycles a wedged Assistant ACP process without waiting for the next send', async (t) => {
-  const { node, assistantDir, pids, start, call } = await fixture(t, { promptInactivityMs: 200, assistantAcpIdleMs: 60_000 })
+test('a silent Assistant turn releases the foreground while its dedicated ACP worker stays available', async (t) => {
+  const { node, assistantDir, pids, start, call, calls } = await fixture(t, { foregroundLimitMs: 200 })
   const assistant = await start({ cwd: assistantDir })
   await until('assistant worker reported', () => pids()[assistant])
-  const stuckPid = pids()[assistant]
+  const worker = pids()[assistant]
 
   await call('send', assistant, { text: 'hold' })
-  await until('assistant inactivity reported', () => node.last('runtime.sessions')?.sessions.some((row) => row.session_id === assistant && row.turn_error))
-  await until('wedged assistant ACP process exits immediately', () => {
-    try { process.kill(stuckPid, 0); return false } catch (error) { return error.code === 'ESRCH' }
-  })
-  await until('recycled assistant PID cleared', () => !pids()[assistant])
+  await until('unknown result reported', () => node.last('runtime.sessions')?.sessions.find(
+    row => row.session_id === assistant && row.status === 'idle' && row.turn_error))
+  await call('send', assistant, { text: 'continue with a fresh input' })
+  const next = await until('next request reached the resident worker', () => calls().find(m =>
+    m.method === 'session/prompt' && m.params.prompt.some(block => block.text === 'continue with a fresh input')))
+  assert.equal(next.worker, worker)
+  assert.equal(calls().filter(m => m.method === 'session/cancel').length, 0)
 })
 
 test('prompt-order forwards opts (signal, cancelled, expectedProc, onSent) on every acp.prompt call', async () => {

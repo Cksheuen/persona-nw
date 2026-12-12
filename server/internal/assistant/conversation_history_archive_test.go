@@ -162,7 +162,7 @@ func TestArchivedHistoryRepairFencesSourcePages(t *testing.T) {
 			return nil, errors.New("unexpected cursor")
 		}
 	})
-	if err := s.retainArchivedHistory(t.Context(), st, h, "new"); !errors.Is(err, db.ErrConversationHistoryChanged) {
+	if err := s.durableHistory().RetainArchived(t.Context(), st, h, "new"); !errors.Is(err, db.ErrConversationHistoryChanged) {
 		t.Fatalf("repair error=%v", err)
 	}
 	h, err = st.ConversationHistory(t.Context(), "server", sid)

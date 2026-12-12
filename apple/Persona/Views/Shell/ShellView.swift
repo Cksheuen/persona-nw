@@ -26,6 +26,10 @@ struct ShellView: View {
     /// iPhone Duo keeps the rail it was given, #4231).
     private var tabBar: Bool { railEdge == nil && NavigationLayout.effective(picked: navigation, regular: false) == .tabs }
 
+    private var showsMessages: Bool {
+        tabBar ? ShellTabBar.showsMessages(on: model) : MessagesPreference.shared.shows
+    }
+
     var body: some View {
         #if DEBUG || PERF_SIGNPOST
         let _ = PerfTrace.body("ShellView")
@@ -44,7 +48,7 @@ struct ShellView: View {
                     .environment(\.shell, shell)
                     .id(model.look)
             }
-            .onChange(of: MessagesPreference.shared.shows, initial: true) { _, enabled in
+            .onChange(of: showsMessages, initial: true) { _, enabled in
                 shell.setPageCount(enabled ? 3 : 2)
             }
             .onChange(of: tabBar, initial: true) { _, on in shell.tabBar = on }
@@ -56,7 +60,7 @@ struct ShellView: View {
                    model.openChat == nil, model.openPersonalAgent == nil {
                     shell.select(1, animated: false)
                     model.openChat = agent
-                } else if MessagesPreference.shared.shows,
+                } else if showsMessages,
                           foldNav?.pendingMessagesPlace(tree: builtTree, shown: shownTree) == true {
                     foldNav?.claimAssistantWithoutRestore(tree: builtTree, shown: shownTree)
                     shell.select(2, animated: false)
@@ -86,7 +90,7 @@ struct ShellView: View {
     /// The Tab Bar layout's system tabs (#26754), or the Separate layout's strip.
     @ViewBuilder private var content: some View {
         if tabBar {
-            ShellSystemTabs(shell: shell)
+            ShellSystemTabs(shell: shell, showsMessages: showsMessages)
                 #if DEBUG
                 .overlay(alignment: .bottomTrailing) { ShellPagerProbe(shell: shell, height: 0) }
                 #endif

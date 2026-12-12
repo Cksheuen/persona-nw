@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/admissionline"
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/autopull"
 	"github.com/nwverse/persona/server/internal/assistant/models"
@@ -25,7 +26,7 @@ import (
 )
 
 // Opt-in idle/night-shift direction autopull and low-watermark repository replenishment
-// for model_led orchestration. Core state, persistence, turn-mark tracking, policy checks,
+// under autonomous orchestration. Core state, persistence, turn-mark tracking, policy checks,
 // prompt builders, and self-check projection live in server/internal/assistant/autopull.
 
 const (
@@ -675,14 +676,9 @@ func (s *Service) autopullMachineHasHeadroom(ctx context.Context, admCfg Admissi
 	return true
 }
 
-func (s *Service) autopullGroupActive(g models.LauncherGroup, sessionsByMachine map[string]map[string]proto.Session, sessionReadOK map[string]bool) int {
-	members := make(map[string]bool, len(g.Launchers))
-	for _, name := range g.Launchers {
-		if name = strings.TrimSpace(name); name != "" {
-			members[name] = true
-		}
-	}
-	if len(members) == 0 {
+func (s *Service) autopullGroupActive(g admissionline.GroupCap, sessionsByMachine map[string]map[string]proto.Session, sessionReadOK map[string]bool) int {
+	m := g.Matcher(s.canonical)
+	if m.Empty() {
 		return 0
 	}
 	type linkedAgent struct{ machine, session string }
@@ -708,14 +704,17 @@ func (s *Service) autopullGroupActive(g models.LauncherGroup, sessionsByMachine 
 	for _, agents := range tasks {
 		for _, a := range agents {
 			canon := s.canonical(a.machine)
+			if !m.AllowsMachine(canon) {
+				continue
+			}
 			if sessionReadOK[canon] {
-				if sess, ok := sessionsByMachine[canon][a.session]; ok && autopull.SessionInFlight(sess) && members[sess.Launcher] {
+				if sess, ok := sessionsByMachine[canon][a.session]; ok && autopull.SessionInFlight(sess) && m.AllowsLauncher(sess.Launcher) {
 					n++
 					break
 				}
 				continue
 			}
-			if row := s.fleetPrevious(canon)[a.session]; row.Status == proto.StatusWorking && members[row.Launcher] {
+			if row := s.fleetPrevious(canon)[a.session]; row.Status == proto.StatusWorking && m.AllowsLauncher(row.Launcher) {
 				n++
 				break
 			}
@@ -1104,14 +1103,16 @@ func (s *Service) autopullTodoEligible(ctx context.Context, cfg Settings, admCfg
 			return false
 		}
 		lim := s.withPoolLimit(ctx, admissionLimits{}, poolTask.Pool, cmp.Or(poolTask.Launcher, dirPick.Launcher, s.launcherNow(ctx), cfg.Launcher))
-		if lim.grouped && lim.group.Cap > 0 && s.autopullGroupActive(lim.group, sessionsByMachine, sessionReadOK)+s.groupClaims(lim.group.Name) >= lim.group.Cap {
-			return false
+		for _, g := range lim.groups {
+			if g.Cap() > 0 && s.autopullGroupActive(g, sessionsByMachine, sessionReadOK)+s.groupClaims(g.Name()) >= g.Cap() {
+				return false
+			}
 		}
 	}
 	admEnabled := admCfg.Enabled == nil || *admCfg.Enabled
 	targetLauncher := strings.TrimSpace(cmp.Or(poolTask.Launcher, dirPick.Launcher, s.launcherNow(ctx), cfg.Launcher))
 	if admEnabled && len(admCfg.LauncherGroups) > 0 && targetLauncher != "" {
-		if g, ok := models.LauncherGroupOf(admCfg.LauncherGroups, targetLauncher); ok && g.Cap > 0 && s.autopullGroupActive(g, sessionsByMachine, sessionReadOK)+s.groupClaims(g.Name) >= g.Cap {
+		if g, ok := models.LauncherGroupOf(admCfg.LauncherGroups, targetLauncher); ok && g.Cap > 0 && s.autopullGroupActive(admissionline.GroupCapOf(g), sessionsByMachine, sessionReadOK)+s.groupClaims(g.Name) >= g.Cap {
 			return false
 		}
 	}
@@ -1229,7 +1230,7 @@ func (s *Service) autopullReplenishCapacityCheck(ctx context.Context, cfg Settin
 	admEnabled := admCfg.Enabled == nil || *admCfg.Enabled
 	targetLauncher := strings.TrimSpace(cmp.Or(dirPick.Launcher, s.launcherNow(ctx), cfg.Launcher))
 	if admEnabled && len(admCfg.LauncherGroups) > 0 && targetLauncher != "" {
-		if g, ok := models.LauncherGroupOf(admCfg.LauncherGroups, targetLauncher); ok && g.Cap > 0 && s.autopullGroupActive(g, sessionsByMachine, sessionReadOK)+s.groupClaims(g.Name) >= g.Cap {
+		if g, ok := models.LauncherGroupOf(admCfg.LauncherGroups, targetLauncher); ok && g.Cap > 0 && s.autopullGroupActive(admissionline.GroupCapOf(g), sessionsByMachine, sessionReadOK)+s.groupClaims(g.Name) >= g.Cap {
 			return assistantwire.SelfCheckAutopullNoHeadroom
 		}
 	}

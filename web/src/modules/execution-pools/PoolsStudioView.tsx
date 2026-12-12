@@ -1,7 +1,7 @@
 // Master-detail Pools Studio workspace inside the opt-in execution-pools module:
 // Left rail offers "Where pools are used" at the top plus the saved pools list with quiet usage counts;
 // Right pane switches between the collapsible PoolSlotsBoard and the pool editor (ExecutionPoolsCard).
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { api, errorText } from "../../lib/api";
 import type { ModelConfigurationBody, ModelPurpose } from "../../lib/model-config";
@@ -32,15 +32,24 @@ export function PoolsStudioView({ onMissing, onConnections }: PoolsStudioViewPro
   const [showUsage, setShowUsage] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [slotBusy, setSlotBusy] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
+  const slotBusyRef = useRef<string | null>(null);
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (fresh = false) => {
+    const seq = ++loadSeqRef.current;
+    const opts = fresh ? { dedupe: false } : undefined;
     const [poolRes, cfgRes] = await Promise.all([
-      executionPools().catch(() => null),
-      api<ModelConfigurationBody>("/model-config").catch(() => null),
+      executionPools(opts).catch(() => null),
+      api<ModelConfigurationBody>("/model-config", opts).catch(() => null),
     ]);
+    if (!mountedRef.current || seq !== loadSeqRef.current) return;
     if (poolRes) {
-      setPools(poolRes.pools ?? []);
-      setSelectedId((prev) => prev ?? poolRes.pools?.[0]?.id ?? null);
+      const nextPools = poolRes.pools ?? [];
+      setPools(nextPools);
+      setSelectedId((prev) =>
+        prev && nextPools.some((p) => p.id === prev) ? prev : nextPools[0]?.id ?? null,
+      );
     }
     if (cfgRes) {
       setPurposes(cfgRes.purposes ?? []);
@@ -48,10 +57,15 @@ export function PoolsStudioView({ onMissing, onConnections }: PoolsStudioViewPro
   }, []);
 
   useEffect(() => {
-    void loadData();
-    const onChanged = () => void loadData();
+    mountedRef.current = true;
+    void loadData(false);
+    const onChanged = () => void loadData(true);
     window.addEventListener("persona:execution-pools-changed", onChanged);
-    return () => window.removeEventListener("persona:execution-pools-changed", onChanged);
+    return () => {
+      mountedRef.current = false;
+      loadSeqRef.current++;
+      window.removeEventListener("persona:execution-pools-changed", onChanged);
+    };
   }, [loadData]);
 
   const slotCtx = useMemo(() => ({ purposes }), [purposes]);
@@ -69,18 +83,21 @@ export function PoolsStudioView({ onMissing, onConnections }: PoolsStudioViewPro
   );
 
   const handleSlotChange = async (slot: PoolBindingSlot, value: string) => {
-    if (!slot.write) return;
+    if (!slot.write || slotBusyRef.current !== null) return;
     const poolId = value.startsWith("pool:") ? value.slice("pool:".length) : "";
     if (!poolId && !slot.inheritKey) return;
+    slotBusyRef.current = slot.id;
     setSlotBusy(slot.id);
     try {
       await slot.write(poolId, { purposes });
+      if (!mountedRef.current) return;
       toast(t("execution-pools.pool_slot_saved", { slot: t(slot.labelKey) }), "ok");
-      await loadData();
+      await loadData(true);
     } catch (e) {
-      toast(errorText(e), "error");
+      if (mountedRef.current) toast(errorText(e), "error");
     } finally {
-      setSlotBusy(null);
+      slotBusyRef.current = null;
+      if (mountedRef.current) setSlotBusy(null);
     }
   };
 
@@ -111,7 +128,7 @@ export function PoolsStudioView({ onMissing, onConnections }: PoolsStudioViewPro
           aria-label={label}
           className={selectCls}
           value={currentVal}
-          disabled={slotBusy === slot.id}
+          disabled={slotBusy !== null}
           onChange={(e) => void handleSlotChange(slot, e.target.value)}
         >
           {slot.inheritKey ? (

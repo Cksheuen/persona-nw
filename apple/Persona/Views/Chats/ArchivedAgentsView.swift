@@ -1,3 +1,4 @@
+import PersonaModuleAPI
 import SwiftUI
 import PersonaWire
 
@@ -149,7 +150,8 @@ struct ArchivedAgentsView: View {
     }
 
     private func row(_ s: Session) -> some View {
-        HStack(spacing: Theme.Space.m) {
+        let layout = SecondaryLayout<AgentHistoryPlacement>(model.link(s.group))
+        return HStack(spacing: Theme.Space.m) {
             Button {
                 model.holdArchivedAgent(s)
                 open(s.key)
@@ -173,17 +175,23 @@ struct ArchivedAgentsView: View {
             .accessibilityIdentifier("archived-agent")
             if page.restoring.contains(s.key) {
                 ProgressView()
-            } else {
+            } else if layout.shows(.restore) {
                 Button { Task { await page.restore(s) } } label: {
                     Text("Restore").lineLimit(1)
                 }
                 .themedButton()
                 .accessibilityIdentifier("archivedAgents.restore")
+            } else if layout.choice(.restore) == .more {
+                LayoutMore { restoreMenuItem(s) }
             }
         }
         .padding(.vertical, Theme.Space.xs)
         .contextMenu {
-            Button { Task { await page.restore(s) } } label: { Label("Restore", systemImage: Theme.Icon.unarchive) }
+            if layout.choice(.restore) == nil { restoreMenuItem(s) }
         }
+    }
+
+    private func restoreMenuItem(_ s: Session) -> some View {
+        Button { Task { await page.restore(s) } } label: { Label("Restore", systemImage: Theme.Icon.unarchive) }
     }
 }

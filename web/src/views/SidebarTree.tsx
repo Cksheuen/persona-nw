@@ -6,7 +6,8 @@ import { t } from "../i18n";
 import { isSpaceMuted } from "../lib/agent-filter";
 import { isQuiet, sessionHost, type AgentMutes, type Space } from "../lib/agent-groups";
 import { engineName } from "../lib/engine-names";
-import { sessionTitle } from "../lib/format";
+import { activityOf, sessionTitle } from "../lib/format";
+import { filedSessionRoute } from "../lib/direction-sessions";
 import { holdSidebarScroll } from "../lib/sidebar-api";
 import { sidebarKeepPlace } from "../lib/labs";
 import { openNewAgent } from "../lib/new-agent";
@@ -25,6 +26,7 @@ import { findTodoForSpace, openTodoFromTag } from "../lib/todos";
 import type { AgentState, Machine, Session } from "../lib/types";
 import { Collapse, cx, SidebarFoldChevron } from "../ui/atoms";
 import { StatusMark, StateTally } from "../ui/StatusMark";
+import { CodingAgentAvatar } from "../ui/CodingAgentAvatar";
 import { foldedCounts, hasFoldedCounts } from "../lib/folded-counts";
 import { Icon, type IconName } from "../ui/icons";
 import { InfoTip } from "../ui/InfoTip";
@@ -34,7 +36,7 @@ import { contextMenuProps } from "../ui/context-menu";
 import type { MenuAt } from "../ui/menu-model";
 import type { TermSpace } from "../lib/terminals";
 import { LocateGeneration, useFolded } from "../lib/use-folded";
-import { stateCount, type WaitReason } from "../lib/state-labels";
+import { stateCount, stateName, type WaitReason } from "../lib/state-labels";
 import { neverConnected } from "../lib/add-computer";
 import { type GoFn, GroupCount, holdsRow, type NodeMenuFn, type RegFn, rowKey, type RowMenuFn, Section, SidebarGroup } from "./SidebarParts";
 import { InGroupFill, SessionRow, ShellRow, UnreadTally, unreadShown } from "./SidebarRows";
@@ -230,7 +232,7 @@ export const TreeTodoRows = memo(function TreeTodoRows({ td, top, alignDirection
   // the link takes the touch row's height (touch-hit; the words truncate inside it, which would clip its square), so a
   // finger just off the words opens the to-do rather than folding it
   const title = td.todoId ? (
-    <a href={href({ name: "todos", id: td.todoId })} onClick={(e) => { e.preventDefault(); openTodoFromTag(td.todoId!, navigate, p.onNavigate); }} className="touch-hit min-w-0 flex-1 font-medium text-ink hover:underline"><span className="block truncate">{td.name}</span></a>
+    <a href={href({ name: "todos", id: td.todoId })} onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return; e.preventDefault(); openTodoFromTag(td.todoId!, navigate, p.onNavigate); }} className="touch-hit min-w-0 flex-1 font-medium text-ink hover:underline"><span className="block truncate">{td.name}</span></a>
   ) : (
     <button type="button" onClick={toggle} className="min-w-0 flex-1 truncate text-left">{td.name}</button>
   );
@@ -278,6 +280,55 @@ function keepPlaceGo(go: GoFn, s: Session): GoFn {
       click(e);
     };
   };
+}
+
+/** A single Agent is the conversation's child, with a separate route to any backing to-do. */
+export function ConversationAgentRow({ session, todo, needsYou, keyPrefix, reg, hover, go }: {
+  session: Session;
+  todo?: { id: string; title: string };
+  needsYou?: boolean;
+} & Pick<TreeRowProps, "keyPrefix" | "reg" | "hover" | "go">) {
+  const conversations = useStore((s) => s.assistant?.conversations);
+  const to = filedSessionRoute(session, session, conversations);
+  const todoRoute: Route | undefined = todo && { name: "todos", id: todo.id };
+  const key = `${keyPrefix}s:${session.machine_id}/${session.session_id}`;
+  const ref = useMemo(() => reg(key), [reg, key]);
+  const state = needsYou ? "needs_you" : activityOf(session);
+  const title = sessionTitle(session);
+  const todoLabel = todo && t("sidebar.open_backing_todo", { title: todo.title });
+
+  return (
+    <div className="relative z-10 flex min-w-0 items-center rounded-control text-tree-row hover:bg-hover" ref={ref} onMouseEnter={() => hover(key)}>
+      <a
+        data-conversation-agent
+        href={href(to)}
+        onClick={(e) => {
+          if (to.name === "session") rememberSessionRow(session);
+          keepPlaceGo(go, session)(to)(e);
+        }}
+        onFocus={() => hover(key)}
+        onBlur={() => hover(null)}
+        className="sidebar-row flex min-w-0 flex-1 items-center gap-1.5 rounded-control px-2 text-ink [@media(pointer:coarse)]:min-h-11"
+      >
+        <StatusMark state={state} size="sm" label={false} />
+        <CodingAgentAvatar session={session} size={16} markSize={15} ring="canvas" decorative />
+        <span className="min-w-0 flex-1 truncate">{title}</span>
+        <span className={cx("shrink-0 whitespace-nowrap text-submeta", state === "working" ? "text-orange" : state === "needs_you" ? "text-status-needs-ink" : "text-ink-3")}>{stateName(state)}</span>
+      </a>
+      {todoRoute && (
+        <a
+          data-conversation-agent-todo
+          href={href(todoRoute)}
+          onClick={go(todoRoute)}
+          aria-label={todoLabel}
+          title={todoLabel}
+          className="flex size-6 shrink-0 items-center justify-center rounded-control text-ink-3 hover:bg-hover-2 hover:text-ink [@media(pointer:coarse)]:size-11"
+        >
+          <Icon name="todo" size={12} stroke={2} />
+        </a>
+      )}
+    </div>
+  );
 }
 
 /** An agent and, folded under it, the agents it spawned for the same todo. */

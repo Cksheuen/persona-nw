@@ -97,6 +97,12 @@ private fun ModelConfigurationDetails(models: ModelConfiguration?, onBack: () ->
     // "New model provider" opens over this page (`debug.newProvider` opens it for captures).
     var adding by remember { mutableStateOf<String?>(if (providers != null) NewProviderPreview.take() else null) }
     var executionSubpage by rememberSaveable(owner) { mutableStateOf<String?>(null) }
+    // Switch all models (docs/assistant/model-config.md): its revision is always the catalog's latest, and a conflict reloads it.
+    val switchAll = remember(model, scopedModels) {
+        ModelSwitchAllModel(scopedModels, { model.state.value.catalog?.overridesRevision }, { model.load() })
+    }
+    val switchAllState by switchAll.state.collectAsState()
+    var switchingAll by rememberSaveable(owner) { mutableStateOf(false) }
     var pendingChannel by remember(owner) { mutableStateOf<String?>(null) }
     LaunchedEffect(execution, owner) {
         val requested = ExecutionChannelNavigation.take()
@@ -118,8 +124,23 @@ private fun ModelConfigurationDetails(models: ModelConfiguration?, onBack: () ->
             }
         }
     }
+    if (switchingAll) {
+        ModelSwitchAllPage(switchAll, onBack = { switchingAll = false })
+        return
+    }
     if (executionSubpage == "runtimes" && execution != null) {
         RuntimesPage(execution = execution, onBack = { executionSubpage = null }, owner = owner)
+        return
+    }
+    if (executionSubpage == "discovered" && execution != null) {
+        DiscoveredToolsPage(
+            execution = execution,
+            onBack = {
+                executionSubpage = null
+                scope.launch { model.load() }
+            },
+            owner = owner,
+        )
         return
     }
     if (executionSubpage == "channels" && execution != null) {
@@ -193,6 +214,9 @@ private fun ModelConfigurationDetails(models: ModelConfiguration?, onBack: () ->
                     }
                 },
             )
+            if (catalog.switchAll && !catalog.overridesRevision.isNullOrBlank()) {
+                switchAllEntry(switchAllState, onOpen = { switchingAll = true }, onUndo = { scope.launch { switchAll.undo() } })
+            }
             if (rolesState != null && rolesScope != null) {
                 collaborationRolesSection(
                     state = rolesState,
@@ -263,6 +287,7 @@ private fun ModelConfigurationDetails(models: ModelConfiguration?, onBack: () ->
             val entries = listOfNotNull(
                 onProviders?.let { R.string.settings_providers_title to it },
                 providers?.let { R.string.settings_model_add_provider to { adding = "manual" } },
+                execution?.let { R.string.settings_execution_discovered_title to { executionSubpage = "discovered" } },
                 execution?.let { R.string.settings_execution_runtimes_title to { executionSubpage = "runtimes" } },
                 execution?.let { R.string.settings_execution_channels_title to { executionSubpage = "channels" } },
             )
@@ -436,6 +461,7 @@ private fun ModelPurposeDetails(models: ModelConfiguration?, purposeId: String, 
             models = state.modelList?.models.orEmpty(),
             resolvedEfforts = purpose.effectiveResolved?.modelEfforts?.takeIf { sameResolvedTarget },
             currentEffort = state.draft.effort,
+            effortRule = state.modelList?.effortRule,
         )
         val defaultEffort = purposeDefaultEffort(purpose, state.draft.provider, state.draft.model, state.modelList)
         val current = state.draft.effort

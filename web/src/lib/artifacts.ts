@@ -329,22 +329,81 @@ export function parseArtifactConfirmPayload(raw: unknown): ArtifactConfirmCardPa
   };
 }
 
+function hasAsciiControl(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function hasSafePathSegments(pathname: string): boolean {
+  for (const seg of pathname.split("/")) {
+    if (!seg) continue;
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(seg);
+    } catch {
+      return false;
+    }
+    if (
+      decoded === "."
+      || decoded === ".."
+      || decoded.includes("/")
+      || decoded.includes("\\")
+      || hasAsciiControl(decoded)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function hasNonBlankTokenSegment(pathname: string): boolean {
+  const seg = pathname.split("/")[2];
+  if (!seg) return false;
+  try {
+    return decodeURIComponent(seg).trim().length > 0;
+  } catch {
+    return false;
+  }
+}
+
+function parseSafeExternalOriginUrl(rawUrl: string, appOrigin: string): URL | null {
+  if (!rawUrl || hasAsciiControl(rawUrl)) return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+  if (parsed.username || parsed.password) return null;
+  const schemeEnd = trimmed.indexOf("://");
+  if (schemeEnd < 0) return null;
+  const afterScheme = trimmed.slice(schemeEnd + 3);
+  const pathStart = afterScheme.search(/[/?#]/);
+  const rawAuthority = pathStart < 0 ? afterScheme : afterScheme.slice(0, pathStart);
+  if (rawAuthority.includes("@") || rawAuthority.includes("\\")) return null;
+  const rest = pathStart < 0 ? "" : afterScheme.slice(pathStart);
+  const [rawPath] = rest.split(/[?#]/, 1);
+  if (!rawPath || !rawPath.startsWith("/") || rawPath.includes("\\")) return null;
+  if (appOrigin && parsed.origin.toLowerCase() === appOrigin.toLowerCase()) return null;
+  if (!hasSafePathSegments(rawPath) || !hasSafePathSegments(parsed.pathname)) return null;
+  return parsed;
+}
+
 /**
  * Verifies that a preview URL is an http(s) URL on a separate publishing origin
  * (never same-origin with the App, never javascript:/data:/blob:).
  */
 export function isSafePreviewUrl(rawUrl: string, appOrigin = typeof window !== "undefined" ? window.location.origin : ""): boolean {
-  const trimmed = rawUrl.trim();
-  if (!trimmed) return false;
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    return false;
-  }
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
-  if (appOrigin && parsed.origin.toLowerCase() === appOrigin.toLowerCase()) return false;
-  return parsed.pathname.startsWith("/p/") || parsed.pathname.startsWith("/s/");
+  const parsed = parseSafeExternalOriginUrl(rawUrl, appOrigin);
+  if (!parsed) return false;
+  const parts = parsed.pathname.split("/");
+  return (parts[1] === "p" || parts[1] === "s") && hasNonBlankTokenSegment(parsed.pathname);
 }
 
 /**
@@ -355,17 +414,12 @@ export function isSafeArtifactClaimUrl(
   rawUrl: string,
   appOrigin = typeof window !== "undefined" ? window.location.origin : "",
 ): boolean {
-  const trimmed = rawUrl.trim();
-  if (!trimmed) return false;
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    return false;
-  }
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
-  if (appOrigin && parsed.origin.toLowerCase() === appOrigin.toLowerCase()) return false;
-  return /^\/s\/[^/]+\/__persona\/claim$/.test(parsed.pathname) && Boolean(parsed.searchParams.get("c"));
+  const parsed = parseSafeExternalOriginUrl(rawUrl, appOrigin);
+  if (!parsed) return false;
+  const code = parsed.searchParams.get("c");
+  return /^\/s\/[^/]+\/__persona\/claim$/.test(parsed.pathname)
+    && hasNonBlankTokenSegment(parsed.pathname)
+    && Boolean(code && code.trim() && !hasAsciiControl(code));
 }
 
 /**
@@ -373,14 +427,13 @@ export function isSafeArtifactClaimUrl(
  * (never protocol-relative, never escaping the path).
  */
 export function isSafeArtifactReturnTo(rawReturnTo: string | null | undefined): boolean {
-  if (!rawReturnTo) return false;
+  if (!rawReturnTo || hasAsciiControl(rawReturnTo)) return false;
   const trimmed = rawReturnTo.trim();
   if (!trimmed.startsWith("/s/") || trimmed.startsWith("//") || trimmed.includes("\\")) return false;
   const [pathOnly] = trimmed.split(/[?#]/, 1);
   const parts = pathOnly!.split("/");
   if (parts.length < 4 || !parts[2]) return false;
-  if (parts.some((seg) => seg === "..")) return false;
-  return true;
+  return hasSafePathSegments(pathOnly!) && hasNonBlankTokenSegment(pathOnly!);
 }
 
 /**

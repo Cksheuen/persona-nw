@@ -900,3 +900,172 @@ func TestWorkspaceBoardBatchRequestBounds(t *testing.T) {
 		t.Fatal("oversized body reached persistence")
 	}
 }
+
+func TestWorkspaceCatalogFsStatFailureAndWindowsCwdKey(t *testing.T) {
+	// node is the fake computer the cases share: workspaces.list answers list, workspace.resolve resolved (nil: the asked
+	// path as a directory workspace), fs.stat stat(the asked paths) (nil: the call times out); other methods fail.
+	node := func(list []proto.Workspace, resolved *proto.Workspace, stat func([]string) []map[string]string) func(context.Context, string, json.RawMessage) (any, error) {
+		return func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+			var req struct {
+				Path  string   `json:"path"`
+				Paths []string `json:"paths"`
+			}
+			_ = json.Unmarshal(raw, &req)
+			switch method {
+			case "workspaces.list":
+				return proto.WorkspacesResponse{Workspaces: list}, nil
+			case "workspace.resolve":
+				if resolved != nil {
+					return *resolved, nil
+				}
+				return proto.Workspace{ID: req.Path, Source: "directory", SourceID: req.Path, Title: "Dir", Cwd: req.Path, Available: true}, nil
+			case "fs.stat":
+				if stats := stat(req.Paths); stats != nil {
+					return map[string]any{"stats": stats}, nil
+				}
+				return nil, context.DeadlineExceeded
+			}
+			return nil, errors.New("unexpected method: " + method)
+		}
+	}
+	// setup is a manager whose one computer, id, answers with fn and runs sessions.
+	setup := func(t *testing.T, id string, fn func(context.Context, string, json.RawMessage) (any, error), sessions ...proto.Session) (*memoryBoardStore, *Service) {
+		store, d := newMemoryBoardStore(), newBoardDevs()
+		s, _ := newBoardService(t, store, d)
+		d.add(id, fn)
+		d.setSessions(id, sessions) // none: as if never set
+		return store, s
+	}
+	// catalog is the workspace list, discovered live (as discoverBoardCatalog asks) or from the snapshots alone.
+	catalog := func(t *testing.T, s *Service, store workspaceBoardStore, cachedOnly bool) []proto.Workspace {
+		t.Helper()
+		if !cachedOnly {
+			w := discoverBoardCatalog(s)
+			var resp proto.WorkspacesResponse
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &resp) != nil {
+				t.Fatalf("workspaces HTTP %d: %s", w.Code, w.Body)
+			}
+			return resp.Workspaces
+		}
+		req, err := http.NewRequest("GET", "/api/v1/workspaces", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := s.workspaceCatalog(req, store, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, _ := resp["workspaces"].([]proto.Workspace)
+		return rows
+	}
+	by := func(rows []proto.Workspace, key func(proto.Workspace) string) map[string]proto.Workspace {
+		out := map[string]proto.Workspace{}
+		for _, row := range rows {
+			out[key(row)] = row
+		}
+		return out
+	}
+	t.Run("fs_stat_failure_preserves_bound_and_session_availability", func(t *testing.T) {
+		kind := "dir" // what fs.stat says of every asked path; "" times it out
+		_, s := setup(t, "laptop", node([]proto.Workspace{{ID: "herdr-1", Source: "herdr", SourceID: "herdr-1", Title: "Herdr", Cwd: "/work/herdr", Available: true}}, nil,
+			func(paths []string) []map[string]string {
+				if kind == "" {
+					return nil
+				}
+				stats := make([]map[string]string, 0, len(paths))
+				for _, p := range paths {
+					stats = append(stats, map[string]string{"path": p, "kind": kind})
+				}
+				return stats
+			}), proto.Session{SessionID: "sess-1", Cwd: "/work/sess-only", SpaceName: "Session Only"})
+		// Bind both the herdr workspace and a directory-only workspace card.
+		st := boardState(t, boardCall(s, "POST", "/api/v1/workspace-board", `{"revision":0,"action":"add_card","machine_id":"laptop","cwd":"/work/herdr","title":"Herdr Card","column_id":"todo"}`, roleFull))
+		_ = boardState(t, boardCall(s, "POST", "/api/v1/workspace-board", fmt.Sprintf(`{"revision":%d,"action":"add_card","machine_id":"laptop","cwd":"/work/dir-only","title":"Dir Card","column_id":"todo"}`, st.Revision), roleFull))
+		// Discovery; an fs.stat timeout after workspaces.list succeeded; a confirmed missing; a timeout again.
+		all := []string{"/work/herdr", "/work/dir-only", "/work/sess-only"}
+		var dirCardLastSeen string
+		for i, step := range []struct {
+			kind, why string
+			cwds      []string
+			want      bool
+		}{
+			{"dir", "initial discovery expected available with LastSeen", all, true},
+			{"", "fs.stat error clobbered availability", all, true},
+			{"missing", "confirmed missing directory stayed available", all, false},
+			{"", "fs.stat error revived previously missing", all[1:], false},
+		} {
+			kind = step.kind
+			got := by(catalog(t, s, nil, false), func(w proto.Workspace) string { return w.Cwd })
+			for _, cwd := range step.cwds {
+				if got[cwd].Available != step.want || (i == 0 && got[cwd].LastSeen == "") {
+					t.Fatalf("%s: %s: %+v", step.why, cwd, got[cwd])
+				}
+			}
+			if i == 0 {
+				dirCardLastSeen = got["/work/dir-only"].LastSeen
+			} else if i == 1 && got["/work/dir-only"].LastSeen != dirCardLastSeen {
+				t.Fatalf("fs.stat error lost prior LastSeen for directory card: got %q want %q", got["/work/dir-only"].LastSeen, dirCardLastSeen)
+			}
+		}
+	})
+
+	t.Run("both_list_and_stat_failure_marks_unavailable", func(t *testing.T) {
+		failAll := false
+		_, s := setup(t, "laptop", func(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+			if failAll {
+				return nil, context.DeadlineExceeded
+			}
+			return directoryNode(ctx, method, raw)
+		}, proto.Session{SessionID: "sess-1", Cwd: "/work/sess-only", SpaceName: "Session Only"})
+		_ = boardState(t, boardCall(s, "POST", "/api/v1/workspace-board", `{"revision":0,"action":"add_card","machine_id":"laptop","cwd":"/work/weather","title":"Weather","column_id":"todo"}`, roleFull))
+		_ = discoverBoardCatalog(s)
+		failAll = true
+		for _, row := range catalog(t, s, nil, false) {
+			if row.Available {
+				t.Fatalf("entry stayed available when both workspaces.list and fs.stat failed: %+v", row)
+			}
+		}
+	})
+
+	t.Run("windows_cwd_case_mismatch_live_and_cached", func(t *testing.T) {
+		store, s := setup(t, "win", node([]proto.Workspace{
+			{ID: "app", Source: "herdr", SourceID: "app", Title: "App", Cwd: `C:\Users\dev\app`, Available: true},
+			{ID: "gone", Source: "herdr", SourceID: "gone", Title: "Gone", Cwd: `C:\Users\dev\gone`, Available: true},
+		}, &proto.Workspace{ID: "app", Source: "directory", SourceID: "app", Title: "App", Cwd: `C:\Users\Dev\App`, Available: true},
+			func([]string) []map[string]string {
+				return []map[string]string{{"path": `C:\Users\DEV\APP`, "kind": "dir"}, {"path": `C:\Users\DEV\SESS`, "kind": "dir"}, {"path": `C:\Users\DEV\GONE`, "kind": "missing"}}
+			}), proto.Session{SessionID: "win-sess", Cwd: `C:/Users/dev/sess`, SpaceName: "Win Sess"})
+		_ = boardState(t, boardCall(s, "POST", "/api/v1/workspace-board", `{"revision":0,"action":"add_card","machine_id":"win","cwd":"C:\\Users\\Dev\\App","title":"App","column_id":"todo"}`, roleFull))
+		// Live, fs.stat answers in another Windows case with backslashes; cached, the card's Cwd ("c:/Users/Dev/App")
+		// differs in case from the snapshot entry's ("c:/Users/dev/app").
+		for _, cachedOnly := range []bool{false, true} {
+			got := by(catalog(t, s, store, cachedOnly), func(w proto.Workspace) string { return workspaceboard.CwdKey(w.Cwd) })
+			for key, want := range map[string]bool{"c:/users/dev/app": true, "c:/users/dev/sess": true, "c:/users/dev/gone": false} {
+				if got[key].Available != want {
+					t.Fatalf("cached %v: Windows workspace %s available %v on case mismatch, want %v: %+v", cachedOnly, key, !want, want, got[key])
+				}
+			}
+		}
+	})
+
+	t.Run("cached_only_merges_multiple_entries_per_directory_with_or", func(t *testing.T) {
+		store, s := setup(t, "laptop", directoryNode)
+		raw, err := json.Marshal([]proto.Workspace{
+			qualifyWorkspace("laptop", proto.Workspace{Source: "orca", SourceID: "ok", Title: "OK", Cwd: "/work/shared", Available: true}),
+			qualifyWorkspace("laptop", proto.Workspace{Source: "herdr", SourceID: "failed", Title: "Failed", Cwd: "/work/shared", Available: false}),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.SaveWorkspaceSnapshot(t.Context(), "laptop", raw); err != nil {
+			t.Fatal(err)
+		}
+		bySource := by(catalog(t, s, store, true), func(w proto.Workspace) string { return w.Source })
+		if !bySource["orca"].Available {
+			t.Fatalf("later unavailable snapshot entry clobbered available entry at same directory: %+v", bySource)
+		}
+		if bySource["herdr"].Available {
+			t.Fatalf("unavailable snapshot entry unexpectedly became available: %+v", bySource)
+		}
+	})
+}

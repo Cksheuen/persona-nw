@@ -7,8 +7,14 @@ description: Use for complex delegation, reviews, repository bindings or issue/P
 
 ## Quick dispatch
 
-For a routine single task, call exposed `task_plan` from its schema. Each item in `tasks` needs `title`, `prompt`, `role`,
-`readonly`, `user_requested`, and `why`. Add `goal` for read-only work or `done_when` for writable work.
+In the main chat or a direction chat, call `task_dispatch` if available for a routine single task. Use `todo_id`
+when the schema offers it to reuse a to-do you opened or supervise that has no live Agent. If the tool or a
+needed field is missing, find `task_plan` and use one item with `role` and `why`. Supply `title`, `prompt`,
+`readonly`, and `user_requested`. Add `goal` for read-only work or `done_when` for writable work.
+
+Find the full `task_plan` for splits, continuations, approval gates or other advanced options. Use
+`schedule_routine` for recurring work if `schedule_followup` has no `every` field.
+
 **Investigate.** “Why is this alert firing?” asks for a cause. Investigate with read-only tools yourself first and answer
 with a conclusion the person can judge (decision, evidence, alternatives ruled out, impact, owner, what is
 unconfirmed). Delegate only parallel or deep follow-up work.
@@ -18,7 +24,8 @@ Use `workspace: "new"` to request isolation.
 
 ## References
 
-Call exposed tools directly. For deferred tools, pass the tool's `name` and its `arguments` object to `persona_call` where available. Otherwise use the runtime's tool search by name. Signatures mark optional fields with `?`.
+Call exposed tools directly. Use tool search by name to find deferred tools. If a tool remains folded, pass its
+`name` and `arguments` to `persona_tool_call` or `persona_call`, whichever is available. Signatures mark optional fields with `?`.
 
 - [Advanced task plans](references/task-plan.md) for splitting, continuing, linking or placing work.
 - [Delegating within a space](references/delegate.md) for Agents that report only to that space.

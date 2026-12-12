@@ -36,7 +36,7 @@
     { "name": "autonomy_audit_title", "value": "自律実行の監査とロールバック" },
     { "name": "autonomy_audit_subtitle", "value": "確認カードなしで実行された操作を確認し、取り消せる変更を元に戻します。" },
     { "name": "autonomy_audit_entry_hint", "value": "確認カードなしの自律操作履歴とロールバックを表示" },
-    { "name": "autonomy_autopull_hint", "value": "モデル主導または自律オーケストレーション時に待機中のディレクションを自動再開します" },
+    { "name": "autonomy_autopull_hint", "value": "完全自律オーケストレーション時に待機中のディレクションを自動再開します" },
     { "name": "autonomy_filter_all", "value": "すべて" },
     { "name": "autonomy_filter_reversible", "value": "ロールバック可能" },
     { "name": "autonomy_filter_kind_label", "value": "操作種別" },

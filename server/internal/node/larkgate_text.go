@@ -197,12 +197,19 @@ func larkInterpreterScripts(base string, args []string) ([]string, bool) {
 		if !afterEnd {
 			switch {
 			case strings.HasPrefix(base, "node"):
-				if w == "-e" || w == "--eval" || w == "-p" || w == "--print" {
+				if w == "-e" || w == "--eval" || w == "-p" || w == "--print" || w == "-pe" {
 					if seenOperand || i+1 >= len(args) {
 						return nil, false
 					}
 					i++
 					scripts = append(scripts, args[i])
+					continue
+				}
+				if code, ok := strings.CutPrefix(w, "--eval="); ok {
+					if seenOperand {
+						return nil, false
+					}
+					scripts = append(scripts, code)
 					continue
 				}
 				if w == "--no-warnings" || w == "--no-deprecation" {
@@ -1177,7 +1184,7 @@ func larkSedScripts(args []string) ([]string, bool) {
 			}
 			key, val, inline := strings.Cut(a, "=")
 			switch key {
-			case "--quiet", "--silent", "--regexp-extended":
+			case "--quiet", "--silent", "--regexp-extended", "--unbuffered":
 				if inline {
 					return nil, false
 				}
@@ -1206,7 +1213,7 @@ func larkSedScripts(args []string) ([]string, bool) {
 			}
 			for j := 1; j < len(a); j++ {
 				switch a[j] {
-				case 'n', 'E', 'r':
+				case 'n', 'E', 'r', 'u':
 				case 'e':
 					val := a[j+1:]
 					if j+1 == len(a) {

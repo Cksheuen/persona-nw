@@ -172,7 +172,7 @@ func (s *Service) acceptanceRecheckDigestEntry(ctx context.Context, g superviseS
 	}
 	e := prompts.SuperviseEntry{ID: t.ID, Title: t.Title, Kind: sigReview, Link: todoLink(web, t.ID), DoneWhen: t.Supervision.DoneWhen,
 		Detail: prompts.RenderAcceptanceRecheck(prompts.AcceptanceRecheck{Language: answerLanguage(string(s.botLang(ctx))), TodoID: t.ID, Key: p.Key, Reason: p.Reason})}
-	s.setEntryOrigin(ctx, t, web, &e)
+	s.setEntryTaskContext(ctx, t, web, &e)
 	return e, true
 }
 

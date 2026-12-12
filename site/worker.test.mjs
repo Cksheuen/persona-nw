@@ -188,6 +188,116 @@ test("/dl/*.gz serves a range so a cut download resumes", async () => {
   }
 });
 
+test("/dl/* evaluates HTTP If-Range preconditions per RFC 9110 §13.1.5", async () => {
+  const uploaded = new Date("2026-12-01T12:00:00.456Z");
+  const DL = bucket({
+    "b/x.gz": "0123456789",
+    "release/v2/x.gz": "abcdefghij",
+  }, uploaded);
+  const env = { ASSETS: dlAssets("b"), DL };
+  const get = (path, headers) => worker.fetch(new Request(`https://site.example${path}`, { headers }), env);
+
+  // Matching strong ETag and matching HTTP-date (truncated to seconds) serve 206 Partial Content.
+  for (const [path, validator, wantBody] of [
+    ["/dl/x.gz", '"b/x.gz"', "456789"],
+    ["/dl/x.gz", "Tue, 01 Dec 2026 12:00:00 GMT", "456789"],
+    ["/dl/v2/x.gz", '"release/v2/x.gz"', "efghij"],
+  ]) {
+    const r = await get(path, { range: "bytes=4-", "if-range": validator });
+    assert.equal(r.status, 206, `${path} ${validator}`);
+    assert.equal(await r.text(), wantBody, `${path} ${validator}`);
+    assert.equal(r.headers.get("content-range"), "bytes 4-9/10", `${path} ${validator}`);
+    assert.equal(r.headers.get("content-length"), "6", `${path} ${validator}`);
+  }
+
+  // Matching ETag with unsatisfiable range still returns 416.
+  const badRangeMatch = await get("/dl/x.gz", { range: "bytes=20-", "if-range": '"b/x.gz"' });
+  assert.equal(badRangeMatch.status, 416);
+  assert.equal(badRangeMatch.headers.get("content-range"), "bytes */10");
+
+  // Unmet If-Range (old ETag, weak ETag, wildcard, multi-tag, older/newer date, non-HTTP-date, garbage)
+  // ignores Range (even if out-of-bounds for the new shorter object) and returns full 200 OK.
+  for (const [validator, range] of [
+    ['"a/x.gz"', "bytes=4-"],
+    ['"a/x.gz"', "bytes=50-"],
+    ['W/"b/x.gz"', "bytes=4-"],
+    ['w/"b/x.gz"', "bytes=4-"],
+    ["*", "bytes=4-"],
+    ['"b/x.gz", "a/x.gz"', "bytes=4-"],
+    ["Mon, 30 Nov 2026 12:00:00 GMT", "bytes=4-"],
+    ["Wed, 02 Dec 2026 12:00:00 GMT", "bytes=4-"],
+    ["2026-12-01T12:00:00Z", "bytes=4-"],
+    ["not-a-validator", "bytes=4-"],
+    ["", "bytes=4-"],
+  ]) {
+    const r = await get("/dl/x.gz", { range, "if-range": validator });
+    assert.equal(r.status, 200, `${validator} (${range})`);
+    assert.equal(await r.text(), "0123456789", `${validator} (${range})`);
+    assert.equal(r.headers.get("content-range"), null, `${validator} (${range})`);
+    assert.equal(r.headers.get("content-length"), "10", `${validator} (${range})`);
+  }
+
+  // RFC 9110 §13.2.2 precedence: If-Match / If-None-Match take precedence over If-Range.
+  const failedMatch = await get("/dl/x.gz", { range: "bytes=4-", "if-range": '"a/x.gz"', "if-match": '"wrong"' });
+  assert.equal(failedMatch.status, 412);
+  const notMod = await get("/dl/x.gz", { range: "bytes=4-", "if-range": '"a/x.gz"', "if-none-match": '"b/x.gz"' });
+  assert.equal(notMod.status, 304);
+
+  // If-Range without Range is ignored and does not trigger an extra HEAD call.
+  const callsBefore = DL.calls.length;
+  const noRange = await get("/dl/x.gz", { "if-range": '"a/x.gz"' });
+  assert.equal(noRange.status, 200);
+  assert.equal(await noRange.text(), "0123456789");
+  assert.deepEqual(DL.calls.slice(callsBefore).map((c) => c[0]), ["get"]);
+
+  // Object rotation between head() and get(): cancels stale partial stream and returns full 200 OK of the new object.
+  let version = 1;
+  let cancelledStale = false;
+  const rotatingDL = {
+    async head(key) {
+      return {
+        key, size: 10, httpEtag: version === 1 ? '"v1"' : '"v2"', uploaded,
+        writeHttpMetadata(h) { h.set("content-type", "application/gzip"); },
+      };
+    },
+    async get(key, opts = {}) {
+      // Simulate release rotating between head() (v1) and get() (v2).
+      version = 2;
+      const data = "NEWRELEASE!!";
+      const ranged = Boolean(opts.range?.get?.("range"));
+      const slice = ranged ? data.slice(4) : data;
+      const body = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(slice));
+          controller.close();
+        },
+        cancel() {
+          if (ranged) cancelledStale = true;
+        },
+      });
+      return {
+        key,
+        size: data.length,
+        httpEtag: '"v2"',
+        uploaded,
+        ...(ranged ? { range: { offset: 4, length: slice.length } } : {}),
+        writeHttpMetadata(h) { h.set("content-type", "application/gzip"); },
+        body,
+      };
+    },
+  };
+  const rotated = await worker.fetch(
+    new Request("https://site.example/dl/x.gz", { headers: { range: "bytes=4-", "if-range": '"v1"' } }),
+    { ASSETS: dlAssets("b"), DL: rotatingDL },
+  );
+  assert.equal(rotated.status, 200);
+  assert.equal(await rotated.text(), "NEWRELEASE!!");
+  assert.equal(rotated.headers.get("etag"), '"v2"');
+  assert.equal(rotated.headers.get("content-range"), null);
+  assert.equal(rotated.headers.get("content-length"), "12");
+  assert.equal(cancelledStale, true, "stale partial R2 body must be cancelled before full fallback");
+});
+
 test("/dl/*.gz answers 304 when the client has it", async () => {
   const DL = bucket({ "a/x.gz": "0123456789" });
   const env = { ASSETS: dlAssets("a"), DL };

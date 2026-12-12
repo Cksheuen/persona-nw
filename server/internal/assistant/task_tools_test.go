@@ -202,9 +202,15 @@ func TestCoreTaskMCPWritesShareTheTodoLedger(t *testing.T) {
 	if _, err := e.s.reusableTodo(ctx, "owner", id, false); err != nil {
 		t.Fatalf("the creating chat cannot plan on the saved task: %v", err)
 	}
+	if p := todoNow(e.s, id).Supervision.parking(); p == nil || p.Until.IsZero() {
+		t.Fatalf("task_create saved an unbounded external wait: %+v", p)
+	}
 	res = call("task_update", `{"id":"`+id+`","notes":"Ready to review","quiet":true,"waiting_on":""}`)
 	if out := taskMCPReply[assistantwire.TaskWriteReply](t, res).Task; !out.Quiet || out.ID != created.ID || out.Notes != "Ready to review" || taskMCPReply[struct{ Status string }](t, res).Status != "Not started" {
 		t.Fatalf("update receipt: %s", res.Content[0].Text)
+	}
+	if p := todoNow(e.s, id).Supervision.parking(); p != nil {
+		t.Fatalf("task_update left a stale recheck: %+v", p)
 	}
 	path := "/api/v1/tasks/" + id
 	get := func() taskDetailRow {

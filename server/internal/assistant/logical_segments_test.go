@@ -797,6 +797,7 @@ func TestLogicalPhysicalDeliveryRequiresPositiveRefusalEvidence(t *testing.T) {
 		refused bool
 	}{
 		{errors.New("connection lost after physical dispatch"), false},
+		{&rpc.Error{Message: "the process is gone after physical dispatch"}, false},
 		{context.DeadlineExceeded, false},
 		{rpc.ErrClosed, false},
 		{apierr.ErrOffline, true},

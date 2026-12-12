@@ -18,8 +18,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// forgetUntold drops the signals that wait and what was told, as a manager restarted before its supervision message
-// went out has them: nothing in memory.
 func forgetUntold(s *Service) {
 	b := &s.supervise
 	b.mu.Lock()
@@ -31,7 +29,6 @@ func forgetUntold(s *Service) {
 	b.pending, b.sent = map[string]superviseSignal{}, map[string]string{}
 }
 
-// parked is refused without each thing it has to say: the refusal names what is missing, and the task is left as it was.
 func TestParkedIsRefusedWithoutEachRequiredField(t *testing.T) {
 	s, _, todo := newSupervisedService(t)
 	for _, tc := range []struct {
@@ -58,21 +55,16 @@ func TestParkedIsRefusedWithoutEachRequiredField(t *testing.T) {
 			t.Fatalf("%s: the ledger changed: %+v", tc.name, v)
 		}
 	}
-	// Everything missing is named at once.
 	_, err := reviewErr(s, todo.ID, map[string]any{"verdict": "parked"})
 	if err == nil || !strings.Contains(err.Error(), "reason (") || !strings.Contains(err.Error(), "waiting_on (") {
 		t.Fatalf("err = %v", err)
 	}
-	// The fields belong to parked alone.
 	if _, err := reviewErr(s, todo.ID, map[string]any{"verdict": "cancelled", "until": "3d"}); err == nil || !strings.Contains(err.Error(), "parked only") {
 		t.Fatalf("until on another verdict: %v", err)
 	}
-	// A needs_user that is no decision is refused; the refusal tells it it can park (#3926's refusal; its text is in
-	// testdata/prompts/tool_results/task_review.golden).
 	if _, err := reviewErr(s, todo.ID, map[string]any{"verdict": "needs_user", "note": "waits for the experiment's scope"}); err == nil {
 		t.Fatal("a needs_user that is no decision was not refused")
 	}
-	// Only the task's supervisor parks it, as for the other verdicts.
 	args := waitingPark()
 	args["todo_id"] = todo.ID
 	raw, _ := json.Marshal(args)
@@ -84,20 +76,26 @@ func TestParkedIsRefusedWithoutEachRequiredField(t *testing.T) {
 	}
 }
 
-// until: a duration that may count days, an RFC 3339 time, or nothing (a day).
-func TestParkUntil(t *testing.T) {
-	now := time.Date(2026, 11, 10, 9, 0, 0, 0, time.UTC)
-	for raw, want := range map[string]time.Duration{"": 24 * time.Hour, "3d": 72 * time.Hour, "2d12h": 60 * time.Hour, "36h": 36 * time.Hour,
-		"90m": 90 * time.Minute, "30d": 30 * 24 * time.Hour, "2026-11-14T09:00:00+08:00": 88 * time.Hour} {
-		at, err := parseParkUntil(raw, now)
-		if err != nil || !at.Equal(now.Add(want)) {
-			t.Errorf("%q: %v, %v; want %v", raw, at, err, now.Add(want))
-		}
+func TestTaskReviewParkRequiresExternalObjectAndIdleAgent(t *testing.T) {
+	s, f, todo := newSupervisedService(t)
+	agentTurn(s, f, proto.StatusWorking, "", 0)
+	_, err := reviewErr(s, todo.ID, waitingPark())
+	if err == nil || !strings.Contains(err.Error(), "still executing") || todoNow(s, todo.ID).Supervision.parking() != nil {
+		t.Fatalf("working Agent was parked: %v", err)
 	}
-	for _, raw := range []string{"soon", "d", "-1d", "3d-1h", "30d1m", "10s", "2026-11-14"} {
-		if at, err := parseParkUntil(raw, now); err == nil {
-			t.Errorf("%q was taken as %v", raw, at)
-		}
+	agentTurn(s, f, proto.StatusIdle, "", 0)
+	if _, err := reviewErr(s, todo.ID, waitingPark()); err != nil {
+		t.Fatalf("idle Agent with external evidence: %v", err)
+	}
+
+	s2, _, todo2 := newSupervisedService(t)
+	missing := waitingPark()
+	missing["waiting_on"] = parkDate
+	missing["until"] = time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	missing["evidence"] = map[string]any{"kind": "date", "next_actor": "external", "target": "a clock", "wake": "time passes"}
+	_, err = reviewErr(s2, todo2.ID, missing)
+	if err == nil || !strings.Contains(err.Error(), "observable external object") {
+		t.Fatalf("target-only date err = %v", err)
 	}
 }
 
@@ -133,7 +131,6 @@ func TestParkedTaskIsNotInNeedsYouAndSuppressesRoutineSignals(t *testing.T) {
 		p.Until.Before(start.Add(5*24*time.Hour)) || p.Until.After(time.Now().Add(5*24*time.Hour)) {
 		t.Fatalf("parked = %+v", p)
 	}
-	// The to-do as the apps get it: supervision.state and supervision.parked, and no ask.
 	listed := listedTodos(t, s)[todo.ID]
 	sup, _ := listed["supervision"].(map[string]any)
 	parked, _ := sup["parked"].(map[string]any)
@@ -167,7 +164,6 @@ func TestParkedTaskIsNotInNeedsYouAndSuppressesRoutineSignals(t *testing.T) {
 	if b, ok := s.briefOfTodo(todo.ID); !ok || !later.After(b.DueAt) || b.Overdue != nil {
 		t.Fatalf("the brief's clock: %+v, %v", b, ok)
 	}
-	// The same task, not parked, does raise them: the checks above are not empty.
 	open := cur
 	open.Supervision = v.clone()
 	open.Supervision.State = ""
@@ -177,12 +173,10 @@ func TestParkedTaskIsNotInNeedsYouAndSuppressesRoutineSignals(t *testing.T) {
 	if _, ok := taskOrphan(open, []orphanAgent{{machine: "box", session: "s1", reachable: true}}, later); !ok {
 		t.Fatal("the task is not orphaned when it is not parked")
 	}
-	// The snapshot's task line says it is parked, until when and why.
 	if h, _ := taskHealth(cur, nil, time.Now()); !strings.Contains(h, "已搁置到") || !strings.Contains(h, "等别人") ||
 		!strings.Contains(h, "The design team has to pick the icon set first") {
 		t.Fatalf("health = %q", h)
 	}
-	// A task that is done is not parked.
 	if _, err := reviewErr(s, todo.ID, map[string]any{"verdict": "cancelled", "note": "no longer wanted"}); err != nil {
 		t.Fatal(err)
 	}
@@ -237,8 +231,6 @@ func TestParkedTaskDoesNotReplayAnUntoldTurnSignal(t *testing.T) {
 	}
 }
 
-// At its time a parked task comes back to its supervisor once: not before, not a second time while the supervisor has
-// time to act on it, not again after a restart once a message carried it, and not lost by a restart before one did.
 func TestParkedDueComesOnceAtItsTimeAndAfterARestart(t *testing.T) {
 	s, f, todo := newSupervisedService(t)
 	ctx := context.Background()
@@ -297,7 +289,6 @@ func TestParkedDueComesOnceAtItsTimeAndAfterARestart(t *testing.T) {
 	if got := len(f.notices()); got != before+1 {
 		t.Fatalf("%d supervision messages, want one", got-before)
 	}
-	// Still parked (the supervisor has not acted), and parked again it is due again at its new time, once.
 	if st := todoNow(s, todo.ID).Supervision.State; st != reviewParked {
 		t.Fatalf("state = %q", st)
 	}
@@ -316,9 +307,7 @@ func TestParkedDueComesOnceAtItsTimeAndAfterARestart(t *testing.T) {
 	}
 }
 
-// A parked_due the supervisor never acted on (its turn ended on a model API error, a 429, and wrote no task_review) is
-// told again parkedDueResendAfter later, as a numbered resend, at most maxParkedDueResends times; a task_review that
-// parks it again stops the resends of the old park (#14048).
+// An unanswered reminder is retried up to the cap. A new park stops retries for the old one.
 func TestUnansweredParkedDueIsResentAndCapped(t *testing.T) {
 	s, f, todo := newSupervisedService(t)
 	ctx := context.Background()
@@ -360,7 +349,6 @@ func TestUnansweredParkedDueIsResentAndCapped(t *testing.T) {
 			return r != nil && r.DueResends == n
 		})
 	}
-	// The cap: no further reminder for this park, however long it stays unanswered.
 	forgetSignals(t, s)
 	told := func() time.Time { r := todoNow(s, todo.ID).Supervision.parking(); return laterTime(r.DueAt, r.Until) }()
 	for _, d := range []time.Duration{2 * parkedDueResendAfter, 24 * time.Hour, 20 * 24 * time.Hour} {
@@ -369,7 +357,6 @@ func TestUnansweredParkedDueIsResentAndCapped(t *testing.T) {
 	if got := pendingKinds(s, todo.ID); slices.Contains(got, sigParkedDue) {
 		t.Fatalf("resent past the cap: %v", got)
 	}
-	// The supervisor parks it again: the new park starts with no reminder told, and the old one's resends are over.
 	forgetSignals(t, s) // an independent contact-age signal from the long clock advance is irrelevant to this timer
 	args = waitingPark()
 	args["reason"], args["until"] = "The design team moved its review to next week", "1h"
@@ -385,10 +372,10 @@ func TestUnansweredParkedDueIsResentAndCapped(t *testing.T) {
 	}
 }
 
-// Typed external replies are reminders, never a reason to forbid waiting.
 func TestExternalReplyReparksOnlyRemind(t *testing.T) {
 	s, f, todo := newSupervisedService(t)
 	for n := 1; n <= 6; n++ {
+		agentTurn(s, f, proto.StatusIdle, "", 0)
 		if _, err := reviewErr(s, todo.ID, waitingPark()); err != nil {
 			t.Fatalf("park %d: %v", n, err)
 		}
@@ -397,6 +384,10 @@ func TestExternalReplyReparksOnlyRemind(t *testing.T) {
 		}
 	}
 	agentTurn(s, f, proto.StatusWorking, "", 0)
+	if _, err := reviewErr(s, todo.ID, waitingPark()); err == nil || !strings.Contains(err.Error(), "still executing") {
+		t.Fatalf("working Agent park err = %v", err)
+	}
+	agentTurn(s, f, proto.StatusIdle, "", 0)
 	if _, err := reviewErr(s, todo.ID, waitingPark()); err != nil {
 		t.Fatal(err)
 	}
@@ -405,8 +396,6 @@ func TestExternalReplyReparksOnlyRemind(t *testing.T) {
 	}
 }
 
-// A parked task whose agent starts a turn again is parked no longer and is supervised as before: the signals it was
-// spared come back, and its time no longer brings it up.
 func TestParkedTaskLeavesParkedWhenItsAgentWorksAgain(t *testing.T) {
 	s, f, todo := newSupervisedService(t)
 	ctx := context.Background()
@@ -415,7 +404,6 @@ func TestParkedTaskLeavesParkedWhenItsAgentWorksAgain(t *testing.T) {
 	if _, err := reviewErr(s, todo.ID, args); err != nil {
 		t.Fatal(err)
 	}
-	// Due and waiting to be told when its agent starts a turn: the signal is moot.
 	s.supervise.mu.Lock()
 	s.supervise.init()
 	s.supervise.last = time.Now()
@@ -441,18 +429,18 @@ func TestParkedTaskLeavesParkedWhenItsAgentWorksAgain(t *testing.T) {
 	if s.parkedSession("box", "s1") {
 		t.Fatal("follow-ups still held")
 	}
-	// Supervised normally again: a turn that stops short is told, and a finished one waits for review.
 	f.judge = `{"verdict":"not_done","reason":"half way"}`
 	agentTurn(s, f, proto.StatusDone, "Half of it is in.", 0)
 	waitFor(t, "the stop's signal", func() bool { return signalled(s, f, todo.ID, sigIdle, "Agent 停下了，但没做完") })
 	if sigs := watchSignals(todoNow(s, todo.ID), nil, time.Now().Add(30*24*time.Hour)); len(sigs) != 0 {
 		t.Fatalf("its old time still brings it up: %+v", sigs)
 	}
-	waitsForReview(t, s, f, todo.ID, "All of it is in.")
+	if _, err := reviewErr(s, todo.ID, waitingPark()); err != nil {
+		t.Fatal(err)
+	}
+	waitsForReview(t, s, f, todo.ID, "Fixed the landscape login crash and verified the regression test.")
 }
 
-// Only a task parked for the owner's priority call concerns the owner: the daily digest lists it with its reason, and
-// it is still not in their Needs you.
 func TestDigestListsATaskParkedForTheOwnersPriorityCall(t *testing.T) {
 	s, _, todo := newSupervisedService(t)
 	ctx := context.Background()
@@ -488,8 +476,7 @@ func TestDigestListsATaskParkedForTheOwnersPriorityCall(t *testing.T) {
 	}
 }
 
-// Queue admission records DueAt before the relay drains. That receipt must not
-// invalidate the exact reminder which is still waiting to reach its supervisor.
+// Queue admission records DueAt before delivery. The queued reminder must remain valid.
 func TestParkedDueQueueReceiptKeepsReminderDeliverable(t *testing.T) {
 	s, f, todo := newSupervisedService(t)
 	ctx := t.Context()
@@ -557,11 +544,7 @@ func TestParkedDueQueueReceiptKeepsReminderDeliverable(t *testing.T) {
 	}
 }
 
-// A decision recorded on a parked task (#8044): the owner's own call ends a parking that waits for them or for someone
-// else and goes to the task's supervisor; anything else leaves the parking alone.
-
-// ownerAnswersCard has the owner answer a question card of the task's agent (s1 on box) with answer. The card is
-// made as the manager makes it when the agent asks (createdCard), so it counts for the task the agent works on.
+// ownerAnswersCard answers a question from the task's bound Agent.
 func ownerAnswersCard(s *Service, question, answer string) {
 	s.InteractionResolved(context.Background(), InteractionResolved{
 		Interaction: createdCard(s, proto.Interaction{ID: "ix_" + randomHex(4), MachineID: "box", SessionID: "s1", Kind: proto.IxQuestion,
@@ -569,7 +552,6 @@ func ownerAnswersCard(s *Service, question, answer string) {
 		Resolution: proto.Resolution{Answers: map[string]string{question: answer}}, Status: "resolved"})
 }
 
-// writeDecision has the owner write a decision on to-do id by hand, as the apps do.
 func writeDecision(t *testing.T, s *Service, id, question, choice string) {
 	t.Helper()
 	rec := httptest.NewRecorder()
@@ -608,7 +590,6 @@ func TestOwnersDecisionEndsAParkingThatWaitsForThem(t *testing.T) {
 			t.Errorf("the message lacks %q:\n%s", want, n)
 		}
 	}
-	// Handling belongs to the role-scoped system policy, not every decision event.
 	for _, manual := range []string{"搁置期间记下决定的：", "agent_send", "task_review"} {
 		if strings.Contains(n, manual) {
 			t.Errorf("the event repeats handling policy %q:\n%s", manual, n)
@@ -664,7 +645,6 @@ func TestDecisionThatEndedAParkingIsToldAfterARestart(t *testing.T) {
 	if got := pendingKinds(s, todo.ID); !slices.Equal(got, []string{sigParkDecided}) {
 		t.Fatalf("signals after the restart: %v", got)
 	}
-	// Its supervisor reviews it: what waited is answered.
 	if _, err := reviewErr(s, todo.ID, map[string]any{"verdict": "cancelled", "note": "Ada took it over"}); err != nil {
 		t.Fatal(err)
 	}
@@ -736,9 +716,7 @@ func TestParkedDueCarriesTheRecordedDecisions(t *testing.T) {
 	}
 }
 
-// The decision is stored but the ledger cannot be written as it ends the parking: the request that recorded it
-// succeeds all the same, and the watch ends the parking from the stored decision once the ledger can be written, and
-// tells the supervisor.
+// The watch ends the park and notifies its supervisor once the stored decision can update the ledger.
 func TestDecisionStoredWhileTheLedgerFailsStillEndsTheParking(t *testing.T) {
 	database := &ledgerDown{DB: todoTestDB(t)}
 	s, f, todo := newSupervisedServiceOn(t, overrideDB(database.DB, database))
@@ -828,5 +806,37 @@ func TestDecisionReachesTheSupervisorThatParkedAgainBeforeItWasTold(t *testing.T
 	}
 	if cur := todoNow(s, todo.ID); cur.Supervision.state(cur) != reviewParked {
 		t.Fatalf("no longer parked: %+v", cur.Supervision)
+	}
+}
+
+func TestParkRestoreAfterSideTurn(t *testing.T) {
+	supervisedBubble(t, exerciseParkRestoreTimeline)
+}
+
+func exerciseParkRestoreTimeline(t *testing.T, s *Service, f *fakeHub, todo Todo) {
+	time.Sleep(time.Until(time.Date(2000, 1, 1, 12, 16, 0, 0, time.UTC))) // sleep-ok: advances the test clock to 20:16 CST
+	args := waitingPark()
+	args["until"] = "2h24m"
+	if _, err := reviewErr(s, todo.ID, args); err != nil {
+		t.Fatal(err)
+	}
+	original := todoNow(s, todo.ID).Supervision.parking()
+	time.Sleep(54 * time.Minute) // sleep-ok: 21:10 CST on the test clock
+	agentTurn(s, f, proto.StatusWorking, "", 0)
+	f.setItems(proto.Item{Kind: proto.KindText, Role: "user", From: "peer-agent", Text: "Check the other conversation"},
+		proto.Item{Kind: proto.KindText, Role: "assistant", Text: "The other conversation's batch is done."})
+	time.Sleep(2 * time.Minute) // sleep-ok: 21:12 CST on the test clock
+	agentTurn(s, f, proto.StatusDone, "", 0)
+	waitFor(t, "restored park", func() bool {
+		r := todoNow(s, todo.ID).Supervision.parking()
+		return r != nil && !r.ParkRestoredAt.IsZero()
+	})
+	cur := todoNow(s, todo.ID)
+	r := cur.Supervision.parking()
+	if !r.Until.Equal(original.Until) || r.Reason != original.Reason {
+		t.Fatalf("restore changed the original wait: %+v", r)
+	}
+	if due, ok := parkedDueSignal(cur, original.Until); !ok || due.Kind != sigParkedDue || due.Key != parkDueKey(original) {
+		t.Fatalf("original 22:40 reminder missing: %+v", due)
 	}
 }

@@ -39,6 +39,7 @@ type pushOutcome struct {
 	devices, reachable, kept int
 	held                     string
 	dropped                  string
+	gradingBasis             string
 }
 
 func (o pushOutcome) reason() string {
@@ -87,7 +88,11 @@ func (h *Hub) notifyDoneUnder(owner, kind, machineID, machine, sessionID, title,
 		h.emitToExtensions(owner, "agent.finished", map[string]any{"machine_id": machineID, "machine": machine, "session_id": sessionID, "title": title})
 	}
 	policy.manager, policy.title, policy.body = owner, title, text
-	return h.notifyAcrossTransports(owner, kind, build, policy, collapseID, card, wants)
+	out := h.notifyAcrossTransports(owner, kind, build, policy, collapseID, card, wants)
+	if policy.scheduledBriefing && out.held == "" {
+		out.gradingBasis = assistantwire.GradingBasisScheduledBriefing
+	}
+	return out
 }
 
 func (h *Hub) notifyAcrossTransports(owner, kind string, build localized, policy pushPolicy, collapse, card string, wants pushWants) pushOutcome {

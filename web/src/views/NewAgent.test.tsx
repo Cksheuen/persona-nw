@@ -11,7 +11,8 @@ vi.mock("../lib/current-assistant", async () => {
   const store = (await import("../lib/store")) as unknown as { useStore: <T>(select: (s: { machines: unknown[] }) => T) => T };
   return { useScopedMachines: () => store.useStore((s) => s.machines) };
 });
-vi.mock("../lib/store", () => ({ getState: () => state, useStore: (selector: (value: { machines: Machine[] }) => unknown) => selector(state), hubHas: () => false }));
+// since #29558 NewAgent's Add computer entry loads ui-placements-client, which subscribes to these when it loads; no test sends one
+vi.mock("../lib/store", () => ({ getState: () => state, useStore: (selector: (value: { machines: Machine[] }) => unknown) => selector(state), hubHas: () => false, onUIPlacementMessage: () => () => {}, onHubEvent: () => () => {}, onAppSocket: () => () => {} }));
 vi.mock("react-dom", async (original) => ({ ...(await original<typeof import("react-dom")>()), createPortal: (children: React.ReactNode) => children }));
 
 import { NewAgent } from "./NewAgent";

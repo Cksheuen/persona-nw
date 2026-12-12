@@ -20,6 +20,8 @@ import (
 
 type taskReadProjection struct {
 	summary      assistantwire.TaskSummary
+	view         assistantwire.TodoSummary
+	wait         *assistantwire.TodoWait
 	nextChangeAt time.Time
 	listed       bool
 }

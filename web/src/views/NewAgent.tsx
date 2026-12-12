@@ -1064,7 +1064,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
   const helpBlock = helpLauncher ? launcherBlock(helpLauncher) : null;
   // what a launcher ID is called (#5029): this computer's launchers first, then the model configuration's providers
   const names: Named[] = [...launchers, ...providerNames];
-  const rule = effortRule(agent, listEntry);
+  const rule = effortRule(agent, listEntry, models.list);
   const efforts = effortChoices(models.list, model, followed, rule);
   const effortsKey = efforts.join(" ");
   const effortsSettled = rule !== "listed" || models.list !== undefined || Boolean(models.error);

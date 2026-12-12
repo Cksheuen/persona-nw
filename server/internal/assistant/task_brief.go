@@ -176,6 +176,8 @@ type BriefEvent struct {
 	Added         []string      `json:"added,omitempty"`
 	Dropped       []string      `json:"dropped,omitempty"`
 	Approval      *BriefRequest `json:"approval,omitempty"`
+	DecisionID    string        `json:"decision_id,omitempty"`
+	ScopeRevision time.Time     `json:"scope_revision,omitzero"`
 	// Entries are the memory entries a memory event's start carried, SensitiveEntries the sensitive ones among them
 	// (#13532): what the first message took of the user's memory, for the owner to check.
 	Entries          []string `json:"entries,omitempty"`
@@ -741,9 +743,9 @@ func (s *Service) taskLineage(id string) []LineageStep {
 // each brief with their links, and the conversations each brief names. Reading them for every to-do would read every
 // link n times (#5995).
 type briefLinks struct {
-	of    map[string]string                   // brief id by to-do id
-	on    map[string]map[string]taskBriefLink // the links on a brief, by brief id and to-do id
-	convs map[string][]string                 // conversations referenced by each brief (record, request, log)
+	Of    map[string]string                   // brief id by to-do id
+	On    map[string]map[string]taskBriefLink // the links on a brief, by brief id and to-do id
+	Convs map[string][]string                 // conversations referenced by each brief (record, request, log)
 }
 
 func briefConversationsOf(rec briefRecord, log []BriefEvent) []string {
@@ -777,22 +779,22 @@ func (s *Service) briefLinksNow() briefLinks {
 	defer b.mu.Unlock()
 	b.init()
 	out := briefLinks{
-		of:    make(map[string]string, len(b.links)),
-		on:    map[string]map[string]taskBriefLink{},
-		convs: map[string][]string{},
+		Of:    make(map[string]string, len(b.links)),
+		On:    map[string]map[string]taskBriefLink{},
+		Convs: map[string][]string{},
 	}
 	for todo, l := range b.links {
-		out.of[todo] = l.Brief
+		out.Of[todo] = l.Brief
 		if l.Brief == "" {
 			continue
 		}
-		on := out.on[l.Brief]
+		on := out.On[l.Brief]
 		if on == nil {
 			on = map[string]taskBriefLink{}
-			out.on[l.Brief] = on
+			out.On[l.Brief] = on
 			if tb := b.briefs[l.Brief]; tb != nil {
 				if cs := briefConversationsOf(tb.rec, tb.st.Log); len(cs) > 0 {
-					out.convs[l.Brief] = cs
+					out.Convs[l.Brief] = cs
 				}
 			}
 		}
@@ -884,7 +886,7 @@ func (s *Service) withBriefFrom(t Todo, links briefLinks) Todo {
 	if v, ok := s.briefOfTodo(t.ID); ok {
 		t.Brief = &v
 		t = withoutRequestEcho(t, v)
-		t.Lineage = s.lineageOf(t.ID, links.on[links.of[t.ID]])
+		t.Lineage = s.lineageOf(t.ID, links.On[links.Of[t.ID]])
 	}
 	return t
 }
@@ -1216,16 +1218,6 @@ func ownerAsked(b TaskBrief) bool {
 }
 
 // ---- who asked ----
-
-// toolCallerKey carries the conversation a model's tool call came from (Tool), for what is made deep inside a tool to
-// say who asked for it. The hub's own calls of a tool (runTool) carry none.
-type toolCallerKey struct{}
-
-type toolCaller struct{ machine, conversation string }
-
-func withToolCaller(ctx context.Context, machine, conversation string) context.Context {
-	return context.WithValue(ctx, toolCallerKey{}, toolCaller{machine, conversation})
-}
 
 // briefOrigin is who started the work conversation is handing out now, read off that conversation on machine: the
 // latest message in it decides. One the owner wrote is the request, verbatim. One Persona or another conversation put

@@ -5,7 +5,8 @@ without mac.link_bundle_id or PERSONA_LINK_BUNDLE_ID it takes the app's register
 identity at all it stops and says what to set. Both helpers' grants are tied to their code while signed ad hoc, so each
 build is kept by a hash of its own sources and its narrow kit (PersonaScreenCore, PersonaInputKit) and reused until they
 change; a change elsewhere (PersonaScreenKit's tiers) builds nothing. With mac.link_signing_identity the helpers are
-signed with that certificate. The script runs for real in a temporary copy of the files it reads, with xcrun, go, lipo,
+signed with that certificate; when the session cannot reach the keychain, the failure says where to sign (#29818).
+The script runs for real in a temporary copy of the files it reads, with xcrun, go, lipo,
 codesign and git replaced by stubs, so nothing is built, signed or installed.
 """
 import json
@@ -33,7 +34,11 @@ COPIED_TREES = ('apple/PersonaLink/Sources/PersonaScreen', 'apple/Packages/Perso
 STUBS = {
     'go': 'while [ $# -gt 0 ]; do [ "$1" = -o ] && : > "$2"; shift; done',
     'lipo': 'while [ $# -gt 0 ]; do [ "$1" = -output ] && : > "$2"; shift; done',
+    # MOCK_CODESIGN_FAIL: signing with a certificate fails with that message, as codesign prints it.
     'codesign': 'echo "$*" >> "$CODESIGN_LOG"\n'
+                'if [ -n "${MOCK_CODESIGN_FAIL:-}" ] && [ "${1:-}" = --force ] && [ "${3:-}" != - ]; then\n'
+                '  echo "${!#}: $MOCK_CODESIGN_FAIL" >&2; exit 1\n'
+                'fi\n'
                 'if [ "${1:-}" = -d ]; then\n'
                 '  target="${!#}"\n'
                 '  case "$target" in\n'
@@ -202,6 +207,24 @@ class MacLinkBundleIdTests(unittest.TestCase):
         self.assertTrue(all('--sign Apple Development: Sample (TEAM123456) ' in line for line in self.log.read_text().splitlines() if '--identifier ' in line),
                         'the app, connector and node keep the same certificate as the screen and input helpers')
         self.assertEqual(self.swift_builds('PersonaScreen'), 1, 'a signature is not a build: the kept helpers are signed')
+
+    def test_a_keychain_the_session_cannot_reach_says_where_to_sign(self):
+        """From SSH, or a terminal outside the graphical login session, codesign can't reach the login keychain even
+        when it is unlocked: codesign's own message, then where to run the same command; still a failure (#29818)."""
+        config = {'app': {'bundle_id': 'org.sample.assistant'},
+                  'mac': {'link_signing_identity': 'Apple Development: Sample (TEAM123456)'}}
+        result = self.build(config, MOCK_CODESIGN_FAIL='errSecInternalComponent')
+        self.assertEqual(result.returncode, 1, "codesign's own exit status")
+        self.assertRegex(result.stderr, r'Persona Screen\.app: errSecInternalComponent\n')
+        self.assertEqual(result.stderr.count('cannot reach the login keychain'), 1, result.stderr)
+        self.assertIn('Unlocking the keychain does not help', result.stderr)
+        self.assertIn('Terminal.app', result.stderr)
+        self.assertIn(f'  cd {self.root} && ./scripts/app/mac-link.sh build\n', result.stderr)
+
+        other = self.build(config, MOCK_CODESIGN_FAIL='The specified item could not be found in the keychain.')
+        self.assertEqual(other.returncode, 1)
+        self.assertIn('Persona Screen.app: The specified item could not be found in the keychain.', other.stderr)
+        self.assertNotIn('login keychain', other.stderr, 'another failure: only what codesign said')
 
     def test_the_exported_app_identity_names_it_without_a_config(self):
         screen, signed = self.built_ids(self.build(PERSONA_BUNDLE_ID='org.sample.exported'))

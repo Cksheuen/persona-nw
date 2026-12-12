@@ -1,4 +1,5 @@
 import BeautifulUI
+import PersonaModuleAPI
 import SwiftUI
 import PersonaWire
 
@@ -127,10 +128,11 @@ struct InboxPage: View {
     @Binding var path: NavigationPath
     @ObservedObject var accountState: InboxAccountState
     var embedded = false
-    @StoredValue("inbox.source") private var source = ""
-    @StoredValue("inbox.kind") private var kind = ""     // "" all, agent, dm, mention, group, mail
+    @StoredValue("inbox.source") private var storedSource = ""
+    @StoredValue("inbox.kind") private var storedKind = ""     // "" all, agent, dm, mention, group, mail
     @StoredValue("inbox.folder") private var storedFolder = "" // "" all folders, "/" unfiled, or a folder path
     @State private var query = ""
+    @State private var searchPresented = false
     @State private var itemMemo = InboxProjectionMemo()
     @State private var sourceOptions: [InboxSourceChoice] = []
     private var accounts: [MailAccount] {
@@ -179,6 +181,17 @@ struct InboxPage: View {
     @State private var picked: Set<String>?
     private var store: InboxStore { .shared }
     private var foldersStore: InboxFoldersStore { .shared }
+    private var layout: SecondaryLayout<InboxListPlacement> { SecondaryLayout(model.hub) }
+
+    private var source: String {
+        get { layout.choice(.sourceScopes) == .hidden ? "" : storedSource }
+        nonmutating set { storedSource = newValue }
+    }
+
+    private var kind: String {
+        get { layout.choice(.filters) == .hidden ? "" : storedKind }
+        nonmutating set { storedKind = newValue }
+    }
 
     /// The kind filters, by key.
     static let kinds = [("mention", String(localized: "@Me")), ("dm", String(localized: "DMs")), ("group", String(localized: "Group chat")), ("mail", String(localized: "Mail [Assistant View 3d708e]")), ("agent", String(localized: "Agent"))]
@@ -192,7 +205,7 @@ struct InboxPage: View {
     }
 
     private var activeFolder: String {
-        foldersStore.effectiveFolder(storedFolder, hasFiledItems: hasFiledItems)
+        layout.choice(.folders) == .hidden ? "" : foldersStore.effectiveFolder(storedFolder, hasFiledItems: hasFiledItems)
     }
 
     private var itemProjection: InboxProjection {
@@ -225,6 +238,17 @@ struct InboxPage: View {
         #if os(iOS)
         if history {
             InboxHistoryList(focus: historyFocus)
+        } else if layout.choice(.search) == .more {
+            list
+                .safeAreaInset(edge: .top, spacing: Theme.Space.flush) {
+                    if searchPresented {
+                        TextField("Search Titles, Senders, and Content", text: $query)
+                            .textFieldStyle(.roundedBorder)
+                            .padding(.horizontal, Theme.Space.page)
+                    }
+                }
+        } else if layout.choice(.search) == .hidden {
+            list
         } else {
             list.pageSearchable(text: $query, prompt: String(localized: "Search Titles, Senders, and Content"))
         }
@@ -307,6 +331,9 @@ struct InboxPage: View {
                 .onChange(of: sourceVisibility) { _, visibility in keepSelectedFilterVisible(visibility) }
                 // The section bar (#9053): text in the search shows All, clearing it brings the choice back.
                 .onChange(of: query) { _, text in bar.search(text) }
+                .onChange(of: layout.choice(.search)) { _, choice in
+                    if choice == .hidden { query = ""; searchPresented = false }
+                }
                 // The Inbox entered again while this page stayed up (the place in front chosen again, a widget, a quick
                 // action, its tab on visionOS): Needs You, as every entry opens, so a choice left on FYI or Done
                 // can't hide new requests.
@@ -664,17 +691,15 @@ struct InboxPage: View {
     }
 
     @ToolbarContentBuilder private var ordinaryToolbar: some ToolbarContent {
-        ToolbarItem(placement: .principal) { InboxViewSwitch(history: $history) }
+        ToolbarItem(placement: .principal) { historyControl }
         if model.isMultiHub {
             // Each hub has its own inbox (docs/protocol/multi-hub.md「Terminology」): whose this is, and the others.
             ToolbarItem(placement: .topBarLeading) { HubSwitcher(compact: true) }
         }
         // the list's own actions: not over History
         if !history {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("Select") { withAnimation(Theme.Motion.standard) { picked = [] } }
-                    .disabled(pickable.isEmpty)
-                    .accessibilityIdentifier("inbox.select")
+            if layout.shows(.selectionActions) {
+                ToolbarItem(placement: .topBarTrailing) { selectButton }
             }
             ToolbarItem(placement: .topBarTrailing) { moreMenu(selection: false) }
         }
@@ -687,8 +712,11 @@ struct InboxPage: View {
 
     /// iPhone shell: one trailing action; selection and the hub scope join the page's other settings.
     @ToolbarContentBuilder private var phoneToolbar: some ToolbarContent {
-        ToolbarItem(placement: .principal) { InboxViewSwitch(history: $history) }
+        ToolbarItem(placement: .principal) { historyControl }
         if !history {
+            if layout.choice(.selectionActions) == .pinned {
+                ToolbarItem(placement: .topBarTrailing) { selectButton }
+            }
             ToolbarItem(placement: .topBarTrailing) { moreMenu(selection: true) }
         }
         #if os(iOS)
@@ -698,12 +726,26 @@ struct InboxPage: View {
         #endif
     }
 
+    @ViewBuilder private var historyControl: some View {
+        if layout.shows(.history) {
+            InboxViewSwitch(history: $history)
+        } else if history {
+            Button("Inbox") { history = false }
+        } else {
+            ConnectionTitle(title: String(localized: "Inbox"))
+        }
+    }
+
+    private var selectButton: some View {
+        Button("Select") { withAnimation(Theme.Motion.standard) { picked = [] } }
+            .disabled(pickable.isEmpty)
+            .accessibilityIdentifier("inbox.select")
+    }
+
     private func moreMenu(selection: Bool) -> some View {
         Menu {
+            if layout.shows(.selectionActions, at: .more, native: selection ? .more : .pinned) { selectButton }
             if selection {
-                Button("Select") { withAnimation(Theme.Motion.standard) { picked = [] } }
-                    .disabled(pickable.isEmpty)
-                    .accessibilityIdentifier("inbox.select")
                 if model.isMultiHub, let current = model.hub?.group {
                     Picker("hub", selection: Binding(get: { current }, set: { model.selectHub($0) })) {
                         ForEach(model.groupIDs, id: \.self) { g in
@@ -714,6 +756,7 @@ struct InboxPage: View {
                 }
                 Divider()
             }
+            layoutMenuItems
             if model.assistantMain != nil {
                 Button { showingBackgroundActivity = true } label: {
                     Label("Background activity", systemImage: Theme.Icon.recent)
@@ -730,7 +773,7 @@ struct InboxPage: View {
             }
             Button { showingMutes = true } label: { Label("Muted [Inbox Mutes View e5e468]", systemImage: Theme.Icon.mute) }
             Button { showingRules = true } label: { Label("Rules [Inbox Policy]", systemImage: Theme.Icon.inboxRule) }
-            if foldersStore.supported {
+            if foldersStore.supported, layout.choice(.folders) != .hidden {
                 Button { showingFolders = true } label: { Label("Folders…", systemImage: Theme.Icon.folder) }
                     .accessibilityIdentifier("inbox.foldersSettings")
             }
@@ -748,6 +791,33 @@ struct InboxPage: View {
         } label: { ThemedIcon(Theme.Icon.moreMenu) }
         .accessibilityLabel("More")
         .accessibilityIdentifier("inbox.more")
+    }
+
+    @ViewBuilder private var layoutMenuItems: some View {
+        if layout.choice(.search) == .more {
+            Button { searchPresented.toggle(); if !searchPresented { query = "" } } label: {
+                Label("Search Inbox", systemImage: Theme.Icon.search)
+            }
+        }
+        if layout.choice(.history) == .more {
+            Button { history = true } label: { Label("History [Inbox]", systemImage: Theme.Icon.recent) }
+        }
+        if layout.choice(.filters) == .more {
+            Picker("Inbox Filters", selection: $storedKind) {
+                Text("All").tag("")
+                ForEach(Self.kinds, id: \.0) { key, title in
+                    if sourceVisibility.shows(kind: key) { Text(title).tag(key) }
+                }
+            }
+        }
+        if layout.choice(.sourceScopes) == .more { sourcePicker(sourceChoices) }
+        if foldersShown, layout.choice(.folders) == .more {
+            Picker("Folders", selection: $storedFolder) {
+                Text("All folders").tag("")
+                Text("Unfiled").tag(InboxFolders.unfiledFilter)
+                ForEach(itemProjection.knownFolders, id: \.self) { folder in Text(folder).tag(folder) }
+            }
+        }
     }
 
     /// The picked items the list still has open (one filed meanwhile, elsewhere, drops out).
@@ -994,11 +1064,13 @@ struct InboxPage: View {
                 .listRowInsets(EdgeInsets(top: Theme.Space.xs, leading: Theme.Space.page, bottom: Theme.Space.xs, trailing: Theme.Space.page))
                 .listRowSeparator(.hidden)
                 .themedRow()
-            filters
-                .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 8, trailing: 0))
-                .listRowSeparator(.hidden)
-                .themedRow()
-            if foldersShown {
+            if layout.shows(.filters) || layout.shows(.sourceScopes) {
+                filters
+                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 8, trailing: 0))
+                    .listRowSeparator(.hidden)
+                    .themedRow()
+            }
+            if foldersShown, layout.shows(.folders) {
                 InboxFolderBar(snapshot: projection.folderBar) { next in
                     storedFolder = next
                 }
@@ -1499,12 +1571,16 @@ struct InboxPage: View {
         return choices
     }
 
+    private func sourcePicker(_ choices: [InboxProjection.Source]) -> some View {
+        Picker("Source", selection: $storedSource) {
+            Text("All").tag("")
+            ForEach(choices) { choice in Text(choice.name).tag(choice.id) }
+        }
+    }
+
     private func sourceMenu(_ choices: [InboxProjection.Source]) -> some View {
         Menu {
-            Picker("Source", selection: $source) {
-                Text("All").tag("")
-                ForEach(choices) { choice in Text(choice.name).tag(choice.id) }
-            }
+            sourcePicker(choices)
         } label: {
             Chip(text: choices.first(where: { $0.id == source })?.name ?? String(localized: "Source"),
                  symbol: Theme.Icon.connectors, look: source.isEmpty ? .neutral : .tint(Theme.accent))
@@ -1527,15 +1603,15 @@ struct InboxPage: View {
         if AppStyle.current.usesBeautifulUI {
             LarkFlowLayout(spacing: Theme.Space.xs, lineSpacing: Theme.Space.sm) {
                 filterChip(String(localized: "All"), on: source.isEmpty && kind.isEmpty) { source = ""; kind = "" }
-                if !sourceOptions.isEmpty || !itemProjection.labelSources.isEmpty {
+                if layout.shows(.sourceScopes) && (!sourceOptions.isEmpty || !itemProjection.labelSources.isEmpty) {
                     sourceMenu(sourceChoices)
-                } else {
+                } else if layout.shows(.sourceScopes) {
                     ForEach(sourceChoices) { choice in
                         filterChip(choice.name, on: source == choice.id) { source = source == choice.id ? "" : choice.id }
                     }
                 }
                 ForEach(Self.kinds, id: \.0) { k, title in
-                    if sourceVisibility.shows(kind: k) {
+                    if layout.shows(.filters) && sourceVisibility.shows(kind: k) {
                         filterChip(title, on: kind == k) { kind = kind == k ? "" : k }
                     }
                 }
@@ -1558,9 +1634,9 @@ struct InboxPage: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: Theme.Space.s) {
                 chip(String(localized: "All"), on: source.isEmpty && kind.isEmpty) { source = ""; kind = "" }
-                if !sourceOptions.isEmpty || !itemProjection.labelSources.isEmpty {
+                if layout.shows(.sourceScopes) && (!sourceOptions.isEmpty || !itemProjection.labelSources.isEmpty) {
                     sourceMenu(sourceChoices)
-                } else {
+                } else if layout.shows(.sourceScopes) {
                     if sourceVisibility.lark {
                         chip(String(localized: "Lark [Inbox Event Views 7e4419]"), symbol: Theme.Icon.feishuChats, on: source == "feishu") { source = source == "feishu" ? "" : "feishu" }
                     }
@@ -1571,9 +1647,11 @@ struct InboxPage: View {
                         chip(c.name, symbol: Theme.Icon.connectors, on: source == c.id) { source = source == c.id ? "" : c.id }
                     }
                 }
-                Divider().scaledFrame(height: Theme.Size.badge)
+                if layout.shows(.sourceScopes) && layout.shows(.filters) {
+                    Divider().scaledFrame(height: Theme.Size.badge)
+                }
                 ForEach(Self.kinds, id: \.0) { k, title in
-                    if sourceVisibility.shows(kind: k) {
+                    if layout.shows(.filters) && sourceVisibility.shows(kind: k) {
                         chip(title, on: kind == k) { kind = kind == k ? "" : k }
                     }
                 }
@@ -2063,25 +2141,7 @@ struct InboxDetailView: View {
             .pageToolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
-                        if shell != nil {
-                            if current.isDone {
-                                Button { InboxStore.shared.setDone(current, false) } label: { Label("Move Back", systemImage: Theme.Icon.undo) }
-                            } else {
-                                Button {
-                                    InboxStore.shared.setDone(current, true)
-                                    dismiss()
-                                } label: { Label("Done [Inbox View 59f6c8]", systemImage: Theme.Icon.done) }
-                                    .accessibilityIdentifier("inbox.detail.done")
-                            }
-                            Divider()
-                        }
-                        if !current.isDone {
-                            // Add to To-Dos (#6480): the row counts as handled, so the page closes like Done
-                            Menu {
-                                InboxDueButtons(add: { InboxStore.shared.addTodos([current], due: $0) { dismiss() } },
-                                                pick: { todoRequest = InboxTodoRequest(items: [current]) { dismiss() } })
-                            } label: { Label("Add to To-Dos", systemImage: Theme.Icon.todo) }
-                        }
+                        detailLayoutItems
                         if InboxFoldersStore.shared.supported {
                             Button { movingFolder = true } label: {
                                 Label("Move to folder…", systemImage: Theme.Icon.folder)
@@ -2100,33 +2160,74 @@ struct InboxDetailView: View {
                         .accessibilityLabel("More")
                         .accessibilityIdentifier("inbox.detail.more")
                 }
-                if shell == nil {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        if current.isDone {
-                            Button { InboxStore.shared.setDone(current, false) } label: { Label("Move Back", systemImage: Theme.Icon.undo) }
-                        } else {
-                            Button {
-                                InboxStore.shared.setDone(current, true)
-                                dismiss()
-                            } label: { Label("Done [Inbox View 59f6c8]", systemImage: Theme.Icon.done) }
-                                .accessibilityIdentifier("inbox.detail.done")
-                        }
-                    }
+                if layout.shows(.detailStatus, native: shell == nil ? .pinned : .more) {
+                    ToolbarItem(placement: .topBarTrailing) { detailStatusButton }
+                }
+                if !current.isDone, layout.choice(.createTodo) == .pinned {
+                    ToolbarItem(placement: .topBarTrailing) { createTodoMenu }
                 }
             }
+            .environment(\.inboxQuotePlacement, layout.choice(.replyQuote))
+    }
+
+    private var layout: SecondaryLayout<InboxDetailPlacement> { SecondaryLayout(model.hub) }
+
+    private var detailStatusButton: some View {
+        Button {
+            InboxStore.shared.setDone(current, !current.isDone)
+            if !current.isDone { dismiss() }
+        } label: {
+            Label(current.isDone ? String(localized: "Move Back") : String(localized: "Done [Inbox View 59f6c8]"),
+                  systemImage: current.isDone ? Theme.Icon.undo : Theme.Icon.done)
+        }
+        .accessibilityIdentifier("inbox.detail.done")
+    }
+
+    private var createTodoMenu: some View {
+        Menu {
+            InboxDueButtons(add: { InboxStore.shared.addTodos([current], due: $0) { dismiss() } },
+                            pick: { todoRequest = InboxTodoRequest(items: [current]) { dismiss() } })
+        } label: { Label("Add to To-Dos", systemImage: Theme.Icon.todo) }
+    }
+
+    @ViewBuilder private var detailLayoutItems: some View {
+        if layout.shows(.detailStatus, at: .more, native: shell == nil ? .pinned : .more) {
+            detailStatusButton
+            Divider()
+        }
+        if !current.isDone, layout.shows(.createTodo, at: .more, native: .more) {
+            createTodoMenu
+        }
+        if layout.choice(.handOff) == .more, current.isEvent || !current.isAssistantRow {
+            Button { handingOff = true } label: { Label("Hand to AI", systemImage: Theme.Icon.handToAI) }
+        }
+        if layout.choice(.openSource) == .more {
+            if current.isEvent {
+                NavigationLink(value: InboxSourceRoute(item: current, position: nil, uid: nil)) {
+                    Label("View original", systemImage: Theme.Icon.openDocument)
+                }
+            }
+            #if os(iOS)
+            if !current.isEvent, usesCollapsibleSource {
+                Button(action: toggleOriginalSource) { Label("View original", systemImage: Theme.Icon.openDocument) }
+            }
+            #endif
+        }
     }
 
     /// An event (inbox phase 1: recap, a suggestion, the chain) opens as its own page, the source behind 'view original';
     /// anything else keeps the actions over its body, with an ordinary native chat or mail collapsed on iOS until opened.
     @ViewBuilder private var page: some View {
         if current.isEvent {
-            InboxEventPage(item: current, accounts: accounts, draft: { drafting = true })
+            InboxEventPage(item: current, accounts: accounts, draft: { drafting = true },
+                           showsSource: layout.shows(.openSource), showsHandOff: layout.shows(.handOff))
                 .navigationTitle(current.title)
                 .navigationBarTitleDisplayMode(.inline)
         } else {
             InboxItemSlotContent(item: current, slot: slot) { nonEventBody }
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    InboxActionBar(item: current, draft: { drafting = true }, handOff: { handingOff = true })
+                    InboxActionBar(item: current, draft: { drafting = true },
+                                   handOff: layout.shows(.handOff) ? { handingOff = true } : nil)
                 }
                 .textLookupSurface("inbox") // the summary's and a chat's words look up on a tap (#10977)
         }
@@ -2244,7 +2345,9 @@ struct InboxDetailView: View {
                     .navigationBarTitleDisplayMode(.inline)
             }
         }
-        .safeAreaInset(edge: .top, spacing: Theme.Space.flush) { sourceDisclosure }
+        .safeAreaInset(edge: .top, spacing: Theme.Space.flush) {
+            if layout.shows(.openSource) { sourceDisclosure }
+        }
     }
 
     /// The one entry stays above the source in both states; its preview follows the inbox row's metadata and sender line.

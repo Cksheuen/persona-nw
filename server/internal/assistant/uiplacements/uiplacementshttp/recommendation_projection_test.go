@@ -1,0 +1,130 @@
+package uiplacementshttp
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"os"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/nwverse/persona/server/internal/assistant/uiplacements/uiplacementsadapt"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+)
+
+var publicScopes = []assistantwire.UIPlacementScope{
+	"global", "compact", "regular", "web:compact", "web:regular", "ios:compact", "ios:regular",
+	"macos:regular", "android:compact", "android:regular", "harmony:compact", "harmony:regular",
+}
+
+func projectPublic(t *testing.T, layout assistantwire.UIPlacementLayout, scope assistantwire.UIPlacementScope) []assistantwire.UIPlacementBucket {
+	t.Helper()
+	layout.Owner = assistantwire.UIPlacementOwnerRef{Kind: assistantwire.UIPlacementOwnerKindHubPublic, HubScope: "example-hub", ManagerID: "carrier"}
+	layout.Revision = "accepted"
+	view, err := uiplacementsadapt.Project(uiplacementsadapt.Record{Stored: encode(t, layout)}, publicRecommendation(), scope)
+	if err != nil {
+		t.Fatalf("%s: %v", scope, err)
+	}
+	return view
+}
+
+func TestPublicRecommendationProjections(t *testing.T) {
+	rec := publicRecommendation()
+	var snapshot strings.Builder
+	fmt.Fprintln(&snapshot, "recommendation", rec.Digest)
+	for _, scope := range publicScopes {
+		view := projectPublic(t, assistantwire.UIPlacementLayout{Baseline: rec.Baseline}, scope)
+		fmt.Fprintf(&snapshot, "%s %x\n", scope, sha256.Sum256(encode(t, view)))
+		host, _, device := strings.Cut(scope.String(), ":")
+		if !device {
+			continue
+		}
+		for _, bucket := range view {
+			var entries []string
+			for _, entry := range bucket.Entries {
+				if slices.Contains(entry.Binding.Hosts, host) {
+					entries = append(entries, entry.ID.String()+"="+string(entry.Visibility))
+				}
+			}
+			if len(entries) > 0 {
+				fmt.Fprintln(&snapshot, scope, bucket.RegionID, strings.Join(entries, " "))
+			}
+		}
+	}
+	const path = "testdata/public_projections.golden"
+	if os.Getenv("UPDATE_GOLDEN") == "1" {
+		if err := os.WriteFile(path, []byte(snapshot.String()), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.String() != string(want) {
+		t.Fatalf("public recommendation or projection changed (digest %s); review the diff with UPDATE_GOLDEN=1", rec.Digest)
+	}
+}
+
+func TestPublicRecommendationPreservesAcceptedLayouts(t *testing.T) {
+	for _, region := range []assistantwire.UIPlacementRegionID{"", "core/composer.actions", "core/composer.status-bar"} {
+		name := "unadopted"
+		layout := assistantwire.UIPlacementLayout{Baseline: []assistantwire.UIPlacementBucket{}}
+		if region != "" {
+			name = region.String() + " only"
+			for _, bucket := range publicRecommendation().Baseline {
+				if bucket.RegionID == region && bucket.Scope == "global" {
+					layout.Baseline = append(layout.Baseline, bucket)
+				}
+			}
+			if len(layout.Baseline) != 1 {
+				t.Fatalf("expected one global %s bucket", region)
+			}
+		}
+		t.Run(name, func(t *testing.T) {
+			for _, scope := range publicScopes {
+				view := projectPublic(t, layout, scope)
+				want := slices.Clone(layout.Baseline)
+				for index := range want {
+					want[index].Scope = scope
+				}
+				if !reflect.DeepEqual(view, want) {
+					t.Errorf("%s: got %s, want %s", scope, encode(t, view), encode(t, want))
+				}
+			}
+		})
+	}
+}
+
+func TestLegacyPublicProjectionKeepsOrderAndScopedOverrides(t *testing.T) {
+	const direction, activity = "core/conversation.move-direction", "core/conversation.background-activity"
+	legacy := assistantwire.UIPlacementLayout{
+		Baseline: []assistantwire.UIPlacementBucket{
+			{Scope: "global", RegionID: ConversationHeader, Entries: []assistantwire.UIPlacementEntry{
+				hostedPlacement(ConversationTasks, "pinned", "web"),
+				hostedPlacement(direction, "pinned", "web"),
+				hostedPlacement("core/conversation.retired", "pinned", "web"),
+				hostedPlacement(activity, "pinned", "web"),
+			}},
+			{Scope: "compact", RegionID: ConversationHeader, Entries: []assistantwire.UIPlacementEntry{{ID: ConversationTasks, Visibility: "more"}}},
+		},
+		Overrides: []assistantwire.UIPlacementBucket{{
+			Scope: "web:compact", RegionID: ConversationHeader, Order: []assistantwire.UIPlacementID{activity, direction},
+			Entries: []assistantwire.UIPlacementEntry{{ID: direction, Visibility: "hidden"}},
+		}},
+	}
+	for _, scope := range publicScopes {
+		want := []string{"core/conversation.tasks=pinned", direction + "=pinned", activity + "=pinned"}
+		if strings.HasSuffix(scope.String(), "compact") {
+			want[0] = "core/conversation.tasks=more"
+		}
+		if scope == "web:compact" {
+			want[1], want[2] = activity+"=pinned", direction+"=hidden"
+		}
+		view := projectPublic(t, legacy, scope)
+		if got := placementsOn(view, scope, ConversationHeader, "web"); len(view) != 1 || !slices.Equal(got, want) {
+			t.Errorf("%s: got %v, want %v", scope, got, want)
+		}
+	}
+}

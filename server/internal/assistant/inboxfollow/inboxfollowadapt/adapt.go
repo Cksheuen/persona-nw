@@ -15,9 +15,10 @@ import (
 )
 
 const (
-	followMaxDuration = 14 * 24 * time.Hour
-	doneTitleMaxRunes = 60
-	chainDetailMax    = 160
+	followMaxDuration           = 14 * 24 * time.Hour
+	progressWakeCooldownMinutes = 30
+	doneTitleMaxRunes           = 60
+	chainDetailMax              = 160
 )
 
 // Record is the storage and projection shape owned by this adapter for InboxFollow persistence
@@ -196,6 +197,9 @@ type TaskProgressCheck struct {
 	twinReady          bool
 	twinPending        bool
 	lastTaskEventKey   string
+	lastWakeAt         instant.Instant
+	now                instant.Instant
+	hasDeferred        bool
 }
 
 // Event records the non-terminal task progress signal being evaluated.
@@ -235,6 +239,14 @@ func (c *TaskProgressCheck) Twin(hasSession, ready, pending bool) {
 // Dedup records the item's persisted per-task event mark for taskID.
 func (c *TaskProgressCheck) Dedup(lastTaskEventKey string) {
 	c.lastTaskEventKey = strings.TrimSpace(lastTaskEventKey)
+}
+
+// Cooldown records the last admitted progress wake timestamp for taskID, the current clock, and
+// whether a deferred task event is already queued to coalesce (bypassing cooldown so coalescing stays live).
+func (c *TaskProgressCheck) Cooldown(lastWakeAt, now instant.Instant, hasDeferred bool) {
+	c.lastWakeAt = lastWakeAt
+	c.now = now
+	c.hasDeferred = hasDeferred
 }
 
 // Decide evaluates the collected facts via inboxfollow.DecideTaskProgressSignal.
@@ -287,16 +299,167 @@ func (c *TaskProgressCheck) Decide() inboxfollow.ProgressDecision {
 		settlement = inboxfollow.SettlementStateDuplicateEvent()
 	}
 
+	cooldown := inboxfollow.ProgressWakeCooldownReady()
+	if !c.hasDeferred && c.lastWakeAt.Known() && c.now.Known() &&
+		!c.now.Before(c.lastWakeAt) && c.now.Before(c.lastWakeAt.After(instant.ParseMinutes(progressWakeCooldownMinutes))) {
+		cooldown = inboxfollow.ProgressWakeCooldownCoolingDown()
+	}
+
 	ctxVal, ctxFail := outcome.Unpack(
 		inboxfollow.NewProgressContextBuilder(c.kind, eligibility, settlement).
 			Follow(waitLink, budget, syncNeed).
-			Twin(twinState).
+			Twin(twinState, cooldown).
 			Build(),
 	)
 	if ctxFail != nil {
 		return inboxfollow.ProgressDecisionNoop()
 	}
 	return inboxfollow.DecideTaskProgressSignal(ctxVal)
+}
+
+// SanitizeTaskRecovery prepares prompt-safe title and chain copy metadata for a follow_up_ask self-heal entry.
+func SanitizeTaskRecovery(taskID assistantwire.TaskID, title string) Record {
+	id, idFail := outcome.Unpack(inboxfollow.ParseFollowTaskID(string(taskID)))
+	if idFail != nil {
+		return Record{}
+	}
+	cleanTitle := inboxfollow.ParseSanitizedTitle(title).Wire()
+	return Record{
+		Who:         inboxfollow.ParseLabelText(cleanTitle).Wire(),
+		TaskID:      assistantwire.TaskID(id.Wire()),
+		Title:       cleanTitle,
+		ChainDetail: clipRunes(cleanTitle, doneTitleMaxRunes),
+		ChainKey:    "assistant-inbox_chain.task_event_resumed",
+	}
+}
+
+// TaskRecoveryCheck collects item, follow, link, and task recovery facts from the application layer and
+// delegates self-heal eligibility to inboxfollow.DecideTaskRecovery.
+type TaskRecoveryCheck struct {
+	taskID             string
+	open               bool
+	visibilityExcluded bool
+	externallyRouted   bool
+	tier               string
+	hasSuggestion      bool
+	handlingDone       bool
+	handlingSince      instant.Instant
+	inFlight           bool
+	hasUnreadExternal  bool
+	followTargetKind   assistantwire.InboxFollowTargetKind
+	followTaskID       assistantwire.TaskID
+	followChecks       int
+	followHasCheckAt   bool
+	linkConfirmed      bool
+	taskHealthy        bool
+	realtimeEdge       bool
+	activelyAdvancing  bool
+	progressAt         instant.Instant
+}
+
+// Task records the recovered task identifier, link confirmation state, and current task health.
+func (c *TaskRecoveryCheck) Task(taskID assistantwire.TaskID, linkConfirmed, taskHealthy bool) {
+	c.taskID = strings.TrimSpace(string(taskID))
+	c.linkConfirmed = linkConfirmed
+	c.taskHealthy = taskHealthy
+}
+
+// Item records the safety guards for the Inbox item in follow_up_ask.
+func (c *TaskRecoveryCheck) Item(
+	open, visibilityExcluded, externallyRouted bool,
+	tier string,
+	hasSuggestion, handlingDone, inFlight, hasUnreadExternal bool,
+	handlingSince instant.Instant,
+) {
+	c.open = open
+	c.visibilityExcluded = visibilityExcluded
+	c.externallyRouted = externallyRouted
+	c.tier = strings.TrimSpace(tier)
+	c.hasSuggestion = hasSuggestion
+	c.handlingDone = handlingDone
+	c.inFlight = inFlight
+	c.hasUnreadExternal = hasUnreadExternal
+	c.handlingSince = handlingSince
+}
+
+// Follow records the item's current InboxFollow subscription state.
+func (c *TaskRecoveryCheck) Follow(targetKind assistantwire.InboxFollowTargetKind, taskID assistantwire.TaskID, checks int, hasCheckAt bool) {
+	c.followTargetKind = targetKind
+	c.followTaskID = taskID
+	c.followChecks = checks
+	c.followHasCheckAt = hasCheckAt
+}
+
+// RealtimeRecovery records a real-time task recovery transition edge at recoveredAt.
+func (c *TaskRecoveryCheck) RealtimeRecovery(recoveredAt instant.Instant) {
+	c.realtimeEdge = true
+	c.activelyAdvancing = false
+	c.progressAt = recoveredAt
+}
+
+// PeriodicProgress records a periodic reconciliation pass's active-progress flag and durable progress timestamp.
+func (c *TaskRecoveryCheck) PeriodicProgress(activelyAdvancing bool, progressAt instant.Instant) {
+	c.realtimeEdge = false
+	c.activelyAdvancing = activelyAdvancing
+	c.progressAt = progressAt
+}
+
+// Decide evaluates the collected facts via inboxfollow.DecideTaskRecovery.
+func (c *TaskRecoveryCheck) Decide() inboxfollow.RecoveryDecision {
+	taskID, idFail := outcome.Unpack(inboxfollow.ParseFollowTaskID(c.taskID))
+	if idFail != nil {
+		return inboxfollow.RecoveryDecisionNoop()
+	}
+
+	eligibility := inboxfollow.ItemEligibilityEligible()
+	switch {
+	case !c.open || c.visibilityExcluded || c.externallyRouted || c.tier == "noise" ||
+		c.hasSuggestion || !c.handlingDone || c.hasUnreadExternal:
+		eligibility = inboxfollow.ItemEligibilityBlocked()
+	case c.inFlight:
+		eligibility = inboxfollow.ItemEligibilityInFlight()
+	}
+
+	waitLink := inboxfollow.TaskWaitLinkImplicit()
+	if c.followTargetKind == assistantwire.FollowTargetTask &&
+		strings.TrimSpace(string(c.followTaskID)) == taskID.Wire() &&
+		!c.followHasCheckAt {
+		waitLink = inboxfollow.TaskWaitLinkExplicit()
+	}
+
+	budget := inboxfollow.FollowBudgetAvailable()
+	if c.followChecks >= 3 {
+		budget = inboxfollow.FollowBudgetExhausted()
+	}
+
+	linkState := inboxfollow.RecoveryLinkStateUnconfirmed()
+	if c.linkConfirmed {
+		linkState = inboxfollow.RecoveryLinkStateConfirmed()
+	}
+
+	taskHealth := inboxfollow.RecoveryTaskHealthUnhealthy()
+	if c.taskHealthy {
+		taskHealth = inboxfollow.RecoveryTaskHealthHealthy()
+	}
+
+	progressProof := inboxfollow.RecoveryProgressProofUnproven()
+	if c.realtimeEdge {
+		if c.progressAt.Known() && (!c.handlingSince.Known() || !c.progressAt.Before(c.handlingSince)) {
+			progressProof = inboxfollow.RecoveryProgressProofProven()
+		}
+	} else if c.activelyAdvancing && c.progressAt.Known() && c.handlingSince.Known() && c.handlingSince.Before(c.progressAt) {
+		progressProof = inboxfollow.RecoveryProgressProofProven()
+	}
+
+	ctxVal, ctxFail := outcome.Unpack(
+		inboxfollow.NewRecoveryContextBuilder(eligibility, waitLink, budget).
+			Recovery(linkState, taskHealth, progressProof).
+			Build(),
+	)
+	if ctxFail != nil {
+		return inboxfollow.RecoveryDecisionNoop()
+	}
+	return inboxfollow.DecideTaskRecovery(ctxVal)
 }
 
 // SanitizeTaskTerminal prepares the idempotency dedup key, prompt-safe title/summary, and chain text

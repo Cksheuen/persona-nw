@@ -810,8 +810,88 @@ func (b *runtimeRegistry) setHostPIDs(h *runtimeConn, pids []int) {
 	h.mu.Unlock()
 }
 
-// localIn is the connected local (non-daemon) runtime whose process (or verified sibling host PID)
-// is a strict ancestor of pids[0], along with its index in pids, or (nil, -1) when none is.
+// cleanSessionPIDs validates a runtime's reported per-session worker PIDs (session_id -> pid)
+// and inverts them into a 1:1 pid -> session_id map, dropping invalid, self, or colliding PIDs.
+func cleanSessionPIDs(pids map[string]int) (map[int]string, []int) {
+	if len(pids) == 0 {
+		return nil, nil
+	}
+	self := os.Getpid()
+	sids := make([]string, 0, len(pids))
+	for sid := range pids {
+		sids = append(sids, sid)
+	}
+	sort.Strings(sids)
+	byPID := make(map[int]string, min(len(sids), 256))
+	collided := map[int]bool{}
+	for _, sid := range sids {
+		if sid == "" || !runtimeIDRe.MatchString(sid) {
+			continue
+		}
+		pid := pids[sid]
+		if pid <= 1 || pid == self || collided[pid] {
+			continue
+		}
+		if _, dup := byPID[pid]; dup {
+			delete(byPID, pid)
+			collided[pid] = true
+			continue
+		}
+		byPID[pid] = sid
+		if len(byPID) >= 256 {
+			break
+		}
+	}
+	if len(byPID) == 0 {
+		return nil, nil
+	}
+	pidList := make([]int, 0, len(byPID))
+	for pid := range byPID {
+		pidList = append(pidList, pid)
+	}
+	return byPID, pidList
+}
+
+// setSessionPIDs records per-session worker OS PIDs reported by a connected local runtime
+// (e.g., per-session cursor-agent acp subprocesses) for process-tree caller attribution.
+func (b *runtimeRegistry) setSessionPIDs(h *runtimeConn, pids map[string]int) {
+	if b == nil || h == nil {
+		return
+	}
+	byPID, pidList := cleanSessionPIDs(pids)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.conns[h.serial] != h {
+		return
+	}
+	h.mu.Lock()
+	if h.ready && h.daemon == "" {
+		h.sessionPIDs = byPID
+		h.sessionProcIDs = identifyHostPIDs(pidList, h.sessionProcIDs)
+	}
+	h.mu.Unlock()
+}
+
+// sessionForPID returns the session ID pinned to a verified per-session worker PID on h, or "".
+func (b *runtimeRegistry) sessionForPID(h *runtimeConn, pid int) string {
+	if b == nil || h == nil || pid <= 1 {
+		return ""
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.ready || h.daemon != "" || len(h.sessionPIDs) == 0 {
+		return ""
+	}
+	sid, ok := h.sessionPIDs[pid]
+	if !ok || !hostPIDMatches(pid, h.sessionProcIDs) {
+		return ""
+	}
+	return sid
+}
+
+// localIn is the connected local (non-daemon) runtime whose process (or verified sibling host PID
+// or per-session worker PID) is a strict ancestor of pids[0], along with its index in pids,
+// or (nil, -1) when none is.
 // When more than one runtime appears in pids, the closest ancestor (smallest index > 0, then newest serial) wins.
 func (b *runtimeRegistry) localIn(pids []int) (*runtimeConn, int) {
 	if b == nil || len(pids) < 2 {
@@ -851,6 +931,20 @@ func (b *runtimeRegistry) localIn(pids []int) (*runtimeConn, int) {
 				hostProcIDs[k] = v
 			}
 		}
+		var sessPIDs []int
+		var sessProcIDs map[int]osproc.ProcIdentity
+		if len(h.sessionPIDs) > 0 {
+			sessPIDs = make([]int, 0, len(h.sessionPIDs))
+			for sp := range h.sessionPIDs {
+				sessPIDs = append(sessPIDs, sp)
+			}
+			if len(h.sessionProcIDs) > 0 {
+				sessProcIDs = make(map[int]osproc.ProcIdentity, len(h.sessionProcIDs))
+				for k, v := range h.sessionProcIDs {
+					sessProcIDs[k] = v
+				}
+			}
+		}
 		h.mu.Unlock()
 		if !ok {
 			continue
@@ -861,6 +955,12 @@ func (b *runtimeRegistry) localIn(pids []int) (*runtimeConn, int) {
 				continue
 			}
 			consider(h, hp)
+		}
+		for _, sp := range sessPIDs {
+			if !hostPIDMatches(sp, sessProcIDs) {
+				continue
+			}
+			consider(h, sp)
 		}
 	}
 	return best, bestIdx
@@ -2768,11 +2868,14 @@ func (h *runtimeConn) formLauncherLocked(l runtimeLauncher) proto.Launcher {
 		assistantFor = l.AssistantFor
 	}
 	builtinCompanion := h.builtinAgy && h.daemon == "" && h.hello.Runtime == agyRuntimeID && agent == agyAgent
+	// model.run answers for it with the node's own agy: the built-in companion's, or an external one's on the node's own
+	// agy sign-in (RuntimeHost.localAgyAccount, #28936).
+	modelRun := builtinCompanion || h.localAgy && agent == agyAgent
 	inboxPolicy := builtinCompanion && assistant && h.inboxPolicyLocked()
 	guestIsolation := builtinCompanion && assistant && h.guestIsolationLocked()
 	return proto.Launcher{Name: l.Name, Model: l.Model, Source: h.hello.Runtime, Agent: agent, QuotaScope: runtimeQuotaScope(h.hello.Runtime, l.Name), PromptOptional: l.PromptOptional,
 		Assistant: assistant, SupervisionPolicy: assistant && h.hello.Caps.SupervisionPolicy, InboxPolicy: inboxPolicy, GuestIsolation: guestIsolation, AssistantFor: assistantFor, AutoAccept: l.AutoAccept, DisplayName: l.DisplayName, PermissionModes: modes,
-		BuiltinCompanion: builtinCompanion}
+		BuiltinCompanion: builtinCompanion, ModelRun: modelRun}
 }
 
 // launcherRuntime is the runtime offering a launcher name, nil when none does.

@@ -268,6 +268,7 @@ type leaderScope struct {
 type leaderTaskIn struct {
 	Title            string             `json:"title"`
 	Prompt           string             `json:"prompt"`
+	AgentNotes       []string           `json:"agent_notes,omitempty"`
 	Role             string             `json:"role"`
 	Machine          string             `json:"machine"`
 	MachinePolicy    string             `json:"machine_policy"`
@@ -304,7 +305,7 @@ func (l *leaderScope) workerTasks(args json.RawMessage) ([]PlanTask, error) {
 		pt := PlanTask{Title: t.Title, Prompt: t.Prompt, Role: t.Role, Machine: t.Machine, MachinePolicy: t.MachinePolicy, Cwd: t.Cwd,
 			Launcher: t.Launcher, Host: strings.TrimSpace(t.Host), Model: t.Model, Tier: t.Tier, Effort: t.Effort, Speed: t.Speed, Permission: t.Permission, Readonly: t.Readonly, MultiIssueReport: t.MultiIssueReport,
 			DoneWhen: t.DoneWhen, Goal: t.Goal, ExpectMinutes: t.ExpectMinutes, Why: t.Why, Parent: l.task.ID, Project: l.task.Project,
-			DistinctFrom: t.DistinctFrom}
+			DistinctFrom: t.DistinctFrom, AgentNotes: t.AgentNotes}
 		if strings.TrimSpace(pt.Machine) == "" {
 			pt.Machine = l.agent.MachineID
 			if strings.TrimSpace(pt.Cwd) == "" {

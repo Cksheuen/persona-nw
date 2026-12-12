@@ -66,6 +66,8 @@ beforeEach(() => {
   posts = [];
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   vi.stubGlobal("fetch", vi.fn(hub));
+  // the load overview's chart measures its width (#29570)
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   history.replaceState(null, "", "/machines");
   host = document.createElement("div");
   document.body.append(host);

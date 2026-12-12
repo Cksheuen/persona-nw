@@ -61,6 +61,7 @@ func (n *Node) setManaged(list []proto.ManagedLauncher) {
 	n.managed.byID, n.managed.full, n.managed.infer = m, nil, infer
 	n.managed.mu.Unlock()
 	forgetOfflineScan() // cached transcript rows include the launcher's context window
+	n.ensureCursorHooksAsync()
 }
 
 // setCatalog is launchers.catalog: the providers in this computer's scope. What was pulled stays while the provider is
@@ -91,6 +92,7 @@ func (n *Node) setCatalog(list []proto.ManagedLauncher) {
 	n.managed.byID, n.managed.full, n.managed.infer = m, full, infer
 	n.managed.mu.Unlock()
 	forgetOfflineScan()
+	n.ensureCursorHooksAsync()
 	if len(prefetch) > 0 {
 		go func() {
 			for _, name := range prefetch {

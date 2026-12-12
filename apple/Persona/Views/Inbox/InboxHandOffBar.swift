@@ -41,6 +41,7 @@ struct InboxHandOffBar: View {
     /// The Draft Reply chip (AI Draft Reply's sheet); nil where the item can't be answered from here.
     var draft: (() -> Void)?
     var draftTitle = String(localized: "Draft Reply [Inbox Chip]")
+    let showsHandOff: Bool
     @State private var handOff: InboxHandOffModel
     @StoredValue(InboxHandOffModel.lastTargetKey) private var stored = InboxHandOffModel.Target.main.stored
     @State private var text = ""
@@ -56,10 +57,11 @@ struct InboxHandOffBar: View {
     @State private var newAgent: InboxHandOffModel.NewAgentPrefill?
     @FocusState private var focused: Bool
 
-    init(item: InboxItem, draft: (() -> Void)?, draftTitle: String? = nil) {
+    init(item: InboxItem, draft: (() -> Void)?, draftTitle: String? = nil, showsHandOff: Bool = true) {
         self.item = item
         self.draft = draft
         if let draftTitle { self.draftTitle = draftTitle }
+        self.showsHandOff = showsHandOff
         _handOff = State(initialValue: InboxHandOffModel.live(item, model: .shared))
     }
 
@@ -74,6 +76,17 @@ struct InboxHandOffBar: View {
     private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
+        // A layout update can tuck away the entry while the person is writing or a hand-off is in progress.
+        if showsHandOff || focused || !trimmed.isEmpty || handOff.sending || toast != nil || newAgent != nil {
+            handOffControls
+        } else if let draft {
+            Button(action: draft) { Label(draftTitle, systemImage: Theme.Icon.draftReply) }
+                .themedButton()
+                .padding(Theme.Space.s)
+        }
+    }
+
+    private var handOffControls: some View {
         VStack(spacing: Theme.Space.s) {
             if let toast {
                 ToastCapsule(toast: toast)

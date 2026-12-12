@@ -22,7 +22,7 @@ import { SearchField } from "../../ui/SearchField";
 import { TabPanel, Tabs } from "../../ui/Tabs";
 import { ConfigurationManager } from "../settings/ConfigurationManager";
 import { SavedPrompts } from "../settings/SavedPrompts";
-import { Group, Pill, RowFailed, SettingsHint } from "../settings/SettingsParts";
+import { Group, Pill, Row, RowFailed, SettingsHint } from "../settings/SettingsParts";
 import { SkillsGroup } from "../settings/Skills";
 import { CapabilitiesBudgetBar } from "./CapabilitiesBudgetBar";
 import { CapabilityInspectDrawer, type CapabilityInspectTarget } from "./CapabilityInspectDrawer";
@@ -166,20 +166,21 @@ function configStatusLabel(status: CLIConfigStatus): string {
 
 export interface SkillsPageProps {
   manager?: string;
+  onOpenWriteBoundary: () => void;
 }
 
-export function SkillsPage({ manager }: SkillsPageProps) {
+export function SkillsPage({ manager, onOpenWriteBoundary }: SkillsPageProps) {
   const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner);
   return (
     <ConfigurationManager manager={manager}>
-      {(target) => <SkillsPageInner key={JSON.stringify([target, owner])} manager={target} />}
+      {(target) => <SkillsPageInner key={JSON.stringify([target, owner])} manager={target} onOpenWriteBoundary={onOpenWriteBoundary} />}
     </ConfigurationManager>
   );
 }
 
-function SkillsPageInner({ manager }: { manager: string }) {
+function SkillsPageInner({ manager, onOpenWriteBoundary }: { manager: string; onOpenWriteBoundary: () => void }) {
   const [windowRange, setWindowRange] = useState<CapabilityWindow>("7d");
-  const [scene, setScene] = useState<CapabilityScene>("all");
+  const [scene, setScene] = useState<CapabilityScene>("main");
 
   const [usage, setUsage] = useState<CapabilityUsage | null>(null);
   const [usageLoading, setUsageLoading] = useState(true);
@@ -320,6 +321,13 @@ function SkillsPageInner({ manager }: { manager: string }) {
     return (usage?.items ?? []).filter((it) => it.pin_override && it.pin_override !== "default").length;
   }, [overrides, usage]);
 
+  // A scene switch must never show the previous scene's budget or loading states while the
+  // new report loads: clear them together and let the loading branch take over.
+  const handleSceneChange = useCallback((next: CapabilityScene) => {
+    setScene(next);
+    setUsage(null);
+  }, []);
+
   const handleResetAll = useCallback(async () => {
     setResetting(true);
     try {
@@ -338,6 +346,7 @@ function SkillsPageInner({ manager }: { manager: string }) {
 
   const handleSetToolPin = useCallback(
     async (toolName: string, mode: CapabilityPinMode) => {
+      if (scene === "all") return; // the all-scenes overview is read-only
       const key = `pin:tool:${toolName}`;
       setBusyKey(key);
       try {
@@ -360,10 +369,11 @@ function SkillsPageInner({ manager }: { manager: string }) {
 
   const handleToggleToolVisibility = useCallback(
     async (toolName: string, enabled: boolean) => {
+      const role = sceneToVisibilityRole(scene);
+      if (!role) return; // the all-scenes overview has no visibility role and never writes
       const key = `vis:${toolName}`;
       setBusyKey(key);
       try {
-        const role = sceneToVisibilityRole(scene, usage?.loading_scene);
         const current = await getToolVisibility(manager);
         const next = applyToolVisibilityToggle(current, role, toolName, enabled);
         await putToolVisibility(manager, next);
@@ -374,7 +384,7 @@ function SkillsPageInner({ manager }: { manager: string }) {
         setBusyKey(null);
       }
     },
-    [manager, scene, usage?.loading_scene],
+    [manager, scene],
   );
 
   const handleSaveMCPServer = useCallback(
@@ -442,6 +452,7 @@ function SkillsPageInner({ manager }: { manager: string }) {
   return (
     <div className="sv2-skills-page" data-sv2-skills-page="">
       <CapabilitiesBudgetBar
+        manager={manager}
         usage={usage}
         loading={usageLoading}
         error={usageError}
@@ -451,14 +462,14 @@ function SkillsPageInner({ manager }: { manager: string }) {
         overrideCount={overrideCount}
         resetting={resetting}
         onWindowChange={setWindowRange}
-        onSceneChange={setScene}
+        onSceneChange={handleSceneChange}
         onResetAll={handleResetAll}
         onRetry={() => setUsageTick((n) => n + 1)}
+        onSurfaceChanged={() => setUsageTick((n) => n + 1)}
       />
 
       <PersonaToolsMcpSection
         scene={scene}
-        loadingScene={usage?.loading_scene || "main"}
         usageLoading={usageLoading}
         usageError={usageError}
         usageUnsupported={usageUnsupported}
@@ -475,6 +486,7 @@ function SkillsPageInner({ manager }: { manager: string }) {
         onInspectTool={handleInspectTool}
         onRetryUsage={() => setUsageTick((n) => n + 1)}
         onRetryMcp={() => setMcpTick((n) => n + 1)}
+        onSelectEditableScene={() => handleSceneChange("main")}
       />
 
       <SkillsGroup
@@ -499,6 +511,7 @@ function SkillsPageInner({ manager }: { manager: string }) {
         cliToolUsageByName={cliToolUsageByName}
         externalReloadTick={cliCapsTick}
         onPinnedSummariesChange={setPinnedSummaries}
+        onOpenWriteBoundary={onOpenWriteBoundary}
         onInspectCliSkill={handleInspectCliSkill}
       />
 
@@ -520,6 +533,7 @@ function CliCapabilitiesCard({
   cliToolUsageByName,
   externalReloadTick,
   onPinnedSummariesChange,
+  onOpenWriteBoundary,
   onInspectCliSkill,
 }: {
   manager: string;
@@ -527,6 +541,7 @@ function CliCapabilitiesCard({
   cliToolUsageByName: ReadonlyMap<string, CapabilityUsageEntry>;
   externalReloadTick: number;
   onPinnedSummariesChange: (summaries: PinnedSkillSummaries | null) => void;
+  onOpenWriteBoundary: () => void;
   onInspectCliSkill: (skillName: string, machineId: string, launcher: string, launcherLabel?: string) => void;
 }) {
   const subTabBase = useId();
@@ -1063,6 +1078,21 @@ function CliCapabilitiesCard({
 
             {subView === "tools" && (
               <TabPanel idBase={subTabBase} id="tools" data-cli-subpanel="tools">
+                {cliCaps?.write_boundary && (
+                  <Row
+                    anchor="cli-write-boundary"
+                    label={t("settings-v2.cli_write_boundary_title")}
+                    hint={
+                      <>
+                        {t(`settings-v2.cli_write_boundary_${cliCaps.write_boundary.mode}`)}
+                        {cliCaps.write_boundary.os_sandbox && <> {t("settings-v2.cli_write_boundary_sandbox")}</>}
+                      </>
+                    }
+                    wrapHint
+                    wrapLabel
+                    onClick={onOpenWriteBoundary}
+                  />
+                )}
                 {cliCapsLoading ? (
                   <div className="px-4 py-4">
                     <Loading />

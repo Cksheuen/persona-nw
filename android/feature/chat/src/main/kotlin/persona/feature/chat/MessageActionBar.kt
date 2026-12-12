@@ -9,10 +9,13 @@ import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,6 +45,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.delay
 import persona.core.contracts.Item
+import persona.core.contracts.api.DeliveryState
+import persona.core.contracts.generated.UIPlacementVisibility
+import persona.core.designsystem.JAction
 import persona.core.designsystem.InterfaceContent
 import persona.core.designsystem.JIcon
 import persona.core.designsystem.JSheet
@@ -64,7 +71,39 @@ private const val USER_ACTION_BAR_ALPHA = 0.78f
 internal val LocalLiveAnswerId = staticCompositionLocalOf<String?> { null }
 
 /** Quick actions rendered in compact message footer bars (aligned with web MessageActions / ReplyBar, #5411). */
-internal enum class QuickAction { Copy, Quote, Edit, Fork, More }
+internal enum class QuickAction(val placement: MessageFooterAction?) {
+    Copy(MessageFooterAction.Copy), Quote(MessageFooterAction.Quote), Edit(MessageFooterAction.Edit),
+    Fork(MessageFooterAction.Fork), More(null),
+}
+
+private data class FooterButton(
+    val placement: MessageFooterAction?, val quick: QuickAction? = null,
+    val promoted: JAction? = null, val usage: ReplyUsageView? = null,
+)
+
+private fun ChatActionPlacement.footerButtons(
+    native: List<QuickAction>,
+    target: MessageTarget,
+    menu: MessageMenuState,
+    usage: ReplyUsageView? = null,
+): List<FooterButton> {
+    val buttons = native.mapNotNull { action ->
+        action.placement?.takeIf { choice(it) == UIPlacementVisibility.Pinned }?.let { FooterButton(it, quick = action) }
+    }
+    val hasPromotions = MessageFooterAction.entries.any {
+        it.defaultVisibility == UIPlacementVisibility.More && choice(it) == UIPlacementVisibility.Pinned
+    }
+    val promoted = if (hasPromotions) menu.actionRows?.invoke(target).orEmpty().mapNotNull { (action, row) ->
+        val slot = action.placement
+        if (slot.defaultVisibility == UIPlacementVisibility.More && choice(slot) == UIPlacementVisibility.Pinned) {
+            FooterButton(slot, promoted = row)
+        } else null
+    } else emptyList()
+    val arranged = order(buttons + promoted + listOfNotNull(usage?.let { FooterButton(MessageFooterAction.TurnUsage, usage = it) })) {
+        it.placement?.id
+    }
+    return if (QuickAction.More in native) arranged + FooterButton(null, quick = QuickAction.More) else arranged
+}
 
 /**
  * Whether a completed AI reply renders its compact bottom action bar.
@@ -178,65 +217,61 @@ internal fun ReplyActionFooter(
         return
     }
     val activeMenu = menu ?: return
-    val actions = remember(target, activeMenu.quote != null, activeMenu.fork != null) {
+    val native = remember(target, activeMenu.quote != null, activeMenu.fork != null) {
         replyQuickActions(target, canQuote = activeMenu.quote != null, canFork = activeMenu.fork != null)
     }
-    if (actions.isEmpty()) return
+    if (native.isEmpty()) return
+    val layout = messageFooterPlacement()
     var usageOpen by remember(item.id) { mutableStateOf(false) }
+    val visibleUsage = usage?.takeIf { layout.choice(MessageFooterAction.TurnUsage) == UIPlacementVisibility.Pinned }
+    val orderedUsage = visibleUsage?.takeIf { layout.orders(MessageFooterAction.TurnUsage.id) }
+    val actions = layout.footerButtons(native, target, activeMenu, orderedUsage)
     val locale = currentLocale
     val time = remember(item.ts, locale) { item.ts?.let { userBubbleTime(it, locale) } }
+    val inlineUsage = visibleUsage.takeIf { orderedUsage == null }
+    val bar = Modifier.fillMaxWidth().padding(top = Tokens.Space.xs).testTag("reply-action-bar-${target.id}")
+    val actionRow: @Composable () -> Unit = {
+        QuickActionRow(actions, target, activeMenu, subtle = false, tagPrefix = "reply-action-${target.id}",
+            onUsage = { usageOpen = true })
+    }
     DisableSelection {
         InterfaceContent {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(top = Tokens.Space.xs)
-                    .testTag("reply-action-bar-${target.id}"),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                QuickActionRow(
-                    actions = actions,
-                    target = target,
-                    menu = activeMenu,
-                    subtle = false,
-                    tagPrefix = "reply-action-${target.id}",
-                )
-                if (time != null || usage != null) {
-                    Spacer(Modifier.width(Tokens.Space.s))
-                    Row(
-                        Modifier.weight(1f),
-                        horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm, Alignment.End),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (time != null) {
-                            Text(
-                                time,
-                                style = PersonaTheme.type.micro,
-                                color = PersonaTheme.palette.ink3,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
-                        if (usage != null) {
-                            Text(
-                                usage.label,
-                                Modifier
-                                    .weight(1f, fill = false)
-                                    .clickable(role = Role.Button, onClickLabel = usage.actionLabel) { usageOpen = true },
-                                style = PersonaTheme.type.micro,
-                                color = PersonaTheme.palette.ink3,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+            if (actions.any { it.promoted != null || it.usage != null }) {
+                Column(bar) {
+                    actionRow()
+                    ReplyFooterMetadata(time, inlineUsage, Modifier.fillMaxWidth()) { usageOpen = true }
+                }
+            } else {
+                Row(bar, verticalAlignment = Alignment.CenterVertically) {
+                    actionRow()
+                    if (time != null || inlineUsage != null) {
+                        Spacer(Modifier.width(Tokens.Space.s))
+                        ReplyFooterMetadata(time, inlineUsage, Modifier.weight(1f)) { usageOpen = true }
                     }
                 }
             }
         }
     }
-    if (usageOpen && usage != null) {
-        JSheet(onDismiss = { usageOpen = false }, scrollable = true) { ReplyUsageDetails(usage.lines) }
+    if (usageOpen && visibleUsage != null) {
+        JSheet(onDismiss = { usageOpen = false }, scrollable = true) { ReplyUsageDetails(visibleUsage.lines) }
     }
+}
+
+@Composable
+private fun ReplyFooterMetadata(time: String?, usage: ReplyUsageView?, modifier: Modifier, onUsage: () -> Unit) {
+    if (time == null && usage == null) return
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.sm, Alignment.End),
+        verticalAlignment = Alignment.CenterVertically) {
+        if (time != null) Text(time, style = PersonaTheme.type.micro, color = PersonaTheme.palette.ink3,
+            maxLines = 1, softWrap = false)
+        if (usage != null) ReplyUsageLabel(usage, Modifier.weight(1f, fill = false), onUsage)
+    }
+}
+
+@Composable
+private fun ReplyUsageLabel(usage: ReplyUsageView, modifier: Modifier, onUsage: () -> Unit) {
+    Text(usage.label, modifier.clickable(role = Role.Button, onClickLabel = usage.actionLabel, onClick = onUsage),
+        style = PersonaTheme.type.micro, color = PersonaTheme.palette.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
 /** Right-aligned compact quick action row under a sent user bubble (#5411, #18238). */
@@ -249,10 +284,12 @@ internal fun UserBubbleActionBar(
     val canEdit = eligibility?.showEditAction ?: (menu.edit != null)
     val editEnabled = eligibility?.let { it.canEditInPlace || it.isEditAsNew } ?: true
     val editAsNew = eligibility?.isEditAsNew == true
-    val actions = remember(target, menu.quote != null, canEdit) {
+    val native = remember(target, menu.quote != null, canEdit) {
         userQuickActions(target, canQuote = menu.quote != null, canEdit = canEdit)
     }
-    if (actions.isEmpty()) return
+    if (native.isEmpty()) return
+    val layout = messageFooterPlacement()
+    val actions = layout.footerButtons(native, target, menu)
     DisableSelection {
         InterfaceContent {
             QuickActionRow(
@@ -271,7 +308,7 @@ internal fun UserBubbleActionBar(
 
 @Composable
 private fun QuickActionRow(
-    actions: List<QuickAction>,
+    actions: List<FooterButton>,
     target: MessageTarget,
     menu: MessageMenuState,
     subtle: Boolean,
@@ -279,6 +316,7 @@ private fun QuickActionRow(
     editEnabled: Boolean = true,
     editAsNew: Boolean = false,
     modifier: Modifier = Modifier,
+    onUsage: () -> Unit = {},
 ) {
     val copy = rememberCopy()
     var copied by remember(target.id) { mutableStateOf(false) }
@@ -288,43 +326,79 @@ private fun QuickActionRow(
         delay(COPY_FEEDBACK_MILLIS)
         copied = false
     }
-    Row(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(Tokens.Space.flush),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        for (action in actions) {
-            val isCopied = action == QuickAction.Copy && copied
-            val icon = quickActionIcon(action, isCopied)
-            val label = stringResource(quickActionLabel(action, isCopied, editAsNew = editAsNew))
-            val actionEnabled = action != QuickAction.Edit || editEnabled
-            val tint = if (isCopied) PersonaTheme.palette.positive else PersonaTheme.palette.ink3
-            val iconAlpha = when {
-                !actionEnabled -> 0.35f
-                subtle && !isCopied -> USER_ACTION_BAR_ALPHA
-                else -> 1f
-            }
-            QuickActionIconButton(
-                icon = icon,
-                label = label,
-                tint = tint,
-                alpha = iconAlpha,
-                enabled = actionEnabled,
-                tag = "$tagPrefix-${action.name.lowercase()}",
-                onClick = {
-                    when (action) {
-                        QuickAction.Copy -> if (copy(target.text, "")) {
-                            copied = true
-                            copiedTick++
+    val buttons: @Composable () -> Unit = {
+        for (button in actions) key(button.placement) {
+            if (button.usage != null) {
+                Box(Modifier.heightIn(min = Tokens.MinTouch.android), contentAlignment = Alignment.Center) {
+                    ReplyUsageLabel(button.usage,
+                        Modifier.testTag("$tagPrefix-turnusage").padding(horizontal = Tokens.Space.s), onUsage)
+                }
+            } else {
+                val action = button.quick
+                val extra = button.promoted
+                val isCopied = action == QuickAction.Copy && copied
+                val enabled = extra?.enabled ?: (action != QuickAction.Edit || editEnabled)
+                val tint = when {
+                    isCopied -> PersonaTheme.palette.positive
+                    extra?.destructive == true -> PersonaTheme.palette.danger.dot
+                    else -> PersonaTheme.palette.ink3
+                }
+                val iconAlpha = when {
+                    !enabled -> 0.35f
+                    subtle && !isCopied -> USER_ACTION_BAR_ALPHA
+                    else -> 1f
+                }
+                QuickActionIconButton(
+                    icon = extra?.icon ?: quickActionIcon(requireNotNull(action), isCopied),
+                    label = extra?.label ?: stringResource(quickActionLabel(requireNotNull(action), isCopied, editAsNew)),
+                    tint = tint,
+                    alpha = iconAlpha,
+                    enabled = enabled,
+                    tag = "$tagPrefix-${action?.name?.lowercase() ?: button.placement?.name?.lowercase()}",
+                    onClick = {
+                        when (action) {
+                            QuickAction.Copy -> if (copy(target.text, "")) {
+                                copied = true
+                                copiedTick++
+                            }
+                            QuickAction.Quote -> menu.quote?.invoke(target)
+                            QuickAction.Edit -> menu.editTarget?.invoke(target) ?: menu.edit?.invoke(target.editText)
+                            QuickAction.Fork -> menu.fork?.invoke(target.canonicalId)
+                            QuickAction.More -> menu.open(target, fromFooter = true)
+                            null -> extra?.onClick?.invoke()
                         }
-                        QuickAction.Quote -> menu.quote?.invoke(target)
-                        QuickAction.Edit -> menu.editTarget?.invoke(target) ?: menu.edit?.invoke(target.editText)
-                        QuickAction.Fork -> menu.fork?.invoke(target.canonicalId)
-                        QuickAction.More -> menu.open(target)
-                    }
-                },
-            )
+                    },
+                )
+            }
         }
+    }
+    if (actions.any { it.promoted != null || it.usage != null }) {
+        FlowRow(modifier, verticalArrangement = Arrangement.spacedBy(Tokens.MinTouch.android - Tokens.Space.Standard.xxl)) {
+            buttons()
+        }
+    } else {
+        Row(modifier, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.flush),
+            verticalAlignment = Alignment.CenterVertically) { buttons() }
+    }
+}
+
+/** An unsent message can expose its existing undoable removal directly in the footer. */
+@Composable
+internal fun PendingMessageFooter(
+    id: String, state: DeliveryState, busy: Boolean, onAction: ((DeliveryAction) -> Unit)?, modifier: Modifier,
+    dontSendLabel: Boolean = false,
+) {
+    if (onAction == null || busy || messageFooterPlacement().choice(MessageFooterAction.Delete) != UIPlacementVisibility.Pinned) return
+    val action = when {
+        state.allows(DeliveryAction.Cancel) -> DeliveryAction.Cancel
+        state.allows(DeliveryAction.Delete) -> DeliveryAction.Delete
+        else -> return
+    }
+    val label = if (action == DeliveryAction.Delete) R.string.chat_delivery_delete
+    else if (dontSendLabel) R.string.chat_outbox_dont_send else R.string.chat_delivery_cancel
+    Box(modifier) {
+        QuickActionIconButton(PersonaIcons.delete, stringResource(label), PersonaTheme.palette.danger.dot,
+            alpha = USER_ACTION_BAR_ALPHA, tag = "user-action-$id-delete") { onAction(action) }
     }
 }
 

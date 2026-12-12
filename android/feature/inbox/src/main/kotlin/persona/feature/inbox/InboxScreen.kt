@@ -1,5 +1,9 @@
 package persona.feature.inbox
 
+import persona.core.moduleapi.SecondaryAction.*
+import persona.core.moduleapi.SecondaryPlacement
+import persona.core.moduleapi.SecondaryPlacementRegion
+import persona.core.moduleapi.rememberSecondaryPlacement
 import persona.core.contracts.api.InboxBulkAction
 import persona.core.contracts.api.InboxDoneTarget
 import persona.core.designsystem.text
@@ -62,9 +66,12 @@ fun InboxScreen(repository: InboxRepository, navigator: Navigator, onOpenCard: (
         .collectAsStateWithLifecycle()
     var filters by remember(repository) { mutableStateOf<InboxPreferences?>(null) }
     val currentFilters = filters ?: savedPreferences
-    val query = currentFilters.query
-    val source = currentFilters.source
-    val kind = currentFilters.kind
+    val (placement, searchRevealed) = inboxPlacementControls()
+    var revealSearch by searchRevealed
+    val showSearch = placement.pinned(InboxSearch) || placement.more(InboxSearch) && revealSearch
+    val query = currentFilters.query.takeIf { showSearch }.orEmpty()
+    val source = currentFilters.source.takeIf { placement.shown(InboxSources) }.orEmpty()
+    val kind = currentFilters.kind.takeIf { placement.shown(InboxFilters) }.orEmpty()
     val expanded = currentFilters.expanded
     val grouping = currentFilters.grouping
     val folds = currentFilters.folds
@@ -83,7 +90,8 @@ fun InboxScreen(repository: InboxRepository, navigator: Navigator, onOpenCard: (
     val preferenceWrites = remember(repository) { kotlinx.coroutines.sync.Mutex() }
     fun filter(value: InboxPreferences) {
         // Search text appearing sets the choice aside and shows All; cleared (typed away or by Clear filters), it comes back.
-        if (value.query != query) moveBar(InboxBar.searched(bar, query, value.query))
+        val nextQuery = value.query.takeIf { showSearch }.orEmpty()
+        if (nextQuery != query) moveBar(InboxBar.searched(bar, query, nextQuery))
         filters = value
         scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
@@ -455,8 +463,25 @@ fun InboxScreen(repository: InboxRepository, navigator: Navigator, onOpenCard: (
     if (showMore) {
         // Clean up all keeps its scope whatever the bar shows: every open item under the filters and search.
         val bulkCount = if (offerFolded) null else allTargets(displayGroups).size
+        val movedActions = placement.order(listOf(InboxFilters, InboxSearch, InboxSources, InboxSelection))
+            .filter(placement::more).mapNotNull { action ->
+                when (action) {
+                    InboxFilters -> JAction(stringResource(R.string.inbox_filter), PersonaIcons.filter) { showFilters = true }
+                    InboxSearch -> JAction(stringResource(R.string.inbox_search_hint), PersonaIcons.search, checked = revealSearch) {
+                        if (revealSearch) filter(currentFilters.copy(query = ""))
+                        revealSearch = !revealSearch
+                    }
+                    InboxSources -> JAction(stringResource(R.string.inbox_source), PersonaIcons.inbox) { filterPage = "source" }
+                    InboxSelection -> JAction(stringResource(R.string.inbox_select_items), PersonaIcons.handledElsewhere) {
+                        selecting = true
+                        haptics(Haptic.Tap)
+                    }
+                    else -> null
+                }
+            }
         InboxMoreSheet(chosen, grouping, bulkCount, scopeText, subscriptionsShown, inboxSourcesShown,
             bulkBusy = foldedBusy,
+            movedActions = movedActions,
             navigator = navigator,
             onDismiss = { showMore = false },
             onGrouping = { filter(currentFilters.copy(grouping = it)) },
@@ -483,7 +508,8 @@ fun InboxScreen(repository: InboxRepository, navigator: Navigator, onOpenCard: (
         onBulkDismiss = { confirmBulk = null },
         onBulkConfirm = { markAll(it, InboxBulkAction.Dismiss, animate = true) },
     )
-    InboxFilterSheets(showFilters = showFilters, filterPage = filterPage, source = source, kind = kind,
+    InboxFilterSheets(showFilters = showFilters && placement.shown(InboxFilters), filterPage = filterPage, source = source, kind = kind,
+        offerSources = placement.pinned(InboxSources),
         sources = sources, kindOptions = kindFilterOptions,
         onDismissFilters = { showFilters = false },
         onFilterPage = { filterPage = it },
@@ -549,7 +575,7 @@ fun InboxScreen(repository: InboxRepository, navigator: Navigator, onOpenCard: (
                 }
                 // The dot is color only: TalkBack hears the active filter in the description (#3729).
                 val filtered = source.isNotEmpty() || kind.isNotEmpty()
-                JIconButton(PhIcons.FunnelSimple, stringResource(if (filtered) R.string.inbox_filter_on else R.string.inbox_filter),
+                if (placement.pinned(InboxFilters)) JIconButton(PhIcons.FunnelSimple, stringResource(if (filtered) R.string.inbox_filter_on else R.string.inbox_filter),
                     { showFilters = true }, badge = filtered)
                 JIconButton(PhIcons.DotsThree, stringResource(R.string.inbox_more), { showMore = true })
             }),
@@ -561,6 +587,7 @@ fun InboxScreen(repository: InboxRepository, navigator: Navigator, onOpenCard: (
             item("filters") {
                 InboxListControls(isGlass = isGlass, choices = choices, chosen = chosen, grouping = grouping,
                     sources = sourceOptions, kinds = kindFilterOptions, activeSource = source, activeKind = kind, query = query,
+                    placement = placement, showSearch = showSearch,
                     onSelect = { landing?.picked(); moveBar(InboxBar.picked(bar, choices[it].id)) },
                     onGrouping = { filter(currentFilters.copy(grouping = it)) },
                     onSelectSource = { next -> animateChange { filter(currentFilters.copy(source = next)) } },
@@ -629,7 +656,11 @@ fun InboxScreen(repository: InboxRepository, navigator: Navigator, onOpenCard: (
                 val position = GroupPosition.of(index, shown.size)
                 val selection = InboxRowSelection(checked = if (selecting) row.id in picked else null, selectable = selectable(row),
                     onToggle = { picked = if (row.id in picked) picked - row.id else picked + row.id },
-                    onStart = { selecting = true; picked = setOf(row.id); haptics(Haptic.Tap) })
+                    onStart = if (placement.pinned(InboxSelection)) ({
+                        selecting = true
+                        picked = setOf(row.id)
+                        haptics(Haptic.Tap)
+                    }) else null)
                 if (row.type == InboxRowType.Interaction) {
                     interactions[row.id]?.let { interaction ->
                         val openInteraction: () -> Unit = {
@@ -818,6 +849,11 @@ private fun InboxSelectionSheets(
 }
 
 @Composable
+private fun inboxPlacementControls(): Pair<SecondaryPlacement, MutableState<Boolean>> =
+    rememberSecondaryPlacement(SecondaryPlacementRegion.InboxList) to
+        androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+
+@Composable
 private fun InboxMoreSheet(
     chosen: String,
     grouping: String,
@@ -826,6 +862,7 @@ private fun InboxMoreSheet(
     subscriptionsShown: Boolean,
     inboxSourcesShown: Boolean,
     bulkBusy: Boolean,
+    movedActions: List<JAction>,
     navigator: Navigator,
     onDismiss: () -> Unit,
     onGrouping: (String) -> Unit,
@@ -849,7 +886,7 @@ private fun InboxMoreSheet(
         },
     )
     JActionSheet(title = stringResource(R.string.inbox_title), onDismiss = onDismiss,
-        actions = groupings + listOf(
+        actions = movedActions + groupings + listOf(
             JAction(cleanupLabel, PhIcons.Checks, enabled = !bulkBusy && (bulkCount == null || bulkCount > 0),
                 separatorBefore = groupings.isNotEmpty()) { onCleanAll() },
             JAction(res.getString(R.string.inbox_mutes_title), PhIcons.Prohibit, separatorBefore = true) { onMutes() },
@@ -872,6 +909,7 @@ private fun InboxFilterSheets(
     filterPage: String?,
     source: String,
     kind: String,
+    offerSources: Boolean,
     sources: List<Pair<String, String>>,
     kindOptions: List<Pair<String, String>>,
     onDismissFilters: () -> Unit,
@@ -882,9 +920,9 @@ private fun InboxFilterSheets(
 ) {
     val res = LocalResources.current
     if (showFilters) {
-        JActionSheet(title = stringResource(R.string.inbox_filter_title), onDismiss = onDismissFilters, actions = listOf(
-            JAction(stringResource(R.string.inbox_filter_source, sources.firstOrNull { it.first == source }?.second
-                ?: stringResource(R.string.inbox_all_sources)), PhIcons.Tray) { onFilterPage("source") },
+        JActionSheet(title = stringResource(R.string.inbox_filter_title), onDismiss = onDismissFilters, actions = listOfNotNull(
+            if (offerSources) JAction(stringResource(R.string.inbox_filter_source, sources.firstOrNull { it.first == source }?.second
+                ?: stringResource(R.string.inbox_all_sources)), PhIcons.Tray) { onFilterPage("source") } else null,
             JAction(stringResource(R.string.inbox_filter_kind, kindLabel(res, kind).ifBlank {
                 if (kind == "agent") res.getString(R.string.inbox_kind_agent) else res.getString(R.string.inbox_all_kinds)
             }), PhIcons.FunnelSimple) { onFilterPage("kind") },
@@ -928,6 +966,8 @@ private fun InboxListControls(
     activeSource: String,
     activeKind: String,
     query: String,
+    placement: SecondaryPlacement,
+    showSearch: Boolean,
     onSelect: (Int) -> Unit,
     onGrouping: (String) -> Unit,
     onSelectSource: (String) -> Unit,
@@ -960,11 +1000,24 @@ private fun InboxListControls(
         QuickFilterBar(bays, selected = selected, onSelect = onSelect,
             revealSelected = true, pinFirst = true, fadeCut = true)
     }
-    Spacer(Modifier.height(Tokens.Space.xs))
-    GlassInboxFilterStrip(sources = sources, kinds = kinds, activeSource = activeSource, activeKind = activeKind,
-        onSelectSource = onSelectSource, onSelectKind = onSelectKind, onClearAll = onClearAll)
-    Spacer(Modifier.height(Tokens.Space.s))
-    JSearchField(query, onQuery, stringResource(R.string.inbox_search_hint))
+    val showSources = placement.pinned(InboxSources)
+    val showKinds = placement.pinned(InboxFilters)
+    // The source and kind chips share one scrolling strip.
+    val chips = placement.order(listOf(InboxSources, InboxFilters)).filter {
+        it == InboxSources && showSources || it == InboxFilters && showKinds
+    }
+    val fields = placement.order(listOfNotNull(chips.firstOrNull(), InboxSearch.takeIf { showSearch }))
+    for (field in fields) {
+        if (field == InboxSearch) {
+            Spacer(Modifier.height(Tokens.Space.s))
+            JSearchField(query, onQuery, stringResource(R.string.inbox_search_hint))
+        } else {
+            Spacer(Modifier.height(Tokens.Space.xs))
+            GlassInboxFilterStrip(sources = if (showSources) sources else emptyList(), kinds = if (showKinds) kinds else emptyList(),
+                activeSource = activeSource, activeKind = activeKind, onSelectSource = onSelectSource, onSelectKind = onSelectKind,
+                onClearAll = onClearAll, kindsFirst = chips.first() == InboxFilters)
+        }
+    }
 }
 
 @Composable

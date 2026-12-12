@@ -5,18 +5,12 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/tododir"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// todoItemType validates an optional explicit item_type: "", "personal", or "task" (#15758).
-func todoItemType(raw string) (string, error) {
-	trimmed := strings.TrimSpace(raw)
-	if err := db.ValidateTodoItemType(trimmed); err != nil {
-		return "", err
-	}
-	return trimmed, nil
-}
+func todoItemType(raw string) (string, error) { return tododir.ItemType(raw) }
 
 // effectiveTodoItemType returns the explicit 2-type classification ("personal" or "task") of t (#15758).
 // When t.ItemType is explicitly set to "personal" or "task", that value wins.

@@ -477,7 +477,7 @@ function NativeItem({ item: it, compact, unified, values, setValue, busy, onPres
     case "html":
       return renderHtml ? renderHtml(it) : null;
     case "header":
-      return <CodeItem><Header item={it} native={!!local} /></CodeItem>;
+      return <CodeItem><Header item={it} native={!!local} onImageFailed={v6.onImageFailed} /></CodeItem>;
     case "breadcrumb":
       return <CodeItem><Breadcrumb item={it} {...code} /></CodeItem>;
     case "file_tree":

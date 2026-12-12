@@ -1,3 +1,4 @@
+import PersonaModuleAPI
 import SwiftUI
 
 /// An archive's contents in the file viewer (#23801, docs/apple/ios.md "File viewer"): the listing the computer read,
@@ -83,6 +84,9 @@ struct ArchiveFileView: View {
     var downloadArchive: (() -> Void)?
     /// Saves or shares one file of the archive (the iPhone's Download; nil where there is none).
     var saveEntry: ((FileRef, String, Int64, ArchiveEntrySave) -> Void)?
+    var showsFilter = true
+
+    private var layout: SecondaryLayout<FilePreviewPlacement> { SecondaryLayout(app.link(model.ref.group)) }
 
     var body: some View {
         if let problem = model.problem {
@@ -108,6 +112,7 @@ struct ArchiveFileView: View {
     }
 
     @ViewBuilder private func list(_ tree: ArchiveTree, _ listing: ArchiveListing) -> some View {
+        let pinsDownload = layout.choice(.archiveEntryDownload) == .pinned
         let content = ScrollViewReader { scroller in
             List {
                 ArchiveSummary(listing: listing, files: tree.files, folders: tree.folders)
@@ -115,12 +120,7 @@ struct ArchiveFileView: View {
                 ForEach(model.rows, id: \.self) { i in // indices into a tree that never changes: stable, unique identities
                     let node = tree.nodes[i]
                     let block = ArchiveEntryBlock.of(node, maxEntryBytes: listing.maxEntryBytes)
-                    Button { tap(i, node) } label: {
-                        ArchiveRow(node: node, open: model.isOpen(node), block: block)
-                            .equatable()
-                            .contentShape(.rect)
-                    }
-                    .buttonStyle(.plain)
+                    entryRow(i, node, block: block, pinsDownload: pinsDownload)
                     .accessibilityValue(node.isDir ? (model.isOpen(node) ? String(localized: "Expanded") : String(localized: "Collapsed")) : "")
                     .accessibilityHint(block?.hint ?? "")
                     .accessibilityIdentifier("archive-row-" + node.path)
@@ -143,11 +143,36 @@ struct ArchiveFileView: View {
             }
             .accessibilityIdentifier("archive-tree")
         }
-        if model.offersFilter {
+        if model.offersFilter, showsFilter {
             content.pageSearchable(text: $model.filter, prompt: String(localized: "Filter files"))
         } else {
             content
         }
+    }
+
+    @ViewBuilder private func entryRow(_ index: Int, _ node: ArchiveTree.Node, block: ArchiveEntryBlock?, pinsDownload: Bool) -> some View {
+        let openButton = Button { tap(index, node) } label: {
+            ArchiveRow(node: node, open: model.isOpen(node), block: block)
+                .equatable()
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        #if os(iOS)
+        if pinsDownload, let saveEntry, let entry = model.entryRef(index) {
+            HStack {
+                openButton
+                Button { saveEntry(entry, node.name, node.size, .files) } label: {
+                    ThemedIcon(Theme.Icon.save).tapTargetFrame()
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Save to Files")
+            }
+        } else {
+            openButton
+        }
+        #else
+        openButton
+        #endif
     }
 
     private func tap(_ index: Int, _ node: ArchiveTree.Node) {
@@ -172,11 +197,13 @@ struct ArchiveFileView: View {
         if let entry = model.entryRef(index) {
             Button { model.lastOpened = index; open(entry) } label: { Label("Open", systemImage: Theme.Icon.file) }
             #if os(iOS)
-            if let saveEntry {
+            if let saveEntry, layout.choice(.archiveEntryDownload) != .hidden {
                 if FileSaveKind.photosResource(node.name) != nil {
                     Button { saveEntry(entry, node.name, node.size, .photos) } label: { Label("Save to Photos", systemImage: Theme.Icon.photos) }
                 }
-                Button { saveEntry(entry, node.name, node.size, .files) } label: { Label("Save to Files", systemImage: Theme.Icon.save) }
+                if layout.choice(.archiveEntryDownload) != .pinned {
+                    Button { saveEntry(entry, node.name, node.size, .files) } label: { Label("Save to Files", systemImage: Theme.Icon.save) }
+                }
                 Button { saveEntry(entry, node.name, node.size, .share) } label: { Label("Share", systemImage: Theme.Icon.share) }
             }
             #endif
@@ -187,7 +214,7 @@ struct ArchiveFileView: View {
     @ViewBuilder private func accessibilityMenu(_ index: Int, _ node: ArchiveTree.Node) -> some View {
         if let entry = model.entryRef(index) {
             #if os(iOS)
-            if let saveEntry {
+            if let saveEntry, layout.choice(.archiveEntryDownload) != .hidden {
                 if FileSaveKind.photosResource(node.name) != nil {
                     Button("Save to Photos") { saveEntry(entry, node.name, node.size, .photos) }
                 }

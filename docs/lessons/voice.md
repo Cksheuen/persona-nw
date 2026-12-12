@@ -254,7 +254,7 @@ The merged server work (#3501–#3505) driven as the App would, on one Mac, with
 - Found and fixed: a wait on the user listed `working` said "still working" (#5500), two-option questions read the last option twice (#5501), the voice context out of order and without the triggering request (#5506, fixed in #5560), captions without words (#5587).
   Filed: a message swallowed by Claude Code's one-off auto-mode dialog while the hub said 200 (#5504); `PERSONA_HOME` not applied to the assistant's directory, so this isolated hub's main chat ran in the machine's default `~/.persona/assistant` (#5505);
   a voice answer refused as `unprompted` when the model only called the tool and the user's caption came 4.2 s after they stopped, past `gateWait` (#5672); a late user caption splitting the model's line in two in the App (#5673, fixed: "A late caption in the middle of an answer").
-- Still needs a real phone: echo cancellation, the 0.5 s barge-in threshold against real room noise, audio routes, the iOS call bar.
+- Still needs a real phone: echo cancellation, the 0.5 s barge-in threshold against real room noise, audio routes, the iOS call bar. With external TTS the phone showed the threshold too low at the start of the speech: see "TTS speech cut off by its own echo".
 
 ## Late captions on replies that only call a tool (#5672, 2026-11-06)
 
@@ -640,3 +640,171 @@ page, updated 2026-12-04, and its "must read" page), without a key: its tests re
 - **A caller of a feature checks it.** A host feature that needs something newer of an extension reads the extension's
   `features` (here `ready`'s `meeting_duplex`) and says what is missing, instead of trusting the frame it sent to be
   understood: an older extension ignores fields it does not know, and the call looks healthy.
+
+## TTS speech cut off by its own echo (#28961, 2026-12-10)
+
+- **What happened.** On iPhone calls with external TTS on the loudspeaker (echo cancellation reported on), the hub logged
+  `the user cut in on the model (500ms of voice): TTS speech is dropped` while the user was listening. Neither a caption
+  of the user's nor a reply of the model's followed until the user spoke again, seconds later: the service had heard no
+  one. The clearest cuts hit the call's first TTS audio, within its first seconds; cuts later in a reply were followed by
+  the user's line, as a real interruption is (or a reaction to being cut off: the hub log alone cannot tell).
+- **Why.** With TTS the energy rule is the only fast cut (a text-only reply is over on the service long before its speech),
+  and it counted any 500 ms over `voiceRMS` and twice the noise floor. The floor did not help: it is the quietest frame
+  of each of the last six seconds, the room's level between words, which echo peaks clear easily (and it is 0, leaving
+  only the -40 dBFS bar, until six seconds of audio have come). The echo canceller had not settled on a voice it
+  had not heard yet, and the TTS audio came in bursts (a short first piece, the rest 2–3 s later) that the app gathers
+  before playing, so the speech, and its echo, started up to a few seconds after the hub sent it.
+- **What holds it now.** Voice beginning in the first `ttsEchoSettle` of the speech playing is held until the service
+  hears the user too (caption, next reply, its own interruption) or it lasts `bargeSettling`; `docs/assistant/voice.md` 4.5
+  rule 7 has the rule and its latency.
+- **Reading the log.** Each cut line now says how far into the speech it came (`6.2s into its speech`, `before its
+  audio`) and what confirmed it; a held stretch logs one line. A held line with no cut after it is echo or noise. Before
+  this the per-reply `tts audio` lines were the only clue: the reply's first audio reached the app at the line's time
+  minus its span, and a cut with no `cut off` line came after the bridge had finished (or before any audio).
+
+## Avatar
+
+#29340, 2026-12-11: the avatar stage after TTS (`docs/assistant/voice.md` 5.13). What the phase 0 validation on a GPU
+box and building the stage taught:
+
+- **LiveKit's Go SDK paces byte streams by acknowledgements (F1).** `LocalParticipant.StreamBytes` waits before each
+  chunk until the reliable data channel's `BufferedAmount()` is at or below `BufferedAmountLowThreshold()`, polling every
+  10 ms, and server-sdk-go v2.20.1 never sets that threshold: each chunk waits for the last one's SCTP acknowledgement,
+  which is delayed. 20 ms PCM writes reached the avatar at about 0.1x real time (300 frames over a loopback pion pair:
+  61.7 s with the wait, 3.7 ms without). `PublishDataPacket` takes any value with `ToProto()` and sends reliable packets
+  exactly as the stream writer does, without the wait, so the extension writes the header, chunks and trailer itself.
+  A newer SDK that sets the threshold would let the stock writer back in; check `streams.go` before switching.
+- **A room of agents closes itself (F4).** livekit-server counts participants of kind agent as dependent: a room that
+  holds only the extension and the avatar is "empty" and closes once its `empty_timeout` passes (300 s by default), mid
+  call. Create the room with RoomService `CreateRoom` and timeouts longer than a call. A crashed extension then leaves
+  its room (and a billed avatar) until that timeout: keep it bounded (4 h here) and delete the room on every end.
+- **`lk.playback_started` and `lk.playback_finished` run ahead of the media.** LiveKit's `AvatarRunner` sends started
+  right after the reply's first audio frame enters its AV synchronizer and finished when the last one did; the media
+  reaches the hub about 100–160 ms later (its 100 ms queue, the encoder, the SFU). A reply's end therefore waits a short
+  drain after finished, or its last words are cut. The stock runner's clear leaves up to about 150 ms of the old reply in
+  its queues (F5; its clear handler never flushes the AV synchronizer): the hub's watermark drops that audio, and video
+  frames carry the cut generation until a drain after the clear's answer so the app hides them.
+- **A frame the app hides must still be decoded.** H.264 deltas refer to the frames before them: skipping one breaks the
+  picture until the next IDR. The hub never skips a frame inside a run; it ends a run (overflow, a lost packet, the app
+  hiding the video) and starts the next at a keyframe it asks for (PLI), and the app hides frames by generation without
+  dropping them from its decoder.
+- **Rate-limiting keyframe requests must not starve a new run.** A request answered a moment ago (its keyframe went to
+  the old socket) leaves a new socket waiting seconds for the encoder's next periodic one; only hold a request back while
+  the one before it has not been answered.
+- **`PerformRpc` is the only way to see an RPC's answer, and it blocks.** The SDK hands an incoming `RpcResponse` only to
+  the `PerformRpc` call that registered its request id (anything else it logs as unexpected and drops), and its
+  documentation raises any response timeout below 8000 ms to 8 s. Run it on a goroutine of its own, never on the
+  session's ordered sender (it would hold back the next reply and the room's deletion), and bound the wait with a timer
+  of your own.
+- **LiveKit's sample builder says little about loss.** Its `WithPacketDroppedHandler` fires only when it throws away
+  an incomplete frame; a frame lost whole is skipped silently once later packets move its window (and
+  `media.Sample.PrevDroppedPackets` is never set). Check the sequence between consecutive popped samples too. Its
+  samples are partitions, not access units: with pion's H.264 depacketizer every single-NAL packet starts one, so an SPS,
+  a PPS and an IDR sent as three packets come out as three samples; put them back together up to the RTP marker.
+  Read a frame's pts after reordering, from its first packet: the synchronizer is stateful and expects order.
+- **Real-time audio is never "ahead".** PCM is sent faster than real time, so "the app had nothing left to play" marks a
+  new start of speech; the avatar's Opus arrives at real time, so that is true at nearly every packet (jitter, DTX).
+  Restarting #29002's settle window there held every real barge-in. Only a reply's first relayed packet starts it.
+- **Sync on the clear's answer, not on the avatar's playback words.** `lk.playback_started` and `finished` carry no reply
+  id, and the stock runner says nothing at all of a reply it had not begun when the clear came, nor sends
+  `finished{interrupted}` unless it was playing. Two rounds of counting the words that could still come per clear each
+  failed an order the avatar really produces: a clear before the cut reply began ate the next reply's start, a
+  fallback's clear left a record no word ever settled, a service without `playback_started` cascaded into PCM, and a
+  slow reply's late start opened the next reply. What works: the avatar answers `lk.clear_buffer` once it has cleared,
+  playing or not, on the same channel and after everything it said before it. Until that answer every word, packet and
+  frame is the cleared replies'; the next reply waits at the hub (its PCM kept) and goes at the answer, its first-audio
+  check from then, so it cannot be confused with them on either side. No answer within 2 s: speak the waiting reply as
+  PCM and try the avatar again with the next. `finished{interrupted}` can come after the answer: never let it end a
+  reply.
+- **The sample builder waits for a lost packet as long as its buffer lasts.** With `maxLate` 256 a hole holds every
+  later frame until 2×256 packets have come (seconds at 25 fps), and when it gives up, the other slices of the damaged
+  keyframe come out complete: with the last SPS and PPS in front they look like a keyframe and decode to a broken
+  picture. Cut the wait short by time (`ForcePopPackets` after 300 ms of holding packets without a frame out) and drop
+  everything of the damaged RTP timestamps (the release handler names the dropped packets while the drop handler's
+  drop runs). Count that wait from the first packet the builder held, not from its last frame out: after a pause in the
+  video a 1 ms reorder would look like a 300 ms stall and drop a whole frame.
+- **An extension's query parameter must not be named `token`.** The avatar's video socket first took its call as
+  `?token=`: the hub reads `token` (and `sig`) as its own query credential, takes it off before relaying, refuses to
+  sign a URL that has it, and the extension manager takes `token` off again, so the extension always saw no call and
+  answered 404. Every test had dialled the extension's handler directly. It is `?call=` now, with a test through the
+  manager's real route and proxy (`modules/all`) and one through the hub's relay.
+- **The SDK logs to stderr by default** (a `stdr` logger at every level), with addresses: give the room and the SDK a
+  discard logger and keep the call log's own numbers-only lines.
+- **Reaching a LiveKit server through a TCP port forward.** WebRTC media does not follow a forwarded signalling port:
+  the server's ICE candidates name its own addresses. Phase 0 needed active ICE/TCP with loopback candidates on the Go
+  client (an SDK patch: pion's `SettingEngine` is not reachable through server-sdk-go's options). Without patching, the
+  hub can go through LiveKit's built-in TURN on a TCP or TLS port forwarded beside the signalling port, with the client
+  relay-only (`lksdk.WithICETransportPolicy(webrtc.ICETransportPolicyRelay)`): the join response hands the client the
+  TURN server. Through an SSH tunnel across continents every reply also crosses the path twice: the per-reply target was
+  missed there (phase 0: about 0.8 s against 0.6 s), while the hub next to the LiveKit server met every target.
+- **Binary size.** The SDK brings pion's WebRTC stack and LiveKit's protobufs with their validation (`cel-go`): `personad`
+  grew by about 18 MB (9 %). A build without the voice module (`persona_without_voice`) has none of it.
+
+## The call's avatar video (#29298, 2026-12-11)
+
+- **Keyframes are rare.** The measured avatar (an `AvatarRunner` publishing H.264 through libwebrtc's OpenH264) sent three
+  IDR frames in 4670 access units over a 3-minute session: one at the start and one per keyframe request. So every
+  access unit is decoded in order, even one the schedule will drop, or the pictures after it break; after a decoder
+  reset or a decode error nothing decodes until the next keyframe, and a socket opened mid-call can show nothing until
+  one comes. The hub starts every `/avatar/ws` and every `avatar_view{on:true}` at a keyframe (it asks for one).
+- **Opus DTX leaves holes in a reply's times.** The avatar's voice suppresses silence (its leading silence and pauses
+  between words come as no packets). Played back to back, the words after a pause run ahead of their pictures by the
+  pause's length, and the playout clock with them. Filling the whole hole with silence when the next packet came was
+  wrong the other way: the pause had already passed in real time while the player ran dry, so every word after it
+  played late by up to the pause (on the web, 550 ms instead of 130 ms after a 500 ms pause) until the reply ended,
+  pulling the pictures and the hub's real-time accounting off. The player schedules only what of the pause is still
+  ahead of it (`VoicePlayout.pause`, `VoicePlayerClock.pauseAhead`), and the pause is no stall of the jitter buffer.
+  Every hole over 30 ms inside one reply is such a pause, however long: a reply is one timeline whose times only grow
+  (5.13). Taking a hole over 2 s for a new timeline made it a stall, which raised the lead for the rest of the call and,
+  through `VoiceLeadMemory`, for the calls after it.
+- **A dry player is not the end of the avatar's reply.** The call reads as speaking (and offers Interrupt Voice) while
+  the voice plays, by the player's `.playing` events. The extension's PCM carries its silences as audio, so the player
+  ran dry only between replies; the avatar's Opus sends nothing in a pause, so every pause longer than the jitter lead
+  ran it dry mid-reply: the call read Listening and Interrupt Voice went away until the next word (a UI test's tap
+  landed in the mock's 500 ms pause and did nothing). On a call with the avatar the span from `reply{start}` to
+  `reply{end}` speaks (`VoiceConversation.replyOpen`); Interrupt Voice, a `clear`, a drop or 10 s of nothing ends it.
+- **A width measured through what it sizes holds itself.** The call screen took the video's side from its middle's
+  width, read off the middle's scroll view, and a vertical scroll view is as wide as what it holds: once the video was
+  480 pt the width read 480 pt. An iPad window narrowed during a call kept the video, and the page with it, at 480 pt
+  past the window's edges; a window that launched narrow was right. The width now comes from a frame with a minimum of
+  0, which is the proposal's whatever the content. `testTheVideoInANarrowWindow` narrows the window by the springboard's
+  `resize-grabber` and puts it back with its window controls' Zoom: iPadOS keeps a window's size for the next launch,
+  and the screen-pixel checks of the tests after it assume the window fills the screen.
+- **A reconnect is a new conversation.** The extension makes a new conversation and avatar stage for every `/ws`
+  connection, so reply generations start again at 1. Keeping what a clear cut across a reconnect dropped the new
+  connection's first replies as cut: nothing was heard after an interrupt and a network handover. Every `ready` starts
+  the generation-keyed state afresh (`VoiceAvatar.newConversation`) and the Opus decoder's timeline (else the new
+  reply 1, far into the old one's times, reads as a pause of seconds); a new avatar session within a connection does
+  not.
+- **What the player rendered is not what is heard.** `AVAudioPlayerNode`'s render position is ahead of the speaker by
+  the route's output latency and the I/O buffer (tens of ms on the speaker, more on Bluetooth); the playhead subtracts
+  both, read when the player is wired, or the mouth moves before the sound.
+- **A clear stopped the player on the main thread.** `PhoneVoiceAudio.clear` (Interrupt Voice, the extension's `clear`)
+  called `AVAudioPlayerNode.stop()` on the main actor, the same wait on the engine's timer queue #28858 moved off it at
+  hang-up: on a loaded simulator it held the main thread for 9.2 s after Interrupt Voice (timed around the call), with
+  the call screen and the avatar's picture frozen on the cut reply and every socket message queued behind it. The clear
+  now mutes the player, stops it on `VoiceAudioTeardown.queue` and plays what came meanwhile once it is down
+  (`PhoneVoiceAudio.flush`); a new route or engine waits for such a stop before it touches the node, the engine's own
+  stop included (`reconfigure` and `resume` settle it first: they once stopped the engine while the player still
+  stopped). This is every voice call's player, not only the avatar's.
+- **A reply's PCM can still be playing when the avatar's next reply arrives.** The extension sends PCM ahead of time,
+  and a reply begun as PCM stays PCM to its end (5.13), so the next reply's Opus can come while seconds of that PCM are
+  still queued in the player. Taking "the avatar's voice came" as the end of the PCM reply brought the video back over
+  the old voice; it ends when the voice stops or when the avatar's voice is heard (the player plays in order).
+- **The call screen can be seen before the call's voice exists.** The avatar's visibility went to `call.voice?.avatar`
+  on change only; the page became visible before the voice (and its avatar) was made, nothing changed after, and the
+  video never came. `CallAvatarSeen` watches the avatar's identity with the visibility.
+- **The call screen's visibility is a callback, `false` until the page appeared (#30338).** `VoiceAvatar.seen` is what
+  `CallAvatarSeen` last reported, and `VisibleWork` reports `false` before `onAppear` marks it mounted. Sending the
+  first `avatar_view` at `ready` from that value can say `off` and then `on` on a call that is shown. An `off` that only
+  `seen` explains waits `VoiceAvatar.screenWait` for the screen; the switch and the avatar's state are known at `ready`.
+- **A hidden avatar is `starting` to the apps, never `off` (#30322).** Both apps ask for the video, and send
+  `avatar_view{on:true}`, only while the avatar's state is not `off` (`VoiceAvatar.wanted`, the web's
+  `VoiceAvatarController.wanted`): a hub that told an app `off` for a session it ended because nobody watched would never
+  hear `on` again. And nothing at `start` says whether a call will be shown: the apps send their first `avatar_view`
+  after `ready` (an iPhone app from before #30338 only once it shows the video). Waiting for it before dialing would
+  cost a call shown from the start its first reply on the avatar (the session and its data channel warm-up, #29750,
+  need the time beside the upstream's connect), so a call with no `avatar_view` yet is taken as shown.
+- **Building for `generic/platform=iOS Simulator` links x86_64 too**, and the Rust core's simulator slice
+  (`build-apple.sh --simulator`) is arm64 only: the app compiles, then fails to link with "Undefined symbols for
+  architecture x86_64". Build for a simulator's id (`-destination id=<udid>`), as `scripts/app/sim.sh` does.

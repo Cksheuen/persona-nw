@@ -9,6 +9,27 @@ import (
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
+type AgentNote struct {
+	Path  string
+	Title string
+	Text  string
+}
+
+type AgentNotesDispatch struct {
+	Lang    string
+	Full    []AgentNote
+	Index   []AgentNote
+	Omitted int
+}
+
+func RenderAgentNotesDispatch(in AgentNotesDispatch) string {
+	return render("agents/notes_dispatch", in)
+}
+
+func RenderAgentBackgroundNotice(lang string) string {
+	return render("agents/background_notice", struct{ Lang string }{lang})
+}
+
 func RenderAgentSessionName() string { return render("agents/session_name", nil) }
 
 // AgentSessionNameInput contains only bounded dialogue, never machine paths or credentials. Language is a trusted
@@ -29,6 +50,11 @@ func RenderReadonlyTaskPlanExit() string { return render("agents/readonly_plan_e
 // RenderReadonlyTaskConstraint carries a read-only task's limit in its first prompt.
 func RenderReadonlyTaskConstraint(language string) string {
 	return render("agents/readonly_task", struct{ Language string }{language})
+}
+
+// RenderIrreversibleTaskConstraint tells the Agent when the plan's approval needs to be renewed.
+func RenderIrreversibleTaskConstraint(language string) string {
+	return render("agents/irreversible_task", struct{ Language string }{language})
 }
 
 type TaskContinuation struct {

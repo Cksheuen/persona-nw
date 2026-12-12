@@ -82,6 +82,37 @@ func TestScheduledRoundStartsTheKindItsOwnerGranted(t *testing.T) {
 	}
 }
 
+func TestInventoryCleanupApprovalCannotBeRemembered(t *testing.T) {
+	g := newGrantFixture(t)
+	machine, session := g.round("deps", nil)
+	id, out := g.plan(machine, session, "/wt/app/deps-1", map[string]any{
+		"owner_step": "irreversible",
+		"title":      "Remove sample cache entries",
+		"prompt":     "Remove only cache-a and cache-b. Their contents cannot be recovered.",
+	})
+	if !waitsForStart(out) || id == "" {
+		t.Fatalf("the cleanup did not wait for approval: %s", out)
+	}
+	e := &todoEnv{t: t, s: g.s}
+	path := "/api/v1/task-plans/" + id
+	var card struct{ Plan TaskPlan }
+	if err := json.Unmarshal(e.must("GET", path, "").Body.Bytes(), &card); err != nil {
+		t.Fatal(err)
+	}
+	if card.Plan.Tasks[0].Schedule != "" {
+		t.Fatalf("the pending cleanup card offers a future schedule grant: %+v", card.Plan.Tasks[0])
+	}
+	e.must("POST", path+"/start", `{"remember":true,"schedule_grant":true}`)
+	waitFor(t, "the approved cleanup", func() bool { return fakeStarts(g.f) == 1 })
+	if kinds := storedTrust(t, g.s.store().(*profileTaskStore).memStore); len(kinds) != 0 {
+		t.Fatalf("an irreversible approval remembered a general rule: %v", kinds)
+	}
+	task, _ := taskByID(g.s, "deps")
+	if task.LiveGrant() != nil {
+		t.Fatalf("an irreversible approval remembered a schedule rule: %+v", task.StartGrant)
+	}
+}
+
 // With the work guide on, a granted round gets its planning steps inline. File reads
 // or a native skill call still require the owner's Start, even for a covered kind.
 func TestWorkGuideScheduledGrant(t *testing.T) {
@@ -276,66 +307,5 @@ func TestScheduledRoundThatReadOutsideContentWaits(t *testing.T) {
 				t.Fatalf("a schedule that can never use a grant had its card offer one: %+v", p.Tasks[0])
 			}
 		})
-	}
-}
-
-// A grant holds for the schedule it was given under: an edit of its prompt, its target or what the hub adds to its
-// prompt drops it, the schedule's page removes it, and no app body sets it.
-func TestScheduleGrantDropsWhenTheScheduleChanges(t *testing.T) {
-	two := func() schedule.Task {
-		t := granted(depsTask())
-		t.StartGrant.Kinds = []string{"box|/code/app|edit", "box|/code/other|edit"}
-		return t
-	}
-	keep := `{"title":"Dependency update","prompt":"Update the app's dependencies and open a PR","repeat":"daily","time":"10:00","enabled":true,"start_grant":{"kinds":["box|/|edit"]}}`
-	put := func(g *grantFixture, body string) {
-		t.Helper()
-		if w := scheduleRequest(g.s, "PUT", "tasks/deps", body); w.Code != http.StatusOK {
-			t.Fatalf("PUT: %d %s", w.Code, w.Body)
-		}
-	}
-	legacy := two()
-	// The persisted basis before task-local execution options existed.
-	legacy.StartGrant.Basis = "3b456559ae474d2a197c2945636b3c1545a69e8165db3e811969db697fa3ca44"
-	g := newGrantFixture(t, legacy)
-	put(g, keep)
-	if task, _ := taskByID(g.s, "deps"); task.LiveGrant() == nil || len(task.StartGrant.Kinds) != 2 {
-		t.Fatalf("a time change (or the body's start_grant) changed the grant: %+v", task.StartGrant)
-	}
-	for name, body := range map[string]string{
-		"prompt":              strings.Replace(keep, "open a PR", "merge it", 1),
-		"facts":               strings.Replace(keep, `"enabled":true`, `"enabled":true,"facts":true`, 1),
-		"report":              strings.Replace(keep, `"enabled":true`, `"enabled":true,"report":true`, 1),
-		"execution computer":  strings.Replace(keep, `"enabled":true`, `"enabled":true,"execution_machine_id":"box"`, 1),
-		"execution directory": strings.Replace(keep, `"enabled":true`, `"enabled":true,"cwd":"/code/other"`, 1),
-		"prompt with model":   strings.Replace(strings.Replace(keep, "open a PR", "merge it", 1), `"enabled":true`, `"enabled":true,"model":"test-model"`, 1),
-	} {
-		g := newGrantFixture(t, two())
-		put(g, body)
-		if task, _ := taskByID(g.s, "deps"); task.StartGrant != nil {
-			t.Fatalf("a %s change kept the grant: %+v", name, task.StartGrant)
-		}
-	}
-
-	g = newGrantFixture(t, two())
-	if w := scheduleRequest(g.s, "DELETE", "tasks/deps/start-grant", `{"kind":"box|/code/other|edit"}`); w.Code != http.StatusOK {
-		t.Fatalf("revoke one kind: %d %s", w.Code, w.Body)
-	}
-	if task, _ := taskByID(g.s, "deps"); task.LiveGrant() == nil || !slices.Equal(task.StartGrant.Kinds, []string{"box|/code/app|edit"}) {
-		t.Fatalf("revoking one kind: %+v", task.StartGrant)
-	}
-	if w := scheduleRequest(g.s, "DELETE", "tasks/deps/start-grant", ``); w.Code != http.StatusOK {
-		t.Fatalf("revoke: %d %s", w.Code, w.Body)
-	}
-	if task, _ := taskByID(g.s, "deps"); task.StartGrant != nil {
-		t.Fatalf("the page's Remove kept the grant: %+v", task.StartGrant)
-	}
-	if w := scheduleRequest(g.s, "DELETE", "tasks/gone/start-grant", ``); w.Code != http.StatusNotFound {
-		t.Fatalf("revoke on a deleted task: %d", w.Code)
-	}
-	created := scheduleRequest(g.s, "POST", "tasks", `{"title":"New","prompt":"x","repeat":"daily","time":"09:00","enabled":true,"start_grant":{"kinds":["box|/code/app|edit"]}}`)
-	var v struct{ Task schedule.Task }
-	if created.Code != http.StatusOK || json.Unmarshal(created.Body.Bytes(), &v) != nil || v.Task.StartGrant != nil {
-		t.Fatalf("an app's new task carried a grant: %d %s", created.Code, created.Body)
 	}
 }

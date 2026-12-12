@@ -3,7 +3,9 @@ package assistant
 import (
 	"context"
 	"errors"
+	"strings"
 
+	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -33,6 +35,48 @@ type resolvedTarget struct {
 	secondary   string
 	main        bool
 	isNew       bool // no conversation yet: the message starts one
+}
+
+func (s *Service) newChannelTarget(ctx context.Context, channelID string, m channel.Message) (resolvedTarget, error) {
+	target := botTarget{Kind: targetPersona}
+	if m.MachineID != "" || len(m.CandidateMachines) > 0 {
+		target.MachineID = s.channelStartMachine(ctx, m)
+		if target.MachineID == "" {
+			s.logf("channels: %s: no requested computer is available; using the default computer", channelID)
+		}
+	}
+	return s.resolveBotTarget(ctx, target)
+}
+
+func (s *Service) channelStartMachine(ctx context.Context, m channel.Message) string {
+	devices := s.devices(ctx)
+	if id := strings.TrimSpace(m.MachineID); id != "" {
+		if machine, found := machineNamed(devices, id); found && machine.Reachable {
+			return machine.ID
+		}
+	}
+	candidates := make(map[string]bool, len(m.CandidateMachines))
+	var unmeasured string
+	for _, raw := range m.CandidateMachines {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		machine, found := machineNamed(devices, id)
+		if !found || !machine.Reachable {
+			continue
+		}
+		candidates[machine.ID] = true
+		if _, managed, _ := s.machineFacts(machine.ID); !managed && unmeasured == "" {
+			unmeasured = machine.ID
+		}
+	}
+	if len(candidates) > 0 {
+		if machine, found := s.recommendMachine(ctx, "", func(d Device) bool { return candidates[d.ID] }); found {
+			return machine.ID
+		}
+	}
+	return unmeasured
 }
 
 func (s *Service) resolveBotTarget(ctx context.Context, t botTarget) (resolvedTarget, error) {

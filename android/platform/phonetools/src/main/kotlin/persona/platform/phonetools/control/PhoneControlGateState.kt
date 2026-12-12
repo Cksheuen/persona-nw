@@ -1,0 +1,40 @@
+package persona.platform.phonetools.control
+
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Process-wide switches read at the entry of the accessibility and notification callbacks, so a phone with remote
+ * screen control off does no work and allocates nothing there.
+ */
+object PhoneControlGateState {
+    private val masterEnabled = AtomicBoolean(false)
+    private val otpAllowed = AtomicBoolean(true)
+
+    /** Recent notifications for verification codes; memory only, cleared whenever control or OTP reading turns off. */
+    val notificationBuffer: NotificationBuffer = NotificationBuffer()
+
+    fun isMasterEnabled(): Boolean = masterEnabled.get()
+
+    fun isOtpAllowed(): Boolean = otpAllowed.get()
+
+    fun isOtpIngestionActive(): Boolean = masterEnabled.get() && otpAllowed.get()
+
+    /** Buffers one notification from [PhoneControlNotificationListener]; dropped unless both switches are on. */
+    fun recordNotification(entry: NotificationEntry) {
+        if (isOtpIngestionActive()) notificationBuffer.record(entry)
+    }
+
+    fun update(master: Boolean, otp: Boolean) {
+        masterEnabled.set(master)
+        otpAllowed.set(otp)
+        if (!master || !otp) {
+            notificationBuffer.clear()
+        }
+    }
+
+    fun resetForShutdown() {
+        masterEnabled.set(false)
+        otpAllowed.set(true)
+        notificationBuffer.clear()
+    }
+}

@@ -73,8 +73,9 @@ type Layer interface {
 		resolvedMachine, resolvedCwd, launcher, resolvedModel, resolvedEffort, speed, permissionMode string, err error,
 	)
 	// AdmissionLimit returns the synthetic admission launcher group for poolID when it is a capped node pool,
-	// or ok=false when no pool cap applies.
-	AdmissionLimit(ctx context.Context, poolID, launcher string) (groupName string, launchers []string, cap int, ok bool)
+	// or ok=false when no pool cap applies. When machineScoped is true (member_mode=explicit), machines holds the
+	// pool's resolved member computers and concurrency is counted only on those computers.
+	AdmissionLimit(ctx context.Context, poolID, launcher string) (groupName string, launchers, machines []string, machineScoped bool, cap int, ok bool)
 }
 
 // Host is what the execution pools module asks of the core: the same methods as the module's own Host.

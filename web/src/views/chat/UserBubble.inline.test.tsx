@@ -119,3 +119,16 @@ describe("inline references in sent bubbles", () => {
     }
   });
 });
+
+describe("the order of what a sent message carries (#29430)", () => {
+  it("draws its files before its context chips, as the composer stages them", async () => {
+    const tag = '<persona-file kind="file" path="/work/report.pdf" name="report.pdf" size="2048"/>';
+    await mount(`${contextXML(selection)}\n\nPlease check this\n${tag}`);
+    await vi.waitFor(() => expect(host.textContent).toContain("report.pdf"));
+    const group = host.querySelector("[data-context-group]")!;
+    expect(group).not.toBeNull();
+    const fileName = [...host.querySelectorAll<HTMLElement>("[data-user-bubble] *")].find((el) => el.childElementCount === 0 && el.textContent === "report.pdf")!;
+    expect(fileName).toBeDefined();
+    expect(fileName.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+});

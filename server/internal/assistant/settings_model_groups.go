@@ -23,11 +23,14 @@ func (s *Service) modelGroupOwnSettings() []ownSetting {
 	for _, id := range append(slices.Clone(models.BackgroundModelGroupIDs), models.PurposeLarkAgent) {
 		id := id
 		lark := id == models.PurposeLarkAgent
+		canFollow := id != "kb"
 		about := "provider for this background model group; get returns the effective provider, model, effort and revision plus valid provider IDs; set waits for phone approval and a provider change clears the old provider's model, effort and permission mode; test makes one bounded connection request and saves no model-group setting"
 		value := "provider ID string from get's purpose.provider_ids (set and test)"
 		if lark {
 			about = "model and thinking effort for Lark /agent conversations started by the trigger prefix or self-mention; get returns the effective binding, override, revision and valid provider IDs; set waits for phone approval and writes the same record as Settings › Model configuration › Lark /agent; empty provider/model/effort inherit the conversation defaults; test makes one bounded connection request and saves nothing"
 			value = `{"provider": provider ID from purpose.provider_ids, "model": model id or null, "effort": effort or null}; only fields to change, or null to clear the whole override and inherit; a provider ID string is also accepted and clears that provider's old model/effort/permission mode`
+		} else if canFollow {
+			value += "; set also accepts null to clear this group's override and follow its default"
 		}
 		out = append(out, ownSetting{
 			Setting: Setting{
@@ -37,10 +40,14 @@ func (s *Service) modelGroupOwnSettings() []ownSetting {
 				About:   about,
 				Value:   value,
 			},
-			get: func(ctx context.Context) (string, error) { return s.getModelGroupSetting(ctx, id) },
+			get: func(ctx context.Context) (string, error) { return s.models().ModelGroupSetting(ctx, id) },
 			set: func(ctx context.Context, v json.RawMessage) (*ownChange, error) {
 				if lark {
 					return s.setLarkAgentModel(ctx, v)
+				}
+				if canFollow && bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+					clear := json.RawMessage("null")
+					return s.setModelGroupPatch(ctx, id, models.ModelPatch{Provider: clear, Model: clear, Effort: clear, Orchestrator: clear})
 				}
 				return s.setModelGroupProvider(ctx, id, v)
 			},
@@ -51,25 +58,6 @@ func (s *Service) modelGroupOwnSettings() []ownSetting {
 		})
 	}
 	return out
-}
-
-// getModelGroupSetting returns only providers compatible with this purpose. ModelProvider and ModelPurpose contain
-// connection metadata and effective bindings, never API keys, sealed keys, tokens or secret header values.
-func (s *Service) getModelGroupSetting(ctx context.Context, id string) (string, error) {
-	providers := s.models().ModelProviders(ctx)
-	p, err := s.models().ModelPurpose(ctx, id, providers)
-	if err != nil {
-		return "", err
-	}
-	compatible := make([]models.ModelProvider, 0, len(p.ProviderIDs))
-	for _, provider := range providers {
-		if slices.Contains(p.ProviderIDs, provider.ID) {
-			compatible = append(compatible, provider)
-		}
-	}
-	p = p.Localized(s.models().RequestCtxLang(ctx))
-	raw, err := json.Marshal(map[string]any{"key": models.ModelKey(id), "purpose": p, "providers": compatible})
-	return string(raw), err
 }
 
 // testModelGroupProvider is the read-only test action. It uses the existing launcher check and returns an ordinary
@@ -111,12 +99,13 @@ type modelGroupProviderPreparation struct {
 	binding         ModelBinding
 	before, after   ModelBinding
 	inheritedBefore bool
+	inheritedAfter  bool
 	unchanged       bool
 	apiWarning      string
 }
 
 func (p modelGroupProviderPreparation) card(l i18n.Lang) string {
-	return models.ModelGroupCardText(l, p.purpose.ID, p.before, p.after, p.inheritedBefore, p.apiWarning)
+	return models.ModelGroupCardText(l, p.purpose.ID, p.before, p.after, p.inheritedBefore, p.inheritedAfter, p.apiWarning)
 }
 
 // prepareModelGroupProviderLocked follows the HTTP model-config update's compatibility, inheritance, triage and
@@ -157,15 +146,9 @@ func (s *Service) prepareModelGroupPatchLocked(ctx context.Context, id string, i
 	if err != nil {
 		return out, err
 	}
-	base, _, err := s.models().ModelBaseline(ctx, p)
+	effective, err := s.models().ResolveModelEdit(ctx, p, b)
 	if err != nil {
 		return out, err
-	}
-	effective := models.EffectiveModel(p, base, b)
-	if body, err := s.models().TriageInUse(ctx, id, effective); err != nil {
-		return out, err
-	} else if body != nil {
-		return out, fmt.Errorf("%v", body["error"])
 	}
 	if b != (ModelBinding{}) {
 		if err := s.models().ValidateModel(ctx, p, effective, providers); err != nil {
@@ -173,7 +156,13 @@ func (s *Service) prepareModelGroupPatchLocked(ctx context.Context, id string, i
 		}
 	}
 	out.binding, out.after = b, effective
+	out.inheritedAfter = !overriddenBinding(b)
 	out.apiWarning = s.models().BindingAPIWarning(ctx, p.Kind, effective)
+	if p.Kind == "api" {
+		if cfg, err := s.models().ApiConfig(ctx, effective); err == nil {
+			out.after.Model, out.after.Effort = cfg.Model, cfg.ReasoningEffort
+		}
+	}
 	if out.after.Model == "" && selected.Model != "" {
 		out.after.Model = selected.Model
 	}
@@ -226,6 +215,10 @@ func (s *Service) setLarkAgentModel(ctx context.Context, v json.RawMessage) (*ow
 	default:
 		return nil, errors.New(`value must be a provider ID, null, or {"provider"?, "model"?, "effort"?}`)
 	}
+	return s.setModelGroupPatch(ctx, id, patch)
+}
+
+func (s *Service) setModelGroupPatch(ctx context.Context, id string, patch models.ModelPatch) (*ownChange, error) {
 	s.models().LockModels()
 	prep, err := s.prepareModelGroupPatchLocked(ctx, id, patch, false)
 	s.models().UnlockModels()
@@ -315,6 +308,7 @@ func (s *Service) applyModelGroupProvider(ctx context.Context, id, providerID st
 }
 
 func (s *Service) applyModelGroupPatch(ctx context.Context, id string, in models.ModelPatch, providerRequired bool, revision int64, l i18n.Lang, approved, what string) (string, error) {
+	ctx = withoutRequestDeviceMemo(ctx)
 	s.models().LockModels()
 	fresh, err := s.prepareModelGroupPatchLocked(ctx, id, in, providerRequired)
 	if err != nil {
@@ -330,7 +324,7 @@ func (s *Service) applyModelGroupPatch(ctx context.Context, id string, in models
 	if err != nil {
 		return "", err
 	}
-	text, err := s.getModelGroupSetting(ctx, id)
+	text, err := s.models().ModelGroupSetting(ctx, id)
 	if err != nil {
 		return fmt.Sprintf("Saved %s, but reading back the saved view failed: %v", models.ModelKey(id), err), nil
 	}

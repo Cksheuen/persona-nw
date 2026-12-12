@@ -97,6 +97,7 @@ object ChatWiringModule {
 internal suspend fun createChatWiring(
     data: ScopedHubData, repositories: ChatDataRepositories,
     connection: OkHttpHubConnection, group: persona.core.contracts.api.HubConnection, isCurrent: () -> Boolean,
+    usage: suspend () -> List<persona.core.contracts.api.UsageAccount>,
     /** The phone's own delete for Undo on a calendar quick result (iOS `CalendarTool.remove`); null: no Undo. */
     quickResults: PhoneQuickResults? = null,
 ): ChatAppBindings {
@@ -127,13 +128,14 @@ internal suspend fun createChatWiring(
             HttpAgentCreationService(data.scope.path, route.endpoint.url, connection.token, connection.http.client,
                 isCurrent = { current() && connection.route.value == route })
         },
-        usage = { persona.core.hub.HttpMachineManagement(connection).usageWindows() },
+        usage = usage,
         // Recent targets of Forward live in the pairing's own preferences, erased with it (#3901).
         forwardMemory = PreferencesForwardMemory(data.listPreferences),
         tasks = persona.core.domain.tasks.TasksStore(persona.core.hub.HttpTasksApi(connection), group, data.coroutineScope,
             repositories.snapshots.todoCache(), quickResults = quickResults),
         execution = persona.core.hub.HttpExecutionConfig(connection),
-        review = persona.core.hub.HttpReviewApi(connection, ::current))
+        review = persona.core.hub.HttpReviewApi(connection, ::current),
+        uiPlacements = persona.core.hub.UIPlacementsReader(data.coroutineScope, connection))
 }
 
 /** Resolve each operation against the current route and reject late replies from a previous route. */
@@ -161,8 +163,6 @@ private class RoutedAssistantManagement(
     override suspend fun modelRoles() = api().modelRoles()
     override suspend fun saveModelRole(id: String, input: ModelRoleSaveInput) = api().saveModelRole(id, input)
     override suspend fun deleteModelRole(id: String, revision: Long) = api().deleteModelRole(id, revision)
-    override suspend fun modelLedBundlePreview() = api().modelLedBundlePreview()
-    override suspend fun applyModelLedBundle(request: ModelLedBundleApplyRequest) = api().applyModelLedBundle(request)
     override suspend fun launchers(machineId: String) = api().launchers(machineId)
     override suspend fun assistantLaunchers(machineId: String) = api().assistantLaunchers(machineId)
     override suspend fun assistantLauncherList(machineId: String) = api().assistantLauncherList(machineId)

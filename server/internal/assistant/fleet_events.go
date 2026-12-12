@@ -11,12 +11,15 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/cardreceipt"
 	"github.com/nwverse/persona/server/internal/assistant/mcpdedup"
+	"github.com/nwverse/persona/server/internal/assistant/meetingtools"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/toolfold"
 )
 
 // ---- the nodes' events and requests ----
@@ -491,16 +494,30 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 			return out, true, nil
 		}
 		out := s.sessionMCPToolsSince(ctx, machine, session, p.Assistant, p.Guest, p.Revision)
+		visibility, _ := out["tool_visibility"].(assistantwire.ToolVisibilityDecision)
 		out["op_id_dedup"] = true
 		if !p.WithVisibility {
 			delete(out, "tool_visibility")
 		}
-		// Legacy path defers only an assistant non-guest; with tool_folding on (ST1) toolfold decides per Scene (Agents too).
-		if tools, ok := out["tools"].([]proto.Tool); ok && p.ToolSet != assistantwire.ToolSetDesktop {
-			guest := p.Guest || s.isGuest(ctx, machine, session)
+		if p.ToolSet == assistantwire.ToolSetDesktop {
+			return out, true, nil
+		}
+		tools, full := out["tools"].([]proto.Tool)
+		guest := p.Guest || s.isGuest(ctx, machine, session)
+		folding := s.ToolFoldingOn(ctx)
+		compact := p.WithSOTASurface && p.Assistant && !guest && s.sotaToolSurfaceOn(ctx)
+		var scene toolfold.Scene
+		if compact || folding && full {
+			scene = s.toolFoldingScene(ctx, machine, session, p.Assistant, guest, tools)
+		}
+		if compact && scene.SupportsSOTASurface() && p.WithSOTASurfaceScene {
+			s.fleet.telemetry.ApplySOTASurface(ctx, scene, out, visibility, session, s.toolLanguage(ctx), p.SOTAClient, s.capabilitySensitivity())
+		} else if compact && scene == toolfold.SceneMain {
+			s.fleet.telemetry.ApplyMainSurface(ctx, out, visibility, session, s.toolLanguage(ctx), p.SOTAClient, s.capabilitySensitivity())
+		} else if full {
+			// Legacy path defers only an assistant non-guest; with tool_folding on toolfold decides per Scene (Agents too).
 			deferring := p.Assistant && !guest
-			if s.ToolFoldingOn(ctx) {
-				scene := s.toolFoldingScene(ctx, machine, session, p.Assistant, guest, tools)
+			if folding {
 				marked, folded := s.withToolFolding(ctx, session, scene, tools, deferring)
 				out["tools"] = marked
 				if folded {
@@ -542,6 +559,9 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 		if err != nil {
 			return proto.TextResult(i18n.Localize(err, s.lang(ctx)), true), true, nil
 		}
+		if p.CompactScheduleOnce() && p.Name() == "schedule_followup" && scene.SupportsSOTASurface() && !p.Guest() {
+			ctx = schedule.WithSOTAOnce(ctx)
+		}
 		ctx = s.mcpWaitContext(ctx, machine, p.CallIDString(), p.WaitUpdates())
 		defer s.endMCPWait(ctx)
 		if res, refused := s.guestRefuses(ctx, machine, p.SessionID(), p.Name(), p.Guest()); refused {
@@ -563,6 +583,17 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 				return res
 			}
 			if rec, room, err := s.roomOf(ctx, machine, p.SessionID()); err == nil && room {
+				if meetingtools.IsAllowedWorkTool(p.Name()) {
+					return meetingtools.DispatchWorkTool(ctx, s.lang(ctx), p.Name(), p.Args(), withOutwardReader, s.toolKB, func(cctx context.Context, name string, args json.RawMessage) proto.ToolResult {
+						var res proto.ToolResult
+						params := map[string]any{"name": name, "args": args}
+						mcpWaitParams(cctx, params)
+						if err := s.appCall(cctx, assistantwire.AppPhone, assistantwire.PhoneCall, params, &res); err != nil {
+							return proto.TextResult(err.Error(), true)
+						}
+						return res
+					}, func(t string) string { return outwardText(true, t) })
+				}
 				return s.roomToolCall(ctx, rec, p.Name(), p.Args())
 			}
 			session := s.guestEffectiveSession(ctx, machine, p.SessionID())
@@ -594,6 +625,7 @@ func (s *Service) fleetUpReset(ctx context.Context, resetSent bool) {
 	defer s.boardFleetUp() // the pending cards are read: the board may have changed while the assistant was away
 	s.fleet.sentMu.Lock()
 	if resetSent {
+		s.fleet.sidebar.Reset()
 		s.fleet.sent.Reset()
 	}
 	s.fleet.archived = nil

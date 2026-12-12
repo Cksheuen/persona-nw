@@ -22,7 +22,7 @@ import (
 
 // NodeConnectCalls is the new-connection configuration callback (devices.Options.NodeCalls): the node's own settings
 // (node.configure: Antigravity idle compaction and the sessions with cards waiting, agyNodeConfigureCall; the BotMux
-// Owner Union ID, botmuxOwnerNodeCall), then its providers (managedNodeCalls). A read that fails holds back only its
+// Owner Union ID, BotmuxOwnerNodeCall; whether it lists its Cursor CLI history, CursorHistoryNodeCall), then its providers (managedNodeCalls). A read that fails holds back only its
 // own call. A computer waiting to be confirmed gets nothing.
 func (c *Component) NodeConnectCalls(ctx context.Context, machine string) []devicewire.NodeCall {
 	providers := c.ManagedNodeCalls(ctx, machine)
@@ -35,6 +35,12 @@ func (c *Component) NodeConnectCalls(ctx context.Context, machine string) []devi
 	}
 	if ownerCall, ok := c.host.BotmuxOwnerNodeCall(ctx, machine); ok {
 		calls = append(calls, ownerCall)
+	}
+	if cursorCall, ok := c.CursorHistoryNodeCall(ctx, machine); ok {
+		calls = append(calls, cursorCall)
+	}
+	if cursorModeCall, ok := c.CursorDefaultPermissionModeNodeCall(ctx, machine); ok {
+		calls = append(calls, cursorModeCall)
 	}
 	return append(calls, providers...)
 }
@@ -193,6 +199,9 @@ func zshrcLauncherSnapshot(devices []assistantwire.Device, seen map[string][]pro
 // ZshrcLaunchersLastSeen answers the persisted snapshot without asking a node, and whether one existed. Sync's state
 // stays empty until a refresh has one, while its persisted shell, rc file and time still describe the last answer.
 func (c *Component) ZshrcLaunchersLastSeen(ctx context.Context, preloaded ...assistantwire.Device) ([]ZshrcLaunchers, bool) {
+	if snapshot, ok := inheritanceSnapshotFrom(ctx); ok {
+		return snapshot.launchers, snapshot.known
+	}
 	st := &c.models
 	st.ZshrcMu.Lock()
 	seen, states := st.Zshrc, st.ZshrcSync
@@ -273,6 +282,9 @@ func (c *Component) RefreshZshrcLaunchers(ctx context.Context, only ...string) {
 // (refresh, or nothing seen since the assistant started; the node caches a minute). Each machine gets
 // launcherSyncTimeout, and its Sync says whether its list came in now.
 func (c *Component) ZshrcLaunchers(ctx context.Context, refresh bool, only ...string) []ZshrcLaunchers {
+	if snapshot, ok := inheritanceSnapshotFrom(ctx); ok {
+		return snapshot.launchers
+	}
 	st := &c.models
 	st.ZshrcMu.Lock()
 	seen, states := st.Zshrc, st.ZshrcSync

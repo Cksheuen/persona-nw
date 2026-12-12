@@ -4,19 +4,20 @@
 // number, so a retry never logs twice. Shown only when the hub says it has intake; on a hub that keeps what Health tracks
 // (#14716, useHealthItems.ts) only the rings added there, in their order, and nothing when none is. Strength training
 // (#14713), when the hub draws it and it is added, is the hub's own card at its place in that order (HealthStrength.tsx).
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { errorText } from "../../lib/api";
 import { currentLanguage, t } from "../../i18n";
 import { Button, Dialog, Loading, toast } from "../../ui/atoms";
 import { healthIntakePath } from "../../lib/health-intake-ui";
 import { BASE } from "../../lib/base";
+import { confirmedDefaultManager, defaultManager, onDefaultManager } from "../../lib/manager-choice";
 import { navigate } from "../../lib/router";
 import { GaugeFace } from "../../ui/GaugeFace";
 import { inputClass, SectionTitle } from "../../views/assistant/parts";
 import { INTAKE_KINDS, INTAKE_MIN, INTAKE_MAX, newDraft, parseAmount, type IntakeDraft, type IntakeEntry, type IntakeKind } from "./intake";
 import type { WebItem } from "./items";
 import { StrengthHomeCard } from "./HealthStrength";
-import { useHealthIntake, type Ring } from "./useHealthIntake";
+import { StaleIntakeScopeError, useHealthIntake, type Ring } from "./useHealthIntake";
 
 const num = (n: number) => new Intl.NumberFormat(currentLanguage(), { maximumFractionDigits: 1 }).format(n);
 const COLOR: Record<IntakeKind, string> = { water: "var(--health-water)", protein: "var(--health-protein)" };
@@ -35,29 +36,42 @@ export function HealthToday({ items }: { items?: TodayItems }) {
   const [ask, setAsk] = useState<IntakeKind | null>(null);
   const [text, setText] = useState("");
   const [invalid, setInvalid] = useState(false);
+  const scopeRef = useRef(0);
+  useEffect(() => onDefaultManager((was) => {
+    if (was.settled) scopeRef.current++;
+  }), []);
   if (!intake.enabled) return null;
   const kinds = items ? items.kinds : INTAKE_KINDS;
   if (kinds?.length === 0) return null;
 
-  const undo = async (e: IntakeEntry) => {
+  const staleScope = (writeScope: number, writeManager: string | undefined) =>
+    scopeRef.current !== writeScope || (writeManager !== undefined && defaultManager() !== writeManager);
+
+  const undo = async (e: IntakeEntry, writeScope = scopeRef.current, writeManager = confirmedDefaultManager()) => {
+    if (staleScope(writeScope, writeManager)) return;
     try {
       await intake.undo(e.id, e.kind, e.amount);
+      if (staleScope(writeScope, writeManager)) return;
       toast(t("health.today_undone"), "info");
     } catch (err) {
-      toast(t("health.today_undo_failed", { error: errorText(err) }), "error", { label: t("health.retry"), run: () => void undo(e) });
+      if (staleScope(writeScope, writeManager) || err instanceof StaleIntakeScopeError) return;
+      toast(t("health.today_undo_failed", { error: errorText(err) }), "error", { label: t("health.retry"), run: () => void undo(e, writeScope, writeManager) });
     }
   };
-  const record = async (draft: IntakeDraft) => {
+  const record = async (draft: IntakeDraft, writeScope = scopeRef.current, writeManager = confirmedDefaultManager()) => {
+    if (staleScope(writeScope, writeManager)) return;
     try {
       const e = await intake.log(draft);
+      if (staleScope(writeScope, writeManager)) return;
       if (e.deleted_at) {
         toast(t("health.today_undone"), "info");
         return;
       }
       const said = e.kind === "water" ? t("health.today_logged_water", { amount: num(e.amount) }) : t("health.today_logged_protein", { amount: num(e.amount) });
-      toast(said, "ok", { label: t("health.today_undo"), run: () => void undo(e) });
+      toast(said, "ok", { label: t("health.today_undo"), run: () => void undo(e, writeScope, writeManager) });
     } catch (err) {
-      toast(t("health.today_log_failed", { error: errorText(err) }), "error", { label: t("health.retry"), run: () => void record(draft) });
+      if (staleScope(writeScope, writeManager) || err instanceof StaleIntakeScopeError) return;
+      toast(t("health.today_log_failed", { error: errorText(err) }), "error", { label: t("health.retry"), run: () => void record(draft, writeScope, writeManager) });
     }
   };
 

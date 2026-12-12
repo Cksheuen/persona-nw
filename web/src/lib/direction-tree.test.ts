@@ -1,23 +1,28 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Session } from "./types";
 
 import { directionTaskNode } from "./direction-agent-tree";
 import {
   DIRECTION_STATE_TONE,
+  conversationDirections,
   directionStateName,
   directionTitle,
   directionTreeNow,
   groupsByDirection,
+  hasConversationHomes,
+  hasDirectionChildren,
   leaderDirections,
   normalizeTree,
   refreshDirectionTree,
   resetDirectionTree,
   directionTreeAwaitsHello,
   readDirectionTreeOnce,
+  secretaryDirection,
   shownSecretary,
   type DirectionTree,
 } from "./direction-tree";
+import { writeSidebarConversationTreeEnabled } from "./sidebar-conversation-tree";
 
 const counts = (working = 0, needs_you = 0, stuck = 0, review = 0, planned = 0) => ({ working, needs_you, stuck, review, planned });
 
@@ -41,6 +46,7 @@ const TREE: DirectionTree = {
 };
 
 describe("direction tree", () => {
+  beforeEach(() => localStorage.clear());
   afterEach(() => {
     resetDirectionTree();
     vi.unstubAllGlobals();
@@ -100,7 +106,7 @@ describe("direction tree", () => {
     // Complete and incomplete pairs become only the routes asserted in SidebarLeaders.test.tsx.
   });
 
-  it("normalizes direction filed sessions leniently and omits them on secretary or empty lists", () => {
+  it("normalizes filed sessions leniently, including directly spawned main sessions", () => {
     const tree = normalizeTree({
       directions: [
         {
@@ -116,7 +122,7 @@ describe("direction tree", () => {
           ],
         },
         { id: "lead-b", name: "Infra", counts: {}, sessions: [] },
-        { id: "main", secretary: true, counts: {}, sessions: [{ machine_id: "mac", session_id: "s2", title: "Ignored", source: "owner", state: "working" }] },
+        { id: "main", secretary: true, counts: {}, sessions: [{ machine_id: "studio", session_id: "s2", title: "Check planting dates", source: "leader", state: "working", agent: "codex" }] },
       ],
     });
     expect(tree.directions[0].sessions).toEqual([
@@ -124,7 +130,24 @@ describe("direction tree", () => {
       { machine_id: "hub", session_id: "c1", title: "", source: "", state: "needs_you" },
     ]);
     expect("sessions" in tree.directions[1]).toBe(false);
-    expect("sessions" in tree.directions[2]).toBe(false);
+    expect(secretaryDirection(tree, "main")?.sessions).toEqual([{ machine_id: "studio", session_id: "s2", title: "Check planting dates", source: "leader", state: "working", agent: "codex" }]);
+  });
+
+  it("keeps ordinary work in separate sidebar homes and omits empty or malformed optional lists", () => {
+    const tree = normalizeTree({ ...TREE, conversations: [
+      { id: "garden", name: "Herb garden", running: true, tasks: [{ id: "seed", title: "Pick seeds", state: "working" }] },
+      { id: "lead-a", running: true },
+      { id: "outside", external: true, running: true },
+      null,
+    ] });
+    expect(leaderDirections(tree).map((d) => d.id)).toEqual(["lead-a", "lead-b"]);
+    const [garden] = conversationDirections(tree);
+    expect(conversationDirections(tree)).toHaveLength(1);
+    expect(garden).toMatchObject({ id: "garden", name: "Herb garden", running: true, tasks: [{ id: "seed" }] });
+    expect(hasDirectionChildren(garden)).toBe(true);
+    expect(hasDirectionChildren(leaderDirections(tree)[1])).toBe(false);
+    expect(normalizeTree({ directions: [], conversations: [null] })).toEqual({ directions: [] });
+    expect(normalizeTree({ directions: [], conversations: {} })).toEqual({ directions: [] });
   });
 
   it("groups by direction only with a leader; the secretary's group shows only with a leader and a task", () => {
@@ -163,10 +186,12 @@ describe("direction tree", () => {
 
   it("is read once for everyone asking while a read is out, again after it for a change; a 404 is no tree", async () => {
     let status = 200;
-    const fetch = vi.fn(async () => (status === 200 ? new Response(JSON.stringify(TREE), { status: 200, headers: { "Content-Type": "application/json" } }) : new Response(JSON.stringify({ error: "not found" }), { status: 404, headers: { "Content-Type": "application/json" } })));
+    const fetch = vi.fn(async (_url: string) => (status === 200 ? new Response(JSON.stringify(TREE), { status: 200, headers: { "Content-Type": "application/json" } }) : new Response(JSON.stringify({ error: "not found" }), { status: 404, headers: { "Content-Type": "application/json" } })));
     vi.stubGlobal("fetch", fetch);
     // hello, the sidebar's names and a screen drawing the tree all at once: one GET
     const [a, b, c] = await Promise.all([readDirectionTreeOnce(), readDirectionTreeOnce(), readDirectionTreeOnce()]);
+    const requestUrl = new URL(String(fetch.mock.lastCall?.[0]), window.location.href);
+    expect(requestUrl.searchParams.has("conversation_homes")).toBe(false);
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(String((fetch.mock.calls[0] as unknown[])[0])).toContain("/api/v1/assistant/directions/tree");
     expect(a).toBe(b);
@@ -179,6 +204,45 @@ describe("direction tree", () => {
     expect(await refreshDirectionTree()).toBeNull();
     expect(groupsByDirection(directionTreeNow())).toBe(false);
     expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("switches homes immediately and discards a late response from the previous mode", async () => {
+    const requests: { url: URL; respond: (body: DirectionTree) => void }[] = [];
+    const modern: DirectionTree = {
+      directions: TREE.directions,
+      conversations: [{ id: "garden", name: "Herb garden", counts: counts(), running: true }],
+    };
+    vi.stubGlobal("fetch", vi.fn((url: string) => new Promise<Response>((resolve) => {
+      requests.push({ url: new URL(url, window.location.href), respond: (body) => resolve(Response.json(body)) });
+    })));
+
+    const first = readDirectionTreeOnce();
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests[0].url.searchParams.has("conversation_homes")).toBe(false);
+    requests[0].respond(TREE);
+    const classic = await first;
+
+    writeSidebarConversationTreeEnabled(true);
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    expect(requests[1].url.searchParams.get("conversation_homes")).toBe("1");
+    expect(directionTreeNow()).toBe(classic);
+    expect(hasConversationHomes(directionTreeNow())).toBe(false);
+    requests[1].respond(modern);
+    await vi.waitFor(() => expect(hasConversationHomes(directionTreeNow())).toBe(true));
+    expect(conversationDirections(directionTreeNow()).map((d) => d.id)).toEqual(["garden"]);
+
+    const stale = refreshDirectionTree();
+    await vi.waitFor(() => expect(requests).toHaveLength(3));
+    writeSidebarConversationTreeEnabled(false);
+    await vi.waitFor(() => expect(requests).toHaveLength(4));
+    expect(requests[3].url.searchParams.has("conversation_homes")).toBe(false);
+    const latest = readDirectionTreeOnce();
+    requests[3].respond(TREE);
+    await latest;
+    requests[2].respond(modern);
+    await stale;
+    expect(hasConversationHomes(directionTreeNow())).toBe(false);
+    expect(conversationDirections(directionTreeNow())).toEqual([]);
   });
 
   it("serves a hello with a read sent since the socket opened, and reads again for one sent before", async () => {

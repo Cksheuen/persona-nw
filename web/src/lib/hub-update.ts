@@ -4,6 +4,7 @@
 import { t } from "../i18n";
 import { MANAGER_HEADER } from "./manager-choice";
 import { api } from "./api";
+import { isWebDevVersion } from "./hub-notice-text";
 import type { HubUpgradeStatus } from "./hub-upgrade-wire";
 
 export type {
@@ -151,7 +152,7 @@ export interface HubUpdateRecord {
 export interface Skill {
   name: string;
   description?: string;
-  source: string; // user | builtin
+  source: string; // user | builtin | plugin
 }
 
 export const hubUpdate = (options?: { signal?: AbortSignal; dedupe?: boolean }) => api<HubUpdateStatus>("/hub/update", options);
@@ -248,13 +249,21 @@ export type HubNotice =
   | { kind: "available"; version: string; build: number }
   | { kind: "new_image"; version: string };
 
-/** What closing the line remembers, so this one does not come back (null: it cannot be closed). Same keys as the app's. */
-export function hubNoticeKey(n: HubNotice): string | null {
+function localCalendarDay(now: Date): string {
+  const year = String(now.getFullYear()).padStart(4, "0");
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+/** What closing the line remembers, so this one does not come back (null: it cannot be closed).
+ *  Rolling web-dev builds dismiss for the current local calendar day so frequent dev builds stay quiet until tomorrow. */
+export function hubNoticeKey(n: HubNotice, now: Date = new Date()): string | null {
   switch (n.kind) {
     case "rolled_back":
       return `rolledBack:${n.build}`;
     case "available":
-      return `build:${n.build}`;
+      return isWebDevVersion(n.version) ? `webdev-day:${localCalendarDay(now)}` : `build:${n.build}`;
     case "new_image":
       return `image:${n.version}`;
     default:
@@ -280,14 +289,14 @@ export function hubNoticeCandidates(s: HubUpdateStatus | null | undefined): HubN
 }
 
 /** The line to show, past the ones the user closed (`dismissed`: their `hubNoticeKey`s). */
-export function hubNotice(s: HubUpdateStatus | null | undefined, dismissed: readonly string[] = []): HubNotice | null {
+export function hubNotice(s: HubUpdateStatus | null | undefined, dismissed: readonly string[] = [], now: Date = new Date()): HubNotice | null {
   return hubNoticeCandidates(s).find((n) => {
-    const key = hubNoticeKey(n);
+    const key = hubNoticeKey(n, now);
     return key === null || !dismissed.includes(key);
   }) ?? null;
 }
 
-export { hubNoticeText } from "./hub-notice-text";
+export { hubNoticeText, hubNoticeTitle, isWebDevVersion } from "./hub-notice-text";
 
 const DISMISSED_KEY = "persona.hubNotice.dismissed";
 

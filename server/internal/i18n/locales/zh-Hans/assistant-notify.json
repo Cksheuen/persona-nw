@@ -29,5 +29,6 @@
   "copy_failed": "抄送{name}失败，没发出去。",
   "copy_pending": "已抄送{name}（送达未确认）。",
   "not_alerted": "用户没收到提醒，不要说已经通知了用户。",
+  "detail_separator": "：",
   "then": "{first}{second}"
 }

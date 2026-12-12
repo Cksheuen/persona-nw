@@ -132,7 +132,7 @@ func executionAllowed(from, to executionKind) bool {
 		executionRunning:           1<<executionIdle | 1<<executionWaitingAgentInput | 1<<executionNeedsReview | 1<<executionWaitingExternal | 1<<executionStartFailed | 1<<executionQueued | 1<<executionWaitingOwner,
 		executionWaitingAgentInput: 1<<executionRunning | 1<<executionQueued | 1<<executionNeedsReview | 1<<executionWaitingOwner | 1<<executionWaitingExternal | 1<<executionWaitingAgentInput,
 		executionWaitingOwner:      1<<executionRunning | 1<<executionNeedsReview | 1<<executionIdle | 1<<executionQueued | 1<<executionWaitingExternal | 1<<executionWaitingOwner,
-		executionWaitingExternal:   1<<executionNeedsReview | 1<<executionRunning | 1<<executionQueued | 1<<executionWaitingExternal | 1<<executionWaitingOwner | 1<<executionWaitingAgentInput,
+		executionWaitingExternal:   1<<executionIdle | 1<<executionNeedsReview | 1<<executionRunning | 1<<executionQueued | 1<<executionWaitingExternal | 1<<executionWaitingOwner | 1<<executionWaitingAgentInput,
 		executionNeedsReview:       1<<executionRunning | 1<<executionWaitingOwner | 1<<executionWaitingExternal | 1<<executionIdle | 1<<executionQueued | 1<<executionWaitingAgentInput,
 		executionStartFailed:       1<<executionQueued | 1<<executionRunning | 1<<executionIdle,
 	}

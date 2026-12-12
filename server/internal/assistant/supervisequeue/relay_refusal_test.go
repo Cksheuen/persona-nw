@@ -1,0 +1,234 @@
+package supervisequeue
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/callerror"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/nodeproto"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
+)
+
+func classifyRelayTestError(err error) int {
+	var coded *rpc.Error
+	var code string
+	if errors.As(err, &coded) {
+		code = coded.Code
+	}
+	return ClassifyRelayFailure(err, code, coded != nil, "switching", assistantwire.CodeMachineOffline, assistantwire.CodeNodeClosed)
+}
+
+func TestRelayFailureClassification(t *testing.T) {
+	coded := func(code string) error { return &rpc.Error{Code: code, Message: "refused: " + code} }
+	type row struct {
+		name string
+		err  error
+		want int
+	}
+	cases := []row{
+		{"link dropped while it went", rpc.ErrDropped, FailureInDoubt},
+		{"link closed", rpc.ErrClosed, FailureInDoubt},
+		{"time ran out", context.DeadlineExceeded, FailureInDoubt},
+		{"assistant_in_doubt", coded(assistantwire.CodeAssistantInDoubt), FailureInDoubt},
+
+		{"no code", &rpc.Error{Message: "the launcher did not start, the message was not delivered"}, FailureNotNow},
+		{"internal", coded("internal"), FailureNotNow},
+		{"machine_offline", coded(assistantwire.CodeMachineOffline), FailureNotNow},
+		// The manager's own computers answer an offline machine with the bare error, no code (devices/machine.go).
+		{"offline on the manager's own computer", fmt.Errorf("%s: %w", "box", apierr.ErrOffline), FailureNotNow},
+		{"not sent before deadline", rpc.NotSent(context.DeadlineExceeded), FailureNotNow},
+		{"not sent before link closed", rpc.NotSent(rpc.ErrClosed), FailureNotNow},
+		{"not written before deadline", errors.Join(rpc.ErrNotWritten, context.DeadlineExceeded), FailureNotNow},
+		{"node_closed", coded(assistantwire.CodeNodeClosed), FailureNotNow},
+		{"node_reconnecting", coded(devicewire.CodeNodeReconnecting), FailureNotNow},
+
+		{"the conversation is gone", &rpc.Error{Message: "conversation conv1 is gone"}, FailureGone},
+		{"the manager's pick is gone", errors.New("the picked model is gone"), FailureGone},
+		{"not_found", coded("not_found"), FailureGone},
+
+		{"the manager's own refusal", errors.New("the model pick cannot be read"), FailureLocal},
+		{"the manager's own localized refusal", i18n.Err("external-adapter.scope_required"), FailureLocal},
+
+		{"assistant_supervision_runtime", coded(assistantwire.CodeSupervisionRuntime), FailureRefused},
+		{"account not enabled", coded(assistantwire.CodeSupervisionAccount), FailureRefused},
+		{"conversation_deleted", coded("conversation_deleted"), FailureRefused},
+		{"an unknown code", coded("unheard_of"), FailureRefused},
+	}
+	// The codes the review of #11393 found missing are named here, not only reached through the lists.
+	for _, code := range []string{"busy", "adapter_busy", "compacting", "runtime_away", "assistant_control_failed", "adapter_timeout",
+		"adapter_unavailable", "adapter_revision_mismatch", "handover", "node_restarting", "deadline"} {
+		cases = append(cases, row{code, coded(code), FailureBusy})
+	}
+	for _, code := range []string{proto.CodeClaudeMissing, proto.CodeLauncherMissing, proto.CodeNodeOutdated, "no_device",
+		"adapter_credentials_missing", "adapter_disabled", "adapter_config_conflict", "launcher_out_of_scope", "launcher_own_service",
+		"launcher_other_kind", "assistant_launcher_profile_switch", "assistant_model_unresolved"} {
+		cases = append(cases, row{code, coded(code), FailureSetup})
+	}
+	for _, code := range RelayBusyCodes {
+		cases = append(cases, row{code, coded(code), FailureBusy})
+	}
+	for _, code := range RelaySetupCodes {
+		cases = append(cases, row{code, coded(code), FailureSetup})
+	}
+	for _, tc := range cases {
+		if got := classifyRelayTestError(tc.err); got != tc.want {
+			t.Errorf("%s (%v): %d, want %d", tc.name, tc.err, got, tc.want)
+		}
+	}
+}
+
+func TestStartupRefusalKeepsRelayForRetry(t *testing.T) {
+	for _, original := range []*rpc.Error{
+		{Code: assistantwire.CodeCodexWriterBusy, Data: json.RawMessage(`{"delivered":"none"}`)},
+		{Code: assistantwire.CodeAssistantStartFailed},
+		{Code: "internal", Message: "codex: thread example already has an active writer (-32600)"},
+		{Message: "codex: thread example already has an active writer (-32600)"},
+	} {
+		err := callerror.WithStartupDelivery(original)
+		var refusal *rpc.Error
+		if !errors.As(err, &refusal) || !retryableStartup(refusal.Code) || callerror.Delivered(err) != "none" {
+			t.Fatalf("missing refusal evidence for %v", original)
+		}
+		failure := classifyRelayTestError(err)
+		if failure != FailureNotNow || !SendNotTaken(err, failure, refusal.Code, assistantwire.CodeMachineOffline) {
+			t.Fatalf("startup refusal %q cannot retry safely: class %d", refusal.Code, failure)
+		}
+		if _, permanent := PermanentRPCError(err); permanent {
+			t.Fatalf("transient startup refusal %q counted as permanent", refusal.Code)
+		}
+	}
+	for _, code := range []string{assistantwire.CodeCodexWriterBusy, assistantwire.CodeAssistantStartFailed} {
+		for _, data := range []string{`{"delivered":"yes"}`, `{"delivered":"unknown"}`} {
+			err := callerror.WithStartupDelivery(&rpc.Error{Code: code, Data: json.RawMessage(data)})
+			failure := classifyRelayTestError(err)
+			if failure != FailureInDoubt || SendNotTaken(err, failure, code, assistantwire.CodeMachineOffline) {
+				t.Fatalf("conflicting delivery evidence allowed replay: %s %s", code, data)
+			}
+		}
+	}
+}
+
+// Every refusal an external launcher's adapter can answer (node/external_assistant.go externalStderrCode, the codes the
+// node passes back on assistant.send) waits: not now, or until the owner fixes the connection. None ends a message.
+func TestEveryExternalAdapterRefusalWaits(t *testing.T) {
+	src, err := os.ReadFile("../../node/external_assistant.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(src)
+	start := strings.Index(body, "func externalStderrCode(")
+	if start < 0 {
+		t.Fatal("externalStderrCode is gone from node/external_assistant.go: read the adapter's codes where they are now")
+	}
+	end := strings.Index(body[start:], "\n}\n")
+	codes := regexp.MustCompile(`"(adapter_[a-z_]+)"`).FindAllStringSubmatch(body[start:start+end], -1)
+	if len(codes) < 10 {
+		t.Fatalf("read %d adapter codes, want the node's whole list", len(codes))
+	}
+	for _, m := range codes {
+		if m[1] == "adapter_source_options_ignored" { // a diagnostic the node drops, never a refusal
+			continue
+		}
+		if f := classifyRelayTestError(&rpc.Error{Code: m[1]}); f != FailureBusy && f != FailureSetup {
+			t.Errorf("%s ends a message (%d): list it in RelayBusyCodes or relayAdapterSetupCodes", m[1], f)
+		}
+	}
+}
+
+// Every code the manager's devices layer answers a call with before or around the node (devices/machine.go callOnce,
+// devices/devices.go callNode and wireError) either waits on assistant.send or never answers it, so none ends a relay
+// that the owner's update or setup would let in. A new code there fails this until it is placed.
+func TestEveryDevicesLayerRefusalWaits(t *testing.T) {
+	known := map[string]string{
+		"proto.CodeNodeOutdated":          proto.CodeNodeOutdated,
+		"proto.CodeStartGoalUnsupported":  proto.CodeStartGoalUnsupported,
+		"nodeproto.CodeRestarting":        nodeproto.CodeRestarting,
+		"devicewire.CodeNoDevice":         devicewire.CodeNoDevice,
+		"devicewire.CodeDeadline":         devicewire.CodeDeadline,
+		"devicewire.CodeMachineOffline":   devicewire.CodeMachineOffline,
+		"devicewire.CodeNodeClosed":       devicewire.CodeNodeClosed,
+		"devicewire.CodeNodeReconnecting": devicewire.CodeNodeReconnecting,
+	}
+	notOnSend := map[string]string{ // the methods they answer; assistant.send is none of them
+		proto.CodeStartGoalUnsupported: "session.start with a goal",
+		"forbidden":                    "session.send_unseen",
+		"user_confirmation_required":   "session.codex.takeover.* and session.claude.takeover.*",
+		"invalid_params":               "port.dial",
+	}
+	code := regexp.MustCompile(`Code:\s*([A-Za-z.]+|"[a-z_]+")`)
+	found := 0
+	for _, fn := range []struct{ file, sig string }{
+		{"../../devices/machine.go", "func (m *Machine) callOnce("},
+		{"../../devices/devices.go", "func (d *Devices) callNode("},
+		{"../../devices/devices.go", "func wireError("},
+	} {
+		src, err := os.ReadFile(fn.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := string(src)
+		start := strings.Index(body, fn.sig)
+		if start < 0 {
+			t.Fatalf("%s is gone from %s: read the devices layer's codes where they are now", fn.sig, fn.file)
+		}
+		end := strings.Index(body[start:], "\n}\n")
+		for _, m := range code.FindAllStringSubmatch(body[start:start+end], -1) {
+			name := strings.Trim(m[1], `"`)
+			if !strings.HasPrefix(m[1], `"`) {
+				v, ok := known[m[1]]
+				if !ok {
+					t.Errorf("%s answers %s, which this test does not know: classify it in relay_refusal.go and add it here", fn.sig, m[1])
+					continue
+				}
+				name = v
+			}
+			found++
+			if _, never := notOnSend[name]; never {
+				continue
+			}
+			if f := classifyRelayTestError(&rpc.Error{Code: name}); f != FailureNotNow && f != FailureBusy && f != FailureSetup {
+				t.Errorf("%s (%s) ends a relay refused with it (%d)", name, fn.sig, f)
+			}
+		}
+	}
+	if found < 8 {
+		t.Fatalf("read %d codes, want the devices layer's whole list", found)
+	}
+}
+
+// A refusal or explicit not-sent / not-written error is no doubt: the conversation is not read, and the message stays queued.
+func TestRelayRefusalIsNotLookedFor(t *testing.T) {
+	for _, err := range []error{
+		errors.New("conversation conv1 is gone"),
+		errors.New("the launcher did not start"),
+		rpc.NotSent(context.DeadlineExceeded),
+		rpc.NotSent(rpc.ErrClosed),
+		errors.Join(rpc.ErrNotWritten, context.DeadlineExceeded),
+		fmt.Errorf("send: %w", rpc.NotSent(rpc.ErrClosed)),
+	} {
+		if RelayInDoubt(err) {
+			t.Fatalf("expected RelayInDoubt(%v) = false", err)
+		}
+	}
+	for _, err := range []error{
+		context.DeadlineExceeded,
+		fmt.Errorf("relay: %w", context.DeadlineExceeded),
+		rpc.ErrClosed,
+		rpc.ErrDropped,
+	} {
+		if !RelayInDoubt(err) {
+			t.Fatalf("expected RelayInDoubt(%v) = true", err)
+		}
+	}
+}

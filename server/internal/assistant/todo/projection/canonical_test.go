@@ -10,6 +10,93 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+func TestCanonicalUserCheckUsesCalmFinishedPlacement(t *testing.T) {
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	reviewed := now.Add(-72 * time.Hour)
+	canonical := &assistantwire.TodoDisplayState{Section: "pending_review", Lifecycle: "open", ExecutionState: "needs_review"}
+	f := Facts{
+		ID: "todo_user_check", Title: "Finished research", CreatedAt: reviewed.Add(-time.Hour), UpdatedAt: reviewed,
+		Canonical: canonical,
+		Supervision: &Supervision{Supervisor: "conv_lead", State: reviewUserCheck, UpdatedAt: reviewed,
+			Reviews: []Review{{At: reviewed, Verdict: reviewAccepted}}},
+		Ask:      &Ask{Verdict: "Please verify", AskedAt: reviewed.Add(time.Minute)},
+		Agents:   []Agent{{MachineID: "computer", SessionID: "worker"}},
+		Sessions: []proto.Session{{MachineID: "computer", SessionID: "worker", Status: proto.StatusInterrupted, State: "unknown"}},
+	}
+	assertCalm := func(v assistantwire.TodoSummary) {
+		t.Helper()
+		if v.Phase != assistantwire.TodoPhaseReady || v.Section != assistantwire.TodoListSectionJustFinished ||
+			v.Reason != assistantwire.TodoReasonFinishedUnseen {
+			t.Fatalf("user_check view = %+v, want calm just-finished verification", v)
+		}
+		if counts := Counts([]Facts{f}, []assistantwire.TodoSummary{v}); counts.NeedsYou != 0 || counts.InProgress != 0 {
+			t.Fatalf("user_check counts = %+v, want no needs-you or in-progress work", counts)
+		}
+	}
+	assertCalm(View(f, now))
+
+	// The accepted review itself is sufficient when the older row has no separate verification ask, including
+	// the legacy non-canonical projection (a deliberate extension of the existing ask-based finished placement).
+	f.Ask = nil
+	assertCalm(View(f, now))
+	legacy := f
+	legacy.Canonical = nil
+	assertCalm(View(legacy, now))
+
+	// A recent sighting stays in Just finished with the same 24-hour transition deadline as every other
+	// finished-recent row; push and stale-list readers depend on NextChangeAt.
+	recentSeen := now.Add(-2 * time.Hour)
+	f.SeenAt = &recentSeen
+	if v := View(f, now); v.Reason != assistantwire.TodoReasonFinishedRecent ||
+		!v.NextChangeAt.Equal(recentSeen.Add(justFinishedFor)) {
+		t.Fatalf("recently seen user_check view = %+v, want finished_recent with 24h deadline", v)
+	}
+	if p := place(&f, now); p.boardSection != "pending_review" {
+		t.Fatalf("just-finished user_check board section = %q, want pending_review", p.boardSection)
+	}
+
+	// Once the finished work has been seen for more than a day, it becomes a calm item to tick, not running work.
+	seen := reviewed.Add(2 * time.Hour)
+	f.SeenAt = &seen
+	if v := View(f, now); v.Phase != assistantwire.TodoPhaseTodo || v.Section != assistantwire.TodoListSectionTodo ||
+		v.Reason != assistantwire.TodoReasonFinishedSeen {
+		t.Fatalf("seen user_check view = %+v, want finished-seen to-do", v)
+	}
+	if p := place(&f, now); p.boardSection != "todo" {
+		t.Fatalf("finished-seen user_check board section = %q, want todo", p.boardSection)
+	}
+
+	// Step totals survive the early placement return.
+	closedAt := reviewed.Add(time.Hour)
+	withSteps := f
+	withSteps.Steps = []Facts{{ID: "todo_child", CreatedAt: reviewed, DoneAt: &closedAt}}
+	if v := View(withSteps, now); v.Steps == nil || v.Steps.Total != 1 || v.Steps.Done != 1 {
+		t.Fatalf("user_check steps = %+v, want 1/1", v.Steps)
+	}
+
+	// Supervisor review is not personal verification and keeps the established pending-review projection.
+	pending := f
+	pending.Supervision = &Supervision{Supervisor: "conv_lead", State: reviewPending, UpdatedAt: reviewed}
+	if v := View(pending, now); v.Phase != assistantwire.TodoPhaseWorking || v.Section != assistantwire.TodoListSectionWorking ||
+		v.Reason != assistantwire.TodoReasonPersonaWorking {
+		t.Fatalf("supervisor pending_review view = %+v, want unchanged working projection", v)
+	}
+
+	// A genuinely active later run is not hidden by an older personal-verification review.
+	active := f
+	active.Sessions = []proto.Session{{MachineID: "computer", SessionID: "worker", Status: proto.StatusWorking, State: proto.StateWorking}}
+	if v := View(active, now); v.Section != assistantwire.TodoListSectionWorking || v.Reason != assistantwire.TodoReasonPersonaWorking ||
+		v.Line == nil || !v.Line.HasKey(assistantwire.TodoLineKeyPersonaWorking) {
+		t.Fatalf("active later work was hidden by user_check: %+v", v)
+	}
+
+	external := f
+	external.ExternalRun = &assistantwire.TodoExternalRun{Status: assistantwire.TodoExternalRunStatusRunning}
+	if v := View(external, now); v.Section != assistantwire.TodoListSectionWorking {
+		t.Fatalf("active external run was hidden by user_check: %+v", v)
+	}
+}
+
 func TestCanonicalDecisionLaterPreservesIndependentAgentRequest(t *testing.T) {
 	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
 	askedAt := now.Add(-time.Minute)
@@ -23,7 +110,7 @@ func TestCanonicalDecisionLaterPreservesIndependentAgentRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	canonical := stateadapt.DisplayOf(waiting)
-	f := Facts{ID: "todo_decision", CreatedAt: askedAt, UpdatedAt: askedAt, Canonical: &canonical, TodosV2: true,
+	f := Facts{ID: "todo_decision", CreatedAt: askedAt, UpdatedAt: askedAt, Canonical: &canonical,
 		DecisionLaterUntil: until, Supervision: &Supervision{State: reviewNeedsUser},
 		Ask: &Ask{AskedAt: askedAt, Outcome: outcomeDecide, Verdict: "Pick a workshop date"},
 	}
@@ -73,7 +160,7 @@ func TestCanonicalPlacementIgnoresConflictingRuntimeFacts(t *testing.T) {
 			}
 			canonical := stateadapt.DisplayOf(snapshot)
 			f := Facts{
-				ID: "todo_subject", CreatedAt: now, UpdatedAt: now, TodosV2: true, Canonical: &canonical,
+				ID: "todo_subject", CreatedAt: now, UpdatedAt: now, Canonical: &canonical,
 				Agents:   []Agent{{MachineID: "computer", SessionID: "agent"}},
 				Sessions: []proto.Session{{MachineID: "computer", SessionID: "agent", Status: proto.StatusWorking}},
 				Ask:      &Ask{Outcome: outcomeDecide, AskedAt: now.Add(-time.Hour), Question: "A stale question"},
@@ -113,8 +200,8 @@ func TestCanonicalUnseenCompletionAndOwnerDecision(t *testing.T) {
 	decision := stateadapt.DisplayOf(waiting)
 	facts := []Facts{
 		{ID: "todo_completed", CreatedAt: completedAt, UpdatedAt: completedAt, DoneAt: &completedAt, DoneBy: "review",
-			TodosV2: true, Canonical: &unread, Supervision: &Supervision{State: reviewAccepted}},
-		{ID: "todo_decision", CreatedAt: completedAt, UpdatedAt: askedAt, TodosV2: true, Canonical: &decision,
+			Canonical: &unread, Supervision: &Supervision{State: reviewAccepted}},
+		{ID: "todo_decision", CreatedAt: completedAt, UpdatedAt: askedAt, Canonical: &decision,
 			Supervision: &Supervision{State: reviewNeedsUser},
 			Ask:         &Ask{AskedAt: askedAt, Outcome: outcomeDecide, Question: "Which date works?", Verdict: "Confirm the workshop date"}},
 	}
@@ -192,7 +279,7 @@ func TestCanonicalIdleReadsOnlyActiveBlocker(t *testing.T) {
 
 func TestCanonicalIdleKeepsExternalRunPresentation(t *testing.T) {
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
-	f := Facts{TodosV2: true, CreatedAt: now.Add(-time.Hour), UpdatedAt: now, Canonical: &assistantwire.TodoDisplayState{
+	f := Facts{CreatedAt: now.Add(-time.Hour), UpdatedAt: now, Canonical: &assistantwire.TodoDisplayState{
 		Section: "todo", Lifecycle: "open", ExecutionState: "idle",
 	}}
 	f.ExternalRun = &assistantwire.TodoExternalRun{Source: "workflow", RunID: "run-1", UpdatedAt: now, Summary: "Checks"}
@@ -226,11 +313,11 @@ func TestCanonicalParentRollsUpWorkingAndWaitingSteps(t *testing.T) {
 	t.Run("working child lifts open idle parent out of todo", func(t *testing.T) {
 		parent := Facts{
 			ID: "todo_parent", Title: "Parent goal", CreatedAt: now.Add(-2 * time.Hour), UpdatedAt: now.Add(-2 * time.Hour),
-			TodosV2: true, Canonical: idleCanonical(),
+			Canonical: idleCanonical(),
 		}
 		child := Facts{
 			ID: "todo_child_work", Title: "Server contract", PartOf: parent.ID,
-			CreatedAt: now.Add(-time.Hour), UpdatedAt: now, TodosV2: true, Canonical: runningCanonical,
+			CreatedAt: now.Add(-time.Hour), UpdatedAt: now, Canonical: runningCanonical,
 			Agents:   []Agent{{MachineID: "box", SessionID: "run-1"}},
 			Sessions: []proto.Session{{MachineID: "box", SessionID: "run-1", Status: proto.StatusWorking, State: proto.StateWorking, Activity: "Running tests", UpdatedAt: now}},
 		}
@@ -254,17 +341,17 @@ func TestCanonicalParentRollsUpWorkingAndWaitingSteps(t *testing.T) {
 	})
 
 	t.Run("working child takes priority over waiting sibling", func(t *testing.T) {
-		parent := Facts{ID: "todo_parent", Title: "Parent goal", CreatedAt: now.Add(-2 * time.Hour), UpdatedAt: now, TodosV2: true, Canonical: idleCanonical()}
+		parent := Facts{ID: "todo_parent", Title: "Parent goal", CreatedAt: now.Add(-2 * time.Hour), UpdatedAt: now, Canonical: idleCanonical()}
 		waitingChild := Facts{
 			ID: "todo_child_wait", Title: "Waiting PR", PartOf: parent.ID,
-			CreatedAt: now.Add(-90 * time.Minute), UpdatedAt: now, TodosV2: true, Canonical: waitingCanonical,
+			CreatedAt: now.Add(-90 * time.Minute), UpdatedAt: now, Canonical: waitingCanonical,
 			ActiveBlockers: []assistantwire.TodoActiveBlocker{{
 				Kind: assistantwire.TodoActiveBlockerKindExternalPr, TargetRef: "https://github.com/example/repo/pull/9", State: assistantwire.TodoBlockerStateActive,
 			}},
 		}
 		workingChild := Facts{
 			ID: "todo_child_run", Title: "Active fix", PartOf: parent.ID,
-			CreatedAt: now.Add(-30 * time.Minute), UpdatedAt: now, TodosV2: true, Canonical: runningCanonical,
+			CreatedAt: now.Add(-30 * time.Minute), UpdatedAt: now, Canonical: runningCanonical,
 			Agents:   []Agent{{MachineID: "box", SessionID: "run-2"}},
 			Sessions: []proto.Session{{MachineID: "box", SessionID: "run-2", Status: proto.StatusWorking, State: proto.StateWorking, UpdatedAt: now}},
 		}
@@ -275,10 +362,10 @@ func TestCanonicalParentRollsUpWorkingAndWaitingSteps(t *testing.T) {
 	})
 
 	t.Run("waiting child lifts open idle parent to waiting with step attribution", func(t *testing.T) {
-		parent := Facts{ID: "todo_parent", Title: "Parent goal", CreatedAt: now.Add(-2 * time.Hour), UpdatedAt: now, TodosV2: true, Canonical: idleCanonical()}
+		parent := Facts{ID: "todo_parent", Title: "Parent goal", CreatedAt: now.Add(-2 * time.Hour), UpdatedAt: now, Canonical: idleCanonical()}
 		waitingChild := Facts{
 			ID: "todo_child_wait", Title: "Waiting PR", PartOf: parent.ID,
-			CreatedAt: now.Add(-time.Hour), UpdatedAt: now, TodosV2: true, Canonical: waitingCanonical,
+			CreatedAt: now.Add(-time.Hour), UpdatedAt: now, Canonical: waitingCanonical,
 			ActiveBlockers: []assistantwire.TodoActiveBlocker{{
 				Kind: assistantwire.TodoActiveBlockerKindExternalPr, TargetRef: "https://github.com/example/repo/pull/9", State: assistantwire.TodoBlockerStateActive,
 			}},
@@ -293,18 +380,18 @@ func TestCanonicalParentRollsUpWorkingAndWaitingSteps(t *testing.T) {
 	})
 
 	t.Run("needs_you child surfaces on its own and closed or someday parent stays put", func(t *testing.T) {
-		parent := Facts{ID: "todo_parent", Title: "Parent goal", CreatedAt: now, UpdatedAt: now, TodosV2: true, Canonical: idleCanonical()}
-		needsYouChild := Facts{ID: "todo_child_ask", Title: "Failed step", PartOf: parent.ID, CreatedAt: now, UpdatedAt: now, TodosV2: true, Canonical: needsYouCanonical, StartError: "boom"}
+		parent := Facts{ID: "todo_parent", Title: "Parent goal", CreatedAt: now, UpdatedAt: now, Canonical: idleCanonical()}
+		needsYouChild := Facts{ID: "todo_child_ask", Title: "Failed step", PartOf: parent.ID, CreatedAt: now, UpdatedAt: now, Canonical: needsYouCanonical, StartError: "boom"}
 		views, _ := ViewsAndWaits([]Facts{parent, needsYouChild}, now)
 		if views[0].Phase != assistantwire.TodoPhaseTodo || len(views[0].Asks) != 0 {
 			t.Fatalf("canonical parent absorbed needs_you step: %+v", views[0])
 		}
 
 		somedayParent := Facts{
-			ID: "todo_someday", Title: "Later goal", CreatedAt: now, UpdatedAt: now, TodosV2: true,
+			ID: "todo_someday", Title: "Later goal", CreatedAt: now, UpdatedAt: now,
 			Canonical: &assistantwire.TodoDisplayState{Section: "someday", Lifecycle: "someday", ExecutionState: "idle"},
 		}
-		workingChild := Facts{ID: "todo_child_run", Title: "Active fix", PartOf: somedayParent.ID, CreatedAt: now, UpdatedAt: now, TodosV2: true, Canonical: runningCanonical}
+		workingChild := Facts{ID: "todo_child_run", Title: "Active fix", PartOf: somedayParent.ID, CreatedAt: now, UpdatedAt: now, Canonical: runningCanonical}
 		somedayViews, _ := ViewsAndWaits([]Facts{somedayParent, workingChild}, now)
 		if somedayViews[0].Phase != assistantwire.TodoPhaseSomeday {
 			t.Fatalf("someday parent changed phase: %+v", somedayViews[0])
@@ -324,12 +411,12 @@ func TestCanonicalStartFailedRespectsSupersededSupervisedAndExpiry(t *testing.T)
 		failed := Facts{
 			ID: "todo_failed", Title: "Fix payment retry #888", Origin: "conv_main",
 			CreatedAt: failedAt, UpdatedAt: failedAt, DoneAt: &failedAt, StartError: "box offline",
-			TodosV2: true, Canonical: failedCanonical(),
+			Canonical: failedCanonical(),
 		}
 		active := Facts{
 			ID: "todo_active", Title: "Fix payment retry #888", Origin: "conv_main",
 			CreatedAt: now.Add(-time.Hour), UpdatedAt: now.Add(-10 * time.Minute),
-			TodosV2: true, Canonical: runningCanonical,
+			Canonical: runningCanonical,
 		}
 		facts := []Facts{failed, active}
 		views := make([]assistantwire.TodoSummary, len(facts))
@@ -356,7 +443,7 @@ func TestCanonicalStartFailedRespectsSupersededSupervisedAndExpiry(t *testing.T)
 			ID: "todo_sup_fail", Title: "Supervised task", Origin: "conv_main",
 			CreatedAt: failedAt, UpdatedAt: failedAt, DoneAt: &failedAt, StartError: "box offline",
 			Supervision: &Supervision{Supervisor: "conv_main"},
-			TodosV2:     true, Canonical: failedCanonical(),
+			Canonical:   failedCanonical(),
 		}
 		var gotView assistantwire.TodoSummary
 		var gotSection string
@@ -375,7 +462,7 @@ func TestCanonicalStartFailedRespectsSupersededSupervisedAndExpiry(t *testing.T)
 		failed := Facts{
 			ID: "todo_old_fail", Title: "Old failed task", Origin: "conv_main",
 			CreatedAt: failedAt, UpdatedAt: failedAt, DoneAt: &failedAt, StartError: "box offline",
-			TodosV2: true, Canonical: failedCanonical(),
+			Canonical: failedCanonical(),
 		}
 		var gotView assistantwire.TodoSummary
 		var gotSection string
@@ -403,7 +490,7 @@ func TestCanonicalStartFailedRespectsSupersededSupervisedAndExpiry(t *testing.T)
 		failed := Facts{
 			ID: "todo_fresh_fail", Title: "Fresh failed task", Origin: "conv_main",
 			CreatedAt: failedAt, UpdatedAt: failedAt, DoneAt: &failedAt, StartError: "box offline",
-			TodosV2: true, Canonical: failedCanonical(),
+			Canonical: failedCanonical(),
 		}
 		v := Views([]Facts{failed}, now)[0]
 		if v.Section != assistantwire.TodoListSectionNeedsYou || v.Reason != assistantwire.TodoReasonFailedStart ||
@@ -417,17 +504,17 @@ func TestCanonicalStartFailedRespectsSupersededSupervisedAndExpiry(t *testing.T)
 		failedAt := now.Add(-time.Hour)
 		parent := Facts{
 			ID: "todo_p", Title: "Parent", CreatedAt: failedAt, UpdatedAt: failedAt,
-			TodosV2: true, Canonical: &assistantwire.TodoDisplayState{Section: "todo", Lifecycle: "open", ExecutionState: "idle"},
+			Canonical: &assistantwire.TodoDisplayState{Section: "todo", Lifecycle: "open", ExecutionState: "idle"},
 		}
 		failedChild := Facts{
 			ID: "todo_c1", Title: "Deploy billing worker", PartOf: parent.ID,
 			CreatedAt: failedAt, UpdatedAt: failedAt, DoneAt: &failedAt, StartError: "box offline",
-			TodosV2: true, Canonical: failedCanonical(),
+			Canonical: failedCanonical(),
 		}
 		activeChild := Facts{
 			ID: "todo_c2", Title: "Deploy billing worker", PartOf: parent.ID,
 			CreatedAt: now.Add(-30 * time.Minute), UpdatedAt: now,
-			TodosV2: true, Canonical: runningCanonical,
+			Canonical: runningCanonical,
 		}
 		views := Views([]Facts{parent, failedChild, activeChild}, now)
 		if views[0].Steps == nil || views[0].Steps.Total != 2 || views[0].Steps.Done != 1 {
@@ -444,13 +531,13 @@ func TestCanonicalStartFailedRespectsSupersededSupervisedAndExpiry(t *testing.T)
 		somedayFailed := Facts{
 			ID: "todo_someday_fail", Title: "Deploy billing worker", Origin: "conv_main",
 			CreatedAt: failedAt, UpdatedAt: failedAt, DoneAt: &failedAt, StartError: "box offline",
-			SomedayUntil: &until, TodosV2: true,
-			Canonical: &assistantwire.TodoDisplayState{Section: "someday", Lifecycle: "someday", ExecutionState: "start_failed"},
+			SomedayUntil: &until,
+			Canonical:    &assistantwire.TodoDisplayState{Section: "someday", Lifecycle: "someday", ExecutionState: "start_failed"},
 		}
 		finished := Facts{
 			ID: "todo_done_billing", Title: "Deploy billing worker",
 			CreatedAt: now.Add(-time.Hour), UpdatedAt: now, DoneAt: &now, DoneBy: "agent",
-			TodosV2: true, Canonical: &assistantwire.TodoDisplayState{Section: "done", Lifecycle: "closed", ExecutionState: "idle"},
+			Canonical: &assistantwire.TodoDisplayState{Section: "done", Lifecycle: "closed", ExecutionState: "idle"},
 		}
 		var gotView assistantwire.TodoSummary
 		var gotSection string
@@ -469,7 +556,7 @@ func TestCanonicalStartFailedRespectsSupersededSupervisedAndExpiry(t *testing.T)
 		active := Facts{
 			ID: "todo_active_billing", Title: "Deploy billing worker",
 			CreatedAt: now.Add(-30 * time.Minute), UpdatedAt: now,
-			TodosV2: true, Canonical: runningCanonical,
+			Canonical: runningCanonical,
 		}
 		VisitRows([]Facts{somedayFailed, active}, now, func(i int, v assistantwire.TodoSummary, _ *assistantwire.TodoWait, section string, _ assistantwire.TodoBlockerID) {
 			if i == 0 {
@@ -497,7 +584,7 @@ func TestCanonicalBlockedAnswerWaitsOnTheOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	display := stateadapt.DisplayOf(running)
-	facts := []Facts{{ID: "todo_blocked", CreatedAt: askedAt, UpdatedAt: askedAt, TodosV2: true, Canonical: &display,
+	facts := []Facts{{ID: "todo_blocked", CreatedAt: askedAt, UpdatedAt: askedAt, Canonical: &display,
 		Ask: &Ask{AskedAt: askedAt, Outcome: outcomeDecide, Question: "Which ryokan?", Verdict: "Pick a ryokan",
 			Recommend: "Ryokan Hanami", Delivery: deliveryBlocked, Chosen: "Ryokan Hanami"}}}
 	views := make([]assistantwire.TodoSummary, 1)

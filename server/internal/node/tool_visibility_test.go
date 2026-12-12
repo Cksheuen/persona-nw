@@ -26,6 +26,7 @@ func TestToolVisibilityRuntimeDiscoveryAndHooks(t *testing.T) {
 	assistantHub(hub)
 	mode := atomic.Value{}
 	mode.Store(assistantwire.ToolVisibilityOpen)
+	var adapterRule atomic.Pointer[assistantwire.ToolVisibilityRule]
 	var mu sync.Mutex
 	var requests []assistantwire.MCPToolsQuery
 	hub.mu.Lock()
@@ -44,6 +45,9 @@ func TestToolVisibilityRuntimeDiscoveryAndHooks(t *testing.T) {
 		decision := assistantwire.ToolVisibilityDecision{Mode: mode.Load().(assistantwire.ToolVisibilityMode)}
 		if decision.Mode == assistantwire.ToolVisibilityCheck {
 			decision.Denylist = []string{"example_api"}
+			if rule := adapterRule.Load(); rule != nil {
+				decision.Allowlist, decision.Denylist = rule.Allowlist, rule.Denylist
+			}
 		}
 		reply := assistantwire.MCPToolsReply{}
 		if p.SessionID != "" || decision.Mode == assistantwire.ToolVisibilityFailClosed {
@@ -154,6 +158,22 @@ func TestToolVisibilityRuntimeDiscoveryAndHooks(t *testing.T) {
 	raw, _ := json.Marshal(out)
 	if err != nil || !strings.Contains(string(raw), `"permissionDecision":"deny"`) {
 		t.Fatalf("the MCP hook allowed a denied alias: %s (%v)", raw, err)
+	}
+	for _, tc := range []struct {
+		rule assistantwire.ToolVisibilityRule
+		deny bool
+	}{
+		{rule: assistantwire.ToolVisibilityRule{Allowlist: []string{"task_plan"}}},
+		{rule: assistantwire.ToolVisibilityRule{Allowlist: []string{"task_dispatch"}}, deny: true},
+		{rule: assistantwire.ToolVisibilityRule{Allowlist: []string{"task_plan"}, Denylist: []string{"task_dispatch"}}, deny: true},
+	} {
+		adapterRule.Store(&tc.rule)
+		input, _ := json.Marshal(map[string]string{"session_id": sid, "hook_event_name": "PreToolUse", "tool_name": "mcp__persona__task_dispatch"})
+		out, err := n.handleHook(ctx, sockRequest{Kind: "hook", Input: input})
+		raw, _ := json.Marshal(out)
+		if err != nil || strings.Contains(string(raw), `"permissionDecision":"deny"`) != tc.deny {
+			t.Fatalf("task_dispatch hook with %+v: %s (%v)", tc.rule, raw, err)
+		}
 	}
 }
 
@@ -492,6 +512,12 @@ func TestDiscoverMCPSnapshotBypassAndNonCacheableReplies(t *testing.T) {
 				Tools:          []proto.Tool{{Name: "a"}},
 				ToolVisibility: &assistantwire.ToolVisibilityDecision{Mode: assistantwire.ToolVisibilityOpen},
 			}, nil, true
+		case "empty_catalog":
+			return assistantwire.MCPToolsReply{
+				Revision:       "r1",
+				Tools:          []proto.Tool{},
+				ToolVisibility: &assistantwire.ToolVisibilityDecision{Mode: assistantwire.ToolVisibilityOpen},
+			}, nil, true
 		case "fail_closed":
 			return assistantwire.MCPToolsReply{
 				Revision:       "r1",
@@ -536,7 +562,7 @@ func TestDiscoverMCPSnapshotBypassAndNonCacheableReplies(t *testing.T) {
 
 	// Non-cacheable replies must never be stored in the cache.
 	q := assistantwire.MCPToolsQuery{SessionID: "s-bad", Assistant: true, WithVisibility: true}
-	for _, m := range []string{"rpc_err", "reply_err", "empty_rev", "fail_closed"} {
+	for _, m := range []string{"rpc_err", "reply_err", "empty_rev", "fail_closed", "empty_catalog"} {
 		mode.Store(m)
 		before := calls.Load()
 		for range 2 {
@@ -771,6 +797,93 @@ func TestDiscoverMCPCacheableInFlightInvalidationRejected(t *testing.T) {
 	again, err := n.discoverMCP(ctx, q)
 	if err != nil || again.Revision != "fresh-rev" || calls.Load() != 2 {
 		t.Fatalf("stale flight overwrote cache: (%+v, %v, calls=%d)", again, err, calls.Load())
+	}
+}
+
+func TestDiscoverMCPCompactSceneNegotiationCachesSeparateReplies(t *testing.T) {
+	n, hub := runtimeNode(t)
+	var calls atomic.Int32
+	hub.mu.Lock()
+	hub.answer = func(method string, raw json.RawMessage) (any, error, bool) {
+		if method != assistantwire.NodeMCPTools {
+			return nil, nil, false
+		}
+		var q assistantwire.MCPToolsQuery
+		if err := json.Unmarshal(raw, &q); err != nil {
+			return nil, err, true
+		}
+		calls.Add(1)
+		res := assistantwire.MCPToolsReply{Revision: "ready", Tools: []proto.Tool{{Name: "leader_progress"}},
+			ToolVisibility: &assistantwire.ToolVisibilityDecision{Mode: assistantwire.ToolVisibilityOpen}}
+		if q.WithSOTASurface && q.WithSOTASurfaceScene {
+			res.SOTASurface, res.Folding, res.SOTAScene = true, true, "leader"
+		}
+		return res, nil, true
+	}
+	hub.mu.Unlock()
+	q := assistantwire.MCPToolsQuery{SessionID: "s1", Assistant: true, WithSOTASurface: true}
+	for _, supportsScene := range []bool{false, true, false, true} {
+		q.WithSOTASurfaceScene = supportsScene
+		res, err := n.discoverMCP(t.Context(), q)
+		if err != nil || res.SOTASurface != supportsScene || (res.SOTAScene == "leader") != supportsScene {
+			t.Fatalf("scene-aware = %v: %+v (%v)", supportsScene, res, err)
+		}
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("each capability must cache its own reply, got %d requests", got)
+	}
+}
+
+func TestDiscoverMCPCompactWatchRetiresAnOlderCatalogFlight(t *testing.T) {
+	n, hub := runtimeNode(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	started, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(release) })
+	var calls atomic.Int32
+	hub.mu.Lock()
+	hub.answer = func(method string, raw json.RawMessage) (any, error, bool) {
+		if method != assistantwire.NodeMCPTools {
+			return nil, nil, false
+		}
+		var q assistantwire.MCPToolsQuery
+		if err := json.Unmarshal(raw, &q); err != nil {
+			return nil, err, true
+		}
+		res := assistantwire.MCPToolsReply{Revision: "disabled", Tools: []proto.Tool{{Name: "legacy_tool"}},
+			ToolVisibility: &assistantwire.ToolVisibilityDecision{Mode: assistantwire.ToolVisibilityOpen}}
+		if calls.Add(1) == 1 {
+			close(started)
+			<-release
+			res.Revision, res.SOTASurface, res.Folding = "enabled", true, true
+		}
+		return res, nil, true
+	}
+	hub.mu.Unlock()
+	q := assistantwire.MCPToolsQuery{SessionID: "s1", Assistant: true, WithVisibility: true, WithSOTASurface: true,
+		SOTAClient: &assistantwire.SOTAClientBudget{Client: assistantwire.CapabilityBudgetAntigravity, BudgetBytes: 26_000}}
+	oldResult := make(chan assistantwire.MCPToolsReply, 1)
+	go func() {
+		res, _ := n.discoverMCP(ctx, q)
+		oldResult <- res
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("initial short discovery did not start")
+	}
+	watch := q
+	watch.Revision = "enabled"
+	if res, err := n.discoverMCP(ctx, watch); err != nil || res.Revision != "disabled" {
+		t.Fatalf("revision-aware watch did not receive the rollback: %v, %v", res.Revision, err)
+	}
+	releaseOnce.Do(func() { close(release) })
+	if res := <-oldResult; res.Revision != "disabled" || res.SOTASurface {
+		t.Fatalf("an older flight returned the retired directory: %+v", res)
+	}
+	if res, err := n.discoverMCP(ctx, q); err != nil || res.Revision != "disabled" || res.SOTASurface || calls.Load() != 2 {
+		t.Fatalf("the retired flight overwrote the watch cache: %+v, %v, calls=%d", res, err, calls.Load())
 	}
 }
 

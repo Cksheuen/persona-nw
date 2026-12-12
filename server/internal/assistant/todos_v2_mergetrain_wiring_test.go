@@ -11,7 +11,7 @@ import (
 
 func readMergeTrainSnapshot(t *testing.T, s *Service) mergetrain.Snapshot {
 	t.Helper()
-	snap, err := s.readMergeTrain(t.Context())
+	snap, err := s.projectMergeTrain(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}

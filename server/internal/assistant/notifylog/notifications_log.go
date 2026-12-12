@@ -81,6 +81,28 @@ func (c *Component) View() (items []assistantwire.NotificationRecord, ok bool) {
 	return nil, false
 }
 
+// ClaimOnce atomically reserves a deterministic external-receipt ID. Existing durable records and claims suppress
+// repeated completion observations; a failed log read fails closed rather than risking a duplicate interruption.
+func (c *Component) ClaimOnce(ctx context.Context, id string) bool {
+	if id == "" {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.LoadLocked(ctx); err != nil {
+		c.host.Logf("assistant: load notifications for receipt claim: %v", err)
+		return false
+	}
+	if slices.ContainsFunc(*c.items, func(rec assistantwire.NotificationRecord) bool { return string(rec.ID) == id }) || c.claims[id] {
+		return false
+	}
+	if c.claims == nil {
+		c.claims = make(map[string]bool)
+	}
+	c.claims[id] = true
+	return true
+}
+
 // Routes serves the log to the apps: the list, and a record's handled state.
 func (c *Component) Routes() {
 	c.host.Handle("GET /api/v1/assistant/notifications", c.listNotifications)
@@ -304,7 +326,7 @@ func (c *Component) Record(ctx context.Context, in assistantwire.NotificationRec
 	if runID == "" && taskID != "" && session != "" {
 		if run, ok := c.RunForSession(ctx, machine, session, time.Time{}, at); ok {
 			runID = run.ID
-			if runStatus == "" {
+			if runStatus == "" && !run.Phase.Unresolved() {
 				if st := assistantwire.NotificationRunStatus(run.Status); st.Valid() {
 					runStatus = st
 				}
@@ -677,7 +699,9 @@ func (c *Component) listNotifications(w http.ResponseWriter, r *http.Request) {
 
 	// Merge recent scheduled runs that have no dedicated notification record yet (e.g., historical runs or
 	// runs mirrored directly to a channel), skipping owner/condition skips, ended markers, runs that ended as nothing to
-	// report (schedule_quiet.go) and dashboard routines.
+	// report (schedule_quiet.go), dashboard routines and busy skips (RunSkipped: the occurrence never ran, and its one
+	// notice, when there is one, is a recorded schedule_skipped row with this run's id). A busy skip listed here would
+	// be a warning-sounding row nobody was ever told, so the newest page of real notices would hold nine of them.
 	var runEntries []assistantwire.NotificationRecord
 	if sc, err := c.host.LockedSchedule(ctx); err == nil {
 		pageTasks := make(map[string]bool)
@@ -688,7 +712,7 @@ func (c *Component) listNotifications(w http.ResponseWriter, r *http.Request) {
 		}
 		for i := len(sc.Runs) - 1; i >= 0; i-- {
 			run := sc.Runs[i]
-			if run.ID == "" || run.OwnerSkipped || run.ConditionSkipped || run.Ended || run.Quiet || pageTasks[run.RefID] {
+			if run.Phase.Unresolved() || !RunEligible(run) || run.Quiet || pageTasks[run.RefID] {
 				continue
 			}
 			if run.SessionID == "" && run.Status != schedule.RunFailed {

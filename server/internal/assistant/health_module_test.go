@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/assistant/healthtell"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/healthhost"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
@@ -72,7 +73,7 @@ var healthRouteRequests = []struct{ method, path, body string }{
 
 type healthTellModuleTestStore struct {
 	*intakeTestStore
-	healthTellStore
+	healthtell.TellStore
 }
 
 func TestHealthFollowsItsModule(t *testing.T) {
@@ -83,7 +84,7 @@ func TestHealthFollowsItsModule(t *testing.T) {
 			if off {
 				modulesOff = []string{healthhost.ModuleID}
 			}
-			f, st := healthHub(), &healthTellModuleTestStore{intakeTestStore: &intakeTestStore{}, healthTellStore: &healthTellMemStore{}}
+			f, st := healthHub(), &healthTellModuleTestStore{intakeTestStore: &intakeTestStore{}, TellStore: &healthTellMemStore{}}
 			s := withSettings(t, f, New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t), ModulesOff: modulesOff}))
 			if !slices.Contains(s.Routes(), "POST /api/v1/assistant/health/tell") {
 				t.Fatal("core Tell Health route absent")
@@ -145,7 +146,7 @@ func TestHealthFollowsItsModule(t *testing.T) {
 				t.Errorf("health_items capabilities %v with module off = %v", caps, off)
 			}
 			if absent {
-				if got := s.healthClaudeMD(context.Background(), "server"); strings.Contains(got, "`health_intake`") {
+				if got := s.healthPrompt(context.Background(), "server").Render(); strings.Contains(got, "`health_intake`") {
 					t.Error("intake instructions remained without the module")
 				}
 				if _, err := s.healthTool(context.Background(), healthhost.ToolCall{Name: healthhost.Tool, Args: json.RawMessage(`{"action":"list"}`)}); err == nil {

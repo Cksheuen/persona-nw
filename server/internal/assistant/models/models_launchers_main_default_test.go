@@ -27,9 +27,7 @@ func (*launcherDefaultsHost) AppCall(context.Context, string, string, any, any) 
 	return nil
 }
 
-func (*launcherDefaultsHost) OrcaChatDefault(context.Context, assistantwire.Device, map[string]any, string) map[string]any {
-	return nil
-}
+func (*launcherDefaultsHost) OrcaChatStarts(context.Context, string) bool { return false }
 
 func (*launcherDefaultsHost) SupervisionPickerLaunchers(list []assistantwire.ConfiguredLauncher, unavailable []UnavailableLauncher, _ i18n.Lang) ([]assistantwire.ConfiguredLauncher, []UnavailableLauncher) {
 	return list, unavailable

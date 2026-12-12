@@ -101,6 +101,7 @@ type runnerRecord struct {
 	Tasks           []string                      `json:"tasks,omitempty"`
 	TasksObserved   bool                          `json:"tasks_observed,omitempty"`
 	PersonaMCPOnly  bool                          `json:"persona_mcp_only,omitempty"`
+	WritePolicy     proto.AssistantWriteBoundary  `json:"write_policy,omitzero"`
 	Categories      string                        `json:"categories,omitempty"`
 	CategoriesSet   bool                          `json:"categories_known,omitempty"`
 	Guest           bool                          `json:"guest,omitempty"`
@@ -238,7 +239,7 @@ func (p *assistantProc) snapshot(cursor uint64, gp *gateProxy) runnerRecord {
 	r := p.runner
 	rec := runnerRecord{Conv: p.id, RunnerPID: r.meta.PID, RunnerStart: r.meta.StartTime, LastSeq: cursor, Launcher: p.launcher, Cwd: p.cwd,
 		Born: p.born.UTC(), PersonaMCPOnly: p.personaMCPOnly, Categories: p.categories.value, CategoriesSet: p.categories.known, Guest: p.guest,
-		Origin: p.origin, Endpoint: p.endpoint, TUI: p.tui, CacheBase: r.ends.CacheBase, Gate: r.ends.GateBase != ""}
+		WritePolicy: p.writeLaunchPolicy, Origin: p.origin, Endpoint: p.endpoint, TUI: p.tui, CacheBase: r.ends.CacheBase, Gate: r.ends.GateBase != ""}
 	p.mu.Lock()
 	rec.LastActive = p.lastActive.UTC()
 	rec.Mode, rec.Effort, rec.Model, rec.Fingerprint, rec.ProcKey = p.mode, p.effort, p.model, p.fingerprint, p.procKey
@@ -885,7 +886,7 @@ func (claudeRunner) restore(ctx context.Context, n *Node, entry sessionhost.Host
 	if err := runnerSlots.acquireRunnerSlot(ctx, id, runner); err != nil {
 		return nil, err
 	}
-	release := func() { runnerSlots.release(id, runner) }
+	release := func() { runnerSlots.release(runner) }
 	cleanup := release
 	releaseGates := func() {}
 	if rec.Gate {
@@ -928,7 +929,8 @@ func (claudeRunner) restore(ctx context.Context, n *Node, entry sessionhost.Host
 		exited: make(chan struct{}), exitDone: make(chan struct{}), ready: make(chan struct{}), stderrDone: make(chan struct{}), born: rec.Born, lastActive: rec.LastActive,
 		mode: rec.Mode, effort: rec.Effort, canBypass: rec.CanBypass, model: rec.Model, fingerprint: rec.Fingerprint, procKey: rec.ProcKey,
 		instructions: rec.Instructions, personaMCPOnly: rec.PersonaMCPOnly, categories: sessionCategoriesState{value: rec.Categories, known: rec.CategoriesSet},
-		guest: rec.Guest, origin: rec.Origin, compactIdleAt: rec.CompactIdleAt, declaredWindow: rec.DeclaredWindow, endpoint: rec.Endpoint, tui: rec.TUI,
+		writeLaunchPolicy: rec.WritePolicy,
+		guest:             rec.Guest, origin: rec.Origin, compactIdleAt: rec.CompactIdleAt, declaredWindow: rec.DeclaredWindow, endpoint: rec.Endpoint, tui: rec.TUI,
 		busy: rec.Busy, finalMessage: rec.FinalMessage, context: rec.Context, tasks: slices.Clone(rec.Tasks), tasksObserved: rec.TasksObserved,
 		claudeVersion: rec.ClaudeVersion, replyModel: rec.ReplyModel, initSeen: rec.InitSeen, lifecycle: rec.Lifecycle,
 		pidStart: meta.ChildStartTime}
@@ -1175,7 +1177,7 @@ func (n *Node) installRunnerAdoptions() {
 	snap := pending.snap
 	report := sessionhost.Report{Update: snap.Update, Generation: snap.Generation, Outcome: sessionhost.OutcomeRefused}
 	opts := []handover.Option{handover.WithInstance(n.Version)}
-	if verify := handoverVerifyFaultHook(); verify != nil { // K9 drill injection; nil unless the explicit env is set
+	if verify := handoverVerifyFaultHook(); verify != nil { // fault injection for drills and tests; nil unless the explicit env is set
 		opts = append(opts, handover.WithVerify(verify))
 	}
 	var attached []sessionhost.Attached
@@ -1471,7 +1473,7 @@ func runnerHandoverConfirmed(version string) {
 // keeper (sessions outlive a connection), can take updates, and hands its hosted sessions over at the update's exit
 // (runnerHandoverPossible). Such a node announces only session_host_v1, with node.info.handover for the hub's strict
 // verification (devices/deploy_rpc.go). The legacy node_runner_v1 and node_hot_update_v1 capability names are wire
-// identifiers retained for older nodes and the Hub's legacy deployment path (removed with deploy_legacy.go in E2);
+// identifiers retained for older nodes and the Hub's legacy deployment path (removed with deploy_legacy.go);
 // the current node no longer announces them. On Windows the gate stays closed while its supervisor's Job Object forbids
 // runner breakaway (fail-closed).
 func (n *Node) announcesHotUpdate() bool {

@@ -220,6 +220,19 @@ class ChatQueueStripTest {
         assertTrue(persona.reordersQueue)
         assertFalse(persona.copy(sourceKind = "codex_history").reordersQueue)
         assertFalse(claude.copy(paneId = null).reordersQueue)
+        // Explicit queue_edit / queue_send_now capabilities enable runtime sessions (e.g. Cursor ACP) and hide edit when false.
+        assertEquals(listOf(QueueAction.Copy to true), queueActions(0, 2, steers = false, canEdit = false))
+        val cursorAcp = claude.copy(
+            agent = "cursor",
+            paneId = null,
+            sourceKind = "runtime",
+            capabilities = SessionCapabilities(read = true, send = true, queueEdit = true, queueSendNow = true),
+        )
+        assertTrue(cursorAcp.reordersQueue)
+        assertTrue(cursorAcp.sendsQueueNow)
+        val noEdit = cursorAcp.copy(capabilities = cursorAcp.capabilities?.copy(queueEdit = false))
+        assertFalse(noEdit.reordersQueue)
+        assertTrue(noEdit.sendsQueueNow)
     }
 
     @Test fun personasQueueListsTheUsersOwnFirstAndFoldsTheRelayedOneIntoOneLine() {

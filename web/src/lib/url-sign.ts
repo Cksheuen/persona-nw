@@ -2,7 +2,7 @@
 // Browser elements that cannot send an Authorization header (<img>, <video>, <audio>, <iframe>, streaming downloads,
 // and relayed WebSockets) obtain a short-lived `?sig=` URL from `POST /api/v1/auth/url-sign` instead of embedding the
 // long-lived device token in any URL.
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api, ApiError, credentialOwner, enc, getToken, onCredentialChange, subscribeCredentialOwner } from "./api";
 import { BASE } from "./base";
 import { compatibilityFeatures, onCompatibilityFeaturesChange, URL_SIGN_FEATURE } from "./compatibility";
@@ -412,11 +412,18 @@ export function signURL(
   return withSignal(promise, opts?.signal);
 }
 
-/** React hook that resolves a hub `/api/v1/...` URL to a short-lived signed URL (non-hub URLs pass through synchronously). */
+/**
+ * React hook that resolves a hub `/api/v1/...` URL to a short-lived signed URL (non-hub URLs pass through synchronously).
+ * It takes the shared cache's URL while that is fresh, and past the cache's refresh point keeps the newest one it has shown
+ * (#29512): going back to the first one it signed would put an expired URL into `src`, and since signed answers are
+ * no-store the browser would fetch it again and get 401 (a picture on screen for minutes, such as the assistant's face
+ * in the sidebar, then fell back to its placeholder until the page reloaded).
+ */
 export function useSignedURL(url: string | undefined): string | undefined {
   const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, () => "");
   const immediate = peekSignedURL(url);
   const [resolved, setResolved] = useState<{ key: string; signed: string } | null>(null);
+  const shown = useRef<{ key: string; signed: string } | null>(null);
   const key = url ? `${owner}\0${url}` : "";
 
   useEffect(() => {
@@ -433,16 +440,22 @@ export function useSignedURL(url: string | undefined): string | undefined {
     return () => ac.abort();
   }, [url, owner, key]);
 
-  if (!url) return undefined;
-  if (immediate !== undefined) return immediate;
-  return resolved?.key === key ? resolved.signed : undefined;
+  const kept = shown.current?.key === key ? shown.current.signed : resolved?.key === key ? resolved.signed : undefined;
+  const out = !url ? undefined : immediate ?? kept;
+  // What this element shows, once it is on screen (a render React drops does not count).
+  useEffect(() => {
+    if (out && key) shown.current = { key, signed: out };
+  });
+  return out;
 }
 
-/** React hook that resolves a list of URLs to short-lived signed URLs in a single batched sign call. */
+/** React hook that resolves a list of URLs to short-lived signed URLs in a single batched sign call. Like useSignedURL,
+ *  past the cache's refresh point each URL keeps the newest signed one shown, never an older one (#29512). */
 export function useSignedURLs(urls: readonly string[]): (string | undefined)[] {
   const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, () => "");
   const sigKey = `${owner}\0${urls.join("\n")}`;
   const [map, setMap] = useState<Record<string, string>>({});
+  const shown = useRef<Record<string, string>>({});
 
   useEffect(() => {
     const missing = [...new Set(urls.filter((u) => isHubApiURL(u) && !hasSigParam(u) && !peekSignedURL(u)))];
@@ -473,7 +486,19 @@ export function useSignedURLs(urls: readonly string[]): (string | undefined)[] {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sigKey]);
 
-  return urls.map((u) => peekSignedURL(u) ?? map[`${owner}\0${u}`]);
+  const out = urls.map((u) => {
+    const k = `${owner}\0${u}`;
+    return peekSignedURL(u) ?? shown.current[k] ?? map[k];
+  });
+  useEffect(() => {
+    const next: Record<string, string> = {};
+    urls.forEach((u, i) => {
+      const signed = out[i];
+      if (signed) next[`${owner}\0${u}`] = signed;
+    });
+    shown.current = next; // only the URLs drawn now: a list that changes does not keep the others
+  });
+  return out;
 }
 
 /** Returns Authorization headers for same-origin hub `fetch()` calls without placing credentials in URLs. */

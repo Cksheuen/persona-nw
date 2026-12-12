@@ -1,6 +1,6 @@
 package node
 
-// Read-only disk transcript reader for stopped omp sessions (runtime coverage wave 2, B2). omp is Oh My Pi and
+// Read-only disk transcript reader for stopped omp sessions. omp is Oh My Pi and
 // writes the same JSONL session entries as pi (integrations/pi/lib/map.js is the reference mapping): header lines
 // {"type":"title"|"session",...} followed by one entry per line (type "message" with message.role/content blocks,
 // "custom", "compaction", ...). The node maps those entries to proto.Items with the line number as Seq (the same
@@ -409,9 +409,16 @@ func (n *Node) ompDiskItemsPage(id string, raw json.RawMessage) (map[string]any,
 	if err != nil {
 		return nil, err
 	}
+	return diskItemsPage(items, lines, "omp-disk:"+id, raw), nil
+}
+
+// diskItemsPage pages the items a node-read disk transcript holds (a stopped omp's, a Cursor CLI chat's) with the
+// session.items contract of the node's transcript files and the runtime SDK's page helper: after_seq pages forward
+// (more_after), otherwise the newest limit items counted back (has_more). lines is the last source line read, the
+// to_seq of an empty page; history names the projection a cached page belongs to.
+func diskItemsPage(items []proto.Item, lines int, history string, raw json.RawMessage) map[string]any {
 	var p ompItemsParams
 	_ = json.Unmarshal(raw, &p)
-	history := "omp-disk:" + id
 	if p.AfterSeq != nil {
 		after := *p.AfterSeq
 		var rest []proto.Item
@@ -437,7 +444,7 @@ func (n *Node) ompDiskItemsPage(id string, raw json.RawMessage) (map[string]any,
 		return map[string]any{
 			"items": page, "has_more": false, "more_after": cut,
 			"history": history, "from_seq": after, "to_seq": toSeq,
-		}, nil
+		}
 	}
 	before := p.BeforeSeq
 	var base []proto.Item
@@ -461,7 +468,7 @@ func (n *Node) ompDiskItemsPage(id string, raw json.RawMessage) (map[string]any,
 	}
 	return map[string]any{
 		"items": page, "has_more": start > 0, "history": history, "to_seq": toSeq,
-	}, nil
+	}
 }
 
 // ompDiskItem returns one positional item ("<line>#<index>") whole.

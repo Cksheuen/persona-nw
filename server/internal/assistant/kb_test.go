@@ -257,7 +257,7 @@ func TestKBLarkMinutesFollowTheModuleSwitch(t *testing.T) {
 	}
 }
 
-// manager.json's read_only reaches the hello (ownconfig.go), and the Service's knowledge base serves read-only from it,
+// manager.json's read_only reaches the hello (ownconfig), and the Service's knowledge base serves read-only from it,
 // creating nothing.
 func TestKBReadOnlyManagerConfiguration(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "manager.json")
@@ -268,7 +268,7 @@ func TestKBReadOnlyManagerConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := c.over(Hello{})
+	h := c.Over(Hello{})
 	if h.KB == nil || h.KB.Off || !h.KB.ReadOnly {
 		t.Fatalf("effective settings: %+v", h.KB)
 	}

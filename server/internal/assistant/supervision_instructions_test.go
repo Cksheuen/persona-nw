@@ -9,19 +9,17 @@ import (
 	"net/http"
 	"os"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/supervisionrole"
-	"github.com/nwverse/persona/server/internal/assistant/tonecards"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 func TestGoldenSupervisionInstructions(t *testing.T) {
@@ -29,26 +27,12 @@ func TestGoldenSupervisionInstructions(t *testing.T) {
 }
 
 func TestSupervisionPolicyUsesTaskKernelWithSavedOptOut(t *testing.T) {
-	const kernelRule = "Close independently verified, merged engineering PRs (including Web/UI) directly with `task_review(verdict=\"accepted\")`. " +
-		"Use `user_check: true` only for deliverables the owner must directly consume or confirm (for example, research or analysis reports, design evaluations, and explicit owner-requested review) or for active-work close confirmation."
+	const kernelRule = "Use bare `task_review(verdict=\"accepted\")` after absorbing `audience: autonomous` research or review findings, or independently verifying merged engineering PRs (including Web/UI). " +
+		"Use `needs_user` for owner decisions. Use `user_check: true` only for results the owner must read or confirm (`audience: human` reports, design evaluations, requested personal review) or active-work close confirmation."
 	role := supervisionrole.RoleMain()
 	legacyProfile := Settings{TasksKernel: labsPreference{state: labsOff}}
 	if got := legacyProfile.supervisionPolicyFor(role); !strings.Contains(got, kernelRule) || supervisionPolicy(role) != got {
 		t.Error("the Task Kernel user_check rule must apply to a saved opt-out")
-	}
-}
-
-// A bullet must start on its own line. A dropped newline ("...rule.- `next`: ...") renders two rules as one bullet,
-// and the size ratchet/golden do not catch it because they are regenerated from the glued text (#12648 review).
-func TestSupervisionInstructionsBulletsAreSeparateLines(t *testing.T) {
-	raw, err := os.ReadFile("../prompts/assistant/supervision_instructions.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, line := range strings.Split(string(raw), "\n") {
-		if strings.Contains(line, ".- ") {
-			t.Fatalf("two bullets are glued on one line (missing newline): %q", line)
-		}
 	}
 }
 
@@ -368,52 +352,6 @@ func TestRelayAcknowledgementAndSilentSupervisionInstructions(t *testing.T) {
 	}
 }
 
-func TestSupervisionEventsContainFactsNotPolicy(t *testing.T) {
-	policy := prompts.RenderSupervisionInstructions()
-	for _, name := range []string{"overdue", "estimate_due", "parked_due", "park_decided", "inbox", "ask", "escalated", "leader_stuck", "recheck", "undecidable", "owner_cannot_answer", "decide", "all_stopped", "pr_conflict"} {
-		t.Run(name, func(t *testing.T) {
-			p := prompts.Supervise{Leader: true, Side: true, Background: true, Escalated: true, BackgroundEscalated: true,
-				LeaderStuck: true, Overdue: true, ParkedDue: true, ParkDecided: true, Asked: true, AskMinutes: 5, PushGrading: true, Decisions: true, Inbox: true,
-				Entries: []prompts.SuperviseEntry{{ID: "todo_example", Title: "Example task", Kind: name, Last: "Task evidence"}}}
-			text := prompts.RenderSupervise(p)
-			for _, banned := range []string{"怎么处理", "task_review", "agent_send", "ask_escalate", "interaction_answer", "supervision_finish", "task_scope", "验收以它", "按任务本身", "Check each participant's stated wait", "Waiting on another stopped participant"} {
-				if strings.Contains(text, banned) {
-					t.Fatalf("event contains handling policy %q", banned)
-				}
-			}
-			if !strings.Contains(text, "todo_example") || !strings.Contains(text, "Task evidence") || !strings.Contains(text, "signal="+name) {
-				t.Fatal("event lost its task, signal or Agent facts")
-			}
-			if prompts.RenderSupervisionInstructions() != policy {
-				t.Fatal("policy bytes vary with task/event/role data")
-			}
-		})
-	}
-	for _, background := range []bool{false, true} {
-		common := prompts.RenderAssistantClaudeMD(prompts.AssistantClaudeMD{BackgroundSupervisor: background})
-		if common != prompts.RenderAssistantClaudeMD(prompts.AssistantClaudeMD{}) {
-			t.Fatal("supervisor-mode changes rewrote the directory shared by ordinary chats")
-		}
-		for _, banned := range []string{"## Task supervision", "visibility: \"silent\"", "cost_of_waiting", "user_check", "独立评审"} {
-			if strings.Contains(common, banned) {
-				t.Fatalf("shared instructions contain detailed policy %q", banned)
-			}
-		}
-	}
-	for _, role := range []prompts.AssistantContext{
-		{Leader: true, Owner: "Example user", LeaderName: "Example direction"},
-		{Background: true, Owner: "Example user"},
-	} {
-		text := prompts.RenderAssistantContext(role)
-		for _, banned := range []string{"task_review", "agent_send", "leader_progress", "supervision_finish", "todo_create"} {
-			if strings.Contains(text, banned) {
-				t.Fatalf("role facts repeated handling policy %q", banned)
-			}
-		}
-	}
-	// #5732 has no background startup prompt: an existing legacy conversation only finishes its old work.
-}
-
 type supervisionUnavailableStore struct {
 	Store
 	todoStore
@@ -487,9 +425,9 @@ func TestSupervisionPolicySizeBudget(t *testing.T) {
 	if pieces["supervision_instructions"] != len(prompts.RenderSupervisionInstructions()) {
 		t.Fatal("the new static fragment is not covered by the size ratchet")
 	}
-	verdict := decidePromptSizeUpdate(baseline, pieces)
-	t.Logf("instruction budget: %d -> %d bytes including the static fragment", verdict.baselineTotal, verdict.currentTotal)
-	if !verdict.accept {
+	verdict := testkit.DecidePromptSizeUpdate(baseline, pieces)
+	t.Logf("instruction budget: %d -> %d bytes including the static fragment", verdict.BaselineTotal, verdict.CurrentTotal)
+	if !verdict.Accept {
 		t.Fatal("moving the policy raised the total instruction budget")
 	}
 }
@@ -552,63 +490,11 @@ func TestLeaderStuckTargetHasItsPolicy(t *testing.T) {
 	}
 }
 
-// toneTestHost is a tone cards Host and store over one fixed set, for the conversation-kind table below: only what
-// resolving a place reads.
-type toneTestHost struct {
-	tonecards.Host
-	tonecards.Sets
-	set assistantwire.ToneSet
-}
-
-func (h toneTestHost) Store() tonecards.Sets                                  { return h }
-func (h toneTestHost) Now() time.Time                                         { return time.Now() }
-func (h toneTestHost) Owner(context.Context) string                           { return "" }
-func (h toneTestHost) AssistantName(context.Context) string                   { return "" }
-func (h toneTestHost) Lang(context.Context) assistantwire.ToneLang            { return assistantwire.ToneLangEN }
-func (h toneTestHost) Current(context.Context) (assistantwire.ToneSet, error) { return h.set, nil }
-
-// The sentinel cards: one bound to the owner audience, one to the public professional setting.
-const ownerSentinel, outwardSentinel = "TONE-SENTINEL-owner-7f3a", "TONE-SENTINEL-outward-7f3a"
-
-func storeToneSentinels(s *Service) {
-	card := func(id, rules string) assistantwire.ToneCard {
-		return assistantwire.ToneCard{ID: assistantwire.ToneCardID(id), Version: 1, Name: id, Rules: rules, Source: assistantwire.ToneCardSourceHandWritten}
-	}
-	s.rulebooksComponent.tone.Store(tonecards.New(toneTestHost{set: assistantwire.ToneSet{Revision: 1,
-		Cards: []assistantwire.ToneCard{card("tc_00000000000000b1", ownerSentinel), card("tc_00000000000000b2", outwardSentinel)},
-		Bindings: []assistantwire.ToneBinding{{Audience: assistantwire.ToneAudienceOwner, Card: "tc_00000000000000b1"},
-			{Setting: assistantwire.ToneSettingPublicProfessional, Card: "tc_00000000000000b2"}}}}))
-}
-
-// styleFleet has s's nodes take style_instructions, machine's node list the assistant conversations in its directory,
-// and the sentinel cards stored.
-func styleFleet(s *Service, machine string, list ...proto.Session) *fleetDevs {
-	fd := newFleetDevs()
-	fd.add(machine, machine)
-	s.devs = &styleNodes{fleetDevs: fd}
-	m, _ := s.fleetMachine(machine)
-	for i := range list {
-		list[i].Cwd, list[i].Assistant = m.assistantCwd(), true
-	}
-	fd.setSessions(machine, list)
-	storeToneSentinels(s)
-	return fd
-}
-
-// styleNodes are nodes that take style_instructions unless old.
-type styleNodes struct {
-	*fleetDevs
-	old atomic.Bool
-}
-
-func (d *styleNodes) NodeAnnounced(_, capability string) bool {
-	return !d.old.Load() && capability == nodeproto.AssistantStyleInstructions
-}
-
 // A tone card rides style_instructions only into conversations whose words the owner reads or that write as the owner;
 // supervision, guests and the other assistant conversations get "" (clearing a card kept from before, as for a demoted
 // direction chat), Agents and unknown conversations never get the key, and nothing else in a send, the supervision
-// policy, the shared CLAUDE.md or a task's start changes.
+// policy, the shared CLAUDE.md or a task's start changes. The card a send or the live snapshot carries is the one the
+// conversation then writes with (Spoken, #28985).
 func TestStyleInstructionsNeverInjected(t *testing.T) {
 	s, f, _ := newSupervisedService(t)
 	ctx := context.Background()
@@ -677,6 +563,10 @@ func TestStyleInstructionsNeverInjected(t *testing.T) {
 		case want == "outward" && (!strings.Contains(style, outwardSentinel) || strings.Contains(style, ownerSentinel)):
 			t.Errorf("%s: outward conversation got %q (listed: %v)", id, style, listed(id))
 		}
+		if card := s.tonecards().Spoken(id); (card == proto.ToneCardRef{ID: "tc_00000000000000b1", Version: 1}) != (want == "owner") ||
+			(card == proto.ToneCardRef{ID: "tc_00000000000000b2", Version: 1}) != (want == "outward") || (want != "owner" && want != "outward" && card != proto.ToneCardRef{}) {
+			t.Errorf("%s: the card it writes with (#28985) is %+v", id, card) // the slot's card: what a send it writes records
+		}
 		if got["supervision_instructions"] != before[id] {
 			t.Errorf("%s: supervision_instructions changed with a card bound", id)
 		}
@@ -691,7 +581,8 @@ func TestStyleInstructionsNeverInjected(t *testing.T) {
 	if style, ok := send("lead1")["style_instructions"].(string); !ok || style != "" {
 		t.Fatalf("a demoted direction chat kept its card: %q (%v)", style, ok)
 	}
-	if text := s.Context(ctx, ContextParams{MachineID: "server", SessionID: "conv1"}).Text; !strings.Contains(text, ownerSentinel) {
+	s.tonecards().Spoke("conv1", proto.ToneCardRef{}) // the live snapshot alone notes the card it writes with too
+	if text := s.Context(ctx, ContextParams{MachineID: "server", SessionID: "conv1"}).Text; !strings.Contains(text, ownerSentinel) || s.tonecards().Spoken("conv1") != (proto.ToneCardRef{ID: "tc_00000000000000b1", Version: 1}) {
 		t.Fatal("the main chat's live context lacks its card (H4 bridge)")
 	}
 	for _, id := range []string{"background", "twin"} {

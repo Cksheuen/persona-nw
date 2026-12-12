@@ -2,6 +2,7 @@ package livesnapshot
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -50,4 +51,26 @@ func TestScopeSnapshotCountsUnstartedWhenActiveTasksFillThePreview(t *testing.T)
 	if len(scoped.OpenTodos) != 1 || scoped.OpenTodos[0].ID != "todo_active_12" {
 		t.Fatalf("the index should carry the remaining active task: %+v", scoped.OpenTodos)
 	}
+}
+
+func TestScopeSnapshotLeavesOutPersonalTodos(t *testing.T) {
+	index := prompts.Snapshot{OpenTodos: []prompts.SnapshotOpenTodo{{ID: "todo_personal"}}, OpenTodosTotal: 1, OpenTodosLoaded: true}
+	if got := Scope(index, "side"); len(got.OpenTodos) != 0 {
+		t.Fatalf("a side conversation's index keeps a personal to-do: %+v", got.OpenTodos)
+	} else if text := prompts.RenderSnapshot(got); strings.Contains(text, "todo_personal") || strings.Contains(text, "其他开放任务") {
+		t.Fatalf("a side conversation's rendered index shows a personal to-do:\n%s", text)
+	}
+	personal := prompts.Snapshot{
+		Tasks:          []prompts.SnapshotTask{{ID: "todo_personal"}},
+		OpenTodos:      []prompts.SnapshotOpenTodo{{ID: "todo_personal"}},
+		OpenTodosTotal: 1,
+		Approvals:      []prompts.SnapshotApproval{{ID: "todo_personal"}},
+		Unaccepted:     []prompts.SnapshotAccept{{Title: "todo_personal"}}, UnacceptedTotal: 1,
+	}
+	got := Scope(personal, "side")
+	if len(got.Tasks) != 0 || len(got.OpenTodos) != 0 || len(got.Approvals) != 0 || len(got.Unaccepted) != 0 ||
+		got.UnacceptedTotal != 0 || got.OpenTodosTotal != 1 {
+		t.Fatalf("a side conversation's snapshot keeps a personal to-do: %+v", got)
+	}
+
 }

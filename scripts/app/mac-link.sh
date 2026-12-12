@@ -11,6 +11,7 @@
 # UNIVERSAL=1 builds for Apple silicon and Intel together. `verify-screen` and `verify-input` check that Persona Screen
 # and Persona Input build to the same bits from two clean copies at different paths (no bundle id needed).
 set -euo pipefail
+MAC_LINK_ARGS=("$@")
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
 _CLEANUP_DIRS=()
@@ -106,6 +107,27 @@ signing_identity() {
     echo "${id:--}"
   fi
 }
+# local_sign <codesign arguments…>: codesign for this Mac's own build, its message as it is. A certificate's key is in the
+# login keychain, which only the Mac's graphical login session reaches: from SSH, or a terminal started outside that
+# session, codesign fails with errSecInternalComponent even with the keychain unlocked (#29818), so then it says where to
+# run the same command. The failure stays a failure.
+local_sign() {
+  local said rc=0
+  said=$(codesign "$@" 2>&1) || rc=$?
+  [ -z "$said" ] || printf '%s\n' "$said" >&2
+  if [ "$rc" -ne 0 ] && [[ "$said" == *errSecInternalComponent* ]]; then
+    {
+      echo "mac-link.sh: codesign could not use the signing key: this session cannot reach the login keychain."
+      echo "Unlocking the keychain does not help: SSH sessions, and terminals started outside the Mac's graphical login"
+      echo "session, never reach it. Run the same command in Terminal.app on the Mac's own screen (the graphical login"
+      echo "session), or from a session of the Persona node on this Mac (docs/operations/persona-link-install.md):"
+      printf '  cd %q && ./scripts/app/mac-link.sh' "$ROOT"
+      [ ${#MAC_LINK_ARGS[@]} -eq 0 ] || printf ' %q' "${MAC_LINK_ARGS[@]}"
+      echo
+    } >&2
+  fi
+  return "$rc"
+}
 # helper_bundle <bundle> <executable> <product> <Info.plist template> <placeholder> <bundle id> <identity>
 helper_bundle() {
   mkdir -p "$1/Contents/MacOS"
@@ -117,7 +139,7 @@ helper_bundle() {
     codesign "${sign_args[@]}" "$1"
   else
     # No timestamp: the signature is for this Mac's permissions, not a distribution, and a local build needs no network.
-    codesign --force --sign "$7" --timestamp=none "$1"
+    local_sign --force --sign "$7" --timestamp=none "$1"
   fi
 }
 screen_bundle() { helper_bundle "$1" "$2" PersonaScreen "$PKG/PersonaScreen-Info.plist" __SCREEN_BUNDLE_ID__ "$3" "${4:--}"; }
@@ -322,10 +344,10 @@ build() {
     sign_release_bundle "$identity" "$screen" "$input"
   else
     # The app and both service programs carry the same local identity as the permission-bearing helpers.
-    codesign --force --sign "$identity" --timestamp=none --identifier "$ID.helper" "$APP/Contents/Helpers/persona-link"
-    codesign --force --sign "$identity" --timestamp=none --identifier "$ID.persona-node" "$APP/Contents/Helpers/persona-node"
+    local_sign --force --sign "$identity" --timestamp=none --identifier "$ID.helper" "$APP/Contents/Helpers/persona-link"
+    local_sign --force --sign "$identity" --timestamp=none --identifier "$ID.persona-node" "$APP/Contents/Helpers/persona-node"
     # The App last, sealing the helpers as they are (no --deep: Persona Screen's and Persona Input's own signatures stay).
-    codesign --force --sign "$identity" --timestamp=none --identifier "$ID" "$APP"
+    local_sign --force --sign "$identity" --timestamp=none --identifier "$ID" "$APP"
   fi
   codesign --verify --strict "$APP/Contents/Helpers/persona-link" "$APP/Contents/Helpers/persona-node" "$screen" "$input" "$APP"
   echo "built $APP ($ID, persona-link $version)"

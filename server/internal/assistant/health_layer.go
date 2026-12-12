@@ -31,7 +31,7 @@ import (
 //
 // This file's seams are the only places that read s.healthMod: every core ask of the module (Routes, Tool,
 // ReminderLoop, CardAction, Items, WorkoutReceived, WorkoutReport) goes through one of them, each a stable no-op or
-// error without a layer, so health.go and workouts.go never reach into the module directly.
+// error without a layer, so health.go and assistant/workouts never reach into the module directly.
 
 // healthRoutes makes the module's layer, unless the build has no module or the modules row switches it off (the port
 // asks the switch, moduleswitch, as every provider seam does), and registers its routes in the core's order.

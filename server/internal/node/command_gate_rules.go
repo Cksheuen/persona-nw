@@ -84,6 +84,8 @@ import (
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/shellcmd"
+	"github.com/nwverse/persona/server/internal/writeboundary"
 	"mvdan.cc/sh/v3/syntax"
 )
 
@@ -295,7 +297,7 @@ func extractInvocationsRecursive(command string, depth int, inheritedVars map[st
 		out.hasOpaque = true
 		return
 	}
-	tree, err := syntax.NewParser().Parse(strings.NewReader(command), "")
+	tree, err := shellcmd.ParseAST(command)
 	if err != nil {
 		out.astOK = false
 		if tree == nil {
@@ -734,15 +736,6 @@ func isFileRedirectOp(op syntax.RedirOperator) bool {
 	}
 }
 
-func isWriteRedirectOp(op syntax.RedirOperator) bool {
-	switch op {
-	case syntax.RdrOut, syntax.AppOut, syntax.RdrInOut, syntax.ClbOut, syntax.RdrAll, syntax.AppAll:
-		return true
-	default:
-		return false
-	}
-}
-
 func recordRedir(rd *syntax.Redirect, vars map[string]constShellVar, out *customRuleASTSummary) {
 	if rd == nil || rd.Word == nil || !isFileRedirectOp(rd.Op) {
 		return
@@ -753,7 +746,7 @@ func recordRedir(rd *syntax.Redirect, vars map[string]constShellVar, out *custom
 		out.hasDynamicRedir = true
 	}
 	out.redirs = append(out.redirs, customRuleRedir{
-		writesFile:        isWriteRedirectOp(rd.Op),
+		writesFile:        shellcmd.WritesFile(rd.Op),
 		target:            rawTarget,
 		dynamic:           rawDyn,
 		staticPrefix:      rawPrefix,
@@ -763,81 +756,11 @@ func recordRedir(rd *syntax.Redirect, vars map[string]constShellVar, out *custom
 	})
 }
 
-// resolveWordWithVars decodes a syntax.Word, substituting only variables marked known in vars (pass nil for no
-// substitution). It also returns the longest literal prefix before the first unresolved dynamic part.
-func resolveWordWithVars(word *syntax.Word, vars map[string]constShellVar) (value string, dynamic bool, staticPrefix string) {
-	var out strings.Builder
-	var prefixBuf strings.Builder
-	prefixOpen := true
-	markDynamic := func() {
-		dynamic = true
-		prefixOpen = false
-	}
-	writeLit := func(s string) {
-		out.WriteString(s)
-		if prefixOpen {
-			prefixBuf.WriteString(s)
-		}
-	}
-	var walkParts func(parts []syntax.WordPart, inDblQuotes bool)
-	walkParts = func(parts []syntax.WordPart, inDblQuotes bool) {
-		for _, part := range parts {
-			switch p := part.(type) {
-			case *syntax.Lit:
-				var seg strings.Builder
-				trailing := writeUnescapedLit(&seg, p.Value, inDblQuotes)
-				writeLit(seg.String())
-				if trailing {
-					markDynamic()
-					out.WriteByte('$')
-				}
-			case *syntax.SglQuoted:
-				if p.Dollar || inDblQuotes {
-					markDynamic()
-					out.WriteByte('$')
-					continue
-				}
-				writeLit(p.Value)
-			case *syntax.DblQuoted:
-				if p.Dollar || inDblQuotes {
-					markDynamic()
-					out.WriteByte('$')
-					continue
-				}
-				walkParts(p.Parts, true)
-			case *syntax.ParamExp:
-				if vars != nil && isSimpleParamExp(p) {
-					if cv, ok := vars[p.Param.Value]; ok && cv.known {
-						writeLit(cv.value)
-						continue
-					}
-				}
-				markDynamic()
-				out.WriteByte('$')
-			default:
-				markDynamic()
-				out.WriteByte('$')
-			}
-		}
-	}
-	if word != nil {
-		walkParts(word.Parts, false)
-	}
-	return out.String(), dynamic, prefixBuf.String()
-}
-
-func isSimpleParamExp(p *syntax.ParamExp) bool {
-	return p != nil &&
-		p.Param != nil &&
-		p.Param.Value != "" &&
-		!p.Length &&
-		!p.Width &&
-		!p.Excl &&
-		p.Index == nil &&
-		p.Slice == nil &&
-		p.Repl == nil &&
-		p.Exp == nil &&
-		p.Names == 0
+func resolveWordWithVars(word *syntax.Word, vars map[string]constShellVar) (string, bool, string) {
+	return shellcmd.DecodeWord(word, func(name string, _ bool) (string, bool) {
+		v := vars[name]
+		return v.value, v.known
+	})
 }
 
 func extractEnvSplitString(words []string, dyn []bool) (string, bool, bool) {
@@ -1501,9 +1424,66 @@ func dynamicArgMayEnterPathGlob(sp string) bool {
 	return !strings.Contains(sp, "://")
 }
 
+// resolveGlobPatternPrefix resolves symlinks in the leading static directory prefix
+// of an absolute path_glob (before the first wildcard segment containing *, ?, or [),
+// so symlinked system prefixes (such as macOS /var -> /private/var and /tmp -> /private/tmp)
+// match resolved target paths without relaxing symlink-escape checks.
+func resolveGlobPatternPrefix(pattern string) string {
+	slash := strings.ReplaceAll(pattern, "\\", "/")
+	absUnix := strings.HasPrefix(slash, "/")
+	absWin := len(slash) >= 3 && ((slash[0] >= 'A' && slash[0] <= 'Z') || (slash[0] >= 'a' && slash[0] <= 'z')) && slash[1] == ':' && slash[2] == '/'
+	if !absUnix && !absWin {
+		return ""
+	}
+	parts := strings.Split(slash, "/")
+	staticEnd := 1 // skip leading "" (Unix) or "C:" (Windows)
+	for staticEnd < len(parts) {
+		seg := parts[staticEnd]
+		if seg == "" || seg == "." {
+			staticEnd++
+			continue
+		}
+		if seg == ".." || strings.ContainsAny(seg, "*?[") {
+			break
+		}
+		staticEnd++
+	}
+	staticPrefix := strings.Join(parts[:staticEnd], "/")
+	if staticPrefix == "" || staticPrefix == "/" || (absWin && len(staticPrefix) <= 2) {
+		return ""
+	}
+	resolvedPrefix, ok := resolvePathWithDanglingSymlinks(filepath.FromSlash(staticPrefix))
+	if !ok || resolvedPrefix == "" {
+		return ""
+	}
+	resolvedSlash := strings.TrimRight(filepath.ToSlash(resolvedPrefix), "/")
+	if resolvedSlash == "" {
+		resolvedSlash = "/"
+	}
+	if staticEnd >= len(parts) {
+		if resolvedSlash == slash {
+			return ""
+		}
+		return resolvedSlash
+	}
+	suffix := strings.Join(parts[staticEnd:], "/")
+	var combined string
+	if resolvedSlash == "/" {
+		combined = "/" + suffix
+	} else {
+		combined = resolvedSlash + "/" + suffix
+	}
+	if combined == slash {
+		return ""
+	}
+	return combined
+}
+
 func strictPathMatchesGlob(pattern, target string) bool {
 	clean := filepath.Clean(target)
-	if !proto.MatchCommandGatePathGlob(pattern, clean) {
+	resolvedPat := resolveGlobPatternPrefix(pattern)
+	if !proto.MatchCommandGatePathGlob(pattern, clean) &&
+		(resolvedPat == "" || !proto.MatchCommandGatePathGlob(resolvedPat, clean)) {
 		return false
 	}
 	resolved, ok := resolvePathWithDanglingSymlinks(clean)
@@ -1511,6 +1491,9 @@ func strictPathMatchesGlob(pattern, target string) bool {
 		return false
 	}
 	if resolved != "" && resolved != clean {
+		if resolvedPat != "" {
+			return proto.MatchCommandGatePathGlob(resolvedPat, resolved)
+		}
 		return proto.MatchCommandGatePathGlob(pattern, resolved)
 	}
 	return true
@@ -1518,11 +1501,17 @@ func strictPathMatchesGlob(pattern, target string) bool {
 
 func loosePathMatchesGlob(pattern, target string) bool {
 	clean := filepath.Clean(target)
-	if proto.MatchCommandGatePathGlob(pattern, clean) {
+	resolvedPat := resolveGlobPatternPrefix(pattern)
+	if proto.MatchCommandGatePathGlob(pattern, clean) ||
+		(resolvedPat != "" && proto.MatchCommandGatePathGlob(resolvedPat, clean)) {
 		return true
 	}
 	resolved, ok := resolvePathWithDanglingSymlinks(clean)
-	return ok && resolved != "" && resolved != clean && proto.MatchCommandGatePathGlob(pattern, resolved)
+	if !ok || resolved == "" || resolved == clean {
+		return false
+	}
+	return proto.MatchCommandGatePathGlob(pattern, resolved) ||
+		(resolvedPat != "" && proto.MatchCommandGatePathGlob(resolvedPat, resolved))
 }
 
 // resolvePathThroughExistingAncestors resolves symlinks even when the leaf file does not exist yet
@@ -1536,59 +1525,7 @@ func resolvePathThroughExistingAncestors(target string) string {
 }
 
 func resolvePathWithDanglingSymlinks(target string) (string, bool) {
-	const maxSymlinkHops = 40
-	cur := filepath.Clean(target)
-	for hops := 0; hops < maxSymlinkHops; hops++ {
-		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
-			return filepath.Clean(resolved), true
-		}
-		// Walk up components to find the deepest existing entry (which may be a dangling symlink or real dir).
-		walk := cur
-		var tail []string
-		followedLink := false
-		for {
-			info, err := os.Lstat(walk)
-			if err == nil {
-				if info.Mode()&os.ModeSymlink != 0 {
-					linkDest, rerr := os.Readlink(walk)
-					if rerr != nil {
-						return "", false
-					}
-					if !filepath.IsAbs(linkDest) {
-						linkDest = filepath.Join(filepath.Dir(walk), linkDest)
-					}
-					parts := make([]string, 0, len(tail)+1)
-					parts = append(parts, linkDest)
-					for i := len(tail) - 1; i >= 0; i-- {
-						parts = append(parts, tail[i])
-					}
-					cur = filepath.Clean(filepath.Join(parts...))
-					followedLink = true
-					break
-				}
-				if resolved, rerr := filepath.EvalSymlinks(walk); rerr == nil {
-					parts := make([]string, 0, len(tail)+1)
-					parts = append(parts, resolved)
-					for i := len(tail) - 1; i >= 0; i-- {
-						parts = append(parts, tail[i])
-					}
-					return filepath.Clean(filepath.Join(parts...)), true
-				}
-				return cur, true
-			}
-			parent := filepath.Dir(walk)
-			if parent == walk {
-				return realPath(cur), true
-			}
-			tail = append(tail, filepath.Base(walk))
-			walk = parent
-		}
-		if !followedLink {
-			return cur, true
-		}
-	}
-	// Symlink loop detected: fail closed.
-	return "", false
+	return writeboundary.ResolveCommandGatePath(target, realPath)
 }
 
 func allowScriptPathOf(call customRuleInvocation, cwd string) string {

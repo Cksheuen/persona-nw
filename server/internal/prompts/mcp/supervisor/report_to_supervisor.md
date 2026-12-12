@@ -4,7 +4,7 @@ Omitted criteria keep their state. Pending resets a criterion. Updates persist i
 
 For a to-do handoff, copy handoff_receipt from the request and report the head you checked. Use done with the result and evidence, or blocked for a failed check. The report goes to the originating to-do’s supervisor.
 
-Use phase waiting and wait_state for unmet criteria awaiting an actor, PR, issue, CI, deployment or a time window. Unobserved progress or blocked waits need an until recheck or an approved blocked watch. If only suggested manual checks or an unobserved page remain, use kind done and phase done. Omit wait_state and put follow-ups in text or evidence. A non-waiting phase clears the wait. Use delivery_pr for the actual delivery PR. Verify merge and deployment independently.
+Use phase waiting and wait_state for unmet criteria awaiting an actor, PR, issue, CI, deployment or a time window. Unobserved external waits default to a 2h recheck; prefer an approved blocked watch. If only suggested manual checks or an unobserved page remain, use kind done and phase done. Omit wait_state and put follow-ups in text or evidence. A non-waiting phase clears the wait. Use delivery_pr for the actual delivery PR. Verify merge and deployment independently.
 
 ```json
 {
@@ -38,8 +38,10 @@ Use phase waiting and wait_state for unmet criteria awaiting an actor, PR, issue
           "machine": {"type": "string"}, "command": {"type": "string", "maxLength": 4096},
           "interval_s": {"type": "integer", "minimum": 60, "default": 300},
           "timeout_s": {"type": "integer", "minimum": 1, "maximum": 120, "default": 30},
-          "trigger": {"type": "string", "enum": ["exit_code", "changed", "match"]},
-          "exit_code": {"type": "integer", "enum": [0, 1]}, "match": {"type": "string", "maxLength": 2048}
+          "trigger": {"type": "string", "enum": ["exit_code", "changed", "match", "match_any", "match_regex"]},
+          "exit_code": {"type": "integer", "enum": [0, 1]}, "match": {"type": "string", "maxLength": 2048, "description": "{{template "shared/watch_match" .}}"},
+          "match_any": {"type":"array","minItems":1,"maxItems":32,"items":{"type":"string","minLength":1,"maxLength":2048},"description":"Any literal substring"},
+          "match_regex": {"type":"string","minLength":1,"maxLength":2048,"description":"Go RE2; output <= 1 MiB"}
         }},
         "until": {"type": "string"}, "target": {"type": "string"}, "wake": {"type": "string"}
       }

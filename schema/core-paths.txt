@@ -100,6 +100,7 @@ headless web/src/lib/hubs.ts
 headless web/src/lib/machine-diagnosis.ts
 headless web/src/lib/model-config.ts
 headless web/src/lib/model-id.ts
+headless web/src/lib/model-inheritance-wire.ts
 headless web/src/lib/model-profiles.ts
 
 # --- The foundation interfaces and the composition roots ----------------------------------------------------------
@@ -115,6 +116,7 @@ core apple/modules.yml
 core apple/modules-core-only.yml
 core schema/module.schema.json
 core schema/wire/hub-upgrade.schema.json
+core schema/wire/model-inheritance.schema.json
 core schema/module-classification.txt
 core schema/core-paths.txt
 

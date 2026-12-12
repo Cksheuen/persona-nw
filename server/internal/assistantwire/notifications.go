@@ -145,6 +145,14 @@ func PushGradingActionForLevel(cfg PushGradingEffective, level string) PushGradi
 	}
 }
 
+// ExternalReceipt is one deterministic terminal outcome for an owner-resolved outward-write approval.
+type ExternalReceipt struct {
+	ID    NotificationID `json:"id"`
+	Code  string         `json:"code"`
+	Title string         `json:"title"`
+	Body  string         `json:"body"`
+}
+
 // PhoneNotifyDecisionInput is the service-independent part of a phone_notify gate decision.
 // CappedLevel is the post-track-cap level; when non-empty it remains explicit against owner level overrides.
 type PhoneNotifyDecisionInput struct {

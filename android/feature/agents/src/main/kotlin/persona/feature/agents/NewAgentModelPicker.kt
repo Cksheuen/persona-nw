@@ -89,9 +89,10 @@ internal fun defaultModelDetail(res: android.content.res.Resources, state: NewAg
     return default.resolved?.takeIf { it.isNotBlank() } ?: default.label
 }
 
-/** The thinking efforts offered: "Follow launcher", then the levels the model that will run takes (all when not known). */
+/** The thinking efforts offered: "Follow launcher", then the server-listed levels in order (all standard levels when unknown). */
 internal fun effortChoices(efforts: List<String>?): List<Pair<String, Int>> =
-    effortLevels.filter { (id, _) -> id.isEmpty() || efforts == null || id in efforts }
+    if (efforts == null) effortLevels
+    else listOf("" to R.string.agents_mode_follow) + efforts.map { id -> id to (effortLabelRes[id] ?: 0) }
 
 /** For captures (debug builds): steps the "New session" page takes once loaded, see `NewAgentPreview.steps`. */
 object NewAgentPreview {

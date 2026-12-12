@@ -32,6 +32,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.launch
+import persona.core.moduleapi.SecondaryAction.BoardMove
+import persona.core.moduleapi.SecondaryAction.BoardPin
+import persona.core.moduleapi.SecondaryPlacementRegion
+import persona.core.moduleapi.rememberSecondaryPlacement
 import persona.core.contracts.SessionKey
 import persona.core.contracts.WorkspaceBoardCard
 import persona.core.contracts.WorkspaceBoardColumn
@@ -349,6 +353,7 @@ internal fun WorkspaceBoardBulkBar(
     onBulkArchive: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val placement = rememberSecondaryPlacement(SecondaryPlacementRegion.AgentsBoard)
     val palette = PersonaTheme.palette
     val type = PersonaTheme.type
     val count = selectedCards.size
@@ -398,7 +403,7 @@ internal fun WorkspaceBoardBulkBar(
             )
         }
 
-        Row(
+        if (placement.shown(BoardMove)) Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
             verticalAlignment = Alignment.CenterVertically,
@@ -417,26 +422,31 @@ internal fun WorkspaceBoardBulkBar(
             horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            JButton(
-                text = stringResource(R.string.agents_workspace_board_bulk_move),
-                onClick = { if (validTarget.isNotEmpty()) onBulkMove(validTarget) },
-                kind = JButtonKind.Secondary,
-                size = JButtonSize.Small,
-                icon = PersonaIcons.space,
-                enabled = !busy && count > 0 && validTarget.isNotEmpty(),
-                modifier = Modifier.testTag("workspaceBoard.bulkMove"),
-            )
-            JButton(
-                text = stringResource(
-                    if (allPinned) R.string.agents_workspace_board_unpin else R.string.agents_workspace_board_pin,
-                ),
-                onClick = { onBulkPin(!allPinned) },
-                kind = JButtonKind.Secondary,
-                size = JButtonSize.Small,
-                icon = PersonaIcons.pin,
-                enabled = !busy && count > 0,
-                modifier = Modifier.testTag("workspaceBoard.bulkPin"),
-            )
+            for (action in placement.order(listOf(BoardMove, BoardPin)).filter(placement::shown)) {
+                when (action) {
+                    BoardMove -> JButton(
+                        text = stringResource(R.string.agents_workspace_board_bulk_move),
+                        onClick = { if (validTarget.isNotEmpty()) onBulkMove(validTarget) },
+                        kind = JButtonKind.Secondary,
+                        size = JButtonSize.Small,
+                        icon = PersonaIcons.space,
+                        enabled = !busy && count > 0 && validTarget.isNotEmpty(),
+                        modifier = Modifier.testTag("workspaceBoard.bulkMove"),
+                    )
+                    BoardPin -> JButton(
+                        text = stringResource(
+                            if (allPinned) R.string.agents_workspace_board_unpin else R.string.agents_workspace_board_pin,
+                        ),
+                        onClick = { onBulkPin(!allPinned) },
+                        kind = JButtonKind.Secondary,
+                        size = JButtonSize.Small,
+                        icon = PersonaIcons.pin,
+                        enabled = !busy && count > 0,
+                        modifier = Modifier.testTag("workspaceBoard.bulkPin"),
+                    )
+                    else -> Unit
+                }
+            }
             JButton(
                 text = stringResource(
                     if (archived) R.string.agents_workspace_board_restore_card

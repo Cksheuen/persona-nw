@@ -99,13 +99,19 @@ func (s *Service) cardDecisionScopeAndMeta(ctx context.Context, ix proto.Interac
 }
 
 // These are trusted card resolutions. Model-supplied quotes enter as inferred
-// until H1b verifies them against their source messages.
+// until the source messages verify them.
 func (s *Service) ledgerCardDecisions(ctx context.Context, ix proto.Interaction, r proto.Resolution, status string) error {
 	st := s.entriesDB()
-	if st == nil || status != "resolved" || ix.Kind != proto.IxQuestion || ix.Secret || len(ix.Fields) > 0 || r.Dismiss || r.Cancel || r.AnsweredBy != "" {
+	if st == nil || ix.Kind != proto.IxQuestion || ix.Secret || len(ix.Fields) > 0 || r.Dismiss || r.Cancel || (status != "resolved" && !(status == "expired" && r.AnsweredBy == proto.AnsweredByDefault)) {
 		return nil
 	}
 	if s.isGuest(ctx, ix.MachineID, ix.SessionID) {
+		return nil
+	}
+	if ix.ID != "" && len(r.Answers) > 0 {
+		s.recordAskBehavior(ctx, ix, r.AnsweredBy)
+	}
+	if r.AnsweredBy != "" || status != "resolved" {
 		return nil
 	}
 	for _, q := range ix.Questions {

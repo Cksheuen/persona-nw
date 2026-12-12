@@ -63,7 +63,7 @@ func TestTodoManageGuardCoversEveryTodoPrivacyBoundary(t *testing.T) {
 	if !autonomy.ExecuteTodoManage(ctx, s.autonomyEngine(), s.store(), trusted, card("todo_plain"), "todo_plain", noBoundary, guard) {
 		t.Fatal("plain to-do: not run cardless with its audit entry")
 	}
-	for _, policy := range []string{settings.OrchestrationGuided, settings.OrchestrationModelLed} {
+	for _, policy := range []string{settings.OrchestrationGuided, settings.LegacyOrchestrationModelLed} {
 		caller := autonomy.EvaluateCaller(autonomy.NewCallerContext(policy, "server", "main-1").WithRoles(true, false, false, false))
 		if g := autonomy.EvaluateTodoManage(caller, card("todo_plain"), "todo_plain", noBoundary, guard); g.Allowed() || g.Reason() != "policy_not_autonomous" {
 			t.Fatalf("%s: allowed=%v reason=%q, want the card kept", policy, g.Allowed(), g.Reason())

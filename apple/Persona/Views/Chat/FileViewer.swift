@@ -1,3 +1,4 @@
+import PersonaModuleAPI
 import MarkdownUI
 import PDFKit
 import PersonaKit
@@ -165,12 +166,14 @@ extension View {
 /// at once and is colored in the background; a file bigger than a page loads the next one as the end comes near.
 struct FileViewer: View {
     @Environment(AppModel.self) private var model
+    private var layout: SecondaryLayout<FilePreviewPlacement> { SecondaryLayout(model.link(ref.group)) }
     @Environment(\.dismiss) private var dismiss
     @Environment(\.showInFiles) private var showInFiles
     @State var ref: FileRef
     var key: SessionKey? = nil
     @State private var page: FileViewerModel?
     @State private var history: [FileRef] = []
+    @State private var archiveFilterPresented = false
     /// The archive a file was opened from (#23801): Back shows it again as it was, without listing it again.
     @State private var parked: FileViewerModel?
     #if DEBUG
@@ -199,8 +202,17 @@ struct FileViewer: View {
                     } else {
                         SheetClose(id: "file-close") { dismiss() }
                     }
+                    if layout.choice(.previewReload) == .pinned {
+                        ToolbarItem(placement: .primaryAction) { reloadButton }
+                    }
+                    if layout.choice(.viewMode) == .pinned, let page {
+                        ToolbarItem(placement: .primaryAction) { modeButton(page) }
+                    }
                     #if os(iOS)
-                    if page?.kind != .directory, page?.missing != true, page?.entryProblem == nil,
+                    if layout.choice(.edit) == .pinned {
+                        ToolbarItem(placement: .primaryAction) { editItem }
+                    }
+                    if (ref.entry == nil || layout.shows(.archiveEntryDownload)), page?.kind != .directory, page?.missing != true, page?.entryProblem == nil,
                        page?.archive?.problem != .notFound, page?.preview?.archiveProblem == nil,
                        page?.audio?.archiveProblem == nil { // a file that is gone or refused has nothing to save
                         ToolbarItem(placement: .primaryAction) { download }
@@ -224,6 +236,9 @@ struct FileViewer: View {
                 }
                 #endif
                 .task(id: ref) { await open() }
+                .onChange(of: layout.choice(.archiveFilter)) { _, choice in
+                    if choice == .hidden { page?.archive?.filter = ""; archiveFilterPresented = false }
+                }
                 .navigationDestination(isPresented: Binding(get: { viewingImage != nil }, set: { if !$0 { viewingImage = nil } })) {
                     if let viewingImage {
                         Group {
@@ -491,7 +506,8 @@ struct FileViewer: View {
             case .archive:
                 if let archive = page.archive {
                     ArchiveFileView(model: archive, open: openEntry, retry: { Task { await open() } },
-                                    downloadArchive: downloadArchive, saveEntry: saveEntry)
+                                    downloadArchive: downloadArchive, saveEntry: saveEntry,
+                                    showsFilter: layout.shows(.archiveFilter) || (layout.choice(.archiveFilter) == .more && archiveFilterPresented))
                 }
             case .empty:
                 EmptyStateView(symbol: Theme.Icon.document, title: String(localized: "This File Is Empty"),
@@ -550,22 +566,20 @@ struct FileViewer: View {
         if let page, let file = page.file, page.kind != .directory, page.kind != .archive, ref.entry == nil,
            features.isEmpty || features.contains("file_write") {
             let limit = FileEditLimit.check(text: page.text, size: file.size, truncated: file.truncated, next: page.next)
-            Section {
-                Button {
-                    let lang = SyntaxLanguage.detect(name: file.name, firstLine: page.text?.prefix(200).split(separator: "\n", maxSplits: 1).first.map(String.init))
-                    var whole = file
-                    whole.text = page.text // every page read (Edit is on only when that is the whole file)
-                    sheet = .editor(EditTarget(model: FileEditModel(ref: ref, file: whole, language: lang, api: model.api(ref.group))))
-                } label: {
-                    if let reason = limit.reason {
-                        Label { Text("Edit [File Viewer]"); Text(reason) } icon: { ThemedIcon(Theme.Icon.edit) }
-                    } else {
-                        Label("Edit [File Viewer]", systemImage: Theme.Icon.edit)
-                    }
+            Button {
+                let lang = SyntaxLanguage.detect(name: file.name, firstLine: page.text?.prefix(200).split(separator: "\n", maxSplits: 1).first.map(String.init))
+                var whole = file
+                whole.text = page.text // every page read (Edit is on only when that is the whole file)
+                sheet = .editor(EditTarget(model: FileEditModel(ref: ref, file: whole, language: lang, api: model.api(ref.group))))
+            } label: {
+                if let reason = limit.reason {
+                    Label { Text("Edit [File Viewer]"); Text(reason) } icon: { ThemedIcon(Theme.Icon.edit) }
+                } else {
+                    Label("Edit [File Viewer]", systemImage: Theme.Icon.edit)
                 }
-                .disabled(limit != .editable)
-                .accessibilityIdentifier("file-edit")
             }
+            .disabled(limit != .editable)
+            .accessibilityIdentifier("file-edit")
         }
     }
 
@@ -642,26 +656,51 @@ struct FileViewer: View {
         #endif
     }
 
-    private var menu: some View {
-        Menu {
-            Button { Task { await open() } } label: {
-                Label("Refresh", systemImage: Theme.Icon.reload)
-            }
+    private var reloadButton: some View {
+        Button { Task { await open() } } label: { Label("Refresh", systemImage: Theme.Icon.reload) }
             .disabled(page != nil && page?.file == nil && page?.error == nil && page?.entryProblem == nil)
             .accessibilityIdentifier("file-reload")
+    }
+
+    @ViewBuilder private func modeButton(_ page: FileViewerModel) -> some View {
+        switch page.kind {
+        case .markdown:
+            changeMode(page, title: page.showSource ? String(localized: "Render Markdown") : String(localized: "View Source [File Viewer 4731a3]"),
+                       symbol: page.showSource ? "doc.richtext" : Theme.Icon.code)
+        case .html:
+            changeMode(page, title: page.showSource ? String(localized: "Preview as Web Page") : String(localized: "View Source [File Viewer 4731a3]"),
+                       symbol: page.showSource ? Theme.Icon.document : Theme.Icon.code)
+        case .notebook where page.notebook != nil:
+            changeMode(page, title: page.showSource ? String(localized: "View as Notebook") : String(localized: "View Source [File Viewer 4731a3]"),
+                       symbol: page.showSource ? Theme.Icon.document : Theme.Icon.code)
+        case .table:
+            changeMode(page, title: page.showSource ? String(localized: "View as Table") : page.preview != nil ? String(localized: "View Source [File Viewer 1d8406]") : String(localized: "View Source [File Viewer 4731a3]"),
+                       symbol: page.showSource ? Theme.Icon.sheet : page.preview != nil ? Theme.Icon.document : Theme.Icon.code)
+        case .json where page.outline != nil:
+            changeMode(page, title: page.showSource ? String(localized: "View as Tree") : String(localized: "View Source [File Viewer 4731a3]"),
+                       symbol: page.showSource ? "list.triangle" : Theme.Icon.code)
+        default:
+            EmptyView()
+        }
+    }
+
+    private func changeMode(_ page: FileViewerModel, title: String, symbol: String) -> some View {
+        Button { page.showSource.toggle() } label: { Label(title, systemImage: symbol) }
+    }
+
+    private var menu: some View {
+        Menu {
+            if layout.shows(.previewReload, at: .more, native: .more) { reloadButton }
             #if os(iOS)
-            editItem
+            if layout.shows(.edit, at: .more, native: .more) { Section { editItem } }
+            if ref.entry != nil, layout.choice(.archiveEntryDownload) == .more, let downloadEntry {
+                Button(action: downloadEntry) { Label("Save to Files", systemImage: Theme.Icon.save) }
+            }
             #endif
             if let page {
+                if layout.shows(.viewMode, at: .more, native: .more) { modeButton(page) }
                 switch page.kind {
-                case .markdown:
-                    Button { page.showSource.toggle() } label: {
-                        Label(page.showSource ? String(localized: "Render Markdown") : String(localized: "View Source [File Viewer 4731a3]"), systemImage: page.showSource ? "doc.richtext" : Theme.Icon.code)
-                    }
                 case .html:
-                    Button { page.showSource.toggle() } label: {
-                        Label(page.showSource ? String(localized: "Preview as Web Page") : String(localized: "View Source [File Viewer 4731a3]"), systemImage: page.showSource ? Theme.Icon.document : Theme.Icon.code)
-                    }
                     if !page.showSource {
                         Toggle(isOn: Binding(get: { page.htmlScripts }, set: { page.htmlScripts = $0 })) {
                             Label("Allow Scripts", systemImage: Theme.Icon.code)
@@ -670,19 +709,7 @@ struct FileViewer: View {
                             Label("Allow Network Access", systemImage: Theme.Icon.openExternal)
                         }
                     }
-                case .notebook where page.notebook != nil:
-                    Button { page.showSource.toggle() } label: {
-                        Label(page.showSource ? String(localized: "View as Notebook") : String(localized: "View Source [File Viewer 4731a3]"), systemImage: page.showSource ? Theme.Icon.document : Theme.Icon.code)
-                    }
-                case .table:
-                    Button { page.showSource.toggle() } label: {
-                        Label(page.showSource ? String(localized: "View as Table") : page.preview != nil ? String(localized: "View Source [File Viewer 1d8406]") : String(localized: "View Source [File Viewer 4731a3]"),
-                              systemImage: page.showSource ? Theme.Icon.sheet : page.preview != nil ? Theme.Icon.document : Theme.Icon.code)
-                    }
-                case .json where page.outline != nil:
-                    Button { page.showSource.toggle() } label: {
-                        Label(page.showSource ? String(localized: "View as Tree") : String(localized: "View Source [File Viewer 4731a3]"), systemImage: page.showSource ? "list.triangle" : Theme.Icon.code)
-                    }
+                case .json:
                     if !page.showSource, let outline = page.outline {
                         Button { outline.setAll(open: false) } label: { Label("Collapse All", systemImage: Theme.Icon.shrink) }
                         if outline.canOpenAll {
@@ -690,6 +717,12 @@ struct FileViewer: View {
                         }
                     }
                 case .archive:
+                    if layout.choice(.archiveFilter) == .more, let archive = page.archive, archive.offersFilter {
+                        Button {
+                            archiveFilterPresented.toggle()
+                            if !archiveFilterPresented { archive.filter = "" }
+                        } label: { Label("Filter Archive", systemImage: Theme.Icon.search) }
+                    }
                     if let archive = page.archive, archive.hasFolders, !archive.filtering {
                         if !archive.expanded.isEmpty {
                             Button { archive.setAll(open: false) } label: { Label("Collapse All", systemImage: Theme.Icon.shrink) }

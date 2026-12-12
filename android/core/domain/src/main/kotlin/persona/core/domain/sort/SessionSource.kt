@@ -78,10 +78,18 @@ val Session.canChangeEffortOnly: Boolean get() = isLive && !isClaude && !assista
 /** /model and /clear are typed into Claude's pane: Claude in a terminal engine, not Persona's conversations. */
 val Session.canTypeClaudeCommands: Boolean get() = canChangeModes && !assistant && !paneId.isNullOrBlank() && canTerminal
 /**
- * Its queue can be sent now and reordered (iOS `Session.steersQueue`; `docs/protocol/protocol.md`, POST …/queue/send-now): Claude Code in a terminal pane, whose own
- * send-now the node presses. Other agents refuse it (`send_now_unsupported`).
+ * Its queue can be sent now (iOS `Session.steersQueue`; `docs/protocol/protocol.md`, POST …/queue/send-now):
+ * honors `capabilities.queue_send_now` when the node declares it (including runtimes like Cursor ACP),
+ * else falls back to Claude Code in a terminal pane.
  */
-val Session.steersQueue: Boolean get() = isClaude && !assistant && !hasSource && !paneId.isNullOrBlank() && canSend
+val Session.steersQueue: Boolean
+    get() = canSend && (capabilities?.queueSendNow ?: (isClaude && !assistant && !hasSource && !paneId.isNullOrBlank()))
+/**
+ * Its queue can be edited, deleted or reordered through `POST …/queue`: honors `capabilities.queue_edit` when declared,
+ * else falls back to a Persona conversation or Claude Code in a terminal pane.
+ */
+val Session.canEditQueue: Boolean
+    get() = canSend && (capabilities?.queueEdit ?: (assistant || (isClaude && !hasSource && !paneId.isNullOrBlank())))
 /**
  * How many of [Session.queued] are the user's own (iOS `Session.ownQueuedCount`): they come first, and only they are
  * taken back, moved, deleted or sent now. The rest, a Persona conversation's last `queued_relayed`, came from other

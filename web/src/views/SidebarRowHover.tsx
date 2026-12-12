@@ -3,11 +3,14 @@ import type { AgentSession } from "../lib/agents";
 import { subscribeRoute } from "../lib/router";
 import type { draftLine } from "../lib/row-line";
 import type { Session } from "../lib/types";
+import { publicPlacementsSnapshot, usePublicUIPlacements } from "../lib/ui-placements-client";
+import { NARROW, useMedia } from "../lib/viewport";
 import { isContextKey } from "../ui/menu-model";
 import { lazyOverlay } from "./LazyOverlay";
+import { projectSidebarConversations } from "./sidebar-placements";
 
 export type RowHoverDetail = { title: string } & (
-  | { session: Session; titleDetail?: string; draft?: ReturnType<typeof draftLine>; working?: boolean; tab?: string }
+  | { session: Session; titleDetail?: string; draft?: ReturnType<typeof draftLine>; working?: boolean; tab?: string; directionId?: string }
   | { agent: AgentSession }
 );
 export type RowHover = { row: HTMLElement; sidebar: HTMLElement; detail: RowHoverDetail };
@@ -43,7 +46,9 @@ export function sidebarRowHover(read: () => RowHoverDetail) {
     onPointerEnter(e: React.PointerEvent<HTMLElement>) {
       const row = e.currentTarget;
       const sidebar = row.closest<HTMLElement>("[data-sidebar-root]");
-      if (!sidebar || e.pointerType === "touch" || e.buttons) return;
+      if (!sidebar || sidebar.dataset.sidebarHoverCard === "off" || e.pointerType === "touch" || e.buttons) return;
+      const formFactor = window.matchMedia?.(NARROW)?.matches ? "compact" : "regular";
+      if (!projectSidebarConversations(publicPlacementsSnapshot(), formFactor).showHoverCard) return;
       const media = window.matchMedia?.("(hover: hover) and (pointer: fine)");
       if (!media?.matches) return;
       dismiss();
@@ -81,6 +86,12 @@ export function sidebarRowHover(read: () => RowHoverDetail) {
 /** The only hover subscriber. The lazy import runs after a dwell leaves an open card. */
 export function SidebarRowHoverHost() {
   const hover = useSyncExternalStore(subscribe, snapshot, () => null);
+  const placements = usePublicUIPlacements();
+  const narrow = useMedia(NARROW);
+  const enabled = projectSidebarConversations(placements, narrow ? "compact" : "regular").showHoverCard;
+  useEffect(() => {
+    if (!enabled) dismiss();
+  }, [enabled]);
   useEffect(() => dismiss, []);
-  return hover && <Card hover={hover} onClose={dismiss} />;
+  return enabled && hover ? <Card hover={hover} onClose={dismiss} /> : null;
 }

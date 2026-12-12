@@ -381,9 +381,10 @@ type TodoDecisionOptionID string
 func (v TodoDecisionOptionID) String() string { return string(v) }
 
 type TodoDecisionOption struct {
-	ID      TodoDecisionOptionID `json:"id,omitempty"`
-	Label   string               `json:"label"`
-	LeadsTo string               `json:"leads_to"`
+	ID            TodoDecisionOptionID `json:"id,omitempty"`
+	Label         string               `json:"label"`
+	LeadsTo       string               `json:"leads_to"`
+	GrantsExecute bool                 `json:"grants_execute,omitempty"`
 }
 
 type TodoDecisionOrigin struct {

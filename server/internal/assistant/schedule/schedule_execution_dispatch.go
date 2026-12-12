@@ -4,9 +4,11 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -32,6 +34,54 @@ func TaskResumeParams(t Task, text string, ex TaskExecution) map[string]any {
 		params[devicewire.LegacyTaskExecution] = true
 	}
 	return params
+}
+
+func (c *Component) startScheduledConversation(ctx context.Context, task, snapshot Task, text string, ex TaskExecution, clean, canNameSession bool) (proto.Session, bool, error) {
+	briefing := snapshot.ScheduledBriefingAllowed()
+	if briefing && !canNameSession {
+		return c.startBriefingInNativeSession(ctx, task, snapshot, text, ex)
+	}
+	startedAt := time.Now()
+	var newID string
+	if clean || briefing {
+		newID = c.host.NewGuestSessionID()
+		if clean {
+			c.NoteCleanRound(newID, task.ID)
+		}
+		c.NoteRound(ex.MachineID, newID, task.ID, task.RunGrantBasis, startedAt, snapshot)
+	}
+	sess, err := c.host.StartTaskConversation(ctx, task, text, ex, newID)
+	matched := newID != "" && sess.SessionID == newID && sess.MachineID == ex.MachineID
+	if newID != "" && (err != nil || !matched) {
+		c.EndRound(ex.MachineID, newID, task.ID)
+	}
+	if err == nil && !matched {
+		c.NoteRound(sess.MachineID, sess.SessionID, task.ID, task.RunGrantBasis, startedAt, snapshot)
+	}
+	return sess, err != nil && c.host.SendUnknown(err), err
+}
+
+func (c *Component) startBriefingInNativeSession(ctx context.Context, task, snapshot Task, text string, ex TaskExecution) (proto.Session, bool, error) {
+	sess, err := c.host.StartTaskConversation(ctx, task, "", ex, "")
+	if err != nil {
+		return sess, false, err
+	}
+	if sess.SessionID == "" || sess.MachineID != ex.MachineID {
+		return sess, false, errors.New("briefing startup did not identify a session on the selected machine")
+	}
+	task.RunSessionID = sess.SessionID
+	params := TaskResumeParams(task, text, ex)
+	launched := assistantwire.ModelBinding{Provider: models.LauncherProvider(ex.Launcher), Model: ex.Model, Effort: ex.Effort}
+	if err := c.host.Models().FinishModel(ctx, "task."+task.ID, params, launched); err != nil {
+		return sess, false, err
+	}
+	c.NoteRound(sess.MachineID, sess.SessionID, task.ID, task.RunGrantBasis, time.Now(), snapshot)
+	if err := c.ResumeOwn(ctx, sess.MachineID, sess.SessionID, params, task.PromptSelections); err != nil {
+		c.EndRound(sess.MachineID, sess.SessionID, task.ID)
+		return sess, c.host.SendUnknown(err), err
+	}
+	sess.Status, sess.State = proto.StatusWorking, proto.StateWorking
+	return sess, false, nil
 }
 
 func (s *Component) sourceTaskExecution(ctx context.Context, t Task, params map[string]any) *TaskExecution {
@@ -85,6 +135,12 @@ func taskRunCompatibilityEvidence(ctx context.Context, run *ScheduleRun) {
 func (c *Component) failTaskRun(ctx context.Context, t Task, run ScheduleRun, err error, unknown bool) (proto.Session, error) {
 	taskRunCompatibilityEvidence(ctx, &run)
 	run.Status, run.Error, run.DeliveryUnknown = RunFailed, err.Error(), unknown
+	if unknown {
+		run.Phase = assistantwire.ScheduleUnconfirmed
+		if run.OriginSessionID == "" && run.NoticeOriginSet && run.NoticeOrigin.MachineID != "" && run.NoticeOrigin.SessionID != "" {
+			run.OriginMachineID, run.OriginSessionID = run.NoticeOrigin.MachineID, run.NoticeOrigin.SessionID
+		}
+	}
 	id, streak := c.recordRunResult(run)
 	run.ID = id
 	if t.PageID != "" {

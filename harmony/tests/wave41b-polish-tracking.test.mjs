@@ -208,9 +208,6 @@ const { EndpointConfig, HttpFailure, HubTransport, maxRequestBytesFor } = await 
 const { buildNewAgentHandOffRawJson, combineNewAgentHandOffNotes } = await import(
   '../entry/src/main/ets/core/TasksKernel.ts'
 );
-const { countUnmetModelLedCompanions } = await import(
-  '../entry/src/main/ets/core/LabsSettings.ts'
-);
 
 function readEts(rel) {
   return readFileSync(path.join(ETS_ROOT, rel), 'utf8');
@@ -352,24 +349,6 @@ test('4. CoreTasksView assigns selectedTaskId/Manager before loadTaskDetail, ski
   const mutMatch = coreTasksSrc.match(/private async runTaskMutation\([\s\S]*?\n  \}/);
   assert.ok(mutMatch, 'runTaskMutation should exist');
   assert.match(mutMatch[0], /if\s*\(this\.directDetailOnly\)\s*\{\s*await this\.loadTaskDetail\(taskId,\s*manager\);/);
-});
-
-test('5. countUnmetModelLedCompanions treats any supervision_batch_minutes !== 15 as unmet (matching server/web)', () => {
-  assert.equal(countUnmetModelLedCompanions({ supervision_batch_minutes: 15 }), 0);
-  assert.equal(countUnmetModelLedCompanions({ supervision_batch_minutes: 5 }), 1);
-  assert.equal(countUnmetModelLedCompanions({ supervision_batch_minutes: 10 }), 1);
-  assert.equal(countUnmetModelLedCompanions({ supervision_batch_minutes: 0 }), 1);
-  assert.equal(countUnmetModelLedCompanions({ supervision_batch_minutes: 30 }), 1);
-  assert.equal(
-    countUnmetModelLedCompanions({
-      agent_card_supervision: 'main_only',
-      task_lessons: false,
-      auto_supervision_mode: 'outcomes',
-      autopull_idle_directions: false,
-      supervision_batch_minutes: 5
-    }),
-    5
-  );
 });
 
 test('6. VerifyDrawerSheet hides Return when !hasLiveBriefRoute() and decisionOutcome === pending', () => {

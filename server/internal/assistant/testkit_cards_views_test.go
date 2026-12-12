@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/infotag"
 	"github.com/nwverse/persona/server/internal/assistant/views"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -199,6 +200,13 @@ func (st *infoCategoryMemStore) InfoCategories(_ context.Context, kind string, r
 		}
 	}
 	return out, nil
+}
+
+// The tagging's names (internal/assistant/infotag) as the root tests spell them, for files the move left as they were.
+var infoTaggedByModel, infoNoneTagged, infoTagTurnText, infoTagTurnTimeout = infotag.ByModel, infotag.NoneTagged, infotag.TurnText, infotag.TurnTagTimeout
+
+func (s *Service) tagConversation(ctx context.Context, sid string, cats []string, by, model string) error {
+	return infoTagOf(s).TagConversation(ctx, sid, cats, by, model)
 }
 
 // infoTagModel answers a tagging call as told, keeping what it was asked.

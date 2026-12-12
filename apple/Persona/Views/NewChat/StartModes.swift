@@ -61,11 +61,25 @@ nonisolated enum StartModes {
         modes(for: launcher).first { $0.id == mode }?.detail
     }
 
-    /// The efforts offered: the ones the model that will run lists (`known`), every start level while that is not
-    /// known. A limited launcher's only from its model's list: none while that is not known. None for native omp.
-    static func efforts(known: [String]?, for launcher: Launcher?) -> [SessionModes.Option] {
+    /// The efforts offered: when the server supplies `effort_options` or `effort_rule`, those options are rendered
+    /// directly without per-agent derivation; otherwise falls back to the legacy launcher rule (all start levels when
+    /// unknown, or none for a limited launcher). None for native omp or terminal Traex.
+    static func efforts(
+        known: [String]?,
+        for launcher: Launcher?,
+        rule: String? = nil,
+        serverSupplied: Bool = false
+    ) -> [SessionModes.Option] {
         if terminalTraex(launcher) || launcher?.startsOmp == true { return [] }
-        guard let known else { return limited(launcher) ? [] : SessionModes.startEffortLevels }
+        if rule == "none" { return [] }
+        guard let known else {
+            if rule == "listed" { return [] }
+            if rule == "any" { return SessionModes.startEffortLevels }
+            return limited(launcher) ? [] : SessionModes.startEffortLevels
+        }
+        if serverSupplied || rule != nil {
+            return known.map { SessionModes.startEffortOption($0) }
+        }
         return SessionModes.startEffortLevels.filter { known.contains($0.id) }
     }
 }

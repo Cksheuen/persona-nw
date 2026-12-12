@@ -16,7 +16,8 @@ import { t } from "../i18n";
 import { resetDirectionNames } from "../lib/direction-names";
 import { DIRECTION_SESSIONS_FEATURE, resetDirectionSessions } from "../lib/direction-sessions";
 import { refreshDirectionTree, resetDirectionTree, type DirectionTree } from "../lib/direction-tree";
-import { SIDEBAR_MAIN_TASKS_KEY, writeSidebarMainTasks } from "../lib/labs";
+import { writeSidebarConversationTreeEnabled } from "../lib/sidebar-conversation-tree";
+import { setSidebarRowDisplayOption } from "../lib/sidebar-display";
 import { SIDEBAR_KEEP_PLACE_KEY } from "../lib/labs-sidebar-keep-place";
 import { holdSidebarScroll, sidebarScrollHeld } from "../lib/sidebar-api";
 import { refresh, reset } from "../lib/store";
@@ -53,10 +54,13 @@ const TREE: DirectionTree = {
 };
 let leaders: string[] | undefined;
 let tree: DirectionTree | undefined;
+let conversations: Session[];
+let pinnedTags: string[] | undefined;
 
 let host: HTMLDivElement;
 let root: Root;
 const flush = async () => {
+  await act(async () => { await vi.dynamicImportSettled(); });
   for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); });
 };
 const direction = (id: string) => host.querySelector<HTMLElement>(`[data-direction="${id}"]`);
@@ -69,11 +73,19 @@ beforeEach(() => {
   screen.narrow = false;
   leaders = ["lead-a", "lead-b"];
   tree = TREE;
+  conversations = [
+    conversation("main", "Persona"),
+    conversation("lead-a", "Growth"),
+    conversation("lead-b", "Payments"),
+    conversation("other", "Trip plan"),
+    conversation("plain", "Favorite books"),
+  ];
+  pinnedTags = undefined;
   vi.stubGlobal("fetch", vi.fn((url: string) => {
     const path = new URL(url, "http://x").pathname;
     if (path === "/api/v1/assistant/directions/tree" && !tree) return Promise.resolve(new Response(JSON.stringify({ error: "not found" }), { status: 404, headers: { "Content-Type": "application/json" } }));
     const body = path === "/api/v1/assistant"
-      ? { machine_id: "hub", main: "main", leaders, conversations: [conversation("main", "Persona"), conversation("lead-a", "Growth"), conversation("lead-b", "Payments"), conversation("other", "Trip plan")] }
+      ? { machine_id: "hub", main: "main", leaders, conversations, conversation_tag_filters: pinnedTags }
       : path === "/api/v1/assistant/directions/tree" ? tree
       : path === "/api/v1/assistant/leaders" ? { leaders: [{ id: "lead-a", name: "Product" }, { id: "lead-b", name: "Infrastructure" }] }
       : path === "/api/v1/machines" ? { machines: [{ id: "hub", name: "Hub", online: true }] } : {};
@@ -289,7 +301,7 @@ describe("direction_sessions filed rows and details link (#24314)", () => {
   });
 });
 
-describe("the main chat's task disclosure in Labs (#22401)", () => {
+describe("the main chat's opt-in disclosure", () => {
   const expectPlainMainChat = () => {
     const pinned = mainChatRow().parentElement!;
     // The main chat is the Persona section's first row again (owner, 2026-12-12): the pinned first slot keeps mb-1.
@@ -305,24 +317,22 @@ describe("the main chat's task disclosure in Labs (#22401)", () => {
     return pinned.outerHTML;
   };
 
-  it("keeps the original pinned markup when the lab is off even with a saved open fold", async () => {
+  it("keeps the original pinned markup when the preference is off even with a saved open fold", async () => {
     localStorage.setItem("fold:direction:main", "0");
     await renderSidebar();
     expectPlainMainChat();
     const original = mainChatMarkup();
 
-    act(() => {
-      localStorage.setItem(SIDEBAR_MAIN_TASKS_KEY, "1");
-      window.dispatchEvent(new StorageEvent("storage", { key: SIDEBAR_MAIN_TASKS_KEY }));
-    });
+    await act(async () => { writeSidebarConversationTreeEnabled(true); });
+    await flush();
     expect(direction("main")?.querySelector("button[aria-expanded]")?.getAttribute("aria-expanded")).toBe("true");
-    act(() => { writeSidebarMainTasks(false); });
+    act(() => { writeSidebarConversationTreeEnabled(false); });
     expectPlainMainChat();
     expect(mainChatMarkup()).toBe(original);
   });
 
   it("opens the secretary's single Agent directly without a second fold", async () => {
-    localStorage.setItem(SIDEBAR_MAIN_TASKS_KEY, "1");
+    writeSidebarConversationTreeEnabled(true);
     leaders = undefined;
     tree = { directions: [SECRETARY] };
     await renderSidebar();
@@ -348,8 +358,8 @@ describe("the main chat's task disclosure in Labs (#22401)", () => {
     expect(location.pathname).toBe("/s/mac/main-worker");
   });
 
-  it("uses the plain row when the enabled lab has an empty or unavailable tree", async () => {
-    localStorage.setItem(SIDEBAR_MAIN_TASKS_KEY, "1");
+  it("uses the plain row when the enabled preference has an empty or unavailable tree", async () => {
+    writeSidebarConversationTreeEnabled(true);
     await renderSidebar();
     expect(direction("main")?.contains(mainChatRow())).toBe(true);
     tree = { directions: [TREE.directions[0], TREE.directions[1], { ...SECRETARY, tasks: [] }] };
@@ -361,7 +371,7 @@ describe("the main chat's task disclosure in Labs (#22401)", () => {
   });
 
   it("keeps the secretary's tasks under the main chat while pinned rows still expand", async () => {
-    localStorage.setItem(SIDEBAR_MAIN_TASKS_KEY, "1");
+    writeSidebarConversationTreeEnabled(true);
     await renderSidebar();
     const main = direction("main");
     expect(main?.contains(mainChatRow())).toBe(true);
@@ -377,8 +387,9 @@ describe("the main chat's task disclosure in Labs (#22401)", () => {
     expect(direction("lead-b")?.querySelector("span[aria-hidden].invisible")).not.toBeNull();
   });
 
-  it("keeps the main chat in the drawer's header at narrow widths even with the lab on", async () => {
-    localStorage.setItem(SIDEBAR_MAIN_TASKS_KEY, "1");
+  it("gates the compact waiting and work marks in the drawer's header", async () => {
+    writeSidebarConversationTreeEnabled(true);
+    tree = { directions: [{ ...SECRETARY, running: true, counts: counts(1, 2) }] };
     await renderSidebar();
     expect(direction("main")?.contains(mainChatRow())).toBe(true);
 
@@ -386,23 +397,31 @@ describe("the main chat's task disclosure in Labs (#22401)", () => {
     await drawSidebar();
     expect(mainChatRow()).toBeNull();
     expect(direction("main")).toBeNull();
-    expect(host.querySelector(`a[aria-description="${t("sidebar.persona_main")}"]`)).not.toBeNull();
+    const compact = host.querySelector("[data-compact-main-chat]");
+    expect(compact?.querySelector("[data-main-compact-badge]")?.textContent).toBe("2");
+    expect(compact?.querySelector('[data-main-compact-status] [data-state="working"]')).not.toBeNull();
+    act(() => { writeSidebarConversationTreeEnabled(false); });
+    expect(compact?.querySelector("[data-main-compact-badge]")).toBeNull();
+    expect(compact?.querySelector("[data-main-compact-status]")).toBeNull();
   });
 
-  it("applies a same-tab setting change without remounting the sidebar or reading the tree again", async () => {
+  it("puts task counts in the main row's trailing slot and falls back to time when work is quiet", async () => {
+    writeSidebarConversationTreeEnabled(true);
+    tree = { directions: [{ ...SECRETARY, running: true, counts: { ...counts(1, 2), user_check: 1 } }] };
     await renderSidebar();
-    expectPlainMainChat();
-    const sidebar = host.querySelector("[data-sidebar-root]");
-    const treeReads = () => vi.mocked(fetch).mock.calls.filter(([url]) => new URL(String(url), "http://x").pathname === "/api/v1/assistant/directions/tree").length;
-    const reads = treeReads();
-    expect(reads).toBe(1);
-    act(() => { writeSidebarMainTasks(true); });
-    expect(direction("main")?.contains(mainChatRow())).toBe(true);
-    expect(host.querySelector("[data-sidebar-root]")).toBe(sidebar);
-    await flush();
-    expect(treeReads()).toBe(reads);
-    act(() => { writeSidebarMainTasks(false); });
-    expectPlainMainChat();
+    const row = mainChatRow();
+    expect(row.querySelector("[data-persona-orbit]")?.classList.contains("busy-motion")).toBe(true);
+    expect(row.textContent).toContain(`${t("sidebar.leader_needs_you", { count: 2 })} · ${t("sidebar.leader_user_check", { count: 1 })}`);
+    expect(row.querySelector("time")).toBeNull();
+
+    tree = { directions: [SECRETARY] };
+    await act(() => refreshDirectionTree());
+    expect(row.querySelector("[data-persona-orbit]")).toBeNull();
+    expect(row.querySelector("time")?.dateTime).toBe(conversations[0].updated_at);
+    act(() => setSidebarRowDisplayOption("timestamp", false));
+    expect(row.querySelector("time")).toBeNull();
+    act(() => setSidebarRowDisplayOption("timestamp", true));
+    expect(row.querySelector("time")?.dateTime).toBe(conversations[0].updated_at);
   });
 });
 
@@ -554,5 +573,150 @@ describe("pinned direction trailing-edge alignment (#25978)", () => {
     plainHeaderDir.querySelector("[data-tree-branch-row]")!.append(nestedSlot);
     expect(plainHeaderDir.matches(menuRule.selector)).toBe(false);
     expect(plainHeaderDir.matches(plainRule.selector)).toBe(false);
+  });
+});
+
+describe("ordinary conversation disclosure", () => {
+  beforeEach(() => { writeSidebarConversationTreeEnabled(true); });
+
+  const chatLink = (id: string) => host.querySelector<HTMLAnchorElement>(`a[href="/persona/${id}"]`)!;
+  const key = (id: string, key: string) => act(() => chatLink(id).dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })));
+  const slot = (id: string) => chatLink(id).closest(".group\\/row")?.querySelector("[data-conversation-slot]")?.getAttribute("data-conversation-slot");
+  const agent = (session_id: string, title: string) => ({ machine_id: "garden", session_id, title, state: "working", agent: "codex" });
+  const node = (id: string): NonNullable<DirectionTree["conversations"]>[number] => ({
+    id, name: "", running: true, counts: counts(1, 1),
+    tasks: [
+      { id: "t-map", title: "Choose a map", state: "needs_you", agents: [agent("map", "Map scout")] },
+      { id: "t-garden", title: "Plan the garden", state: "working", agents: [agent("soil", "Soil notes"), agent("light", "Sunlight notes")] },
+    ],
+    sessions: [{ ...agent("weather", "Weather scout"), source: "leader" }],
+  });
+
+  it("keeps the default mode flat and out of Recent overflow, and restores saved folds when enabled again", async () => {
+    writeSidebarConversationTreeEnabled(false);
+    pinnedTags = ["Garden"];
+    conversations.push(
+      { ...conversation("waiting-tree", "Choose a color"), state: "needs_you" },
+      { ...conversation("tag-tree", "Garden project"), tags: ["Garden"] },
+      { ...conversation("old", "Older outing"), updated_at: "2026-11-01T09:00:00Z" },
+      conversation("recipe", "November recipes"),
+      conversation("birds", "Bird lists"),
+      conversation("budget", "Travel budget"),
+    );
+    tree = {
+      directions: [TREE.directions[0], TREE.directions[1], { ...SECRETARY, running: true, counts: counts(1, 2) }],
+      conversations: [node("old"), node("other"), node("waiting-tree"), node("tag-tree")],
+    };
+    localStorage.setItem("fold:direction:other", "0");
+    await renderSidebar();
+    await act(async () => { await vi.dynamicImportSettled(); });
+    const waitingHeading = () => host.querySelector('[data-waiting-chats] [role="heading"]')?.textContent?.trim();
+    const expectClassic = () => {
+      expect(direction("main")).toBeNull();
+      expect(mainChatRow().querySelector("[data-persona-orbit], time")).toBeNull();
+      expect(mainChatRow().hasAttribute("data-main-waiting")).toBe(false);
+      expect(waitingHeading()).toBe(t("sidebar.waiting_chats"));
+      expect(chatLink("tag-tree").closest("[data-tag-group]")).not.toBeNull();
+      expect(chatLink("old")).toBeNull();
+      for (const id of ["other", "plain", "waiting-tree", "tag-tree"]) {
+        expect(slot(id)).toBeUndefined();
+        expect(direction(id)).toBeNull();
+      }
+    };
+    expectClassic();
+    act(() => disclosure("lead-a").click());
+    await flush();
+    expect(disclosure("lead-a").getAttribute("aria-expanded")).toBe("true");
+
+    act(() => { writeSidebarConversationTreeEnabled(true); });
+    await flush();
+    expect(disclosure("other").getAttribute("aria-expanded")).toBe("true");
+    expect(disclosure("lead-a").getAttribute("aria-expanded")).toBe("true");
+    expect(chatLink("old")).not.toBeNull();
+    expect(mainChatRow().querySelector("[data-persona-orbit]")).not.toBeNull();
+    expect(slot("waiting-tree")).toBe("disclosure");
+    expect(slot("tag-tree")).toBe("disclosure");
+
+    act(() => { writeSidebarConversationTreeEnabled(false); });
+    await flush();
+    expectClassic();
+    expect(disclosure("lead-a").getAttribute("aria-expanded")).toBe("true");
+    expect(localStorage.getItem("fold:direction:other")).toBe("0");
+  });
+
+  it("flattens single-agent and directly started work and preserves the two-agent task branch", async () => {
+    tree = { ...TREE, conversations: [node("other")] };
+    await renderSidebar();
+    expect(slot("other")).toBe("disclosure");
+    expect(slot("plain")).toBe("spacer");
+    expect(chatLink("other").querySelector('[data-shape="arc"][data-state="working"]')).not.toBeNull();
+    expect(chatLink("other").textContent).toContain(t("sidebar.leader_needs_you", { count: 1 }));
+    expect(direction("other")?.querySelector("[data-conversation-children]")).toBeNull();
+
+    key("other", "ArrowRight");
+    await flush();
+    expect(disclosure("other").getAttribute("aria-expanded")).toBe("true");
+    const body = direction("other")!.querySelector("[data-conversation-children]")!;
+    expect(disclosure("other").getAttribute("aria-controls")).toBe(body.id);
+    expect([...body.querySelectorAll("[data-conversation-agent]")].map((a) => a.getAttribute("href"))).toEqual(["/s/garden/map", "/s/garden/weather"]);
+    expect(body.querySelector('[data-conversation-agent][href="/s/garden/map"]')?.textContent).toContain("Map scout");
+    expect(body.querySelector('[data-conversation-agent-todo]')?.getAttribute("aria-label")).toBe(t("sidebar.open_backing_todo", { title: "Choose a map" }));
+    expect(body.querySelectorAll("[data-conversation-agent-todo]")).toHaveLength(1);
+    expect(body.querySelector("[data-direction-view-all]")).toBeNull();
+    const multiple = body.querySelector<HTMLButtonElement>(`button[aria-label="${t("sidebar.task_agents", { name: "Plan the garden" })}"]`)!;
+    act(() => multiple.click());
+    await flush();
+    expect(body.querySelector('a[href="/s/garden/soil"]')).not.toBeNull();
+    expect(body.querySelector('a[href="/s/garden/light"]')).not.toBeNull();
+    act(() => body.querySelector<HTMLAnchorElement>("[data-conversation-agent-todo]")!.click());
+    expect(location.pathname + location.search).toBe("/todos?id=t-map");
+    act(() => body.querySelector<HTMLAnchorElement>("[data-conversation-agent]")!.click());
+    expect(location.pathname).toBe("/s/garden/map");
+
+    key("other", "ArrowLeft");
+    expect(disclosure("other").getAttribute("aria-expanded")).toBe("false");
+    expect(body.hasAttribute("inert")).toBe(true);
+  });
+
+  it("reserves zero chevron space for a pure-chat Recent group", async () => {
+    await renderSidebar();
+    expect(slot("other")).toBeUndefined();
+    expect(slot("plain")).toBeUndefined();
+  });
+
+  it("opens an Assistant child from the tree before its conversation list row arrives", async () => {
+    const child = { ...agent("research-chat", "Research chat"), machine_id: "hub", source: "leader", assistant: true as const, state: "needs_you" };
+    tree = { ...TREE, conversations: [{ ...node("other"), sessions: [child] }] };
+    await renderSidebar();
+    expect(chatLink("other").textContent).toContain(t("sidebar.leader_needs_you", { count: 2 }));
+    key("other", "ArrowRight");
+    await flush();
+    const link = direction("other")!.querySelector<HTMLAnchorElement>('[data-conversation-agent][href="/persona/research-chat"]')!;
+    expect(link.textContent).toContain("Research chat");
+    act(() => link.click());
+    expect(location.pathname).toBe("/persona/research-chat");
+  });
+
+  it("shares the disclosure column within each Waiting and tag group independently", async () => {
+    pinnedTags = ["Garden"];
+    conversations.push(
+      { ...conversation("waiting-tree", "Choose a color"), state: "needs_you" },
+      { ...conversation("waiting-plain", "Confirm the date"), state: "needs_you" },
+      { ...conversation("tag-tree", "Garden project"), tags: ["Garden"] },
+      { ...conversation("tag-plain", "Seed notes"), tags: ["Garden"] },
+    );
+    tree = { ...TREE, conversations: [node("waiting-tree"), node("tag-tree")] };
+    await renderSidebar();
+    await act(async () => { await vi.dynamicImportSettled(); });
+    const waiting = host.querySelector('[data-waiting-chats] [role="heading"]')?.textContent?.trim();
+    expect(waiting).toBe(t("sidebar.waiting_chats"));
+    expect(slot("waiting-tree")).toBe("disclosure");
+    expect(slot("waiting-plain")).toBe("spacer");
+    expect(slot("tag-tree")).toBe("disclosure");
+    expect(slot("tag-plain")).toBe("spacer");
+    expect(slot("other")).toBeUndefined();
+    act(() => disclosure("tag-tree").click());
+    await flush();
+    expect(direction("tag-tree")?.closest('[data-tag-group="Garden"]')?.querySelector('[data-conversation-agent][href="/s/garden/map"]')).not.toBeNull();
   });
 });

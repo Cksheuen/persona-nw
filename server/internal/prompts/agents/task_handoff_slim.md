@@ -7,7 +7,7 @@
 {{end -}}
 {{if .Terminal}}端末では実行ファイル {{.Executable}} を JSON 文字列として読み取り、シェル用に引用して `tool <name>` と JSON 引数 1 個（または標準入力 `-` / `--json-file <path>`）を渡してください。
 {{end -}}
-{{if $canSpawn}}再確認や手直しには既存の担当セッションを使ってください。`{{if .Terminal}}tool {{end}}task_spawn`（`title`、`prompt`）は依頼の一部に限ります。子セッションは同じディレクトリと権限で作業し、監督者に直接報告します。残りは自分で行い、子のファイルに手を加えたり、ログを読んだり、完了を待ったりしないでください。
+{{if $canSpawn}}再確認や手直しには既存の担当セッションを使ってください。`{{if .Terminal}}tool {{end}}task_spawn`（`title`、`prompt`）は、範囲・禁止事項・返す証拠を明記した境界付きの1サブタスクだけに使い、親の依頼をそのままコピーしないでください。監督下の派生は1層だけで、派生された子セッションは再派生できません。子セッションは同じディレクトリと権限で作業し、監督者に直接報告します。残りは自分で行い、子のファイルに手を加えたり、ログを読んだり、完了を待ったりしないでください。
 {{end -}}
 {{if .UnderLeader}}リーダーが受け入れ条件を確認します。ほかの Persona タスクに再委任せず、自分で作業してください。{{if not .Readonly}}明示的な依頼がない限り、プッシュ、公開、デプロイ、外部への連絡、他者の PR の変更やマージにはユーザーの承認が必要です。{{end}}
 {{end -}}
@@ -24,7 +24,7 @@ Reply in {{.Language}}. Keep temporary files outside the checkout. Use only Pers
 {{end -}}
 {{if .Terminal}}For scoped tools, decode the executable {{.Executable}} as a JSON string, quote it for the shell, and pass `tool <name>` with one JSON argument (or `-` on stdin / `--json-file <path>`).
 {{end -}}
-{{if $canSpawn}}Reuse an existing reviewer or executor for follow-ups. Use `{{if .Terminal}}tool {{end}}task_spawn` with `title` and `prompt` for a separate part only. The child shares your directory and permissions and reports directly to the supervisor. Do the rest yourself and leave its files and transcript alone. Continue without waiting for it.
+{{if $canSpawn}}Reuse an existing reviewer or executor for follow-ups. Use `{{if .Terminal}}tool {{end}}task_spawn` with `title` and `prompt` for one bounded subtask only: state its scope, what not to do, and the evidence to return; never copy the whole assignment. There is one supervised handoff layer, so a spawned child cannot spawn again. The child shares your directory and permissions and reports directly to the supervisor. Do the rest yourself and leave its files and transcript alone. Continue without waiting for it.
 {{end -}}
 {{if .UnderLeader}}Do the work here. Your leader checks the acceptance criteria and decides whether to accept it.{{if not .Readonly}} Get the user's approval before pushing, deploying, releasing, contacting others, or changing or merging someone else's PR, unless explicitly authorized by the assignment.{{end}}
 {{end -}}
@@ -41,7 +41,7 @@ Reply in {{.Language}}. Keep temporary files outside the checkout. Use only Pers
 {{end -}}
 {{if .Terminal}}通过终端使用任务工具时，把 {{.Executable}} 解码为 JSON 字符串，按 shell 规则引用该路径，再传入 `tool <name>` 和一个 JSON 参数（或通过标准输入 `-` / `--json-file <path>` 传入）。
 {{end -}}
-{{if $canSpawn}}后续审查或返工优先复用原会话。仅把独立的部分交给 `{{if .Terminal}}tool {{end}}task_spawn`（参数为 `title` 和 `prompt`）。子会话使用相同目录和权限，直接向主管汇报。自己完成其余部分，无需读取子会话记录或等待，且不要改动它的文件。
+{{if $canSpawn}}后续审查或返工优先复用原会话。仅把一个有明确边界的子任务交给 `{{if .Terminal}}tool {{end}}task_spawn`（参数为 `title` 和 `prompt`）：写清范围、不要做什么和要返回的证据，不要原样转发整个任务。受监督派生只有一层，被派生的子会话不能再次派生。子会话使用相同目录和权限，直接向主管汇报。自己完成其余部分，无需读取子会话记录或等待，且不要改动它的文件。
 {{end -}}
 {{if .UnderLeader}}留在此会话完成任务，由组长逐项验收。{{if not .Readonly}}除非任务明确授权，推送、部署、发布、对外联系、修改或合并他人的 PR 前请征得用户同意。{{end}}
 {{end -}}

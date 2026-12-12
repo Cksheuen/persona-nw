@@ -18,7 +18,7 @@ import { rowKey, useActiveKey } from "../SidebarParts";
 import { cx, Menu, useMenu, type MenuItem } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 
-export default function PinnedQuickChip({ onNavigate, sessions: complete, className, countClassName }: { onNavigate?: () => void; /** The complete list, where the block reads it: rows the store's paged ones may lack. */ sessions?: Session[]; /** The title row's icon button and its count (Sidebar.tsx PIN_BUTTON, TITLE_COUNT). */ className?: string; countClassName?: string }) {
+export default function PinnedQuickChip({ onNavigate, sessions: complete, className, countClassName, placementId }: { onNavigate?: () => void; /** The complete list, where the block reads it: rows the store's paged ones may lack. */ sessions?: Session[]; /** The title row's icon button and its count (Sidebar.tsx PIN_BUTTON, TITLE_COUNT). */ className?: string; countClassName?: string; placementId?: string }) {
   const own = useAgentSessions();
   const sessions = useMemo(() => {
     if (!complete) return own;
@@ -52,6 +52,7 @@ export default function PinnedQuickChip({ onNavigate, sessions: complete, classN
       <button
         type="button"
         data-pinned-quick
+        data-ui-placement={placementId}
         aria-haspopup="menu"
         aria-expanded={Boolean(menu.anchor)}
         aria-label={`${label} ${pinned.length}`}

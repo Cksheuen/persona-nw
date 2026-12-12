@@ -11,10 +11,13 @@ func seg(t) = replace(replace(replace(replace(replace(replace(str(t ?? ""), "%",
 func qv(t) = replace(replace(replace(seg(t), "&", "%26"), "=", "%3D"), "+", "%2B")
 
 state params = ["sid": ""]
+state requestedChat = nil
 state chats = []
 state selected = ["machine_id": "", "session_id": "", "title": ""]
 state items = []
 state draft = ""
+state otherDrafts = []
+state savedPromptChoices = []
 state error = ""
 state sending = false
 
@@ -25,16 +28,37 @@ func mine(item) = item.role == "user"
 func bubble(item) = item.kind == "text" && (item.role == "user" || item.role == "assistant") && trim(item.text ?? "") != ""
 
 func itemsPath() = "/api/v1/sessions/\(seg(selected.machine_id))/\(seg(selected.session_id))/items?turns=2&limit=80&lazy_images=1&fold_work=1"
+func draftKey(chat) = "\(seg(chat.manager))/\(seg(chat.machine_id))/\(seg(chat.session_id))"
+
+on selectChat(chat) {
+    let previous = draftKey(selected)
+    let next = draftKey(chat)
+    if previous != next {
+        otherDrafts = filter(otherDrafts, saved => saved.key != previous)
+        if draft != "" { otherDrafts.append(["key": previous, "text": draft]) }
+        let saved = first(filter(otherDrafts, entry => entry.key == next))
+        draft = saved?.text ?? ""
+        savedPromptChoices = []
+    }
+    selected = chat
+    app.selectPromptConversation(chat.machine_id, chat.session_id, chat.manager ?? "")
+    emit("loadItems")
+}
 
 on appear() {
     try {
         let r = await hub.get("/api/v1/sessions")
         chats = filter(r.sessions ?? [], s => s.assistant == true && s.deleted != true)
         let wanted = params.sid ?? ""
-        let pick = wanted != "" ? first(filter(chats, s => s.session_id == wanted)) : first(chats)
-        if pick != nil { selected = pick }
+        let machine = requestedChat?.machine_id ?? ""
+        let pick = wanted != "" ? first(filter(chats, s => s.session_id == wanted && (machine == "" || s.machine_id == machine))) : first(chats)
         error = ""
-        emit("loadItems")
+        if pick != nil { emit("selectChat", pick) }
+        else if wanted != "" && requestedChat?.session_id == wanted {
+            chats = filter(chats, s => s.session_id != wanted)
+            chats.append(requestedChat)
+            emit("selectChat", requestedChat)
+        }
     } catch err {
         error = str(err)
     }
@@ -58,13 +82,26 @@ on hubEvent(type, event) {
     if type == "items" && event.machine_id == selected.machine_id && event.session_id == selected.session_id { emit("loadItems") }
 }
 
+on fillSavedPrompt(choice) {
+    if choice.machine == selected.machine_id && choice.session == selected.session_id {
+        let text = app.savedPromptDraft(choice)
+        if text != nil { draft = text }
+    }
+}
+
 exclusive on send() {
     let text = trim(draft)
     if text != "" && selected.session_id != "" {
+        let key = draftKey(selected)
+        let submitted = draft
         sending = true
         try {
             let sent = await hub.post("/api/v1/sessions/\(seg(selected.machine_id))/\(seg(selected.session_id))/messages", ["text": text, "client_msg_id": hub.clientID()])
-            draft = ""
+            if key == draftKey(selected) {
+                if draft == submitted { draft = "" }
+            } else {
+                otherDrafts = filter(otherDrafts, saved => saved.key != key || saved.text != submitted)
+            }
             error = ""
             emit("loadItems")
         } catch err {
@@ -83,10 +120,10 @@ HStack(spacing: 0) {
         }.padding(h: 12, v: 10)
         ScrollView {
             List(spacing: 0) {
-                for c in chats key c.session_id {
+                for c in chats key draftKey(c) {
                     Row(title: c.title ?? l10n("Persona.Untitled"), subtitle: c.state ?? "")
                         .background(c.session_id == selected.session_id ? .accent : .clear, opacity: 0.12)
-                        .onTap { selected = c; emit("loadItems") }.id("chat-\(c.session_id)")
+                        .onTap { emit("selectChat", c) }.id("chat-\(c.session_id)")
                 }
             }
         }.grow().id("chats")
@@ -106,6 +143,7 @@ HStack(spacing: 0) {
             }.padding(v: 10)
         }.grow().id("feed")
         if count(items) == 0 && error == "" { EmptyState(text: l10n("Persona.Empty")).id("empty") }
+        SavedPromptStrip(choices: savedPromptChoices, draft: draft)
         HStack(spacing: 8, alignment: .bottom) {
             TextField(l10n("Persona.Composer"), text: $draft).onTap { emit("send") }.lineLimit(6)
                 .padding(h: 4).background(.surface).cornerRadius(10).grow().accessibilityLabel(l10n("Persona.Composer")).id("composer")

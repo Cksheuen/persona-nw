@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"context"
+	"github.com/nwverse/persona/server/internal/assistant/dispatchmatch"
 	"slices"
 	"strings"
 	"sync"
@@ -75,7 +76,7 @@ func (s *Service) skipReviewChildDiscovery(ctx context.Context, machine, dir str
 	if ok {
 		home, homeReal = m.Home, m.HomeReal
 	}
-	return hostDir(dir, home, homeReal) || codereview.IsUnsafeChildDiscoveryDir(dir, home, homeReal, key)
+	return dispatchmatch.HostDir(dir, home, homeReal) || codereview.IsUnsafeChildDiscoveryDir(dir, home, homeReal, key)
 }
 
 func (s *Service) resolveReviewParentRealPath(ctx context.Context, machine, dir string) (string, error) {

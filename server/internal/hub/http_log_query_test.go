@@ -34,6 +34,7 @@ func TestLoggedQueryShape(t *testing.T) {
 		{"booleans", "summary=true&fold_work=false&lazy_images=TRUE&q=false", "?fold_work=false&lazy_images=…&q=…&summary=true"},
 		{"empty values", "flag&filter=&summary=&token=", "?filter=&flag=&summary=&token="},
 		{"numeric token", "token=123", "?token=…"},
+		{"avatar call", "call=5f3a9c0e7b2d4f61a8e9d0c1b2a39485", "?call=…"},
 		{"api key", "api_key=abc", "?api_key=…"},
 		{"credential names", "my_token_hint=42&client_secret_hint=true&new_password=", "?client_secret_hint=…&my_token_hint=…&new_password="},
 		{"encoded credential", "%74oken=123456", "?token=…"},

@@ -15,7 +15,9 @@ vi.hoisted(() => {
 import { t } from "../i18n";
 import { setToken } from "../lib/api";
 import { resetDirectionNames } from "../lib/direction-names";
+import type { Direction } from "../lib/direction-tree";
 import { chooseManager, resetManagerChoice, setRosterDefault } from "../lib/manager-choice";
+import { writeSidebarConversationTreeEnabled } from "../lib/sidebar-conversation-tree";
 import { setRecentCount } from "../lib/sidebar-recent";
 import { connect, refresh, reset, upsertSession } from "../lib/store";
 import type { Session } from "../lib/types";
@@ -49,8 +51,10 @@ type LeaderFixture = {
   tasks?: { id: string; title: string; state: string; agents?: [] }[];
 };
 let named: { leaders: LeaderFixture[] } | undefined;
+let conversationWork: Direction[];
 let treeMissing = false;
 let assistantReads = 0;
+let sidebar: { unarchived_chat_count: number } | null | undefined;
 let posts: string[] = [];
 
 let host: HTMLDivElement;
@@ -73,7 +77,9 @@ beforeEach(() => {
   conversations = base;
   leaders = ["lead-a", "lead-b"];
   treeMissing = false;
+  conversationWork = [];
   assistantReads = 0;
+  sidebar = undefined;
   assistantManager = undefined;
   posts = [];
   named = { leaders: [
@@ -94,9 +100,9 @@ beforeEach(() => {
     if (path === "/api/v1/assistant/directions/tree") {
       const list = (named?.leaders ?? []).filter((l) => !l.ended);
       // `running` only where a case gives it: without it the tree is an older hub's
-      return Promise.resolve(new Response(JSON.stringify({ directions: [...list.map((l) => ({ id: l.id, name: l.name, external: l.external, machine_id: l.machine_id, session_id: l.session_id, counts: { stuck: 0, review: 0, ...(l.counts ?? {}) }, ...(l.running === undefined ? {} : { running: l.running }), tasks: l.tasks ?? [] })), { id: "main", name: "", secretary: true, counts: { working: 9, needs_you: 9, stuck: 0, review: 0 }, tasks: [] }] }), { headers: { "Content-Type": "application/json" } }));
+      return Promise.resolve(new Response(JSON.stringify({ directions: [...list.map((l) => ({ id: l.id, name: l.name, external: l.external, machine_id: l.machine_id, session_id: l.session_id, counts: { stuck: 0, review: 0, ...(l.counts ?? {}) }, ...(l.running === undefined ? {} : { running: l.running }), tasks: l.tasks ?? [] })), { id: "main", name: "", secretary: true, counts: { working: 9, needs_you: 9, stuck: 0, review: 0 }, tasks: [] }], conversations: conversationWork }), { headers: { "Content-Type": "application/json" } }));
     }
-    const body = path === "/api/v1/assistant" ? { manager: assistantManager, machine_id: "hub", main: "main", leaders, conversations } : path === "/api/v1/assistant/leaders" ? named : path === "/api/v1/machines" ? { machines: [{ id: "hub", name: "Hub", online: true }] } : {};
+    const body = path === "/api/v1/assistant" ? { manager: assistantManager, machine_id: "hub", main: "main", leaders, conversations, sidebar } : path === "/api/v1/assistant/leaders" ? named : path === "/api/v1/machines" ? { machines: [{ id: "hub", name: "Hub", online: true }] } : {};
     return Promise.resolve(new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } }));
   }));
   history.replaceState(null, "", "/overview");
@@ -132,6 +138,13 @@ class FakeSocket {
 const push = (msg: unknown) => act(() => FakeSocket.last!.onmessage?.({ data: JSON.stringify(msg) }));
 
 describe("the leader conversations in the sidebar", () => {
+  it.each([undefined, null, { unarchived_chat_count: 42 }, { unarchived_chat_count: 0 }])("uses the hub total with older-hub fallback: %j", async (value) => {
+    sidebar = value;
+    await renderSidebar();
+    const count = value?.unarchived_chat_count ?? conversations.length;
+    expect(historyLink()?.querySelector(`[title="${t("sidebar.unarchived_chat_count", { count })}"]`)?.querySelector("[aria-hidden]")?.textContent).toBe(String(count));
+  });
+
   it("shows pinned directions in hub order, with View all chats directly under the main row and above Recent", async () => {
     await renderSidebar();
     expect(rowIds()).toEqual(["lead-a", "lead-b", "newest", "mine"]);
@@ -140,7 +153,7 @@ describe("the leader conversations in the sidebar", () => {
     expect(t("sidebar.recent_chats")).toBe("最近");
     expect(row("lead-a").textContent).toContain("Product");
     // what it has waiting on you in words; what runs under it is the arc alone, never "在做 N" as well (#6626)
-    expect(row("lead-a").textContent).toContain("待处理 1");
+    expect(row("lead-a").textContent).toContain(t("sidebar.leader_needs_you", { count: 1 }));
     expect(row("lead-a").textContent).not.toContain("进行中");
     expect(row("lead-b").textContent).toContain("Infrastructure");
     expect(row("lead-b").textContent).not.toContain("进行中");
@@ -190,9 +203,10 @@ describe("the leader conversations in the sidebar", () => {
     ] };
     await renderSidebar();
     expect(row("lead-a").querySelector('[data-shape="arc"][data-state="working"]')).not.toBeNull();
-    expect(row("lead-a").textContent).toContain("待处理 1");
+    expect(row("lead-a").textContent).toContain(t("sidebar.leader_needs_you", { count: 1 }));
     expect(row("lead-b").querySelector('[data-shape="arc"]')).toBeNull();
-    expect(row("lead-b").textContent).not.toMatch(/进行中|待处理/);
+    expect(row("lead-b").textContent).not.toContain(t("sidebar.leader_needs_you", { count: 0 }));
+    expect(row("lead-b").textContent).not.toContain("进行中");
   });
 
   it("spin on a working task from an older hub whose tree has no running", async () => {
@@ -211,7 +225,7 @@ describe("the leader conversations in the sidebar", () => {
     await renderSidebar();
     const tally = host.querySelector<HTMLElement>("[data-sidebar-rows] [data-direction-counts]");
     expect(tally).not.toBeNull();
-    expect(tally!.textContent).toBe("待处理 1");
+    expect(tally!.textContent).toBe(t("sidebar.leader_needs_you", { count: 1 }));
     expect(tally!.querySelector('[data-shape="arc"][data-state="working"]')).not.toBeNull();
   });
 
@@ -223,8 +237,28 @@ describe("the leader conversations in the sidebar", () => {
     ] };
     await renderSidebar();
     const tally = host.querySelector<HTMLElement>("[data-sidebar-rows] [data-direction-counts]");
-    expect(tally!.textContent).toBe("待处理 3");
+    expect(tally!.textContent).toBe(t("sidebar.leader_needs_you", { count: 3 }));
     expect(tally!.querySelector('[data-shape="arc"]')).toBeNull();
+  });
+
+  it("keeps non-pinned work under Recent and tallies it only while the group is open", async () => {
+    writeSidebarConversationTreeEnabled(true);
+    conversationWork = [{
+      id: "newest",
+      name: "Weekend plans",
+      running: true,
+      counts: { working: 1, needs_you: 2, stuck: 0, review: 0 },
+      sessions: [{ machine_id: "garden", session_id: "weather", title: "Weather scout", state: "working", source: "leader" }],
+    }];
+    await renderSidebar();
+    expect(rowIds()).toEqual(["lead-a", "lead-b", "newest", "mine"]);
+    expect(row("newest").textContent).toContain("Trip plan");
+    expect(row("newest").textContent).toContain(t("sidebar.leader_needs_you", { count: 2 }));
+    expect(row("newest").textContent).not.toContain("Weekend plans");
+    const tally = () => host.querySelector("[data-direction-counts]")?.textContent;
+    expect(tally()).toBe(t("sidebar.leader_needs_you", { count: 3 }));
+    act(() => recentHeading().click());
+    expect(tally()).toBe(t("sidebar.leader_needs_you", { count: 1 }));
   });
 
   it("keeps mixed conversation and external rows, opens only a complete outside pair, and folds by direction id", async () => {
@@ -244,7 +278,7 @@ describe("the leader conversations in the sidebar", () => {
     const outside = directionRow("direction-outside");
     const outsideLink = outside.querySelector<HTMLAnchorElement>('a[href="/s/mac/agent-7"]')!;
     expect(outsideLink.textContent).toContain("Outside release");
-    expect(outsideLink.textContent).toContain("待处理 2");
+    expect(outsideLink.textContent).toContain(t("sidebar.leader_needs_you", { count: 2 }));
     expect(outside.textContent).not.toContain("agent-7");
     expect(outside.querySelector('a[href^="/persona/"]')).toBeNull();
     expect(outside.querySelector('[aria-haspopup="menu"]')).toBeNull();
@@ -276,7 +310,7 @@ describe("the leader conversations in the sidebar", () => {
     ] };
     await renderSidebar();
     const tally = host.querySelector<HTMLElement>("[data-sidebar-rows] [data-direction-counts]")!;
-    expect(tally.textContent).toBe("待处理 3");
+    expect(tally.textContent).toBe(t("sidebar.leader_needs_you", { count: 3 }));
     expect(tally.querySelector('[data-shape="arc"][data-state="working"]')).not.toBeNull();
   });
 
@@ -703,9 +737,10 @@ describe("the leader conversations in the sidebar", () => {
     expect(rowIds()).toEqual(["lead-a", "lead-b", "mine", "newest"]);
     expect(row("mine").textContent).toContain("Docs sync");
     expect(row("mine").querySelector('[data-shape="arc"][data-state="working"]')).not.toBeNull();
-    expect(row("lead-a").textContent).toContain("待处理 3");
+    expect(row("lead-a").textContent).toContain(t("sidebar.leader_needs_you", { count: 3 }));
     // the secretary group's counts are never a lead's
-    expect(host.querySelector("[data-sidebar-rows]")!.textContent).not.toContain("待处理 9");
+    expect(host.querySelector("[data-direction-counts]")?.textContent).toBe(t("sidebar.leader_needs_you", { count: 3 }));
+    expect(host.querySelector("[data-main-chat-row]")?.hasAttribute("data-main-waiting")).toBe(false);
     named = { leaders: [{ id: "mine", name: "Docs sync", counts: { working: 1, needs_you: 0 }, running: true }] };
     push({ type: "directions" });
     await flush();

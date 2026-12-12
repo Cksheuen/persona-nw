@@ -200,14 +200,21 @@ func (c *codexConn) resumeCodexAsk(l *codexProtocolLedger, a codexPendingAsk) {
 
 // prepareCodexRunner starts the runner an app-server conversation runs in, named by its process key, with a gate
 // forwarder: the app-server reaches the gate proxy through the runner, so its addresses survive this node process.
-func (n *Node) prepareCodexRunner(key, agent string) (*runnerProcess, error) {
-	process, err := n.prepareRunnerProcess(context.Background(), key, runnerproto.Resources{}, true)
+func (n *Node) prepareCodexRunner(key, id, agent string) (*runnerProcess, error) {
+	slot := key
+	if id != "" {
+		slot = appServerRunnerSlot(n.dir, id)
+	}
+	process, err := n.prepareRunnerProcess(context.Background(), key, slot, runnerproto.Resources{}, true)
 	if err != nil {
 		return nil, err
 	}
 	process.runtime = agent
 	return process, nil
 }
+
+// appServerRunnerSlot scopes a session's stable slot to its node data directory.
+func appServerRunnerSlot(dataDir, session string) string { return dataDir + "\x00" + session }
 
 // codexRunnerRetire is the retire hook of a runner-hosted app-server conversation: the periodic handover record of a
 // runner-hosted conversation is written under its session id (recordRunners), which the conversation only gets once
@@ -323,10 +330,10 @@ func (r codexRunner) restore(ctx context.Context, n *Node, entry sessionhost.Hos
 	}
 	name, rec, id := string(entry.Conv), h.Proc, h.Proc.Conv
 	runner := &runnerProcess{conv: name, runtime: entry.Runtime}
-	if err := runnerSlots.acquireRunnerSlot(ctx, name, runner); err != nil {
+	if err := runnerSlots.acquireRunnerSlot(ctx, appServerRunnerSlot(n.dir, id), runner); err != nil {
 		return nil, err
 	}
-	release := func() { runnerSlots.release(name, runner) }
+	release := func() { runnerSlots.release(runner) }
 	cleanup := release
 	releaseGates := func() {}
 	if rec.Gate {
@@ -365,7 +372,8 @@ func (r codexRunner) restore(ctx context.Context, n *Node, entry sessionhost.Hos
 		exited: make(chan struct{}), exitDone: make(chan struct{}), stderrDone: make(chan struct{}), born: rec.Born, lastActive: rec.LastActive,
 		mode: rec.Mode, effort: rec.Effort, canBypass: rec.CanBypass, model: rec.Model, fingerprint: rec.Fingerprint, procKey: rec.ProcKey,
 		instructions: rec.Instructions, personaMCPOnly: rec.PersonaMCPOnly, categories: sessionCategoriesState{value: rec.Categories, known: rec.CategoriesSet},
-		guest: rec.Guest, origin: rec.Origin, compactIdleAt: rec.CompactIdleAt, declaredWindow: rec.DeclaredWindow, endpoint: rec.Endpoint,
+		writeLaunchPolicy: rec.WritePolicy,
+		guest:             rec.Guest, origin: rec.Origin, compactIdleAt: rec.CompactIdleAt, declaredWindow: rec.DeclaredWindow, endpoint: rec.Endpoint,
 		busy: rec.Busy, finalMessage: rec.FinalMessage, context: rec.Context, tasks: slices.Clone(rec.Tasks), tasksObserved: rec.TasksObserved,
 		turnInterrupted: h.Interrupted, pidStart: meta.ChildStartTime}
 	if p.born.IsZero() {

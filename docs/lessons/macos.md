@@ -18,6 +18,16 @@ Pitfalls, unusual behavior, and the decisions made at the time (formerly in `CLA
 
 - Ad-hoc signing alone does not make a Mac test host runnable (2026-11-08, #1124). The hosted Xcode 26.0.1 test host was signed with `CODE_SIGNING_ALLOWED=YES` and `CODE_SIGN_IDENTITY=-`, yet LaunchServices returned Runningboard error 5 / POSIX 162 before any test started. Its signature still claimed profile-authorized push, time-sensitive notification and shared Keychain permissions. A controlled local executable passed `codesign --verify` but was killed before `main` with each permission individually; `amfid` reported `AppleMobileFileIntegrityError -424`, “The file is adhoc signed but contains restricted entitlements”. Removing exactly those permissions while keeping the sandbox and all other permissions made the probe run. Newer local Xcode can reject the same configuration earlier with “requires a provisioning profile”; do not misreport that as a reproduced hosted launch error. Keep shipping entitlements in the unsigned app/extension build and change only disposable snapshot entitlements for profile-free offline tests. Do not disable signing, sandboxing, hardened-runtime settings, assertions or result guards, and do not infer hosted success from a newer local compiler.
 
+- `codesign -d` cannot read a directory without `Contents/Info.plist` (2026-12-12, #29818). An interrupted Persona Link
+  install left only `Contents/Helpers` at `/Applications/Persona Link.app`; `codesign -d` said "bundle format
+  unrecognized, invalid, or unsuitable" (exit 1) and `installed_signature` raised it, so `mac-link.sh install`
+  stopped. With an `Info.plist` but no main executable it says "code object is not signed at all". Neither has a
+  signature to keep: `server/internal/update/macsign.py` treats an incomplete bundle as not installed and still
+  raises any other codesign failure. Signing with a certificate from SSH, or from a terminal started outside the
+  graphical login session, fails with `errSecInternalComponent` even after `security unlock-keychain`: the
+  session cannot reach the login keychain. Sign from Terminal.app in the login session or from a session the
+  resident node runs; `mac-link.sh` prints that with codesign's own message.
+
 - XcodeGen rewrites generated entitlements from `project.yml` (#2556). Prepare profile-free entitlements in the disposable snapshot **after** the last `xcodegen generate`; regenerating afterward restores restricted permissions and the next ad-hoc build fails with “requires a provisioning profile”. Keep the source checkout's shipping entitlements unchanged.
 
 - An `.overlay(alignment: .top)` whose content is several views puts them in a stack of its own, centered (2026-11-07). The Mac chat's row over the conversation (`macChrome`: goal, ports, workflows, subagents) had a page-filling `Color.clear.hidden()` beside it to hold a sheet, so the row was drawn in the middle of the page, over the conversation; the workflow section made it obvious. Give the overlay one view (here a `VStack` holding the row, with the sheet on it): it is as tall as its content and the overlay's alignment applies. Snapshots and the live window lay out the same; logging `frame(in: .global)` from `onGeometryChange` settles which is wrong without screen capture.

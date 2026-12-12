@@ -10,10 +10,20 @@ import (
 // and a history import noting senders, compression linking projects, an edit) each keep what the others wrote. A
 // person not on disk is create's (nil: left alone, nothing is written). f returns whether to write. It returns the
 // person as changed (as written when it wrote), nil when there was none, and whether it was written.
-func (s *Store) updatePerson(id string, manual bool, create func() *Person, f func(p *Person) bool) (*Person, bool, error) {
+func (s *Store) updatePerson(id string, manual bool, create func() *Person, f func(p *Person) bool, replay ...replayMetadataEdit) (*Person, bool, error) {
 	s.personMu.Lock()
 	defer s.personMu.Unlock()
-	p, ok := s.Person(id)
+	var p *Person
+	var ok bool
+	if len(replay) != 0 && replay[0].opID != "" {
+		var err error
+		p, ok, err = s.PersonStrict(id)
+		if err != nil {
+			return nil, false, err
+		}
+	} else {
+		p, ok = s.Person(id)
+	}
 	if !ok {
 		if create == nil {
 			return nil, false, nil
@@ -23,7 +33,7 @@ func (s *Store) updatePerson(id string, manual bool, create func() *Person, f fu
 	if !f(p) {
 		return p, false, nil
 	}
-	if err := s.putEntity(KindPerson, id, p, &p.Tagging, manual); err != nil {
+	if err := s.putEntity(KindPerson, id, p, &p.Tagging, manual, replay...); err != nil {
 		return p, false, err
 	}
 	return p, true, nil
@@ -73,9 +83,16 @@ func (e *Engine) WritePersonSummary(pid string) {
 }
 
 func (e *Engine) writePersonSummary(pid string) error {
-	p, ok := e.Store.Person(pid)
+	p, ok, err := e.Store.PersonStrict(pid)
+	if err != nil {
+		return err
+	}
 	if !ok || p.Status == "ignored" {
 		return nil
+	}
+	profiles, err := e.Store.readProfiles(pid)
+	if err != nil {
+		return err
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s\n\n", p.Name)
@@ -88,7 +105,7 @@ func (e *Engine) writePersonSummary(pid string) error {
 	if style := SanitizeCommunicationStyle(p.CommunicationStyle); style != "" {
 		fmt.Fprintf(&b, "沟通风格：%s\n\n", style) // i18n-ignore: summary.md is read by the model
 	}
-	b.WriteString(e.Store.profilesMarkdown(pid)) // the writers' profiles, each part under its own heading (profile.go)
+	b.WriteString(profilesMarkdown(profiles)) // the writers' profiles, each part under its own heading (profile.go)
 	if p.Importance != "" {
 		fmt.Fprintf(&b, "重要级 %s · 与我相关性 %d · %s\n\n", p.Importance, p.Relevance, strings.Join(p.Tags, " "))
 	}

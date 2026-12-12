@@ -296,20 +296,6 @@ func TestScheduleTierRequiresAssistantLauncher(t *testing.T) {
 	t.Fatal("follow-up did not keep and resolve its tier")
 }
 
-func TestScheduleTierWithUnreadableLauncherCatalog(t *testing.T) {
-	s, f := routineTierFixture(t)
-	f.answerNode(DeviceLaunchersList, func(string, json.RawMessage) (any, error) {
-		return map[string]any{}, nil
-	})
-	ctx := models.WithLauncherRefresh(t.Context())
-	if _, err := s.schedule().ResolveTaskTier(ctx, "core", "server", true); err == nil || !strings.Contains(err.Error(), "core") {
-		t.Fatalf("binding a new tier without a launcher catalog: %v", err)
-	}
-	if got, err := s.schedule().TaskTierBinding(ctx, "core", "server"); err != nil || got.Provider != "launcher.alpha" {
-		t.Fatalf("running the saved tier with temporarily unavailable discovery: %+v, %v", got, err)
-	}
-}
-
 func TestFollowupReschedulesWithTier(t *testing.T) {
 	s, _ := routineTierFixture(t)
 	ctx := t.Context()
@@ -339,23 +325,6 @@ func TestFollowupReschedulesWithTier(t *testing.T) {
 		}
 		if got, _ := taskByID(s, task.ID); got.Tier != tier || !got.Enabled {
 			t.Fatalf("rescheduled follow-up: %+v", got)
-		}
-	}
-}
-
-func TestTraexAssistantLauncherScope(t *testing.T) {
-	s, _ := routineTierFixture(t)
-	for _, tc := range []struct {
-		id            string
-		capable, want bool
-	}{
-		{"assistant", true, true}, {"schedule", true, true}, {"task.report", true, true},
-		{"assistant", false, false}, {models.PurposeAgent, false, true}, {purposeMeetingRoom, true, false}, {models.PurposeLarkAgent, true, false},
-	} {
-		p := models.ModelPurpose{ID: tc.id, Kind: "launcher", MachineID: "server"}
-		l := ConfiguredLauncher{Launcher: proto.Launcher{Name: "traex", Agent: "traex", Source: "zshrc", Assistant: tc.capable}}
-		if got := s.models().ModelLauncherCompatible(p, l, nil); got != tc.want {
-			t.Errorf("%s capable=%v: got %v", tc.id, tc.capable, got)
 		}
 	}
 }

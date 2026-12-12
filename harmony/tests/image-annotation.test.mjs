@@ -365,6 +365,9 @@ test('static guards: zero any/unknown, zero hex literals in .ets, OffscreenCanva
   assert.doesNotMatch(convSrc, /bindContentCover\(/);
   assert.match(convSrc, /onAnnotate:/);
   assert.match(convSrc, /onEdit:\s*\(id:\s*string\)\s*=>\s*this\.editAttachmentImage\(id\)/);
-  assert.match(convSrc, /chat\.attach\.demo_annotate/);
+  const toolsSrc = readEts('components/ConversationComposerTools.ets');
+  assert.match(toolsSrc, /if \(model\.demo\) \{[\s\S]*?'demo_annotate'/);
+  assert.match(toolsSrc, /chat\.attach\.demo_annotate/);
+  assert.match(convSrc, /choice\.key === 'demo_annotate'[\s\S]{0,50}this\.openDemoAnnotateEditor\(\)/);
   assert.match(convSrc, /buildDemoAnnotationSamplePng\(\)/);
 });

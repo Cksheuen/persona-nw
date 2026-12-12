@@ -3,9 +3,9 @@ import { t } from "../../i18n";
 import type { CommentImagePicker, DraftQuote } from "../../lib/drafts";
 import { clock } from "../../lib/format";
 import { plainMarkdown } from "../../lib/plain-markdown";
-import { EASE } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { CommentsChip } from "./CommentCard";
+import { FoldedText, ReferenceBar } from "./ReferenceBar";
 
 /** "Quoting Persona · 16:45" / "Quoting task "…" · 16:45": who said it, or which task, and when, as far as is known. */
 export function quoteSource(q: DraftQuote): string {
@@ -13,38 +13,29 @@ export function quoteSource(q: DraftQuote): string {
   return [q.from ? t("chat-quote.quoting_from", { name: q.from }) : t("chat-quote.quoting"), clock(q.ts)].filter(Boolean).join(" · ");
 }
 
-/** The quote waiting above the composer's input. */
+/** The quote waiting above the composer's input: two lines, and the whole passage in place on Show quote. */
 export function QuoteBar({ quote, onRemove }: { quote: DraftQuote; onRemove: () => void }) {
   const summary = plainMarkdown(quote.text) || quote.text.trim();
   return (
-    <div
-      className="flex min-w-0 items-start gap-2 rounded-control bg-inset py-1.5 pr-1 pl-2 shadow-hairline"
+    <ReferenceBar
       title={quote.task ? `${quote.task.title}\n${quote.text}` : quote.text}
       aria-label={t("chat-quote.quoted_message")}
-      style={{ animation: `pop-in 180ms ${EASE} both` }}
-    >
-      <span aria-hidden className="w-[3px] shrink-0 self-stretch rounded-full bg-accent" />
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5 py-px">
-        <span className="flex min-w-0 items-center gap-1 text-submeta font-medium whitespace-nowrap text-ink-3">
+      data-quote-bar
+      heading={
+        <>
           <Icon name={quote.task ? "check" : "quote"} size={12} className="shrink-0" />
           {quote.source?.url.startsWith("/") ? <a href={quote.source.url} className="min-w-0 truncate hover:underline">{quote.source.label}</a> : <span className="min-w-0 truncate">{quoteSource(quote)}</span>}
-        </span>
-        {summary && <span className="line-clamp-2 text-tree-row leading-[1.5] text-ink-2 [overflow-wrap:anywhere]">{summary}</span>}
-      </div>
-      <button
-        type="button"
-        aria-label={t("chat-quote.remove")}
-        title={t("chat-quote.remove")}
-        onClick={onRemove}
-        className="flex size-6 shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-hover-2 hover:text-ink-2"
-      >
-        <Icon name="x" size={12} stroke={2.4} />
-      </button>
-    </div>
+        </>
+      }
+      remove={{ label: t("chat-quote.remove"), run: onRemove }}
+    >
+      {summary && <FoldedText text={summary} expand={t("chat-quote.expand")} collapse={t("chat-quote.collapse")} />}
+    </ReferenceBar>
   );
 }
 
-/** The message quote, if any, and the comment previews above the input. */
+/** The references area's quote and comments, in that order: the message quote (one at most), then one bar holding
+ *  every comment. */
 export function QuoteBars({ draftKey, quotes, onRemove, onAddCommentImages }: {
   draftKey?: string; quotes: readonly DraftQuote[]; onRemove: (id: string) => void; onAddCommentImages?: CommentImagePicker;
 }) {

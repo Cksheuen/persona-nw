@@ -1,3 +1,7 @@
+import { secondaryAction } from '../core/SecondaryPlacements';
+import type { SecondaryAction } from '../core/SecondaryPlacements';
+import type { UIPlacementVisibility } from '../models/UIPlacementsWire';
+import { SecondaryMore } from './SecondaryPlacementActions';
 import { image } from '@kit.ImageKit';
 import { HTMLResourceFetcher, parentDirectoryOf } from '../core/HTMLFileResources';
 import { detectRichFileKind, RichFileKind } from '../core/RichFileTypes';
@@ -139,6 +143,7 @@ struct RichImageFileView {
 export struct RichFileContentView {
   @Require @Param fileName: string;
   @Param filePath: string = '';
+  @Param modePlacement: UIPlacementVisibility = 'pinned';
   @Param mime: string = '';
   @Param text: string = '';
   @Param isText: boolean = false;
@@ -160,6 +165,11 @@ export struct RichFileContentView {
   @Monitor('filePath', 'fileName')
   fileChanged(): void {
     this.showSource = false;
+  }
+
+  @Monitor('modePlacement')
+  modePlacementChanged(): void {
+    if (this.modePlacement === 'hidden') this.showSource = false;
   }
 
   private kind(): RichFileKind {
@@ -225,10 +235,10 @@ export struct RichFileContentView {
 
   build() {
     Column({ space: Tokens.gap }) {
-      if (this.supportsModeToggle(this.kind())) {
+      if (this.supportsModeToggle(this.kind()) && this.modePlacement !== 'hidden') {
         Row() {
           Blank()
-          Button(tr(this.showSource ? 'rich_media_mode_rendered' : 'rich_media_mode_source'),
+          if (this.modePlacement === 'pinned') Button(tr(this.showSource ? 'rich_media_mode_rendered' : 'rich_media_mode_source'),
             { buttonStyle: ButtonStyleMode.NORMAL })
             .fontSize(Tokens.typeSize('buttonSecondary', this.env.isCompactSlab))
             .minFontScale(Tokens.typeMinScale('buttonSecondary'))
@@ -238,6 +248,15 @@ export struct RichFileContentView {
               this.showSource = !this.showSource;
             })
             .id('file.viewer.mode_toggle')
+          else SecondaryMore({
+            items: [secondaryAction('core/files.view-mode', tr(this.showSource ? 'rich_media_mode_rendered' : 'rich_media_mode_source'),
+              true, this.filePath)],
+            run: (item: SecondaryAction) => {
+              if (item.identity === this.filePath && this.modePlacement === 'more' && this.supportsModeToggle(this.kind())) {
+                this.showSource = !this.showSource;
+              }
+            }
+          })
         }
         .width('100%')
       }

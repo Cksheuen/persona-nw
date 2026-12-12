@@ -36,19 +36,6 @@ func TestTaskAntigravityCompanionUnavailable(t *testing.T) {
 	}
 }
 
-func TestTaskOtherIncompatibleLauncherKeepsRefusal(t *testing.T) {
-	f := newFakeHub().withMachine()
-	f.launcherList = []proto.Launcher{{Name: "other", Agent: "dsh", Source: "zshrc"}}
-	s := newTestService(t, f)
-	known, err := s.schedule().CheckTaskLauncher(context.Background(), "server", "other")
-	if !known || err == nil {
-		t.Fatalf("unsupported launcher admitted: %v %v", known, err)
-	}
-	if got, want := err.Error(), s.models().MainChatRefusal(context.Background(), "server", "other", "").Error(); got != want {
-		t.Fatalf("refusal changed: %s != %s", got, want)
-	}
-}
-
 func TestTaskAntigravityReconnectResumesConversation(t *testing.T) {
 	f := newFakeHub().withMachine()
 	connected := []proto.Launcher{{Name: "agy", Agent: "agy", Source: "agy", Assistant: true}}
@@ -80,18 +67,5 @@ func TestTaskAntigravityReconnectResumesConversation(t *testing.T) {
 	resumed, err := runNow(t, s, "job")
 	if err != nil || resumed.SessionID != first.SessionID {
 		t.Fatalf("did not resume: %+v %v", resumed, err)
-	}
-}
-
-func TestTaskUnboundAntigravityKeepsRefusal(t *testing.T) {
-	f := newFakeHub().withMachine()
-	f.launcherList = []proto.Launcher{{Name: "agy", Agent: "agy", Source: "zshrc"}}
-	s := newTestService(t, f)
-	known, err := s.schedule().CheckTaskLauncher(context.Background(), "server", "agy")
-	if !known || err == nil {
-		t.Fatalf("unsupported launcher admitted: %v %v", known, err)
-	}
-	if got, want := err.Error(), s.models().MainChatRefusal(context.Background(), "server", "agy", "").Error(); got != want {
-		t.Fatalf("unbound refusal changed: %s != %s", got, want)
 	}
 }

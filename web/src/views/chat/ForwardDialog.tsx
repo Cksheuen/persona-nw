@@ -42,7 +42,8 @@ import { SESSIONS_LIST_FEATURE } from "../../lib/session-list";
 import { STATE_LABEL } from "../../lib/state-labels";
 import { getState } from "../../lib/store";
 import { foldRows } from "../../lib/folded-rows";
-import { hasFinePointer } from "../../lib/viewport";
+import { hasFinePointer, NARROW } from "../../lib/viewport";
+import { publicPlacementsSnapshot } from "../../lib/ui-placements-client";
 import type { Item, Machine, Session } from "../../lib/types";
 import { SessionMark } from "../../ui/AgentMark";
 import { cx, Dialog, Spinner, toast } from "../../ui/atoms";
@@ -52,6 +53,7 @@ import { StatusMark } from "../../ui/StatusMark";
 import { conversationTitle } from "../assistant/conversations";
 import { sidebarConversations } from "../SidebarDirections";
 import { personaChatOrder, personaTargetGroups } from "../sidebar-persona-order";
+import { projectSidebarConversations } from "../sidebar-placements";
 import { ForwardBar } from "./ForwardBar";
 import { ForwardGroupBar } from "./ForwardGroup";
 import { startPick } from "./Picking";
@@ -78,7 +80,12 @@ export function sidebarOrderNow() {
   const st = getState();
   const a = st.assistant;
   const conversations = sidebarConversations(a?.conversations ?? [], a?.machine_id ? (st.sessions[a.machine_id] ?? []) : [], shownManager());
-  const persona = personaTargetGroups(personaChatOrder({ assistant: a, conversations, pendingTags: pendingTags(), recentCount: recentCount(), mutes: st.mutes, alwaysOpen: true }));
+  const formFactor = typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia(NARROW).matches ? "compact" : "regular";
+  const convPlacement = projectSidebarConversations(publicPlacementsSnapshot(), formFactor, recentCount());
+  const persona = personaTargetGroups(
+    personaChatOrder({ assistant: a, conversations, pendingTags: pendingTags(), recentCount: convPlacement.recentLimit, mutes: st.mutes, alwaysOpen: true, sections: convPlacement }),
+    convPlacement,
+  );
   const machines = selectSidebarMachines(st);
   const rowOrder = agentRowOrder(currentAgentSort(), "machine", { structural: machineSessionOrder(machines), updated: byUpdated, priority: priorityOrder(), smart: smartAgentOrder({ pins: st.pins, mutes: st.mutes }) });
   // a pinned chat by its direction's name, as the sidebar's row says it

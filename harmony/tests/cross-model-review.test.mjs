@@ -1339,7 +1339,8 @@ test('UI components satisfy ArkTS strict typing, anti-rubber-stamp, role gating,
   assert.equal(conversationSrc.includes('SessionActionsChooserList'), true);
   assert.equal(conversationSrc.includes('sessionActionsChooserHeights'), true);
   assert.equal(conversationSrc.includes('sessionReviewMenu'), true);
-  assert.equal(indexSrc.includes('SessionReviewerSubmenu'), true);
+  assert.equal(indexSrc.includes('TitleSessionActionsMenu'), true);
+  assert.equal(menuSrc.includes('SessionReviewerSubmenu'), true);
   assert.equal(indexSrc.includes('sessionReviewMenu'), true);
   assert.ok(conversationSrc.split('\n').length < 7050, 'Conversation.ets must stay below 7050 lines');
   assert.ok(indexSrc.split('\n').length < 7450, 'Index.ets must stay below 7450 lines');

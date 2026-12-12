@@ -52,9 +52,12 @@ vi.mock("../../lib/store", async (orig) => {
 vi.mock("../../views/chat/ChatView", () => ({ ChatView: () => null }));
 
 import { resetManagerChoice, setRosterDefault, settleRosterDefault } from "../../lib/manager-choice";
+import { t } from "../../i18n";
+import { Toasts } from "../../ui/atoms";
 import { Health } from "./Health";
 import { HealthReports } from "./HealthReports";
-import { useHealthIntake, type HealthIntake } from "./useHealthIntake";
+import { HealthToday } from "./HealthToday";
+import { StaleIntakeScopeError, useHealthIntake, type HealthIntake } from "./useHealthIntake";
 import { useHealthItems, type HealthItems } from "./useHealthItems";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -281,5 +284,158 @@ describe("Health hooks default-manager and request fencing", () => {
     expect(host.textContent).toContain("m2 goal");
     expect(host.textContent).not.toContain("m1 allergy");
     expect(reportMachines).toContain("mac-b");
+  });
+
+  it("useHealthIntake cancels queued writes before dispatch when the settled default manager moves", async () => {
+    setRosterDefault("m1");
+    settleRosterDefault();
+
+    let manager = "m1";
+    const w1Gate = deferred<{ entry: { id: string; kind: "water"; amount: number; at: string; note: string; seq: number; created_at: string }; today: { water: number; protein: number } }>();
+    const posts: Array<{ manager: string; id: string }> = [];
+
+    mockHub.handler = async (path, init) => {
+      if (path.startsWith("/assistant/health/intake")) {
+        if ((init.method ?? "GET") === "POST") {
+          const id = String(init.json?.id ?? "");
+          posts.push({ manager, id });
+          if (id === "w1") return w1Gate.promise;
+          return {
+            entry: { id, kind: "water", amount: 250, at: "2026-12-09T00:00:00Z", note: "", seq: posts.length, created_at: "2026-12-09T00:00:00Z" },
+            today: { water: 1450, protein: 55 },
+          };
+        }
+        return manager === "m1"
+          ? { water: { today: 500, goal: 2000 }, protein: { today: 20, goal: 80 } }
+          : { water: { today: 1200, goal: 2500 }, protein: { today: 55, goal: 100 } };
+      }
+      return {};
+    };
+
+    let latest!: HealthIntake;
+    function Probe() {
+      latest = useHealthIntake();
+      return null;
+    }
+
+    act(() => root.render(<Probe />));
+    await flush();
+
+    // Queue w2 behind an in-flight w1 on m1.
+    let p1!: Promise<unknown>;
+    let p2!: Promise<unknown>;
+    act(() => {
+      p1 = latest.log({ id: "w1", kind: "water", amount: 250, at: "2026-12-09T00:00:00Z" });
+      p2 = latest.log({ id: "w2", kind: "water", amount: 250, at: "2026-12-09T00:00:01Z" });
+    });
+    const p2Settled = p2.then(() => "resolved", (err) => err);
+    await flush();
+    expect(posts).toEqual([{ manager: "m1", id: "w1" }]);
+
+    // Switch settled default manager to m2 before w1 finishes.
+    manager = "m2";
+    act(() => setRosterDefault("m2"));
+    await flush();
+    expect(latest.rings?.water.today).toBe(1200);
+
+    // Once w1 finishes, queued w2 must abort without sending POST to m2.
+    w1Gate.resolve({
+      entry: { id: "w1", kind: "water", amount: 250, at: "2026-12-09T00:00:00Z", note: "", seq: 1, created_at: "2026-12-09T00:00:00Z" },
+      today: { water: 750, protein: 20 },
+    });
+    await act(async () => { await p1; });
+    const w2Outcome = await act(async () => p2Settled);
+    await flush();
+    expect(w2Outcome).toBeInstanceOf(StaleIntakeScopeError);
+    expect(posts).toEqual([{ manager: "m1", id: "w1" }]);
+    expect(latest.rings?.water.today).toBe(1200);
+
+    // New writes against m2 still succeed normally.
+    await act(async () => {
+      await latest.log({ id: "w3", kind: "water", amount: 250, at: "2026-12-09T00:00:02Z" });
+    });
+    await flush();
+    expect(posts).toEqual([{ manager: "m1", id: "w1" }, { manager: "m2", id: "w3" }]);
+    expect(latest.rings?.water.today).toBe(1450);
+  });
+
+  it("HealthToday fences stale toasts and cross-manager Undo actions across settled default-manager switches", async () => {
+    setRosterDefault("m1");
+    settleRosterDefault();
+
+    let manager = "m1";
+    const posts: Array<{ manager: string; id: string }> = [];
+    const deletes: Array<{ manager: string; path: string }> = [];
+    let gate: Deferred<{ entry: { id: string; kind: "water"; amount: number; at: string; note: string; seq: number; created_at: string }; today: { water: number; protein: number } }> | null = null;
+
+    mockHub.handler = async (path, init) => {
+      if (path.startsWith("/assistant/health/intake")) {
+        const method = init.method ?? "GET";
+        if (method === "POST") {
+          const id = String(init.json?.id ?? "");
+          posts.push({ manager, id });
+          if (gate) return gate.promise;
+          return {
+            entry: { id, kind: "water", amount: 250, at: "2026-12-09T00:00:00Z", note: "", seq: posts.length, created_at: "2026-12-09T00:00:00Z" },
+            today: { water: 750, protein: 20 },
+          };
+        }
+        if (method === "DELETE") {
+          deletes.push({ manager, path });
+          return { today: { water: 500, protein: 20 } };
+        }
+        return manager === "m1"
+          ? { water: { today: 500, goal: 2000 }, protein: { today: 20, goal: 80 } }
+          : { water: { today: 1200, goal: 2500 }, protein: { today: 55, goal: 100 } };
+      }
+      return {};
+    };
+
+    const toasts = () => [...document.body.querySelectorAll<HTMLElement>("[aria-live] > div")];
+    const findButton = (scope: ParentNode, label: string) =>
+      [...scope.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === label);
+
+    act(() => root.render(<><HealthToday /><Toasts /></>));
+    await flush();
+
+    // 1. Log on m1 -> Undo toast appears. Switch to m2 and click old Undo -> must NOT send DELETE to m2.
+    const countBefore = toasts().length;
+    act(() => findButton(host, t("health.today_drank"))!.click());
+    await flush();
+    expect(toasts().length).toBe(countBefore + 1);
+    const oldToast = toasts().at(-1)!;
+    const undoBtn = findButton(oldToast, t("health.today_undo"));
+    expect(undoBtn).toBeDefined();
+
+    manager = "m2";
+    act(() => setRosterDefault("m2"));
+    await flush();
+    act(() => undoBtn!.click());
+    await flush();
+    expect(deletes).toEqual([]);
+
+    // 2. Start an in-flight write and a queued write on m2, then switch back to m1 before the first resolves:
+    // neither a stale ok toast nor a queued POST nor an error Retry toast may hit m1.
+    gate = deferred();
+    const toastsBeforeSwitch = toasts().length;
+    act(() => {
+      findButton(host, t("health.today_drank"))!.click();
+      findButton(host, t("health.today_drank"))!.click();
+    });
+    await flush();
+    expect(posts.filter((p) => p.manager === "m2")).toHaveLength(1);
+
+    manager = "m1";
+    act(() => setRosterDefault("m1"));
+    await flush();
+
+    const m2PostId = posts.find((p) => p.manager === "m2")!.id;
+    gate.resolve({
+      entry: { id: m2PostId, kind: "water", amount: 250, at: "2026-12-09T00:00:00Z", note: "", seq: 2, created_at: "2026-12-09T00:00:00Z" },
+      today: { water: 1450, protein: 55 },
+    });
+    await flush();
+    expect(posts.filter((p) => p.manager === "m1")).toHaveLength(1);
+    expect(toasts().length).toBe(toastsBeforeSwitch);
   });
 });

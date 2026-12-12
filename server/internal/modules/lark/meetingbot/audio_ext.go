@@ -630,6 +630,7 @@ func (sess *session) runAudioAttempt(
 			}
 		case extwire.MAFSeek:
 			if frame.At != nil {
+				prev := sess.audioPositionSec()
 				if err := feed.Seek(*frame.At); err != nil {
 					if errors.Is(err, recordingwire.ErrRecordingStopped) {
 						sess.requestEnd("recording_stopped")
@@ -644,6 +645,7 @@ func (sess *session) runAudioAttempt(
 					return err
 				}
 				sess.seekAudioPosition(*frame.At)
+				sess.svc.logf("meetingbot: meeting_audio seek recording=%s from=%.3f to=%.3f", recordingID, prev, *frame.At)
 			}
 		case extwire.MAFWarning:
 			sess.svc.logf("meetingbot: meeting_audio warning recording=%s code=%s: %s", recordingID, frame.Code, frame.Message)

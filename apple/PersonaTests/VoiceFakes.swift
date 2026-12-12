@@ -1,3 +1,4 @@
+import CoreVideo
 import Foundation
 @testable import Persona
 import PersonaWire
@@ -181,6 +182,14 @@ final class FakeVoiceSocket: VoiceSocket, @unchecked Sendable {
     }
 
     func play(_ pcm: Data) { played.append(pcm) }
+    /// The avatar's voice with its times (#29298), as it came.
+    private(set) var stamped: [(pcm: Data, stamp: VoiceMediaStamp, pause: TimeInterval)] = []
+    func play(_ pcm: Data, at stamp: VoiceMediaStamp, after pause: TimeInterval) {
+        stamped.append((pcm, stamp, pause))
+        played.append(pcm)
+    }
+    /// Where the avatar's voice is heard now, as the test says.
+    var playhead: VoiceMediaStamp?
     func cue(_ pcm: Data) { cues.append(pcm) }
     func clear() { clears += 1 }
 
@@ -260,8 +269,13 @@ struct FakeMicPermission: MicPermission {
         return c
     }
 
+    /// The avatar's decoders, newest last (#29298), its schedule's clock and where its switch is kept.
+    private(set) var decoders: [FakeAvatarDecoder] = []
+    var avatarNow: TimeInterval = 100
+    let avatarDefaults = UserDefaults(suiteName: "PersonaTests.VoiceRig.avatar-" + UUID().uuidString)!
+
     var deps: VoiceDeps {
-        VoiceDeps(api: { self.api },
+        var deps = VoiceDeps(api: { self.api },
                   socket: { request, _ in
                       let socket = FakeVoiceSocket(request)
                       self.sockets.append(socket)
@@ -271,6 +285,14 @@ struct FakeMicPermission: MicPermission {
                   mic: FakeMicPermission(allowed: allowed), microphone: microphone, idleTimer: idleTimer, clock: clock,
                   session: { _ in self.session }, voice: { _, _, _ in self.voice }, callEvents: { self.heard.append($0) },
                   leads: leads)
+        deps.avatarDecoder = { onPicture in
+            let decoder = FakeAvatarDecoder(onPicture)
+            self.decoders.append(decoder)
+            return decoder
+        }
+        deps.avatarNow = { self.avatarNow }
+        deps.avatarDefaults = avatarDefaults
+        return deps
     }
 
     func call(_ key: SessionKey? = nil, surface: VoiceSurface = .phone, recent: [VoiceLine] = []) -> VoiceConversation {
@@ -299,5 +321,34 @@ extension Data {
     /// PCM16 of `count` samples, all `value`.
     static func pcm(_ count: Int, _ value: Int16 = 1000) -> Data {
         VoicePCM.data([Int16](repeating: value, count: count))
+    }
+}
+
+/// The avatar's decoder without VideoToolbox (#29298): it keeps the units it got, and a test says which of them
+/// "decoded" (`picture`), with a tiny pixel buffer as the picture.
+final class FakeAvatarDecoder: VoiceAvatarDecoding, @unchecked Sendable {
+    private let lock = NSLock()
+    private let onPicture: @MainActor @Sendable (VoiceMediaStamp, VoiceAvatarPicture) -> Void
+    private var got: [VoiceAvatarAccessUnit] = []
+    private var resets = 0
+
+    init(_ onPicture: @escaping @MainActor @Sendable (VoiceMediaStamp, VoiceAvatarPicture) -> Void) {
+        self.onPicture = onPicture
+    }
+
+    func decode(_ unit: VoiceAvatarAccessUnit) { lock.withLock { got.append(unit) } }
+    func reset() { lock.withLock { resets += 1 } }
+
+    var units: [VoiceAvatarAccessUnit] { lock.withLock { got } }
+
+    /// A picture at `stamp`, as the real decoder hands one over.
+    @MainActor func picture(_ stamp: VoiceMediaStamp) {
+        onPicture(stamp, VoiceAvatarPicture(buffer: Self.buffer))
+    }
+
+    static var buffer: CVPixelBuffer {
+        var pb: CVPixelBuffer?
+        CVPixelBufferCreate(nil, 2, 2, kCVPixelFormatType_32BGRA, nil, &pb)
+        return pb!
     }
 }

@@ -265,7 +265,7 @@ private fun AssistantSettingsDetails(
             showDashboards = dashboardsShown(LocalHubFeatures.current, owner, LocalManagerRoster.current?.defaultManagerId),
             superviseOwn = { scope.launch { controller.setMainSupervisesOwnTasks(it) } },
             orchestrationPolicy = { scope.launch { controller.chooseOrchestrationPolicy(it) } },
-            openModelLedBundle = { scope.launch { controller.openModelLedBundle() } },
+            promptSlim = { switch, on -> scope.launch { controller.setPromptSlim(switch, on) } },
             autoSupervisionMode = { scope.launch { controller.setAutoSupervisionMode(it) } },
             digestEnabled = { scope.launch { controller.setSupervisionDigestEnabled(it) } },
             digestMinutes = { field, minutes -> scope.launch { controller.setSupervisionDigestMinutes(field, minutes) } },
@@ -401,15 +401,6 @@ private fun AssistantSettingsDetails(
             onDismiss = controller::cancelAutonomousConfirmation,
         )
     }
-    if (state.modelLedBundle.preview != null) {
-        AssistantModelLedBundleSheet(
-            bundle = state.modelLedBundle,
-            onDismiss = controller::dismissModelLedBundle,
-            onApply = { settingKeys, directoryKeys ->
-                scope.launch { controller.applyModelLedBundle(settingKeys, directoryKeys) }
-            },
-        )
-    }
 }
 
 /**
@@ -466,7 +457,7 @@ private fun SettingsHome(
     showDashboards: Boolean = false,
     superviseOwn: (Boolean) -> Unit = {},
     orchestrationPolicy: (OrchestrationPolicy) -> Unit = {},
-    openModelLedBundle: () -> Unit = {},
+    promptSlim: (PromptSlimSwitch, Boolean) -> Unit = { _, _ -> },
     autoSupervisionMode: (AutoSupervisionMode) -> Unit = {},
     digestEnabled: (Boolean) -> Unit = {},
     digestMinutes: (SupervisionDigestMinutesField, Int) -> Unit = { _, _ -> },
@@ -669,20 +660,12 @@ private fun SettingsHome(
                 item("supervise") { JSectionHeader(stringResource(R.string.assistant_settings_supervise_header)) }
                 if (policy != null) {
                     item("orchestration-policy") {
-                        AssistantOrchestrationPolicyCard(policy, ownerReady, orchestrationPolicy)
+                        // The prompt slimming switches the hub reports sit inside the card; read-only where Autonomous turned them on.
+                        val slims = PromptSlimSwitch.entries.mapNotNull { switch -> switch.value(config)?.let { switch to it } }
+                        AssistantOrchestrationPolicyCard(policy, ownerReady, orchestrationPolicy, config.orchestrationPolicyNotice, slims, promptSlim)
                     }
                 }
                 val superviseRows = mutableListOf<@Composable () -> Unit>()
-                if (policy == OrchestrationPolicy.ModelLed) {
-                    superviseRows += {
-                        AssistantModelLedBundleRow(
-                            config = config,
-                            enabled = ownerReady,
-                            loading = state.modelLedBundle.loading,
-                            onOpen = openModelLedBundle,
-                        )
-                    }
-                }
                 config.mainSupervisesOwnTasks?.let { own ->
                     superviseRows += {
                         JSwitchRow(stringResource(R.string.assistant_settings_supervise_own), own, superviseOwn,

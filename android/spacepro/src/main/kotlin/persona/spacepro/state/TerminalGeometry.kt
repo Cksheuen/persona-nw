@@ -26,8 +26,11 @@ object TerminalGeometry {
     fun fit(widthDp: Float, heightDp: Float, cell: Cell): TerminalSize {
         val cols = if (cell.widthDp > 0f && widthDp > 0f) (widthDp / cell.widthDp).toInt() else DEFAULT_COLS
         val rows = if (cell.heightDp > 0f && heightDp > 0f) (heightDp / cell.heightDp).toInt() else DEFAULT_ROWS
-        return TerminalSize(cols.coerceIn(MIN_COLS, MAX_DIM), rows.coerceIn(MIN_ROWS, MAX_DIM))
+        return viewportSize(cols, rows)
     }
+
+    internal fun viewportSize(cols: Int, rows: Int): TerminalSize =
+        TerminalSize(cols.coerceIn(MIN_COLS, MAX_DIM), rows.coerceIn(MIN_ROWS, MAX_DIM))
 
     /** Report a size only when it differs from what the last frame was drawn at (or nothing was drawn yet). */
     fun shouldResize(current: TerminalSnapshot?, fitted: TerminalSize): Boolean =

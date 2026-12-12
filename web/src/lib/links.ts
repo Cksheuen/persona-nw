@@ -556,6 +556,11 @@ export interface ContextRef {
 // i18n-ignore: a marker inside <persona-context>, the app (QuoteViews.swift) matches it
 export const WHOLE = "（整篇）";
 
+/** Localized display label for a context reference's text, translating the cross-client WHOLE wire marker. */
+export function contextTextLabel(text: string): string {
+  return text === WHOLE ? t("lib-links.whole_document") : text;
+}
+
 // writing the tags: lib/context-xml.ts (no store, no router: New agent and the tests take it alone)
 export { contextXML, withContexts } from "./context-xml";
 

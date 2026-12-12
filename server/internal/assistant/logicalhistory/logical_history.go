@@ -88,9 +88,9 @@ func (c *Component) PhysicalCall(ctx context.Context, machine, method string, p 
 func (s *Component) Call(ctx context.Context, st ports.LogicalConversationStore, c *db.LogicalConversation, method string, raw json.RawMessage) (json.RawMessage, error) {
 	switch method {
 	case proto.MethodSessionInputPreviews:
-		return s.host.InputPreviews(ctx, st, c, raw)
+		return s.inputPreviews(ctx, st, c, raw)
 	case proto.MethodSessionItemsWindow:
-		return s.host.ItemsWindow(ctx, st, c, raw)
+		return s.itemsWindow(ctx, st, c, raw)
 	}
 	var p durablehistory.Params
 	if err := json.Unmarshal(raw, &p); err != nil {

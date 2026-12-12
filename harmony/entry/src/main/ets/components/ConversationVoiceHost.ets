@@ -426,6 +426,8 @@ export struct ConversationDictationButton {
   @Param resting: boolean = false;
   @Param controlsActive: boolean = false;
   @Param sending: boolean = false;
+  @Param showButton: boolean = true;
+  @Param openRequest: number = 0;
   @Event canSendCurrent: () => boolean = (): boolean => false;
   @Event isComposerAvailable: () => boolean = (): boolean => false;
   @Event onRequestInputFocus: () => void = () => {};
@@ -438,6 +440,8 @@ export struct ConversationDictationButton {
       resting: this.resting,
       symbolSize: this.microphoneSize,
       active: this.controlsActive,
+      showButton: this.showButton,
+      openRequest: this.openRequest,
       language: this.model.language,
       chooseLanguage: () => this.model.dictationLocaleForChat(),
       onListeningIn: (locale: string) => this.model.rememberDictationLocale(locale),

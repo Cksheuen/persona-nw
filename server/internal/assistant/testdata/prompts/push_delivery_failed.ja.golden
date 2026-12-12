@@ -1,5 +1,5 @@
 <persona-context kind="message-source" title="">
-{"kind":"notice","title":"Persona"}
+{"kind":"notice","title":"Persona","relay_id":"pushfail:ntf_golden_1"}
 </persona-context>
 🔔 notify_user で送ったプッシュ通知「Deploy alert」（ntf_golden_1）はどのデバイスにも受け取られませんでした（refused：APNs 410 Unregistered）。
 内容の要約：Canary rollout stalled.

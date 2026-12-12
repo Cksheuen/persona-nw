@@ -1106,3 +1106,214 @@ export function aggregateExchangeReplyUsages(items: readonly TranscriptItem[]): 
   }
   return { byAnswerId, rawItemIds };
 }
+
+// ============================================================================
+// Wave 44D: Indexed collection helpers (#25996 parity) & DEBUG Chat Traces (#26100)
+// ============================================================================
+
+/** Builds a first-wins key -> item map in O(N) so repeated lookups execute in O(1). */
+function buildFirstMatchMap<T>(items: readonly T[], keyOf: (item: T) => string): Map<string, T> {
+  const map = new Map<string, T>();
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    const key = keyOf(item);
+    if (key && !map.has(key)) map.set(key, item);
+  }
+  return map;
+}
+
+/**
+ * Snapshot-keyed index cache backed by a WeakMap on the immutable array reference.
+ * Rebuilds at most once in O(N) per array replacement and serves subsequent key lookups in O(1).
+ */
+export class SnapshotIndexCache<T> {
+  private readonly cache: WeakMap<readonly T[], Map<string, T>> = new WeakMap<readonly T[], Map<string, T>>();
+
+  private ensure(items: readonly T[], keyOf: (item: T) => string): Map<string, T> {
+    let map = this.cache.get(items);
+    if (!map) {
+      map = buildFirstMatchMap(items, keyOf);
+      this.cache.set(items, map);
+    }
+    return map;
+  }
+
+  get(items: readonly T[], key: string, keyOf: (item: T) => string): T | undefined {
+    if (!key || items.length === 0) return undefined;
+    return this.ensure(items, keyOf).get(key);
+  }
+
+  has(items: readonly T[], key: string, keyOf: (item: T) => string): boolean {
+    if (!key || items.length === 0) return false;
+    return this.ensure(items, keyOf).has(key);
+  }
+}
+
+/**
+ * WeakMap-backed string Set cache keyed on an immutable `readonly string[]` array reference.
+ * Replaces repeated `.includes(...)` O(N) scans inside render/filter loops with O(1) `.has(...)`.
+ */
+export class SnapshotStringSetCache {
+  private readonly cache: WeakMap<readonly string[], Set<string>> = new WeakMap<readonly string[], Set<string>>();
+
+  forArray(values: readonly string[] | undefined): Set<string> {
+    if (!values || values.length === 0) return EMPTY_STRING_SET;
+    let set = this.cache.get(values);
+    if (!set) {
+      set = new Set<string>(values);
+      this.cache.set(values, set);
+    }
+    return set;
+  }
+}
+
+const EMPTY_STRING_SET: Set<string> = new Set<string>();
+
+export const CHAT_TRACE_CAPACITY: number = 80;
+export const CHAT_TRACE_MAX_CHATS: number = 64;
+
+// HubTransport can obtain its error code from a response body or its socket reason from
+// a native exception. Only known protocol/transport codes may cross into the clipboard.
+const TRACE_FAILURE_CODES: ReadonlySet<string> = new Set<string>([
+  'bad_gateway', 'bad_request', 'cancelled', 'certificate_timeout', 'client_closed',
+  'cloudflare_access_rejected', 'cloudflare_access_required', 'connect_failed', 'connect_timeout',
+  'connection_closed', 'dns_no_addresses', 'forbidden', 'frame_too_large', 'http_error',
+  'hub_identity_mismatch', 'hub_pin_mismatch', 'hub_unavailable', 'internal_error',
+  'invalid_frame', 'invalid_upgrade', 'not_found', 'offline', 'permission_denied',
+  'redirect_refused', 'request_failed', 'response_invalid', 'response_too_large', 'server_closed',
+  'service_unavailable', 'socket_closed', 'socket_write_failed', 'socket_write_timeout',
+  'transport_failed', 'unauthorized', 'upgrade_rejected', 'upgrade_write_timeout'
+]);
+
+function traceFailureCode(raw: Object | undefined): string {
+  return typeof raw === 'string' && TRACE_FAILURE_CODES.has(raw) ? raw : '-';
+}
+
+function formatChatTraceLink(state: string, stalled: boolean, grace: boolean, why: string): string {
+  const suffix = ' stalled=' + (stalled ? '1' : '0') + ' grace=' + (grace ? '1' : '0');
+  if (state === 'connecting' || state === 'idle') return 'link ' + state + suffix;
+  if (state === 'connected' || state === 'online' || state === 'ready') return 'link connected' + suffix;
+  return 'link failed(' + traceFailureCode(why || state) + ')' + suffix;
+}
+
+function formatChatTraceFailure(error: Object | Error | null | undefined): string {
+  if (!error) return 'Error -';
+  const rec = error as Record<string, Object>;
+  const status = rec['status'];
+  const code = traceFailureCode(rec['code']);
+  if (typeof status === 'number' || rec['name'] === 'HttpFailure') {
+    const httpStatus = typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599 ? status : 0;
+    return 'hub status=' + String(httpStatus) + ' code=' + code;
+  }
+  if (rec['name'] === 'AbortError' || code === 'cancelled' || rec['message'] === 'cancelled') return 'Error cancelled';
+  return 'Error ' + (code === '-' ? traceFailureCode(rec['message']) : code);
+}
+
+type ChatTraceStoreLifecycleReason = 'dropped' | 'evicted' | 'cleared';
+type ChatTraceReadPhase = 'items' | 'fill' | 'reload';
+
+/** Presence of a bucket is the user's consent to capture diagnostics for precisely that chat. */
+export class ChatTraceRecorder {
+  private readonly buckets: Map<string, string[]> = new Map<string, string[]>();
+
+  private readonly listeners: Set<(key: string) => void> = new Set<(key: string) => void>();
+
+  observe(chatKey: string, changed: (enabled: boolean, count: number) => void): () => void {
+    const listener = (key: string): void => {
+      if (key === chatKey) changed(this.isEnabled(key), this.count(key));
+    };
+    this.listeners.add(listener);
+    listener(chatKey);
+    return (): void => { this.listeners.delete(listener); };
+  }
+
+  private notify(chatKey: string): void {
+    this.listeners.forEach((listener: (key: string) => void): void => listener(chatKey));
+  }
+
+  isEnabled(chatKey: string): boolean { return this.buckets.has(chatKey); }
+
+  setEnabled(chatKey: string, enabled: boolean): void {
+    if (!enabled) {
+      if (this.buckets.delete(chatKey)) this.notify(chatKey);
+      return;
+    }
+    if (!chatKey || this.buckets.has(chatKey)) return;
+    if (this.buckets.size >= CHAT_TRACE_MAX_CHATS) {
+      const oldest = this.buckets.keys().next();
+      if (!oldest.done) {
+        this.buckets.delete(oldest.value);
+        this.notify(oldest.value);
+      }
+    }
+    this.buckets.set(chatKey, []);
+    this.notify(chatKey);
+  }
+
+  private append(chatKey: string, line: string, nowMs?: number): void {
+    const bucket = this.buckets.get(chatKey);
+    if (!bucket) return;
+    this.buckets.delete(chatKey);
+    if (bucket.length >= CHAT_TRACE_CAPACITY) bucket.shift();
+    const stamp = new Date(nowMs ?? Date.now()).toISOString().slice(11, 23);
+    bucket.push('[' + stamp + '] ' + line);
+    this.buckets.set(chatKey, bucket);
+    this.notify(chatKey);
+  }
+
+  noteLines(chatKey: string, count: number, running: boolean, nowMs?: number): void {
+    if (this.isEnabled(chatKey)) this.append(chatKey, 'lines=' + String(count) + ' running=' + (running ? '1' : '0'), nowMs);
+  }
+
+  noteLink(chatKey: string, state: string, stalled: boolean = false, grace: boolean = false,
+    why: string = '', nowMs?: number): void {
+    if (this.isEnabled(chatKey)) this.append(chatKey, formatChatTraceLink(state, stalled, grace, why), nowMs);
+  }
+
+  noteLinkShown(chatKey: string, phase: 'connected' | 'failed', nowMs?: number): void {
+    if (this.isEnabled(chatKey)) this.append(chatKey, phase === 'connected' ? 'link shown connected' : 'link shown failed', nowMs);
+  }
+
+  noteStoreMade(chatKey: string, items: number, covered: number, nowMs?: number): void {
+    if (this.isEnabled(chatKey)) this.append(chatKey, 'store made items=' + String(items) + ' covered=' + String(covered), nowMs);
+  }
+
+  noteStoreLifecycle(chatKey: string, reason: ChatTraceStoreLifecycleReason, nowMs?: number): void {
+    if (!this.isEnabled(chatKey)) return;
+    const cause = reason === 'dropped' ? 'dropped: its group went away' : reason === 'evicted' ? 'evicted from memory' : 'cleared';
+    this.append(chatKey, 'store ' + cause, nowMs);
+  }
+
+  noteStoreEmptied(chatKey: string, kind: string, before: number, after: number, resetsBefore: number,
+    resetsAfter: number, historyChanged: boolean, nowMs?: number): void {
+    if (!this.isEnabled(chatKey)) return;
+    const batch = kind === 'replace' || kind === 'after' || kind === 'snapshot' ? kind : 'batch';
+    this.append(chatKey, 'store emptied by ' + batch + ' batch: items ' + String(before) + '→' + String(after) +
+      ' resets ' + String(resetsBefore) + '→' + String(resetsAfter) + ' history ' + (historyChanged ? 'changed' : 'same'), nowMs);
+  }
+
+  noteReadFailure(chatKey: string, phase: ChatTraceReadPhase, error: Object | Error | null | undefined,
+    covered: number = 0, autoRetry: boolean = false, nowMs?: number): void {
+    if (!this.isEnabled(chatKey)) return;
+    const failure = formatChatTraceFailure(error);
+    if (phase === 'fill') this.append(chatKey, 'fill failed after covered=' + String(covered) + ': ' + failure, nowMs);
+    else if (phase === 'reload') this.append(chatKey, 'reload failed: ' + failure, nowMs);
+    else this.append(chatKey, 'items failed: ' + failure + (autoRetry ? ' (auto retry)' : ''), nowMs);
+  }
+
+  noteHubErrorFrame(chatKey: string, items: number, anchored: boolean, nowMs?: number): void {
+    if (this.isEnabled(chatKey)) {
+      this.append(chatKey, 'hub error frame (items ' + String(items) + ', anchored ' + (anchored ? '1' : '0') + ')', nowMs);
+    }
+  }
+
+  count(chatKey: string): number { return this.buckets.get(chatKey)?.length || 0; }
+
+  text(chatKey: string, localizedEntryCount: string): string {
+    const rows = this.buckets.get(chatKey);
+    if (!rows || rows.length === 0) return '';
+    return [localizedEntryCount.replace('{count}', String(rows.length)), ...rows].join('\n');
+  }
+}
+
+export const chatTrace: ChatTraceRecorder = new ChatTraceRecorder();

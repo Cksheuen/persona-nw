@@ -7,7 +7,10 @@ import { hostAbilitiesVersion, subscribeHostAbilities } from "../../../lib/host-
 import { defaultNodeDeps, nodeActions, sessionNode, type MenuNode } from "../../../lib/node-actions";
 import { getSession, refresh, useStore } from "../../../lib/store";
 import { isPaneAddress } from "../../../lib/terminals";
+import { usePublicUIPlacements } from "../../../lib/ui-placements-client";
+import { NARROW, useMedia } from "../../../lib/viewport";
 import { IconButton, Menu, toast, type MenuItem } from "../../../ui/atoms";
+import { projectTerminalActions, TERMINAL_PANE_ACTIONS } from "../../terminal/terminal-actions-placements";
 
 export function PaneActions({
   mid,
@@ -35,6 +38,12 @@ export function PaneActions({
 }) {
   const session = useStore((s) => getSession(mid, sid) ?? (isPaneAddress(sid) ? s.sessions[mid]?.find((row) => row.pane_id === sid.slice(5)) : undefined));
   const online = useStore((s) => s.machines.find((m) => m.id === mid)?.online !== false);
+  const publicPlacements = usePublicUIPlacements();
+  const narrow = useMedia(NARROW);
+  const paneActionsVis = useMemo(
+    () => projectTerminalActions(publicPlacements, narrow ? "compact" : "regular").visibility[TERMINAL_PANE_ACTIONS],
+    [publicPlacements, narrow],
+  );
   // the items follow what the host can do (#17053): drawn again when the computer reports new abilities
   useSyncExternalStore(subscribeHostAbilities, hostAbilitiesVersion);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
@@ -64,7 +73,7 @@ export function PaneActions({
   const more = items.filter((it) => (it.key === "node-close-pane" || it.key === "node-copy-id") && !omit?.includes(it.key)).map((it) => ({
     ...it, divider: false, ...(it.key === "node-close-pane" ? { label: t("session-terminalpanel.close_this_pane") } : {}),
   }));
-  const paneMenuItems: MenuItem[] = [
+  const paneMenuItems: MenuItem[] = paneActionsVis === "hidden" ? [] : [
     ...(splits.length && split ? [{ ...split, divider: false, disabled: busy, children: splits }] : []),
     ...more,
   ];
@@ -74,23 +83,37 @@ export function PaneActions({
         ...(paneMenuItems.length ? [{ ...paneMenuItems[0]!, divider: true }, ...paneMenuItems.slice(1)] : []),
       ]
     : paneMenuItems;
-  if (!node.paneId && !combinedItems.length) return null;
+  const showInlineSplits = paneActionsVis !== "hidden" && (!compact || paneActionsVis === "pinned");
+  if ((!node.paneId || paneActionsVis === "hidden") && !combinedItems.length) return null;
 
   return <>
-    {!compact && splits.map((it, i) => <IconButton key={it.key} icon={i === 0 ? "sidebar" : "layers"} label={it.label} disabled={busy} onClick={() => void Promise.resolve(it.onSelect()).catch((e) => toast(errorText(e), "error"))} />)}
-    {combinedItems.length > 0 && <IconButton icon="more" label={t("session-terminalpanel.pane_actions")} active={Boolean(anchor)} disabled={busy}
-      onClick={(e) => {
-        e.currentTarget.focus();
-        onButton?.(e.currentTarget);
-        setAnchor(anchor ? null : e.currentTarget);
-      }}
-      onKeyDown={(e) => {
-        if (anchor || !["Enter", " ", "ArrowDown"].includes(e.key)) return;
-        e.preventDefault();
-        e.currentTarget.focus();
-        onButton?.(e.currentTarget);
-        setAnchor(e.currentTarget);
-      }} />}
-    {anchor && <Menu anchor={anchor} align="right" focusScoped onClose={() => setAnchor(null)} items={combinedItems} />}
+    {showInlineSplits && splits.map((it, i) => (
+      <span key={it.key} data-ui-placement={TERMINAL_PANE_ACTIONS} className="inline-flex shrink-0 items-center">
+        {/* ui-placement-ok: projected core/terminal.pane-actions split trigger */}
+        <IconButton icon={i === 0 ? "sidebar" : "layers"} label={it.label} disabled={busy} onClick={() => void Promise.resolve(it.onSelect()).catch((e) => toast(errorText(e), "error"))} />
+      </span>
+    ))}
+    {combinedItems.length > 0 && (
+      <span data-ui-placement={paneActionsVis !== "hidden" ? TERMINAL_PANE_ACTIONS : undefined} className="inline-flex shrink-0 items-center">
+        {/* ui-placement-ok: projected core/terminal.pane-actions and terminal overflow menu trigger */}
+        <IconButton icon="more" label={t("session-terminalpanel.pane_actions")} active={Boolean(anchor)} disabled={busy}
+          onClick={(e) => {
+            e.currentTarget.focus();
+            onButton?.(e.currentTarget);
+            setAnchor(anchor ? null : e.currentTarget);
+          }}
+          onKeyDown={(e) => {
+            if (anchor || !["Enter", " ", "ArrowDown"].includes(e.key)) return;
+            e.preventDefault();
+            e.currentTarget.focus();
+            onButton?.(e.currentTarget);
+            setAnchor(e.currentTarget);
+          }} />
+      </span>
+    )}
+    {anchor && (
+      // ui-placement-ok: dropdown menu for projected terminal and pane actions
+      <Menu anchor={anchor} align="right" focusScoped onClose={() => setAnchor(null)} items={combinedItems} />
+    )}
   </>;
 }

@@ -798,8 +798,8 @@ export struct ExtensionView {
         .backgroundColor(
           Wire.bool(Wire.object(item, 'action'), 'submit') ? Colors.v35Ink : Colors.v35ButtonBg
         )
-        .constraintSize({ minHeight: 36 })
-        .responseRegion(ButtonStyles.barTouchRegion(36))
+        .constraintSize({ minHeight: Tokens.touch })
+        .accessibilityText(Wire.text(item, 'title') || Wire.text(Wire.object(item, 'action'), 'id'))
         .padding({ left: 16, right: 16, top: 8, bottom: 8 })
         .enabled(this.actionEnabled(Wire.object(item, 'action')))
         .onClick((): void => {
@@ -874,7 +874,7 @@ export struct ExtensionView {
     else if (Wire.text(item, 'type') === 'row') this.rowView(item, key)
     else if (Wire.text(item, 'type') === 'button') {
       if (this.unified) this.v35InlineButton(item, key)
-      else this.actionButton(UIUtils.makeBinding((): NativeActionButton => ({ action: Wire.object(item, 'action'), key: key, title: Wire.text(item, 'title'), event: 'press', role: Wire.text(item, 'role'), summary: '', values: {} })))
+      else this.labeledActionButton(UIUtils.makeBinding((): NativeActionButton => ({ action: Wire.object(item, 'action'), key: key, title: Wire.text(item, 'title'), event: 'press', role: Wire.text(item, 'role'), summary: '', values: {} })))
     }
     else if (Wire.text(item, 'type') === 'link') this.linkView(item)
     else if (Wire.text(item, 'type') === 'field') this.fieldView(item, key)
@@ -1235,6 +1235,18 @@ export struct ExtensionView {
   @Builder private actionMenu(button: Binding<NativeActionButton>) {
     Menu() { this.actionMenuItem(button) }
   }
+  @Builder private labeledActionButton(button: Binding<NativeActionButton>) {
+    if (Wire.text(button.value.action, 'id')) {
+      Button(button.value.title || Wire.text(button.value.action, 'id'), { type: ButtonType.Capsule })
+        .attributeModifier(ButtonStyles.secondaryFor(this.isCompact()))
+        .fontSize(Tokens.typeSize('buttonSecondary', this.isCompact()))
+        .minFontScale(Tokens.typeMinScale('buttonSecondary')).maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
+        .constraintSize({ minHeight: Tokens.touch })
+        .accessibilityText(button.value.title || Wire.text(button.value.action, 'id'))
+        .enabled(this.actionEnabled(button.value.action)).bindMenu(this.actionMenu(button))
+    }
+  }
+
   @Builder private actionButton(button: Binding<NativeActionButton>) {
     if (Wire.text(button.value.action, 'id')) Button({ type: ButtonType.Circle }) {
       SymbolGlyph($r('sys.symbol.ellipsis_circle')).fontSize(Tokens.symbolFont)

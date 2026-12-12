@@ -25,7 +25,7 @@ func TestOrchestrationPolicyPromptBudgetAndZeroGuidedDrift(t *testing.T) {
 	if reversibleSettingAutoApproved(orchestrationPolicyKey) {
 		t.Fatal("assistant.orchestration_policy must NEVER be in reversibleSettingAutoApproved")
 	}
-	// Role isolation under model_led + live switching via real assistant send dispatch (with notesCarry).
+	// Role isolation under autonomous + live switching via real assistant send dispatch (with notesCarry).
 	s, f, _ := newSupervisedService(t)
 	ctx := context.Background()
 	f.setSessions("server", proto.Session{SessionID: "conv1", Assistant: true})
@@ -44,14 +44,14 @@ func TestOrchestrationPolicyPromptBudgetAndZeroGuidedDrift(t *testing.T) {
 	if guidedPolicy != supervisionPolicy(supervisionrole.RoleMain()) {
 		t.Fatalf("guided main policy mismatch: got %d bytes, want %d", len(guidedPolicy), len(supervisionPolicy(supervisionrole.RoleMain())))
 	}
-	setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = orchestrationModelLed })
+	setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = orchestrationAutonomous })
 	mlPolicy := sendMain()
-	wantModelLed := (Settings{OrchestrationPolicy: orchestrationModelLed}).supervisionPolicyFor(supervisionrole.RoleMain())
+	wantModelLed := (Settings{OrchestrationPolicy: orchestrationAutonomous}).supervisionPolicyFor(supervisionrole.RoleMain())
 	if mlPolicy != wantModelLed {
-		t.Fatalf("model_led main policy mismatch: got %d bytes, want %d", len(mlPolicy), len(wantModelLed))
+		t.Fatalf("autonomous main policy mismatch: got %d bytes, want %d", len(mlPolicy), len(wantModelLed))
 	}
 	if strings.Contains(mlPolicy, "Direction lead:") || strings.Contains(mlPolicy, "Background supervisor:") {
-		t.Fatalf("main model_led policy leaked other role sections:\n%s", mlPolicy)
+		t.Fatalf("main autonomous policy leaked other role sections:\n%s", mlPolicy)
 	}
 	// Roll back to guided cleanly.
 	setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = orchestrationGuided })
@@ -66,7 +66,7 @@ func TestOrchestrationPolicyClassBCeremonySoftening(t *testing.T) {
 
 	t.Run("B5_review_criteria_matching", func(t *testing.T) {
 		// End-to-end toolTaskReview contrast.
-		for _, policy := range []string{orchestrationGuided, orchestrationModelLed} {
+		for _, policy := range []string{orchestrationGuided, orchestrationAutonomous} {
 			s, _, todo := newSupervisedService(t)
 			setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = policy })
 			args, _ := json.Marshal(map[string]any{
@@ -91,7 +91,7 @@ func TestOrchestrationPolicyClassBCeremonySoftening(t *testing.T) {
 	})
 
 	t.Run("B6_and_B7_task_plan_brief_and_default_role", func(t *testing.T) {
-		for _, policy := range []string{orchestrationGuided, orchestrationModelLed} {
+		for _, policy := range []string{orchestrationGuided, orchestrationAutonomous} {
 			s, _ := newQuietService(t)
 			s.briefsOptional = false
 			setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = policy })
@@ -146,9 +146,9 @@ func TestOrchestrationPolicyClassBCeremonySoftening(t *testing.T) {
 		if blocked, safety, _ := v.reworkBlockedForPolicy("", true); blocked || safety {
 			t.Fatalf("model_led should not block at round 2: blocked=%v safety=%v", blocked, safety)
 		}
-		// End-to-end toolTaskReview rework round 3 under model_led gives ROI advisory.
+		// Rework round 3 under autonomous with a stored cap of 2 (its default is 5) gives the ROI advisory.
 		s, f, todo := newSupervisedService(t)
-		setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = orchestrationModelLed })
+		setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy, v.MaxReworkRounds = orchestrationAutonomous, new(2) })
 		f.setSessions(todo.Agents[0].MachineID, proto.Session{MachineID: todo.Agents[0].MachineID, SessionID: todo.Agents[0].SessionID, Status: proto.StatusIdle})
 		s.todos.mu.Lock()
 		s.todos.todos[todo.ID].Supervision.Round = 2
@@ -170,7 +170,7 @@ func TestOrchestrationPolicyClassBCeremonySoftening(t *testing.T) {
 
 	t.Run("B9_repository_duplicate_warning", func(t *testing.T) {
 		link := "https://github.com/example/project/pull/99"
-		for _, policy := range []string{orchestrationGuided, orchestrationModelLed} {
+		for _, policy := range []string{orchestrationGuided, orchestrationAutonomous} {
 			st := &orchPolicyMemStore{
 				memStore: &memStore{},
 				repos:    map[string]repository.TaskSet{},
@@ -196,7 +196,7 @@ func TestOrchestrationPolicyClassBCeremonySoftening(t *testing.T) {
 				Role:     "worker",
 				DoneWhen: []string{"comments addressed"},
 			}}
-			warnings, dupErr := s.checkPlanRepositoryDuplicatesForPolicy(ctx, tasks, policy == orchestrationModelLed)
+			warnings, dupErr := s.checkPlanRepositoryDuplicatesForPolicy(ctx, tasks, policy == orchestrationAutonomous)
 			if policy == orchestrationGuided {
 				if dupErr == nil {
 					t.Fatalf("guided allowed duplicate repo link without distinct_from")
@@ -235,7 +235,7 @@ func TestOrchestrationPolicyClassBCeremonySoftening(t *testing.T) {
 	})
 
 	t.Run("B10_deferred_scope_without_followup", func(t *testing.T) {
-		for _, policy := range []string{orchestrationGuided, orchestrationModelLed} {
+		for _, policy := range []string{orchestrationGuided, orchestrationAutonomous} {
 			s, _, todo := newSupervisedService(t)
 			setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = policy })
 			args, _ := json.Marshal(map[string]any{
@@ -264,7 +264,7 @@ func TestOrchestrationPolicyClassBCeremonySoftening(t *testing.T) {
 		}
 		// Invalid non-empty follow_up_todo_id is STILL refused even in model_led.
 		s, _, todo := newSupervisedService(t)
-		setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = orchestrationModelLed })
+		setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = orchestrationAutonomous })
 		badArgs, _ := json.Marshal(map[string]any{
 			"todo_id":           todo.ID,
 			"verdict":           reviewAccepted,
@@ -296,7 +296,7 @@ func TestOrchestrationPolicyClassBCeremonySoftening(t *testing.T) {
 		}
 
 		// Re-park >3 times allowed up to 10 in model_led, refused in guided.
-		for _, policy := range []string{orchestrationGuided, orchestrationModelLed} {
+		for _, policy := range []string{orchestrationGuided, orchestrationAutonomous} {
 			s, _, todo := newSupervisedService(t)
 			setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = policy })
 			until := time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339)
@@ -318,6 +318,7 @@ func TestOrchestrationPolicyClassBCeremonySoftening(t *testing.T) {
 				"reason":     "Waiting for scheduled deploy window",
 				"evidence": map[string]any{
 					"kind":       "date",
+					"url":        "https://example.com/releases/window",
 					"target":     until,
 					"wake":       "scheduled deploy window opens",
 					"next_actor": nextActorExternal,
@@ -345,7 +346,7 @@ func TestOrchestrationPolicyClassBCeremonySoftening(t *testing.T) {
 		}
 
 		// briefLogMax: >40 allowed in model_led up to 100, refused in guided.
-		for _, policy := range []string{orchestrationGuided, orchestrationModelLed} {
+		for _, policy := range []string{orchestrationGuided, orchestrationAutonomous} {
 			s, _, todo := newSupervisedService(t)
 			setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = policy })
 			brief, err := s.ensureTaskBrief(ctx, todo)
@@ -383,7 +384,7 @@ func TestOrchestrationPolicyClassBCeremonySoftening(t *testing.T) {
 		}
 
 		// otherWork: different title on own active task refused in guided, allowed with advisory in model_led.
-		for _, policy := range []string{orchestrationGuided, orchestrationModelLed} {
+		for _, policy := range []string{orchestrationGuided, orchestrationAutonomous} {
 			s, f, todo := newSupervisedService(t)
 			setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = policy })
 			ag := todo.Agents[0]
@@ -417,7 +418,7 @@ func TestOrchestrationPolicyClassAHardGuardrailsMatrix(t *testing.T) {
 	t.Run("A1_owner_step_never_autostarts", func(t *testing.T) {
 		for _, step := range []string{ownerStepMoney, ownerStepOutward, ownerStepIrreversible} {
 			s, f := newQuietService(t)
-			setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = orchestrationModelLed })
+			setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = " MODEL_LED " }) // reads as guided
 			raw, _ := json.Marshal(map[string]any{"tasks": []map[string]any{{
 				"title":      "Sensitive action " + step,
 				"prompt":     "Perform sensitive step",
@@ -437,7 +438,7 @@ func TestOrchestrationPolicyClassAHardGuardrailsMatrix(t *testing.T) {
 
 	t.Run("A2_scopeRisk_still_refused", func(t *testing.T) {
 		s, _, todo := newSupervisedService(t)
-		setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = orchestrationModelLed })
+		setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = orchestrationAutonomous })
 		scopeArgs, _ := json.Marshal(map[string]any{
 			"todo_id":   todo.ID,
 			"change":    "Merge the PR and delete the old branch",
@@ -457,7 +458,7 @@ func TestOrchestrationPolicyClassAHardGuardrailsMatrix(t *testing.T) {
 
 	t.Run("A4_ownership_and_role_isolation", func(t *testing.T) {
 		s, f, todo := newSupervisedService(t)
-		setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = orchestrationModelLed })
+		setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = orchestrationAutonomous })
 		// Another conversation cannot review conv1's task.
 		args, _ := json.Marshal(map[string]any{
 			"todo_id": todo.ID,
@@ -488,7 +489,7 @@ func TestOrchestrationPolicyClassAHardGuardrailsMatrix(t *testing.T) {
 
 	t.Run("A5_ownerOnlyStop_and_assistant_workspace", func(t *testing.T) {
 		s, f, todo := newSupervisedService(t)
-		setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = orchestrationModelLed })
+		setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = orchestrationAutonomous })
 		ag := todo.Agents[0]
 		am := Device{ID: ag.MachineID, Name: "Box", Reachable: true}
 		for _, cause := range []proto.StopCause{proto.StopUser, proto.StopExit} {
@@ -518,7 +519,7 @@ func TestOrchestrationPolicyClassAHardGuardrailsMatrix(t *testing.T) {
 
 	t.Run("A6_scheduled_round_clears_user_requested", func(t *testing.T) {
 		s, f := newQuietService(t)
-		setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = orchestrationModelLed })
+		setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = orchestrationAutonomous })
 		s.schedule().NoteRound("server", "sched-chat", "sched_1", "Nightly check", time.Now())
 		s.schedule().NoteCleanRound("sched-chat", "sched_1")
 		raw, _ := json.Marshal(map[string]any{"tasks": []map[string]any{{
@@ -539,7 +540,7 @@ func TestOrchestrationPolicyClassAHardGuardrailsMatrix(t *testing.T) {
 
 	t.Run("A7_state_consistency_open_wait_and_active_agent", func(t *testing.T) {
 		s, _, todo := newSupervisedService(t)
-		setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = orchestrationModelLed })
+		setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = orchestrationAutonomous })
 		s.todos.mu.Lock()
 		s.todos.todos[todo.ID].Supervision.Waits = &OwnerWait{At: time.Now().UTC(), Reason: "Waiting for owner"}
 		s.todos.mu.Unlock()
@@ -555,7 +556,7 @@ func TestOrchestrationPolicyClassAHardGuardrailsMatrix(t *testing.T) {
 
 	t.Run("A8_anti_runaway_caps_preserved", func(t *testing.T) {
 		s, _ := newQuietService(t)
-		setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = orchestrationModelLed })
+		setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = orchestrationAutonomous })
 		many := make([]map[string]any, 9)
 		for i := range many {
 			many[i] = map[string]any{"title": "T", "prompt": "P", "machine": "box", "cwd": "/code/app"}
@@ -571,7 +572,7 @@ func TestOrchestrationPolicyClassAHardGuardrailsMatrix(t *testing.T) {
 		}
 		// Hard re-park cap (maxReparksModelLed = 10 consecutive re-parks, i.e. 11 consecutive parks) MUST still block in model_led!
 		s2, _, todo := newSupervisedService(t)
-		setSettings(t, s2, func(v *Settings) { v.OrchestrationPolicy = orchestrationModelLed })
+		setSettings(t, s2, func(v *Settings) { v.OrchestrationPolicy = orchestrationAutonomous })
 		until := time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339)
 		s2.todos.mu.Lock()
 		s2.todos.todos[todo.ID].Supervision.State = reviewParked
@@ -591,6 +592,7 @@ func TestOrchestrationPolicyClassAHardGuardrailsMatrix(t *testing.T) {
 			"reason":     "Still waiting",
 			"evidence": map[string]any{
 				"kind":       "date",
+				"url":        "https://example.com/releases/window",
 				"target":     until,
 				"wake":       "scheduled deploy window opens",
 				"next_actor": nextActorExternal,
@@ -604,7 +606,7 @@ func TestOrchestrationPolicyClassAHardGuardrailsMatrix(t *testing.T) {
 	t.Run("A9_delivery_gate_unchanged", func(t *testing.T) {
 		s, _, todo := newSupervisedService(t)
 		setSettings(t, s, func(v *Settings) {
-			v.OrchestrationPolicy = orchestrationModelLed
+			v.OrchestrationPolicy = orchestrationAutonomous
 			gate := deliveryGateMerged
 			v.DeliveryGate = &gate
 		})
@@ -686,7 +688,7 @@ func TestOrchestrationPolicyC1BacklogHintOnCloseout(t *testing.T) {
 
 	// Model-led: task_review(accepted) appends top-5 ready backlog + active/cap and does not dispatch anything.
 	sML, fML, todoML := newSupervisedService(t)
-	setSettings(t, sML, func(v *Settings) { v.OrchestrationPolicy = orchestrationModelLed })
+	setSettings(t, sML, func(v *Settings) { v.OrchestrationPolicy = orchestrationAutonomous })
 	readyShown, excluded := seedBacklog(t, sML)
 	startsBefore := len(fML.started())
 	acceptArgs, _ := json.Marshal(map[string]any{"todo_id": todoML.ID, "verdict": reviewAccepted, "note": "Verified"})
@@ -719,7 +721,7 @@ func TestOrchestrationPolicyC1BacklogHintOnCloseout(t *testing.T) {
 
 	// Model-led: todo_complete also appends backlog hint.
 	sComp, _ := newQuietService(t)
-	setSettings(t, sComp, func(v *Settings) { v.OrchestrationPolicy = orchestrationModelLed })
+	setSettings(t, sComp, func(v *Settings) { v.OrchestrationPolicy = orchestrationAutonomous })
 	plain, err := sComp.createTodo(ctx, "Manual checklist", "Done by hand", "conv1", "")
 	if err != nil {
 		t.Fatal(err)
@@ -807,7 +809,7 @@ func TestOrchestrationPolicyC2ScheduledWorkQueueInjection(t *testing.T) {
 	}
 
 	// Model-led: BOTH cleanRound and isolated RunSessionID receive bounded <persona-work-queue>.
-	setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = orchestrationModelLed })
+	setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = orchestrationAutonomous })
 	for _, sid := range []string{"clean-sched", "iso-sched"} {
 		res := s.Context(ctx, ContextParams{MachineID: "server", SessionID: sid})
 		if !strings.Contains(res.Text, "<persona-work-queue>") || !strings.Contains(res.Text, "</persona-work-queue>") {
@@ -863,6 +865,7 @@ func TestOrchestrationPolicyReparkRemainingBudget(t *testing.T) {
 			"reason":     "Waiting for scheduled deploy window",
 			"evidence": map[string]any{
 				"kind":       "date",
+				"url":        "https://example.com/releases/window",
 				"target":     until,
 				"wake":       "scheduled deploy window opens",
 				"next_actor": nextActorExternal,
@@ -873,7 +876,7 @@ func TestOrchestrationPolicyReparkRemainingBudget(t *testing.T) {
 
 	t.Run("model_led_count_4_reports_remaining_and_no_contradiction", func(t *testing.T) {
 		s, _, todo := newSupervisedService(t)
-		setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = orchestrationModelLed })
+		setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = orchestrationAutonomous })
 
 		// Direct helper check at Count == 4 (3rd consecutive re-park -> 7 remain under limit 10).
 		directAns := parkedAnswerForPolicy(todo.ID, Parked{
@@ -924,7 +927,7 @@ func TestOrchestrationPolicyReparkRemainingBudget(t *testing.T) {
 
 	t.Run("model_led_count_11_exhausts_budget_and_blocks_next", func(t *testing.T) {
 		s, _, todo := newSupervisedService(t)
-		setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = orchestrationModelLed })
+		setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = orchestrationAutonomous })
 
 		// Direct helper check at Count == 1 + maxReparksModelLed (11).
 		finalCount := 1 + maxReparksModelLed
@@ -1151,7 +1154,7 @@ func TestWorkQueuePatrolLinesReachScheduledRounds(t *testing.T) {
 			t.Fatalf("guided gave %s a work queue:\n%s", sid, res.Text)
 		}
 	}
-	setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = orchestrationModelLed })
+	setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = orchestrationAutonomous })
 	const openTag, closeTag = "<persona-work-queue>", "</persona-work-queue>"
 	for _, sid := range []string{"clean-sched", "iso-sched"} {
 		res := s.Context(ctx, ContextParams{MachineID: "server", SessionID: sid})
@@ -1182,5 +1185,13 @@ func TestWorkQueuePatrolLinesReachScheduledRounds(t *testing.T) {
 	}
 	if !strings.Contains(block, "\nActive tasks (21): ") {
 		t.Fatalf("queue lines lost:\n%s", block)
+	}
+}
+
+func TestRetireModelLedPolicyOnStartup(t *testing.T) { // the matrix and the audit are settings.TestRetireStoredModelLed
+	s := newServiceOn(t, newFakeHub().withMachine(), &memStore{})
+	_ = s.store().PutSetting(t.Context(), settingsKey, json.RawMessage(`{"main":"m1","orchestration_policy":" Model_Led "}`))
+	if s.retireModelLedPolicy(t.Context()); s.view(t.Context(), false).OrchestrationPolicyNotice != "model_led_retired" || s.settings(t.Context()).OrchestrationPolicy != orchestrationGuided {
+		t.Fatal("starting did not move the stored model_led to guided with the view's notice")
 	}
 }

@@ -57,14 +57,48 @@ final class AssistantMinimalRepliesUITests: XCTestCase {
         return app.staticTexts.matching(identifier: "chat.scrollState").matching(predicate).firstMatch
     }
 
-    @MainActor func testDefaultShowsOneQuietWorkLine() throws {
+    @MainActor func testOptInShowsOneQuietWorkLine() async throws {
         guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("compact iPhone chat") }
-        let app = assistant(runningChat)
-        let progress = work(app, value: "Working…")
+        _ = try await mock("reset")
+        let app = assistant(runningChat, pinMinimal: true)
+        let progress = work(app, value: "Working")
         XCTAssertTrue(progress.waitForExistence(timeout: 20))
         XCTAssertEqual(progress.label, "Expand steps")
+        XCTAssertEqual(progress.value as? String, "Working · 25 steps")
+        XCTAssertTrue(progress.isHittable)
         XCTAssertFalse(app.buttons.matching(identifier: "chat.tool-call").firstMatch.exists)
         XCTAssertFalse(app.staticTexts["前几处看完了，接着看剩下的。"].exists)
+        progress.tap()
+        XCTAssertEqual(progress.label, "Collapse steps")
+        XCTAssertTrue(app.buttons.matching(identifier: "chat.tool-call").firstMatch.waitForExistence(timeout: 5))
+        progress.tap()
+        XCTAssertEqual(progress.label, "Expand steps")
+    }
+
+    @MainActor func testStepsOnlyTurnSitsCloseToTheNextMessage() async throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("compact iPhone chat") }
+        _ = try await mock("reset")
+        let app = assistant(assistantChat, pinMinimal: true)
+        XCTAssertTrue(scrollProbe(app, assistantChat, containing: "newestShown=1").waitForExistence(timeout: 20))
+        _ = try await mock("say", ["user": "Check the sample draft.", "edit": "sample.txt"])
+        let steps = work(app, value: "Completed 1 step")
+        XCTAssertTrue(steps.waitForExistence(timeout: 10))
+        let nextMessage = "Summarize a different sample."
+        _ = try await mock("say", ["user": nextMessage, "text": "Checking a different sample.", "stream": "1",
+                                   "steps": "1", "ms": "80", "upto": "10"])
+        let progress = app.descendants(matching: .any)["assistant-reply-progress"].firstMatch
+        XCTAssertTrue(progress.waitForExistence(timeout: 10))
+        let next = app.staticTexts[nextMessage].firstMatch
+        XCTAssertTrue(next.waitForExistence(timeout: 5))
+        XCTAssertEqual(progress.label, "Working…")
+        let gap = next.frame.minY - steps.frame.maxY
+        XCTAssertGreaterThanOrEqual(steps.frame.height, 44)
+        XCTAssertGreaterThanOrEqual(steps.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(gap, 0)
+        XCTAssertLessThan(gap, 24, "space from the steps target to the next message text")
+        // The lower part of the target remains tappable below the text and chevron.
+        steps.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.93)).tap()
+        XCTAssertEqual(steps.label, "Collapse steps")
     }
 
     @MainActor func testReplyAndCollapsedStepsCanBeInspected() async throws {
@@ -131,14 +165,12 @@ final class AssistantMinimalRepliesUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts[finalReply].firstMatch.waitForExistence(timeout: 8))
     }
 
-    @MainActor func testPreferenceRestoresLiveRepliesAndSurvivesRelaunch() async throws {
+    @MainActor func testDefaultStreamsRepliesAndOptInSurvivesRelaunch() async throws {
         guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("compact iPhone chat") }
         _ = try await mock("reset")
         let settings = openChatSettings()
         let toggle = settings.switches["assistant-minimal-replies"].firstMatch
         XCTAssertTrue(toggle.waitForExistence(timeout: 8))
-        XCTAssertEqual(toggle.value as? String, "1")
-        tapSwitch(toggle)
         XCTAssertEqual(toggle.value as? String, "0")
         settings.terminate()
 
@@ -148,16 +180,25 @@ final class AssistantMinimalRepliesUITests: XCTestCase {
         let live = app.descendants(matching: .any)["chat.live"].firstMatch
         let streamedText = live.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", narration)).firstMatch
         XCTAssertTrue(streamedText.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.descendants(matching: .any)["assistant-reply-progress"].firstMatch.exists)
         try await finish()
         XCTAssertTrue(app.staticTexts[finalReply].firstMatch.waitForExistence(timeout: 8))
         XCTAssertFalse(work(app, value: "Completed 2 steps").exists)
+        XCTAssertFalse(app.buttons.matching(identifier: "chat.tool-call").firstMatch.exists)
         app.terminate()
+
+        let optInSettings = openChatSettings()
+        let optIn = optInSettings.switches["assistant-minimal-replies"].firstMatch
+        XCTAssertTrue(optIn.waitForExistence(timeout: 8))
+        tapSwitch(optIn)
+        XCTAssertEqual(optIn.value as? String, "1")
+        optInSettings.terminate()
 
         let reopened = openChatSettings().switches["assistant-minimal-replies"].firstMatch
         XCTAssertTrue(reopened.waitForExistence(timeout: 8))
-        XCTAssertEqual(reopened.value as? String, "0")
-        tapSwitch(reopened)
         XCTAssertEqual(reopened.value as? String, "1")
+        tapSwitch(reopened)
+        XCTAssertEqual(reopened.value as? String, "0")
     }
 
     @MainActor private func openChatSettings() -> XCUIApplication {

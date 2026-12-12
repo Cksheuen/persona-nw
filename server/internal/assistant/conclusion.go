@@ -5,17 +5,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/url"
 	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
 // Conclusion cards (#1226, docs/extensions/bots.md "Conclusions"): the owner hands out many tasks and wants one thing of
@@ -315,7 +316,7 @@ func (s *Service) decisionConclusionCard(ctx context.Context, t Todo, a acceptAs
 				return disp
 			}
 			title := s.lookupOutboundChatTitle(ctx, m.Channel, m.Target)
-			disp := formatOutboundTarget(l, m.Target, title)
+			disp := outboundtext.FormatTarget(l, m.Target, title)
 			targetDisplayCache[m.Target] = disp
 			return disp
 		}
@@ -731,6 +732,19 @@ func (s *Service) askConclusion(ctx context.Context, t Todo, in conclusionInput)
 			a.ResumeTerminal = s.todos.takeResumeTerminal(t.ID, in.Reviewer, a.AskedAt)
 		}
 		a.WhyOwner, a.Options, a.OptionLeadsFull = in.Decision.WhyOwner, in.Decision.Options, in.Decision.OptionLeadsFull
+		if slices.ContainsFunc(a.Options, func(option DecisionOption) bool { return option.GrantsExecute }) {
+			a.Options = slices.Clone(a.Options)
+			a.OptionLeadsFull = slices.Clone(a.OptionLeadsFull)
+			prefix := i18n.T(l, "assistant-reports.decision_executes") + " "
+			for index, option := range a.Options {
+				if option.GrantsExecute {
+					a.Options[index].LeadsTo = prefix + option.LeadsTo
+					if index < len(a.OptionLeadsFull) && a.OptionLeadsFull[index] != "" {
+						a.OptionLeadsFull[index] = prefix + a.OptionLeadsFull[index]
+					}
+				}
+			}
+		}
 		a.OptionFollowUps = cloneCompositeBotMessages(in.Decision.OptionFollowUps)
 		a.VisualEvidence = in.VisualEvidence.Clone()
 		if a.VisualEvidence == nil {
@@ -778,23 +792,7 @@ func lastAgent(t Todo) TodoAgent {
 	return t.Agents[len(t.Agents)-1]
 }
 
-// validWebURL returns raw trimmed when it is a well-formed http(s) URL with a non-empty host; "" otherwise.
-func validWebURL(raw string) string {
-	u := strings.TrimSpace(raw)
-	if u == "" || urlRe.FindString(u) != u {
-		return ""
-	}
-	parsed, err := url.Parse(u)
-	if err != nil || parsed.Host == "" {
-		return ""
-	}
-	switch strings.ToLower(parsed.Scheme) {
-	case "http", "https":
-		return u
-	default:
-		return ""
-	}
-}
+func validWebURL(raw string) string { return textfmt.ValidWebURL(raw) }
 
 // todoRepositoryDeliveryPR returns the first canonical delivery PR/MR URL saved in task id's repository bindings.
 // It reads saved bindings without mutating state and skips reference-role links.
@@ -944,6 +942,11 @@ func (s *Service) takeRecommendation(ctx context.Context, id string, a acceptAsk
 		return s.takeRecordedRecommendation(ctx, id, t, &a, row, msg)
 	}
 	if a.Check == "" && a.OutsideID == "" {
+		if !a.AskedAt.IsZero() {
+			if err := s.requireUnrecordedDecision(ctx, id, a.AskedAt); err != nil {
+				return acceptResult{}, err
+			}
+		}
 		sendCtx := withTaskDecisionSend(ctx, a.AskedAt)
 		if _, err := s.relayToTask(sendCtx, cmp.Or(t.Origin, supervisorOf(t)), id, msg, a.Recommend, func(cur Todo) bool {
 			return cur.DoneAt == nil && !acceptAskStale(&a, cur)
@@ -959,7 +962,11 @@ func (s *Service) takeRecommendation(ctx context.Context, id string, a acceptAsk
 	if st := s.todoDB(); st != nil {
 		at := decisionNow()
 		row.ID, row.TodoID, row.CreatedAt = "dec_"+randomHex(8), id, at
-		if ok, err := s.insertDecision(ctx, st, row); err != nil {
+		var selected DecisionOption
+		if index := slices.IndexFunc(a.Options, func(o DecisionOption) bool { return o.Label == a.Recommend }); index >= 0 {
+			selected = a.Options[index]
+		}
+		if ok, err := s.insertDecision(ctx, st, ownerDecisionProvenance(ctx, t, a, selected, row)); err != nil {
 			s.logf("task %s: conclusion decision: %v", id, err)
 		} else if ok {
 			decisionID = row.ID

@@ -9,6 +9,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/aisearch"
 	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
+	"github.com/nwverse/persona/server/internal/assistant/spaceborrow"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -422,7 +423,11 @@ func (s *Component) searchRead(ctx context.Context, st searchStore, c proto.Sess
 			cur, reset = searchCursor{history: page.History}, true
 			continue
 		}
-		rows, last, live := aisearch.IndexRows(page.Items, page.CommittedToSeq)
+		// A turn that holds a private space's one-time borrow is never indexed (spaceborrow, #29609); the cursor still
+		// moves past it.
+		items := spaceborrow.Without(c.SessionID, page.Items)
+		rows, _, _ := aisearch.IndexRows(items, page.CommittedToSeq)
+		last, live := searchMark(page.Items, page.CommittedToSeq)
 		after := max(cur.afterSeq, last)
 		history := page.History
 		if history == "" {
@@ -433,7 +438,7 @@ func (s *Component) searchRead(ctx context.Context, st searchStore, c proto.Sess
 		if err == nil {
 			writeCtx, cancel := context.WithTimeout(ctx, searchCallTimeout)
 			if err = st.PutSearchItems(writeCtx, c.MachineID, c.SessionID, history, after, rows, reset); err == nil { // the owner's lines join their queue under the same fence
-				s.host.OwnerLines(writeCtx, c, rows, page.Items)
+				s.host.OwnerLines(writeCtx, c, rows, items)
 			}
 			cancel()
 		}
@@ -454,6 +459,19 @@ func (s *Component) searchRead(ctx context.Context, st searchStore, c proto.Sess
 		}
 	}
 	return cur, false, nil
+}
+
+// searchMark is the last and live of aisearch.IndexRows over a whole page, skipped turns included, without building
+// its rows: last is the highest committed seq, live whether any item is past committed.
+func searchMark(items []proto.Item, committed *int) (last int, live bool) {
+	for _, it := range items {
+		if committed != nil && it.Seq > *committed {
+			live = true
+			continue
+		}
+		last = max(last, it.Seq)
+	}
+	return last, live
 }
 
 // searchFetch is one page of a conversation's items after a seq: unfolded, without image data.

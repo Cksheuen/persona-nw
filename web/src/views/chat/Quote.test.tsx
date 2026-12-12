@@ -20,7 +20,7 @@ describe("引用 above the composer", () => {
     expect(quoteSource({ text: "x" })).toBe("引用");
     const html = renderToStaticMarkup(<QuoteBar quote={{ text: reply, from: "Persona" }} onRemove={() => {}} />);
     expect(html).toContain("结论 第一条：改好了 第二条 code 里面的引用");
-    const summary = /<span class="line-clamp-2[^"]*">([^<]*)<\/span>/.exec(html)?.[1] ?? "";
+    const summary = /<span class="line-clamp-2[^"]*"[^>]*>([^<]*)<\/span>/.exec(html)?.[1] ?? "";
     expect(summary).toBe("结论 第一条：改好了 第二条 code 里面的引用");
     expect(html).toContain("line-clamp-2");
     expect(html).toContain('aria-label="取消引用"');

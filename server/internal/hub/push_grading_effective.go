@@ -40,7 +40,7 @@ func evaluatePushGradingEffective(
 		level = assistantwire.LevelP2
 	}
 	outcome := pushGradingOutcome{Allow: true, Level: level}
-	if policy.system || !cfg.Enabled {
+	if policy.system || policy.scheduledBriefing || !cfg.Enabled {
 		return outcome
 	}
 
@@ -187,6 +187,19 @@ func evaluatePushGradingDecision(
 		inputLevel = assistantwire.LevelP0
 	} else if policy.done && policy.level == "" {
 		inputLevel = assistantwire.LevelP2
+	}
+
+	// A scheduled briefing's first-turn notify_user is an owner-approved delivery of the briefing itself: push
+	// grading, including active attention modes, must not hold or silence it. The policy flag is set only when the
+	// assistant marks the notification and push grading is on, so this never weakens the default decision gate.
+	if policy.scheduledBriefing {
+		return pushGradingEvaluation{
+			Allow:          true,
+			InputLevel:     inputLevel,
+			EffectiveLevel: inputLevel,
+			Action:         "push",
+			Source:         "scheduled_briefing",
+		}
 	}
 
 	// Hub system alerts (pairing, computer joining) are always P0 and are never

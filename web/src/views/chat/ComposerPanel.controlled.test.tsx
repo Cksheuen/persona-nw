@@ -21,6 +21,10 @@ vi.mock("../../lib/api", async (orig) => ({
 }));
 vi.mock("../../lib/store", () => ({
   useStore: (selector: (s: unknown) => unknown) => mocks.useStore(selector),
+  // the panel's placements (#29317) load ui-placements-client, which subscribes to these when it loads; no test sends one
+  onHubEvent: () => () => {},
+  onUIPlacementMessage: () => () => {},
+  onAppSocket: () => () => {},
 }));
 vi.mock("./useSkillCatalog", () => ({
   useSkillCatalog: (...args: unknown[]) => mocks.useSkillCatalog(...(args as [])),

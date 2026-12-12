@@ -31,11 +31,15 @@ function mount() {
   const root = createRoot(host);
   return {
     host,
-    render: (items: Item[], main: boolean) => act(async () => {
-      root.render(chatLines(items, { main, background: main }).map((line) => (
-        <ChatLineView key={line.id} line={line} mid="demo" sid="chat" expandFold={async () => {}} />
-      )));
-    }),
+    render: async (items: Item[], main: boolean) => {
+      await act(async () => {
+        root.render(chatLines(items, { main, background: main }).map((line) => (
+          <ChatLineView key={line.id} line={line} mid="demo" sid="chat" expandFold={async () => {}} />
+        )));
+      });
+      // The source block loads lazily (SegmentView, #29142).
+      await act(async () => vi.dynamicImportSettled());
+    },
     close: () => { act(() => root.unmount()); host.remove(); forgetExpanded(); },
   };
 }
@@ -50,8 +54,10 @@ it.each([false, true])("folds an Inbox relay without disguising it as an owner m
       const round = host.querySelector('[data-background-round="notice"]')!;
       const toggle = round.querySelector("button")!;
       expect(toggle.getAttribute("aria-expanded")).toBe("false");
-      expect(round.textContent).toContain("Task Release check");
-      expect(round.textContent).not.toContain("@Task Release check");
+      // A notice's title drops the "Task " prefix older hubs add (displaySourceTitle, #29142).
+      expect(round.textContent).toContain("Release check");
+      expect(round.textContent).not.toContain("Task Release check");
+      expect(round.textContent).not.toContain("@Release check");
       expect(host.querySelector("[data-message-source]")).toBeNull();
       await act(async () => toggle.click());
       await act(async () => vi.dynamicImportSettled());
@@ -60,8 +66,9 @@ it.each([false, true])("folds an Inbox relay without disguising it as an owner m
     const toggle = card.querySelector("button")!;
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(card.querySelector("[data-source-folded]")).not.toBeNull();
-    expect(card.textContent).toContain("Task Release check");
-    expect(card.textContent).not.toContain("@Task Release check");
+    expect(card.textContent).toContain("Release check");
+    expect(card.textContent).not.toContain("Task Release check");
+    expect(card.textContent).not.toContain("@Release check");
     expect(card.querySelector("persona-untrusted-inbox-event")).toBeNull();
     await act(async () => toggle.click());
     expect(toggle.getAttribute("aria-expanded")).toBe("true");

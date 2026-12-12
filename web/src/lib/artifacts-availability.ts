@@ -63,7 +63,19 @@ const subscribe = (listener: () => void) => {
   };
 };
 
+const subscribePassive = (listener: () => void) => {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+};
+
 /** Whether Web Publishing is configured on this Hub (`null` until known). */
 export function useArtifactsEnabled(): boolean | null {
   return useSyncExternalStore(subscribe, getArtifactsEnabled, () => null);
+}
+
+/** Side-effect-free read of the already-loaded Web Publishing flag (never triggers a network fetch). */
+export function useLoadedArtifactsEnabled(): boolean | null {
+  return useSyncExternalStore(subscribePassive, getArtifactsEnabled, () => null);
 }

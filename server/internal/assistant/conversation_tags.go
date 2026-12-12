@@ -82,6 +82,18 @@ func (s *Service) conversationTagsRecords() (map[string]*conversationTags, bool)
 	return maps.Clone(b.m), true
 }
 
+func (s *Service) stageConversationDefaultTagsLocked(ctx context.Context, machine, id string, tags []string, groups []assistantwire.ConversationGroup) (map[string]*conversationTags, error) {
+	if !s.tagsLocked(ctx) {
+		return nil, errors.New("conversation tags could not be read")
+	}
+	if s.tags.m[id] != nil {
+		return nil, nil
+	}
+	next := maps.Clone(s.tags.m)
+	next[id] = &conversationTags{MachineID: machine, Tags: convtags.OneGroup(nil, tags, groups), At: time.Now().UTC(), By: titleByAssistant}
+	return next, nil
+}
+
 // setConversationTags replaces conversation id's tags after normalization; by is who asked (user | assistant). It
 // reports whether anything changed. A conversation that cannot be read (deleted, unknown) is refused.
 func (s *Service) setConversationTags(ctx context.Context, machine, id string, tags []string, by string) (bool, error) {

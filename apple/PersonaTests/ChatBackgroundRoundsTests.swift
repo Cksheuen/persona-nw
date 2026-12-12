@@ -103,6 +103,61 @@ import PersonaWire
         #expect(ChatLines.backgroundSummary([relayed(), answer], results: [:], source: nil) == "Merged review.")
     }
 
+    @Test func collapsedSummaryUsesFoldedFinishArguments() {
+        var finish = item(2, kind: .toolUse)
+        finish.toolName = "persona_call"
+        finish.toolUseID = "finish"
+        finish.toolInput = .object([
+            "name": .string("supervision_finish"),
+            "arguments": .object(["summary": .string("The checks passed.")]),
+        ])
+        #expect(ChatLines.backgroundSummary([relayed(), finish], results: [:], source: nil) == "The checks passed.")
+    }
+
+    @Test func inboxFallbackKeepsItsSourceAndCoalescesOnlyTheMatchingReceipt() {
+        var notice = item(1, role: "user", text: """
+            Inbox auto-forward fallback for task "Release review" (release-task)
+            Canonical URL: https://example.com/review/1
+            Fallback reason: Agent unavailable
+
+            <persona-untrusted-inbox-event>
+            source: example
+            inbox_item_id: release-event
+            ---
+            The release checks have finished.
+            </persona-untrusted-inbox-event>
+            """)
+        notice.source = .object(["kind": .string("notice"), "title": .string("Task Release review")])
+        func receipt(_ id: String, task: String, event: String) -> FeedItem {
+            FeedItem(id: id, conversation: "main", at: Date(timeIntervalSince1970: 1), kind: .routed, ref: task, body: .object([
+                "from": .string("assistant"), "todo_forward_status": .string("fallback"), "inbox_item": .string(event),
+                "canonical_url": .string("https://example.com/review/1"),
+            ]))
+        }
+        let matching = receipt("matching", task: "release-task", event: "release-event")
+        let otherTask = receipt("other-task", task: "another-task", event: "release-event")
+        let otherEvent = receipt("other-event", task: "release-task", event: "another-event")
+        let feed = [matching, otherTask, otherEvent]
+        let chat = build([notice])
+        let lines = ChatLines.mergeFeed(chat, feed, compactBackgroundSources: true)
+
+        #expect(lines.contains { $0.holds(notice.id) })
+        #expect(!lines.contains { $0.id == "feed-matching" })
+        #expect(lines.contains { $0.id == "feed-other-task" })
+        #expect(lines.contains { $0.id == "feed-other-event" })
+        #expect(ChatLines.mergeFeed([], [matching], compactBackgroundSources: true).map(\.id) == ["feed-matching"])
+        #expect(ChatLines.mergeFeed(chat, feed).contains { $0.id == "feed-matching" })
+
+        var compacted = notice
+        compacted.text = compacted.text?.replacingOccurrences(of: "inbox_item_id: release-event\n", with: "")
+        #expect(ChatLines.mergeFeed(build([compacted]), [matching], compactBackgroundSources: true)
+            .contains { $0.id == "feed-matching" })
+
+        notice.source = nil
+        let ownerLines = ChatLines.mergeFeed(build([notice]), feed, compactBackgroundSources: true)
+        #expect(ownerLines.contains { $0.id == "feed-matching" })
+    }
+
     @Test(arguments: [nil, false, true] as [Bool?])
     func routineRelayRepliesRequireOptIn(relayPreference: Bool?) {
         let answer = item(2, text: "The delegated check finished"), items = [relayed(), answer]
@@ -404,6 +459,31 @@ import PersonaWire
     }
 
     // MARK: The setting
+
+    @Test func routineReplyPreferenceDoesNotWriteWhileBackgroundFoldingIsOff() async throws {
+        let hub = FakeHub()
+        let model = AppModel(stateFolder: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+        model.linkHooksForTests = (transport: try #require(hub.client.transport), socket: { SyncSocket() })
+        model.connectOnly(.demo)
+        let path = "/api/v1/assistant"
+        let expanded = #"{"machine_id":"m","launcher":"","cwd":"/tmp","conversations":[],"main_background_folded":false,"fold_routine_relay_replies":true}"#
+        let folded = #"{"machine_id":"m","launcher":"","cwd":"/tmp","conversations":[],"main_background_folded":true,"fold_routine_relay_replies":true}"#
+        let relayOff = #"{"machine_id":"m","launcher":"","cwd":"/tmp","conversations":[],"main_background_folded":true,"fold_routine_relay_replies":false}"#
+        model.assistantSettingsSaved(try JSON.decoder.decode(APIClient.AssistantState.self, from: Data(expanded.utf8)))
+
+        await model.setRoutineRelayReplies(false)
+        #expect(hub.sent("PUT", path).isEmpty)
+        #expect(model.assistantConfig?.foldRoutineRelayReplies == true)
+
+        hub.on("PUT", path, json: folded)
+        await model.setMainBackgroundFolded(true)
+        #expect(model.assistantConfig?.foldRoutineRelayReplies == true)
+
+        hub.on("PUT", path, json: relayOff)
+        await model.setRoutineRelayReplies(false)
+        #expect(hub.sent("PUT", path).count == 2)
+        #expect(model.assistantConfig?.foldRoutineRelayReplies == false)
+    }
 
     @Test func settingDecodesOnWhenMissing() throws {
         func decode(_ json: String) throws -> APIClient.AssistantState {

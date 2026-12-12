@@ -73,49 +73,72 @@ func (a *artifactIngress) enter(remoteAddr, tokenHash string, isHTML bool, limit
 	if a.active >= 64 {
 		return nil, false
 	}
-	consume := func(key string, ratePerSec, burst float64) bool {
+	prepare := func(key string, ratePerSec, burst float64) (artifactBucket, bool) {
 		b, ok := a.buckets[key]
 		if !ok {
-			if len(a.buckets) >= 8192 {
-				oldest, at := "", now
-				for k, v := range a.buckets {
-					if !v.timeSeen.After(at) {
-						oldest, at = k, v.timeSeen
-					}
-				}
-				delete(a.buckets, oldest)
-			}
 			b = artifactBucket{credit: burst, at: now}
 		}
-		b.credit = min(burst, b.credit+now.Sub(b.at).Seconds()*ratePerSec)
-		b.at, b.timeSeen = now, now
-		if b.credit < 1 {
-			a.buckets[key] = b
-			return false
+		if elapsed := now.Sub(b.at); elapsed > 0 {
+			b.credit = min(burst, b.credit+elapsed.Seconds()*ratePerSec)
 		}
-		b.credit--
+		b.at, b.timeSeen = now, now
+		return b, ok
+	}
+	store := func(key string, b artifactBucket, existed bool, keepKey string) {
+		if !existed && len(a.buckets) >= 8192 {
+			var oldest string
+			var at time.Time
+			for k, v := range a.buckets {
+				if k == keepKey {
+					continue
+				}
+				if oldest == "" || v.timeSeen.Before(at) {
+					oldest, at = k, v.timeSeen
+				}
+			}
+			if oldest != "" {
+				delete(a.buckets, oldest)
+			}
+		}
 		a.buckets[key] = b
-		return true
 	}
 
 	if isHTML {
+		ipKeyFull := "html:ip:" + ipKey
 		ipRate := float64(limits.RateLimitIPPerMin) / 60.0
 		ipBurst := max(10.0, float64(limits.RateLimitIPPerMin)/4.0)
-		if !consume("html:ip:"+ipKey, ipRate, ipBurst) {
+		ipB, ipExisted := prepare(ipKeyFull, ipRate, ipBurst)
+		if ipB.credit < 1 {
+			store(ipKeyFull, ipB, ipExisted, "")
 			return nil, false
 		}
 		if tokenHash != "" {
+			tokKeyFull := "html:tok:" + tokenHash
 			tokRate := float64(limits.RateLimitTokenPerMin) / 60.0
 			tokBurst := max(15.0, float64(limits.RateLimitTokenPerMin)/4.0)
-			if !consume("html:tok:"+tokenHash, tokRate, tokBurst) {
+			tokB, tokExisted := prepare(tokKeyFull, tokRate, tokBurst)
+			if tokB.credit < 1 {
+				store(tokKeyFull, tokB, tokExisted, "")
 				return nil, false
 			}
+			ipB.credit--
+			tokB.credit--
+			store(ipKeyFull, ipB, ipExisted, "")
+			store(tokKeyFull, tokB, tokExisted, ipKeyFull)
+		} else {
+			ipB.credit--
+			store(ipKeyFull, ipB, ipExisted, "")
 		}
 	} else {
 		// Subresources do not consume the HTML page-open bucket; guard with a generous safety ceiling.
-		if !consume("asset:ip:"+ipKey, 20.0, 200.0) {
+		assetKeyFull := "asset:ip:" + ipKey
+		b, existed := prepare(assetKeyFull, 20.0, 200.0)
+		if b.credit < 1 {
+			store(assetKeyFull, b, existed, "")
 			return nil, false
 		}
+		b.credit--
+		store(assetKeyFull, b, existed, "")
 	}
 
 	a.active++

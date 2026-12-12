@@ -10,8 +10,11 @@ import (
 // ---- the todos (the assistant's, docs/assistant/todos.md) ----
 
 const (
-	RouteTodoReconcileConfirm = "POST /api/v1/todos/{id}/reconcile/confirm"
-	RouteTodoReconcileDismiss = "POST /api/v1/todos/{id}/reconcile/dismiss"
+	RouteTodoReconcileConfirm  = "POST /api/v1/todos/{id}/reconcile/confirm"
+	RouteTodoReconcileDismiss  = "POST /api/v1/todos/{id}/reconcile/dismiss"
+	RouteTodoConditionRead     = "GET /api/v1/todos/{id}/condition"
+	RouteTodoConditionWrite    = "PUT /api/v1/todos/{id}/condition"
+	RouteTodoConditionEvaluate = "POST /api/v1/todos/{id}/condition/evaluate"
 
 	TodoFieldsNotes       = "notes"
 	CodeInvalidTodoFields = "invalid_todo_fields"
@@ -35,8 +38,11 @@ var todoRoutes = []string{
 	"PUT /api/v1/todos/{id}/external-run",                  // link or update a generic external workflow run under todos_v2 (todo_external_run.go, #16160)
 	"DELETE /api/v1/todos/{id}/external-run",               // unlink the external run without deleting the to-do (todo_external_run.go, #16160)
 	"POST /api/v1/todos/{id}/send-result",                  // release the task's reporting wait
-	RouteTodoReconcileConfirm,                              // owner confirms one evidence-bound close proposal
-	RouteTodoReconcileDismiss,                              // owner dismisses one evidence fingerprint idempotently
+	RouteTodoConditionRead,
+	RouteTodoConditionWrite,
+	RouteTodoConditionEvaluate,
+	RouteTodoReconcileConfirm, // owner confirms one evidence-bound close proposal
+	RouteTodoReconcileDismiss, // owner dismisses one evidence fingerprint idempotently
 }
 
 func init() { Routes = append(Routes, todoRoutes...) }
@@ -45,9 +51,10 @@ func init() { Routes = append(Routes, todoRoutes...) }
 // quiet (#1731: no pushes, badges or Live
 // Activity; those of quiet tasks open or done in the last week). Small, whole every time.
 type TodoReport struct {
-	Links     []TodoLink   `json:"links"`
-	Completed []TodoLink   `json:"completed,omitempty"` // display-only ownership; never active work or supervision
-	Quiet     []SessionRef `json:"quiet,omitempty"`
+	Links     []TodoLink                 `json:"links"`
+	Completed []TodoLink                 `json:"completed,omitempty"` // display-only ownership; never active work or supervision
+	Quiet     []SessionRef               `json:"quiet,omitempty"`
+	Origins   map[string]proto.WorkState `json:"origins,omitempty"` // origin conversation -> unified todo counts (#29846)
 }
 
 // TodoLink is one session association: active in Links, display-only history in Completed.

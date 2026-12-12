@@ -9,6 +9,19 @@ const dictation = vi.hoisted(() => ({
     cancel: ReturnType<typeof vi.fn>;
   }>,
 }));
+const apiMock = vi.hoisted(() => ({
+  api: vi.fn(async (_path: string) => ({ to_seq: 10, items: [] as unknown[] })),
+  queueToSession: vi.fn(() => ({ sent: Promise.resolve(true) })),
+}));
+
+vi.mock("../../lib/api", () => ({
+  api: apiMock.api,
+  sessionPath: (mid: string, sid: string) => `/machines/${mid}/sessions/${sid}`,
+}));
+
+vi.mock("../../lib/outbox", () => ({
+  queueToSession: apiMock.queueToSession,
+}));
 
 vi.mock("../../views/chat/dictation-hub", () => ({
   HubDictationSession: class {
@@ -26,6 +39,8 @@ import { browserVoice } from "./call-voice";
 beforeEach(() => {
   vi.useFakeTimers();
   dictation.instances = [];
+  apiMock.api.mockReset().mockResolvedValue({ to_seq: 10, items: [] });
+  apiMock.queueToSession.mockReset().mockReturnValue({ sent: Promise.resolve(true) });
 });
 
 afterEach(() => {
@@ -114,5 +129,45 @@ describe("browserVoice cancellation and dictation finalization", () => {
     session.cb.done();
     expect(await p).toBe("when does the beta ship");
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("aborts ask() polling immediately on cut() and clears its timer without extra fetches", async () => {
+    vi.stubGlobal("speechSynthesis", undefined);
+    const v = browserVoice({ machineId: "m1", conversationId: "c1", language: "en", muted: () => false });
+    let result: string | null | undefined;
+    const p = v.ask("when does the beta ship?").then((res) => {
+      result = res;
+    });
+    // Let initial latest-items fetch and queueToSession settle into the poll sleep.
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+    expect(apiMock.api).toHaveBeenCalledTimes(1);
+    expect(result).toBeUndefined();
+
+    v.cut();
+    for (let i = 0; i < 4; i++) await Promise.resolve();
+    expect(result).toBeNull();
+    await p;
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(apiMock.api).toHaveBeenCalledTimes(1);
+  });
+
+  it("aborts ask() polling immediately on close() without issuing a post-close fetch", async () => {
+    vi.stubGlobal("speechSynthesis", undefined);
+    const v = browserVoice({ machineId: "m1", conversationId: "c1", language: "en", muted: () => false });
+    let result: string | null | undefined;
+    const p = v.ask("who owns release notes?").then((res) => {
+      result = res;
+    });
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+    expect(apiMock.api).toHaveBeenCalledTimes(1);
+
+    v.close();
+    for (let i = 0; i < 4; i++) await Promise.resolve();
+    expect(result).toBeNull();
+    await p;
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(apiMock.api).toHaveBeenCalledTimes(1);
   });
 });

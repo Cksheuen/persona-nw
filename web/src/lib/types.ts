@@ -2,6 +2,7 @@ import type { TodoReadMetadata } from "./todo-board-wire";
 import type { PendingCard } from "./card-actions-wire";
 import type { AgentPhase, AgentView } from "./agent-view-wire";
 import type { PromptCache } from "./prompt-cache-wire";
+import type { PlanSnapshot } from "./plan-snapshot-wire";
 import type { SessionClearSupport } from "./session-clear-support-wire";
 import type { UsageCard } from "./tokens";
 import type { RuleSuggestion } from "./rule-suggestion";
@@ -119,9 +120,13 @@ export interface MeshHub {
 }
 
 /** A plan or task list a folded call wrote (the hub keeps it with the fold, transcript.foldTaskSnapshots): `replace:
- *  "todo"` is a TodoWrite's whole list. */
+ *  "todo"` is a TodoWrite's whole list, `replace: "task"` a TaskList's; without it, the entries are the items a
+ *  TaskCreate or TaskUpdate changed. The chat draws a fold's `plan_snapshot` (the plan the hub counted); it reads these only
+ *  for a TodoWrite's list from an older hub. */
 export interface FoldTaskSnapshot {
   replace?: string;
+  /** A TaskCreate's: the status its task has when the entry names none. */
+  fallback_status?: string;
   entries: { id: string; subject?: string; description?: string; status?: string }[];
   source_item_id: string;
   source_tool_use_id: string;
@@ -219,6 +224,13 @@ export interface SessionCapabilities {
 /** A session's work state (docs/assistant/agent-work.md): working, blocked on a named precondition, or done. */
 export interface WorkState {
   phase: "working" | "blocked" | "done" | "";
+  /** Unified child-work counts (#29846): managed todos, native subagents, workflows and child sessions. Present with
+   *  an empty phase when the conversation has no turn-triage state. Absent from older hubs. */
+  running?: number;
+  needs_you?: number;
+  failed?: number;
+  /** Units that finished within the last 24 hours. */
+  done_recent?: number;
   /** End of this turn, unlike state_since which changes when a reply is read or the hub restarts. */
   turn_at?: string;
   /** What a blocked one waits on: user (a decision), agent, external (a deploy, CI, a time), transient (a model error). */
@@ -875,6 +887,9 @@ export interface Item {
   is_error?: boolean;
   /** The runtime's own outcome, when the node recorded one (docs/protocol/protocol.md "Tool outcomes"). */
   outcome?: { status?: string; exit_code?: number };
+  /** A plan call's result: the whole plan right after the call changed it, as the hub counts it (proto.Item.PlanSnapshot,
+   *  #29553). Absent when the call changed nothing, and from an older hub. */
+  plan_snapshot?: PlanSnapshot;
   full_size?: number;
   /** Opaque identity of the source record when an item ID names only a position. */
   source_fingerprint?: string;
@@ -883,7 +898,7 @@ export interface Item {
   narration?: boolean;
   codex_heartbeat_quiet?: boolean;
   task?: TaskNote;
-  fold?: { items: number; tools: number; thoughts: number; until?: string; through_seq: number; through_id?: string; images?: FoldImage[]; tasks?: FoldTaskSnapshot[]; latest_thinking?: Item; supervision_user?: boolean; changes?: FoldChange[] | null; usage?: TokenUsage[]; sources?: FoldSource[]; botmux?: Botmux[]; tool_views?: FoldToolView[] };
+  fold?: { items: number; tools: number; thoughts: number; until?: string; through_seq: number; through_id?: string; images?: FoldImage[]; tasks?: FoldTaskSnapshot[]; plan_snapshot?: PlanSnapshot; latest_thinking?: Item; supervision_user?: boolean; changes?: FoldChange[] | null; usage?: TokenUsage[]; sources?: FoldSource[]; botmux?: Botmux[]; tool_views?: FoldToolView[] };
   /** Out-of-band declarative UI views returned by a tool call (#14730); never sent to model runtimes. */
   tool_views?: unknown[];
   image?: { mime: string; data?: string; lazy?: boolean; size?: number; width?: number; height?: number; version?: string; source_machine?: string };
@@ -1231,6 +1246,17 @@ export interface SenderOption {
   hint?: string;
 }
 
+/** The outgoing message of one send/reply call, as the node's gate read it. Every field is optional. */
+export interface ApprovalMessagePreview {
+  target_name?: string;
+  target_id?: string;
+  target_kind?: "group" | "dm" | "topic" | "";
+  mentions?: string[];
+  body?: string;
+  /** True only when `body` was cut at the transport cap. */
+  truncated?: boolean;
+}
+
 /** Static display facts from the node's examination of the submitted command. */
 export interface GatedCommandSummary {
   risk: "read" | "write" | "unknown";
@@ -1279,6 +1305,8 @@ export interface Interaction {
   plan_then?: string;
   tool_input?: Record<string, unknown>;
   gated_command?: GatedCommandSummary;
+  /** The outgoing message of one recognized send/reply, drawn up front on the card. Display only; absent when the call was not parsed. */
+  message_preview?: ApprovalMessagePreview;
   /** The manager proved this shell card's command only reads (`docs/protocol/protocol.md`, "Read-only commands"). */
   read_only_command?: boolean;
   /** A trusted connector gate marked this as an outward write on behalf of the owner. */
@@ -1424,6 +1452,15 @@ export interface Launcher {
   /** Where it starts the session when not in a terminal: "claude_desktop" (the launcher `claude-desktop`, Claude's desktop
    *  app, #5480) or "codex_app" (`codex-app`, the Codex App, #5726); lib/desktop-start.ts. Absent for every other one. */
   source?: string;
+  /** `agy-profile:<id>` when this launcher represents an Antigravity account profile (proto.Launcher.QuotaScope);
+   *  empty for all other launchers or older hubs that do not advertise the scope. */
+  quota_scope?: string;
+  /** The AGY profile id when this launcher is an Antigravity profile launcher (proto.Launcher.ProfileID).
+   *  Empty for the default agy launcher (no profile) or every non-AGY launcher. */
+  profile_id?: string;
+  /** Per-profile isolation: "file" for each AGY profile, "keychain" when the default AGY account uses the macOS keychain
+   *  (proto.Launcher.IsolationMode). Absent for non-AGY launchers. */
+  isolation_mode?: string;
   /** How its last check or start went on the computer the list is for (GET /machines/{mid}/launchers,
    *  docs/server/launcher-health.md); absent: never checked, a failure too old to count, or an older hub. */
   health?: LauncherHealth;
@@ -1476,9 +1513,18 @@ export interface AutoFreshSegmentSettings {
   idle_minutes_max: number;
   min_compactions_default: number;
   min_compactions_max: number;
+  // Older managers omit the item and token settings.
+  max_items?: number;
+  max_items_default?: number;
+  max_items_max?: number;
+  max_tokens?: number;
+  max_tokens_default?: number;
+  max_tokens_max?: number;
 }
 
 export interface AssistantInfo extends TodoReadMetadata {
+  /** Omitted by older hubs; zero is an authoritative empty list. */
+  sidebar?: { unarchived_chat_count: number } | null;
   /** The assistant can save and track an owner-confirmed move in its main chat. */
   machine_handoffs?: boolean;
   /** Opt in to the Sorting model for complex approval explanations. Omitted by older managers. */
@@ -1529,7 +1575,7 @@ export interface AssistantInfo extends TodoReadMetadata {
   /** The background supervisor's conversation (#4927, lib/background-supervisor.ts): its session id once the hub made
    *  it; absent before that and from an older hub. Read-only. */
   background_supervisor?: string;
-  /** Unified experimental To-dos & Tasks Labs toggle (#14538, #14584); off by default and absent from older hubs. */
+  /** Compatibility signal for managers using the unified to-do projection. */
   todos_v2?: boolean;
   /** Task Kernel Labs toggle (#19908). On by default and absent from older hubs. */
   tasks_kernel?: boolean;
@@ -1545,7 +1591,7 @@ export interface AssistantInfo extends TodoReadMetadata {
   todos_v2_quiet_hours?: string;
   /** Digest batching window in minutes (0, 30, 60, or 120) for non-urgent notifications under todos_v2 (#16433). */
   todos_v2_digest_window_minutes?: TodosV2DigestWindowMinutes;
-  /** Unified experimental Integrations & Extensions Labs toggle (#14802, #14805); off by default and absent from older hubs. */
+  /** Older managers may not support editing channel routes. */
   integrations_v2?: boolean;
   /** Experimental chat timeline highlights Labs toggle (#18813, #18863); off by default and absent from older hubs. */
   timeline_highlights?: boolean;
@@ -1553,8 +1599,6 @@ export interface AssistantInfo extends TodoReadMetadata {
   collaboration_roles?: boolean;
   /** Experimental Agents Highlights tab Labs toggle (#18803, #18807); off by default and absent from older hubs. */
   agents_highlights?: boolean;
-  /** Legacy Settings preview value that older hubs can still include in their profiles. */
-  settings_v2?: boolean;
   /** Visual answer density preference: "auto" (default), "compact", or "text_only". */
   visual_answers_density?: "auto" | "compact" | "text_only";
   /** Phase 1 borderless container & semantic `--p-*` theme injection Lab toggle; off by default. */
@@ -1563,6 +1607,10 @@ export interface AssistantInfo extends TodoReadMetadata {
   visual_answers_lane2b?: boolean;
   /** Reuse dependency build caches between Git worktrees Labs toggle; off by default and absent from older managers. */
   worktree_build_cache?: boolean;
+  /** Separate chats and dispatched/local work in the sidebar Labs toggle; off by default and absent from older managers. */
+  sidebar_derived_nav?: boolean;
+  /** More legible chat work rows Labs toggle (#30031); off by default and absent from older managers. */
+  readable_work_rows?: boolean;
   /** Additive receipts for Labs experiments. Older managers omit the field. */
   labs_seen?: string[];
   conversations: Session[];

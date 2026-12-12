@@ -1,3 +1,5 @@
+import PersonaModuleAPI
+import PersonaWire
 import SwiftUI
 import UIKit
 import UIKit.UIGestureRecognizerSubclass
@@ -16,8 +18,9 @@ final class MessageMenu {
     var raised: Bool { lift != nil || link != nil }
     /// Where the press landed, in the message row's coordinates (`MessageMenu.row`), where the bar is placed.
     var anchor: CGPoint = .zero
-    /// Text shown in the Mac's Select Text window (iOS selects in place, `inPlace`).
-    var selecting: SelectableText?
+    /// A shortcut asks the message's existing lift to open in text selection mode.
+    @ObservationIgnored var selectAfterLift: String?
+    var turnUsage: ReplyUsageView?
     /// The lifted message's words selected where they are (#603, `LiftSelection.swift`): a second long press on it, or
     /// Select Text. nil: lifted with its bar.
     var inPlace: InPlaceSelect?
@@ -48,6 +51,7 @@ final class MessageMenu {
     @ObservationIgnored var editByID: ((String, String) -> Void)?
     /// Per-message edit & rewind eligibility (#18238); nil uses legacy bar defaults.
     @ObservationIgnored var editEligibility: (String) -> RewindEditEligibility? = { _ in nil }
+    @ObservationIgnored var shortcutEligibility: ((Item) -> RewindEditEligibility?)?
     /// Whether the chat is currently showing a read-only historical branch (hides Edit / Rewind / Fork).
     @ObservationIgnored var viewingHistory: () -> Bool = { false }
     /// Branch to New Chat (#2137): a new conversation from the reply with this item id. canFork: the chat's session can.
@@ -84,8 +88,21 @@ final class MessageMenu {
     @ObservationIgnored private var copyToastTask: Task<Void, Never>?
     #endif
 
-    func copy(_ text: String, to pasteboard: UIPasteboard = .general) {
-        pasteboard.string = text
+    func copy(_ text: String, asMarkdown: Bool = true, to pasteboard: UIPasteboard = .general) {
+        if asMarkdown {
+            RichClipboard.copyMarkdown(text, to: pasteboard)
+        } else {
+            pasteboard.string = text
+        }
+        confirmCopy()
+    }
+
+    func copySelection(_ selection: NSAttributedString, to pasteboard: UIPasteboard = .general) {
+        RichClipboard.copy(ReplyText.copyText(selection), formatted: ReplyText.richCopy(selection), to: pasteboard)
+        confirmCopy()
+    }
+
+    private func confirmCopy() {
         Haptics.success()
         #if os(iOS)
         let toast = Toast(String(localized: "Copied to clipboard"), style: .success, duration: .milliseconds(1_200))
@@ -129,6 +146,7 @@ final class MessageMenu {
     }
 
     func close() {
+        selectAfterLift = nil
         if selected != nil || lift != nil || inPlace != nil || link != nil {
             withAnimation(Theme.Motion.conceal) {
                 selected = nil
@@ -183,6 +201,7 @@ struct MessageCopyToast: View {
 struct RewindAsk: Identifiable, Equatable {
     var id: String
     var text: String
+    var restore: Rewind.Restore? = nil
 }
 
 struct SelectableText: Identifiable {
@@ -350,9 +369,11 @@ extension View {
     /// session's Claude), for a forward's author.
     /// delete: one only on this phone ends in Delete (#4626), on the bar and in the plain context menu alike.
     func messageActionBar(id: String, text: String, isUser: Bool, date: Date? = nil, pending: Bool = false, from: String? = nil,
-                          delete: MessageBarDelete? = nil, starItem: Item? = nil, showsStar: Bool = true) -> some View {
-        modifier(MessageActionBarHost(id: id, text: text, isUser: isUser, date: date, pending: pending, from: from,
-                                      delete: delete, starItem: starItem, showsStar: showsStar))
+                          delete: MessageBarDelete? = nil, starItem: Item? = nil, showsStar: Bool = true,
+                          showsShortcuts: Bool = true) -> some View {
+        let bar = MessageBarInfo(id: id, text: text, isUser: isUser, date: date, pending: pending, from: from,
+                                 delete: delete, starItem: starItem, showsShortcuts: showsShortcuts)
+        return modifier(MessageActionBarHost(bar: bar, showsStar: showsStar))
     }
 }
 
@@ -385,7 +406,14 @@ private struct MessageLongPress<P: View>: ViewModifier {
                     capturing = true
                 })
                 // The screenshot switches (`showMenu`, `showRewind`) pick a message without a press.
-                .onChange(of: menu.selected == id) { _, on in if on, menu.lift?.bar.id != id { capturing = true } }
+                .onChange(of: menu.selected == id) { _, on in
+                    guard on, menu.lift?.bar.id != id else { return }
+                    if menu.selectAfterLift == id {
+                        guard bar?.showsShortcuts == true else { return }
+                        menu.anchor = CGPoint(x: place.frames.row.midX, y: place.frames.row.midY)
+                    }
+                    capturing = true
+                }
                 .background {
                     if capturing {
                         EnvironmentCapture { env in
@@ -401,11 +429,7 @@ private struct MessageLongPress<P: View>: ViewModifier {
     }
 
     private func lift(_ menu: MessageMenu) {
-        guard var bar else { return }
-        #if os(iOS)
-        bar.starredAction = place.environment?.starredChat?.action(for: bar)
-        #endif
-        bar.translate = ReplyTranslations.shared.menuAction(for: bar, in: place.environment)
+        guard let bar else { return }
         let f = place.frames
         let press = CGPoint(x: menu.anchor.x - f.row.minX, y: menu.anchor.y - f.row.minY)
         // Drawn over the page, outside the chat, in the environment it had in the chat (`MessageLift.environment`).
@@ -424,6 +448,10 @@ private struct MessageLongPress<P: View>: ViewModifier {
             menu.selected = id
             menu.lift = MessageLift(bar: bar, frame: f.global, press: press, preview: AnyView(shown), card: card,
                                     offer: offer, environment: place.environment, part: part)
+        }
+        if menu.selectAfterLift == id {
+            menu.selectAfterLift = nil
+            menu.selectInPlace(at: nil)
         }
     }
 }
@@ -462,48 +490,61 @@ enum MessageSwipe {
 
 private struct MessageActionBarHost: ViewModifier {
     @Environment(MessageMenu.self) private var menu: MessageMenu?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if os(iOS)
     @Environment(\.layoutDirection) private var direction
     #endif
-    let id: String
-    let text: String
-    let isUser: Bool
-    let date: Date?
-    let pending: Bool
-    let from: String?
-    let delete: MessageBarDelete?
-    let starItem: Item?
+    let bar: MessageBarInfo
     let showsStar: Bool
+    #if os(iOS)
+    @Environment(\.messagePlacementHub) private var hub
+    #endif
     @State private var drag: CGFloat = 0
     @State private var armed = false
 
     func body(content: Content) -> some View {
         if let menu {
-            swipeable(content, menu)
+            row(content, menu)
                 #if os(iOS)
                 .overlay(alignment: .topTrailing) {
                     // Chat rows leave a gutter on either side. The mark fits there without covering the message.
-                    if showsStar { StarredChatMark(item: starItem).offset(x: direction == .rightToLeft ? -Theme.Space.l : Theme.Space.l) }
+                    if showsStar { StarredChatMark(item: bar.starItem).offset(x: direction == .rightToLeft ? -Theme.Space.l : Theme.Space.l) }
                 }
                 #endif
-                .environment(\.messageBar, MessageBarInfo(id: id, text: text, isUser: isUser, date: date, pending: pending, from: from,
-                                                            delete: delete, starItem: starItem))
+                .environment(\.messageBar, bar)
                 .coordinateSpace(.named(MessageMenu.row))
-                .zIndex(menu.selected == id ? 1 : 0)
+                .zIndex(menu.selected == bar.id ? 1 : 0)
         } else {
             content.contextMenu {
-                CopyButton(text: text)
-                if let delete {
+                CopyButton(text: bar.text, asMarkdown: !bar.isUser)
+                if let delete = bar.delete {
                     Button(role: .destructive, action: delete.run) { Label(delete.title, systemImage: Theme.Icon.delete) }
                 }
             }
         }
     }
 
+    @ViewBuilder private func row(_ content: Content, _ menu: MessageMenu) -> some View {
+        #if os(iOS)
+        if bar.showsShortcuts,
+           let placement = hub?.uiPlacementProjection(in: MessageFooterPlacement.region.id),
+           !placement.pinnedDeviceEntries.isEmpty {
+            VStack(alignment: bar.isUser ? .trailing : .leading, spacing: Theme.Space.flush) {
+                swipeable(content, menu)
+                MessagePinnedActions(bar: bar, menu: menu, placement: placement)
+            }
+        } else {
+            swipeable(content, menu)
+        }
+        #else
+        swipeable(content, menu)
+        #endif
+    }
+
     /// The row as a drag to the left moves it, with the reply icon coming in at the right (#1058).
     @ViewBuilder private func swipeable(_ content: Content, _ menu: MessageMenu) -> some View {
         #if os(iOS)
-        if menu.swipeQuotes && !pending {
+        if menu.swipeQuotes && !bar.pending {
             content
                 .offset(x: MessageSwipe.offset(drag))
                 .overlay(alignment: .trailing) {
@@ -521,7 +562,7 @@ private struct MessageActionBarHost: ViewModifier {
                     }
                 }
                 .gesture(LeftDrag(moved: moved, ended: ended))
-                .accessibilityAction(named: "Quote") { menu.quote?(text, id, isUser, nil) }
+                .accessibilityAction(named: "Quote") { menu.quote?(bar.text, bar.id, bar.isUser, nil) }
         } else {
             content
         }
@@ -541,9 +582,9 @@ private struct MessageActionBarHost: ViewModifier {
     }
 
     private func ended(_ x: CGFloat) {
-        if armed { menu?.quote?(text, id, isUser, nil) }
+        if armed { menu?.quote?(bar.text, bar.id, bar.isUser, nil) }
         armed = false
-        withAnimation(Theme.Motion.springBack) { drag = 0 }
+        withAnimation(reduceMotion ? nil : Theme.Motion.springBack) { drag = 0 }
     }
 }
 
@@ -554,21 +595,13 @@ struct StarredMenuAction {
 }
 
 struct MessageActionBar: View {
-    var id = ""
-    var text: String
-    var isUser: Bool
-    var date: Date?
-    var menu: MessageMenu
-    /// Not in the transcript yet (`messageActionBar(pending:)`): Copy, Select Text and Share.
-    var pending = false
-    /// Who wrote it, when not the chat's Agent or Persona (`messageActionBar(from:)`).
-    var from: String? = nil
-    /// Only on this phone (`messageActionBar(delete:)`): Delete last, in the danger color.
-    var delete: MessageBarDelete?
-    var itemWidth: CGFloat = Self.item
-    var starredAction: StarredMenuAction? = nil
-    /// Translate, after Forward / Share: a reply already in the interface language has no button for it under it (#21695).
-    var translate: (() -> Void)? = nil
+    let id: String
+    let menu: MessageMenu
+    let width: CGFloat
+    let columns: Int
+    let actions: [Action]
+    let starredAction: StarredMenuAction?
+    let selects: Bool
 
     static let height: CGFloat = 62
     static let item: CGFloat = 58
@@ -584,7 +617,11 @@ struct MessageActionBar: View {
     /// Nil hides Edit (non-user, pending, read-only history, image-only, archived, or read-only session).
     static func editAction(id: String, isUser: Bool, menu: MessageMenu, pending: Bool) -> (title: String, dimmed: Bool)? {
         guard isUser, !pending, !menu.viewingHistory() else { return nil }
-        guard let eligibility = menu.editEligibility(id) else {
+        return editAction(menu.editEligibility(id))
+    }
+
+    private static func editAction(_ eligibility: RewindEditEligibility?) -> (title: String, dimmed: Bool)? {
+        guard let eligibility else {
             return (String(localized: "Edit [Message Menu 051836]"), false)
         }
         guard eligibility.showEditAction else { return nil }
@@ -610,7 +647,11 @@ struct MessageActionBar: View {
     /// `capabilities.rewind == true`, #18238) and the message is eligible (or only transiently blocked so the dialog explains why).
     static func rewinds(id: String, isUser: Bool, menu: MessageMenu) -> Bool {
         guard isUser, menu.rewind != nil, !menu.viewingHistory() else { return false }
-        if let eligibility = menu.editEligibility(id) {
+        return rewinds(id: id, menu: menu, eligibility: menu.editEligibility(id))
+    }
+
+    private static func rewinds(id: String, menu: MessageMenu, eligibility: RewindEditEligibility?) -> Bool {
+        if let eligibility {
             let entryOK = Rewind.entry(of: id, anyLine: menu.rewindOffer().declared) != nil
             return entryOK && (eligibility.canRewind || eligibility.blockReason?.isTransient == true)
         }
@@ -636,8 +677,8 @@ struct MessageActionBar: View {
     }
 
     /// The bar's height, with the Select Messages row when it has one.
-    static func height(selects: Bool, stars: Bool = false) -> CGFloat {
-        height + CGFloat((selects ? 1 : 0) + (stars ? 1 : 0)) * (selectRow + Theme.Size.hairline)
+    static func height(selects: Bool, stars: Bool = false, rows: Int = 1) -> CGFloat {
+        CGFloat(rows) * height + CGFloat((selects ? 1 : 0) + (stars ? 1 : 0)) * (selectRow + Theme.Size.hairline)
     }
     /// The Select Messages row's height: a list row's.
     static let selectRow: CGFloat = 44
@@ -649,74 +690,140 @@ struct MessageActionBar: View {
         return UUID(uuidString: String(line)) != nil
     }
 
-    /// One action: its word, its icon, and whether the bar closes after it. tint: the danger color for Delete; nil, the
-    /// primary ink.
-    private struct Item: Identifiable {
+    /// The lift and the message's shortcuts use the same actions and eligibility checks.
+    struct Action: Identifiable {
+        var placement: MessageFooterPlacement? = nil
         var title: String
         var symbol: String
         var closes = true
         var tint: Color? = nil
         var dimmed = false
         var perform: () -> Void
-        var id: String { title }
+        var id: String { placement?.rawValue ?? title }
     }
 
-    private var items: [Item] {
-        var all = [Item(title: String(localized: "Copy [Message Menu 63d90d]"), symbol: Theme.Icon.copy) {
-            // A reply copies what shows: its translation while one does (#20662).
-            menu.copy(isUser ? text : ReplyTranslations.shared.copied(text: text))
-        }]
-        // "Select Text", not "Select": next to Copy a bare Select reads as picking messages (WeChat's multi-select); the
-        // Japanese name keeps "text" too (#5019). It selects all of the lifted message's words where they are
-        // (#603).
-        all.append(Item(title: String(localized: "Select Text [Message Menu 4d8efc]"), symbol: Theme.Icon.select, closes: false) {
-            menu.selectInPlace(at: nil)
-        })
-        if !pending {
-            all.append(Item(title: String(localized: "Quote"), symbol: "quote.opening") { menu.quote?(text, id, isUser, nil) })
-        }
-        if Self.forwards(menu: menu, pending: pending) {
-            all.append(Item(title: String(localized: "Forward [Message Menu]"), symbol: Theme.Icon.forwardMessage) {
-                menu.forward?(MessageBarInfo(id: id, text: text, isUser: isUser, date: date, pending: pending, from: from))
-            })
-        } else {
-            all.append(Item(title: String(localized: "Share"), symbol: Theme.Icon.share) {
-                menu.sharing = menu.shareMessage(text: text, isUser: isUser, date: date)
+    static func actions(for bar: MessageBarInfo, menu: MessageMenu, placement: UIPlacementProjection?,
+                        pinned: Bool = false, translate: (() -> Void)? = nil,
+                        usage: ReplyUsageView? = nil, star: StarredMenuAction? = nil) -> [Action] {
+        func choice(_ action: MessageFooterPlacement) -> UIPlacementVisibility? { placement?.deviceVisibility(of: action.id) }
+        func shows(_ action: MessageFooterPlacement) -> Bool { (choice(action) ?? .more) == (pinned ? .pinned : .more) }
+        let id = bar.id
+        let text = bar.text
+        let isUser = bar.isUser
+        let pending = bar.pending
+        var all: [Action] = []
+        if shows(.copy) {
+            all.append(Action(placement: .copy, title: String(localized: "Copy [Message Menu 63d90d]"), symbol: Theme.Icon.copy) {
+                menu.copy(isUser ? text : ReplyTranslations.shared.copied(text: text), asMarkdown: !isUser)
             })
         }
-        if let translate {
-            all.append(Item(title: String(localized: "Translate [Reply]"), symbol: Theme.Icon.translate) {
+        if shows(.selectText) {
+            all.append(Action(placement: .selectText, title: String(localized: "Select Text [Message Menu 4d8efc]"),
+                              symbol: Theme.Icon.select, closes: false) {
+                if pinned {
+                    // The list closes the previous lift on taps, then this shortcut opens its selection.
+                    Task { [weak menu = menu] in
+                        menu?.selectAfterLift = id
+                        menu?.selected = id
+                    }
+                } else {
+                    menu.selectInPlace(at: nil)
+                }
+            })
+        }
+        if shows(.quote), !pending {
+            all.append(Action(placement: .quote, title: String(localized: "Quote"), symbol: "quote.opening") {
+                menu.quote?(text, id, isUser, nil)
+            })
+        }
+        let forwards = Self.forwards(menu: menu, pending: pending)
+        if forwards, shows(.forward) {
+            all.append(Action(placement: .forward, title: String(localized: "Forward [Message Menu]"), symbol: Theme.Icon.forwardMessage) {
+                menu.forward?(bar)
+            })
+        }
+        if shows(.shareImage), choice(.shareImage) != nil || !forwards || choice(.forward) == .hidden {
+            let title = choice(.shareImage) == nil && !forwards ? String(localized: "Share") : String(localized: "Share as Image…")
+            all.append(Action(placement: .shareImage, title: title, symbol: Theme.Icon.share) {
+                let shareText = forwards && (isUser || bar.from != nil) ? ForwardMessage.body(text, limit: .max) : text
+                menu.sharing = menu.shareMessage(text: shareText, isUser: isUser, date: bar.date)
+            })
+        }
+        if shows(.translate), let translate {
+            all.append(Action(placement: .translate, title: String(localized: "Translate [Reply]"), symbol: Theme.Icon.translate) {
                 Haptics.tap()
                 translate()
             })
         }
-        if let edit = Self.editAction(id: id, isUser: isUser, menu: menu, pending: pending) {
-            all.append(Item(title: edit.title, symbol: Theme.Icon.edit, dimmed: edit.dimmed) {
+        if shows(.turnUsage), choice(.turnUsage) != nil, let usage {
+            all.append(Action(placement: .turnUsage, title: String(localized: "Usage"), symbol: Theme.Icon.topicProgress) {
+                menu.turnUsage = usage
+            })
+        }
+        let allowsEdit = isUser && !pending && !menu.viewingHistory()
+        let showsEdit = allowsEdit && shows(.edit)
+        let showsRewind = allowsEdit && menu.rewind != nil && (shows(.rewindConversation) || shows(.rewindCode))
+        // The lift resolves one message on demand. The shortcut reads just that transcript entry.
+        let eligibility: RewindEditEligibility? = if showsEdit || showsRewind {
+            if pinned { bar.starItem.flatMap { menu.shortcutEligibility?($0) } }
+            else { menu.editEligibility(id) }
+        } else { nil }
+        let mayEdit = !pinned || eligibility != nil
+        if showsEdit, mayEdit, let edit = Self.editAction(eligibility) {
+            all.append(Action(placement: .edit, title: edit.title, symbol: Theme.Icon.edit, dimmed: edit.dimmed) {
                 if let editByID = menu.editByID { editByID(id, text) } else { menu.edit?(text) }
             })
         }
-        if Self.rewinds(id: id, isUser: isUser, menu: menu) {
-            all.append(Item(title: String(localized: "Rewind"), symbol: Theme.Icon.rewindChat) { menu.rewinding = RewindAsk(id: id, text: text) })
+        if showsRewind, mayEdit, rewinds(id: id, menu: menu, eligibility: eligibility) {
+            let custom = choice(.rewindConversation) != nil || choice(.rewindCode) != nil
+            if !custom {
+                all.append(Action(title: String(localized: "Rewind"), symbol: Theme.Icon.rewindChat) {
+                    menu.rewinding = RewindAsk(id: id, text: text)
+                })
+            } else {
+                if shows(.rewindConversation) {
+                    all.append(Action(placement: .rewindConversation, title: Rewind.Restore.conversation.title, symbol: Theme.Icon.rewindChat) {
+                        menu.rewinding = RewindAsk(id: id, text: text, restore: .conversation)
+                    })
+                }
+                if shows(.rewindCode), menu.rewindOffer().code {
+                    all.append(Action(placement: .rewindCode, title: Rewind.Restore.codeAndConversation.title, symbol: Theme.Icon.rewindChat) {
+                        menu.rewinding = RewindAsk(id: id, text: text, restore: .codeAndConversation)
+                    })
+                }
+            }
         }
-        if Self.forks(id: id, isUser: isUser, menu: menu) {
-            all.append(Item(title: String(localized: "More"), symbol: Theme.Icon.more) { menu.more = id })
+        if shows(.fork), forks(id: id, isUser: isUser, menu: menu) {
+            let custom = choice(.fork) != nil
+            all.append(Action(placement: .fork, title: custom ? String(localized: "Branch to New Chat") : String(localized: "More"),
+                              symbol: custom ? Theme.Icon.forkChat : Theme.Icon.more) { menu.more = id })
         }
-        if let delete { // last, as a menu's destructive item is
-            all.append(Item(title: delete.title, symbol: Theme.Icon.delete, tint: Theme.danger, perform: delete.run))
+        if pinned, shows(.star), let star {
+            all.append(Action(placement: .star, title: star.title, symbol: star.symbol, perform: star.perform))
+        }
+        if shows(.delete), let delete = bar.delete {
+            all.append(Action(placement: .delete, title: delete.title, symbol: Theme.Icon.delete, tint: Theme.danger, perform: delete.run))
+        }
+        if pinned, let placement {
+            let byID = Dictionary(uniqueKeysWithValues: all.compactMap { action in action.placement.map { ($0.id, action) } })
+            return placement.pinnedDeviceEntries.compactMap { byID[$0] }
         }
         return all
     }
 
+    private var itemWidth: CGFloat { Self.itemWidth(width, count: columns) }
+
     var body: some View {
-        let actions = items
-        // The row and its divider take the actions' width: they would fill all the room the lift layer offers.
-        let width = CGFloat(actions.count) * itemWidth + 2 * Theme.Space.sm
         VStack(spacing: Theme.Space.flush) {
-            HStack(spacing: 0) { ForEach(actions) { action($0) } }
+            ForEach(Array(stride(from: 0, to: actions.count, by: columns)), id: \.self) { start in
+                HStack(spacing: Theme.Space.flush) {
+                    ForEach(actions[start..<min(start + columns, actions.count)]) { action($0) }
+                }
                 .padding(.horizontal, Theme.Space.sm)
-                .frame(height: Self.height)
+                .frame(width: width, height: Self.height)
+            }
             if let star = starredAction {
-                Divider().frame(width: width)
+                if !actions.isEmpty { Divider().frame(width: width) }
                 Button {
                     star.perform()
                     menu.close()
@@ -734,8 +841,8 @@ struct MessageActionBar: View {
                 .accessibilityLabel(star.title)
                 .accessibilityIdentifier("chat.starMessage")
             }
-            if Self.selects(id: id, menu: menu, pending: pending) {
-                Divider().frame(width: width)
+            if selects {
+                if !actions.isEmpty || starredAction != nil { Divider().frame(width: width) }
                 selectRow(width: width)
             }
         }
@@ -766,7 +873,7 @@ struct MessageActionBar: View {
         .accessibilityIdentifier("chat.selectMessages")
     }
 
-    private func action(_ item: Item) -> some View {
+    private func action(_ item: Action) -> some View {
         Button {
             item.perform()
             if item.closes { menu.close() }
@@ -776,7 +883,7 @@ struct MessageActionBar: View {
         .accessibilityShowsLargeContentViewer { ThemedIcon(item.symbol); Text(item.title) }
     }
 
-    @ViewBuilder private func label(_ item: Item) -> some View {
+    @ViewBuilder private func label(_ item: Action) -> some View {
         VStack(spacing: Theme.Space.xs) {
             // Symbols differ in height: a fixed box keeps every label on one line.
             ThemedIcon(item.symbol).font(Theme.Font.heading).scaledFrame(height: Theme.Size.iconS)
@@ -788,6 +895,65 @@ struct MessageActionBar: View {
         .contentShape(.rect)
     }
 }
+
+#if os(iOS)
+extension EnvironmentValues {
+    @Entry var messagePlacementHub: HubLink?
+}
+
+private struct MessagePinnedActions: View {
+    @Environment(\.replyUsage) private var usage
+    @Environment(\.replyAnswers) private var answers
+    @Environment(\.replyTranslationGroup) private var translationGroup
+    @Environment(\.rowMemoScope) private var rowScope
+    @Environment(\.starredChat) private var starred
+    let bar: MessageBarInfo
+    let menu: MessageMenu
+    let placement: UIPlacementProjection
+
+    var body: some View {
+        let translate = pins(.translate) ? ReplyTranslations.shared.menuAction(
+            for: bar, group: translationGroup, memoScope: rowScope, finished: answers.contains(bar.id), includesFooter: true
+        ) : nil
+        let actions = MessageActionBar.actions(for: bar, menu: menu, placement: placement, pinned: true,
+                                               translate: translate, usage: pins(.turnUsage) ? usage[bar.id] : nil,
+                                               star: pins(.star) ? starred?.action(for: bar) : nil)
+        if !actions.isEmpty {
+            ViewThatFits(in: .horizontal) {
+                buttons(actions).fixedSize(horizontal: true, vertical: false)
+                ScrollView(.horizontal) { buttons(actions) }.scrollIndicators(.hidden)
+            }
+            .frame(maxWidth: .infinity, alignment: bar.isUser ? .trailing : .leading)
+        }
+    }
+
+    private func pins(_ action: MessageFooterPlacement) -> Bool {
+        placement.deviceVisibility(of: action.id) == .pinned
+    }
+
+    private func buttons(_ actions: [MessageActionBar.Action]) -> some View {
+        HStack(spacing: Theme.Space.flush) {
+            ForEach(actions) { action in
+                Button {
+                    if action.closes { menu.close() }
+                    action.perform()
+                } label: {
+                    ThemedIcon(action.symbol)
+                        .font(Theme.Font.secondary)
+                        .foregroundStyle(action.tint.map { AnyShapeStyle($0) }
+                            ?? AnyShapeStyle(action.dimmed ? HierarchicalShapeStyle.tertiary : .secondary))
+                        .tapTargetFrame()
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(action.title)
+                .accessibilityShowsLargeContentViewer { ThemedIcon(action.symbol); Text(action.title) }
+                .accessibilityIdentifier("message-shortcut-" + action.id)
+            }
+        }
+    }
+}
+#endif
 
 extension View {
     /// The bar's surface over the dimmed chat: its own fill, a hairline edge and a soft shadow. The link layer's address

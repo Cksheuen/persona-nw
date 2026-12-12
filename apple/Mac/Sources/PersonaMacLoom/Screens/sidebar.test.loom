@@ -4,7 +4,37 @@ test "a click selects the page and tells the host" {
     expectEvent("navigate", args: ["todos"])
 }
 
+test "omitting an active entry keeps its page and the Settings route" {
+    tap("nav-inbox")
+    set(sidebarOmitted: ["inbox", "settings", "agents"])
+    expect(!element("nav-agent-list").exists)
+    expect(!element("nav-inbox").exists && element("nav-settings").exists)
+    expect(state("current") == "inbox")
+    set(sidebarOmitted: [])
+    expect(element("nav-inbox").exists)
+}
+
 test "the Needs you badge follows the count" {
     set(needsYou: 3)
     expect(element("nav-home").exists)
+}
+
+test "conversation work opens in place and a single agent opens directly" {
+    set(conversations: ["main": ["id": "main", "path": "/persona/main", "running": true, "needsYou": 2,
+        "stuck": 0, "review": 0, "userCheck": 0, "agents": [], "tasks": [["id": "task", "title": "Plan a picnic",
+            "path": "/todos/task", "state": "working", "agents": [["path": "/s/node/agent", "title": "Find a park"]]]]],
+        "pinned": [], "recent": []])
+    expect(!element("nav-persona").exists && element("chat-main").exists)
+    set(sidebarOmitted: ["persona"])
+    expect(!element("nav-persona").exists && !element("chat-main").exists)
+    set(sidebarOmitted: [])
+    expect(!element("task-chat-main-task").exists)
+    tap("fold-chat-main")
+    expect(element("task-chat-main-task").exists)
+    tap("task-chat-main-task")
+    expectEvent("openPath", args: ["/s/node/agent"])
+    tap("todo-chat-main-task")
+    expectEvent("openPath", args: ["/todos/task"])
+    set(conversations: ["main": nil, "pinned": [], "recent": []])
+    expect(element("nav-persona").exists && !element("chat-main").exists)
 }

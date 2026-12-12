@@ -94,3 +94,42 @@ func TestTaskModelConfigurationSurvivesOrdinaryTaskSave(t *testing.T) {
 		t.Fatalf("ordinary task edit overwrote model: %s %v", r.Body.String(), err)
 	}
 }
+
+func TestModelInheritanceCatalogThroughHubIncludesExistingTaskOverride(t *testing.T) {
+	h, mux := modelTestHub(t)
+	seedTasks(t, h, schedule.Task{ID: "owned", Title: "Task with a model", Prompt: "Read updates"},
+		schedule.Task{ID: "inherited", Title: "Task following defaults", Prompt: "Read updates"})
+	store := assistantStoreOf(t, h)
+	for _, id := range []string{"owned", "removed"} {
+		if err := store.PutSetting(t.Context(), "model_config.overrides.v1.task."+id,
+			map[string]any{"revision": 1, "binding": assistantwire.ModelBinding{Model: "task-model"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	connectAssistant(t, h)
+	resp := httptest.NewRecorder()
+	mux.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, "/api/v1/model-config?view=inheritance", nil))
+	var result struct {
+		assistantwire.ModelInheritanceCatalog
+		Purposes []struct {
+			ID          string                                `json:"id"`
+			Inheritance assistantwire.ModelPurposeInheritance `json:"inheritance"`
+		} `json:"purposes"`
+	}
+	if resp.Code != http.StatusOK || json.Unmarshal(resp.Body.Bytes(), &result) != nil ||
+		result.LayoutVersion != 1 || result.Counts.Total != 1 || result.Counts.ByRoot["assistant"] != 1 {
+		t.Fatalf("inheritance catalog: %d %s", resp.Code, resp.Body.String())
+	}
+	var tasks []string
+	for _, p := range result.Purposes {
+		if strings.HasPrefix(p.ID, "task.") {
+			tasks = append(tasks, p.ID)
+			if p.Inheritance.ParentID != "assistant" || p.Inheritance.Reset == nil {
+				t.Fatalf("task inheritance: %+v", p)
+			}
+		}
+	}
+	if len(tasks) != 1 || tasks[0] != "task.owned" {
+		t.Fatalf("unexpected task purposes: %v", tasks)
+	}
+}

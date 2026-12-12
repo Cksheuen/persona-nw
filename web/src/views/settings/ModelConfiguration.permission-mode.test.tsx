@@ -14,6 +14,7 @@ import { toast } from "../../ui/atoms";
 import { bypassWarning, modeTitle } from "../../lib/session-actions";
 import { agyModels, claudeModels, codexModels, neon } from "../../lib/launcher-model-binding.fixture";
 import type { ModelBinding, ModelProvider, ModelPurpose } from "../../lib/model-config";
+import { modelPurposeID } from "../../lib/model-inheritance-wire";
 import { getState, reset } from "../../lib/store";
 import { ModelConfiguration } from "./ModelConfiguration";
 
@@ -726,25 +727,85 @@ describe("Model configuration model and effort", () => {
     expect(host.querySelector('[data-testid="safety-approvals"] [role="alert"]')?.textContent).toContain(t("settings-assistantsettings.default_permissions_unconfirmed"));
   });
 
-  it("ignores double-clicked Undo on pinned reset so only one restore PATCH is sent", async () => {
+  it("ignores double-clicked Undo on signed reset so only one restore POST is sent", async () => {
     const assistantDefault: ModelPurpose = {
       id: "assistant", name: "Conversation defaults", group: "Main chat", kind: "launcher", launch: "headless",
       category_id: "assistant", override: { provider: "launcher.claude" }, effective: { provider: "launcher.claude" },
       revision: 1, fields: ["provider", "model", "effort", "permission_mode"], provider_ids: ["launcher.claude"],
+      inheritance: { kind: "root", root_id: "assistant", model_state: "overridden", overridden_fields: ["provider"] },
     };
-    const mainPinned: ModelPurpose = {
+    let mainPinned: ModelPurpose = {
       id: "assistant.main", name: "Main chat", group: "Main chat", kind: "launcher", launch: "headless",
       parent: "assistant", category_id: "assistant",
       override: { provider: "launcher.codex" }, effective: { provider: "launcher.codex" },
       revision: 2, fields: ["provider", "model", "effort", "permission_mode"], provider_ids: ["launcher.claude", "launcher.codex"],
+      inheritance: {
+        kind: "child",
+        root_id: "assistant",
+        parent_id: modelPurposeID("assistant"),
+        model_state: "overridden",
+        overridden_fields: ["provider"],
+        reset: {
+          target_kind: "purpose",
+          target_id: modelPurposeID("assistant"),
+          effective_resolved: { provider: "launcher.claude", provider_name: "Claude Code" },
+          compatible: true,
+        },
+      },
     };
-    extraPurposes = [assistantDefault, mainPinned];
+    const commandCalls: { path: string; body: Record<string, unknown> }[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input).split("?")[0];
+      if (path === "/api/v1/model-config/overrides/reset" && init?.method === "POST") {
+        commandCalls.push({ path, body: JSON.parse(String(init.body)) as Record<string, unknown> });
+        mainPinned = {
+          ...mainPinned,
+          override: {},
+          effective: { provider: "launcher.claude" },
+          revision: 3,
+          inheritance: { kind: "child", root_id: "assistant", parent_id: modelPurposeID("assistant"), model_state: "inherited", overridden_fields: [] },
+        };
+        return json({
+          revision: "rev-after-reset",
+          planned: [{ id: "assistant.main", target_id: "assistant", effective_resolved: { provider: "launcher.claude" } }],
+          applied: [{ id: "assistant.main", after_revision: 3 }],
+          skipped: [],
+          unchanged: [],
+          counts: { total: 0, by_root: { assistant: 0, "agent.new": 0, kb: 0 }, plugins: 0 },
+          undo_receipt: "receipt-double-click",
+        });
+      }
+      if (path === "/api/v1/model-config/overrides/restore" && init?.method === "POST") {
+        commandCalls.push({ path, body: JSON.parse(String(init.body)) as Record<string, unknown> });
+        return json({
+          revision: "rev-after-undo",
+          restored: [{ id: "assistant.main", after_revision: 4 }],
+          counts: { total: 1, by_root: { assistant: 1, "agent.new": 0, kb: 0 }, plugins: 0 },
+        });
+      }
+      if (path === "/api/v1/model-config") {
+        const count = mainPinned.inheritance?.overridden_fields.length ? 1 : 0;
+        return json({
+          layout_version: 1,
+          overrides_revision: "rev-before",
+          override_writes: true,
+          counts: { total: count, by_root: { assistant: count, "agent.new": 0, kb: 0 }, plugins: 0 },
+          purposes: [
+            assistantDefault,
+            mainPinned,
+            { ...agents, inheritance: { kind: "root", root_id: "agent.new", model_state: "overridden", overridden_fields: ["provider"] } },
+          ],
+          providers: PROVIDERS,
+        });
+      }
+      return hub(input, init);
+    }));
     await render();
 
     const resetBtn = host.querySelector<HTMLButtonElement>('[data-testid="reset-pinned-assistant.main"]')!;
     await act(async () => resetBtn.click());
     await flush();
-    expect(writes).toHaveLength(1);
+    expect(commandCalls).toHaveLength(1);
 
     const undoAction = vi.mocked(toast).mock.calls.at(-1)?.[2] as { label: string; run: () => void } | undefined;
     expect(undoAction?.label).toBe(t("settings-modelconfiguration.undo"));
@@ -753,8 +814,11 @@ describe("Model configuration model and effort", () => {
       undoAction!.run();
     });
     await flush();
-    expect(writes).toHaveLength(2);
-    expect(writes[1].body).toMatchObject({ provider: "launcher.codex" });
+    expect(commandCalls).toHaveLength(2);
+    expect(commandCalls[1]).toEqual({
+      path: "/api/v1/model-config/overrides/restore",
+      body: { undo_receipt: "receipt-double-click" },
+    });
   });
 
   it("places Everyday models before Model profiles and includes active scheme name on follow buttons", async () => {

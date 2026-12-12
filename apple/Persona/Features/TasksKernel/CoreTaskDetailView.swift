@@ -1,4 +1,5 @@
 #if os(iOS)
+import PersonaModuleAPI
 import PersonaWire
 import SwiftUI
 import TasksKernel
@@ -38,6 +39,8 @@ struct CoreTaskDetailView: View {
     private var canWrite: Bool {
         session.canWriteCoreTask(at: address)
     }
+
+    private var layout: SecondaryLayout<TaskDetailPlacement> { SecondaryLayout(model.hub) }
 
     private var detailState: TaskLoadState<CoreTaskDetail> {
         guard let store = session.coreStore, store.selectedTask == address else {
@@ -110,6 +113,12 @@ struct CoreTaskDetailView: View {
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
         if canWrite, let detail = detailState.value {
+            if !preparingEdit && !session.coreWriteBusy {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    if layout.shows(.quiet, native: .more) { quietButton(detail) }
+                    if layout.shows(.delete, native: .more) { deleteButton }
+                }
+            }
             ToolbarItem(placement: .primaryAction) {
                 if preparingEdit || session.coreWriteBusy {
                     RowProgress()
@@ -144,27 +153,16 @@ struct CoreTaskDetailView: View {
                             .accessibilityIdentifier("tasksKernel.core.detail.menu.addBlocker")
                         }
 
-                        let isQuiet = detail.task.quiet
-                        Button {
-                            Task { await toggleQuiet(!isQuiet) }
-                        } label: {
-                            Label(
-                                isQuiet
-                                    ? String(localized: "Unmute Notifications [Tasks Kernel]")
-                                    : String(localized: "Mute Notifications [Tasks Kernel]"),
-                                systemImage: isQuiet ? Theme.Icon.unmute : Theme.Icon.mute
-                            )
+                        if layout.shows(.quiet, at: .more, native: .more) { quietButton(detail) }
+                        if layout.choice(.handoff) == .more, offersHandOff(detail) {
+                            Button { showHandOff = true } label: {
+                                Label("Hand to Agent [To-do Page Button]", systemImage: Theme.Icon.handToAI)
+                            }
                         }
-                        .accessibilityIdentifier("tasksKernel.core.detail.menu.quiet")
-
-                        Divider()
-
-                        Button(role: .destructive) {
-                            showDeleteConfirm = true
-                        } label: {
-                            Label(String(localized: "Delete Task [Tasks Kernel]"), systemImage: Theme.Icon.delete)
+                        if layout.shows(.delete, at: .more, native: .more) {
+                            Divider()
+                            deleteButton
                         }
-                        .accessibilityIdentifier("tasksKernel.core.detail.menu.delete")
                     } label: {
                         ThemedIcon(Theme.Icon.moreMenu)
                     }
@@ -173,6 +171,25 @@ struct CoreTaskDetailView: View {
                 }
             }
         }
+    }
+
+    private func quietButton(_ detail: CoreTaskDetail) -> some View {
+        let isQuiet = detail.task.quiet
+        return Button {
+            Task { await toggleQuiet(!isQuiet) }
+        } label: {
+            Label(isQuiet ? String(localized: "Unmute Notifications [Tasks Kernel]")
+                  : String(localized: "Mute Notifications [Tasks Kernel]"),
+                  systemImage: isQuiet ? Theme.Icon.unmute : Theme.Icon.mute)
+        }
+        .accessibilityIdentifier("tasksKernel.core.detail.menu.quiet")
+    }
+
+    private var deleteButton: some View {
+        Button(role: .destructive) { showDeleteConfirm = true } label: {
+            Label("Delete Task [Tasks Kernel]", systemImage: Theme.Icon.delete)
+        }
+        .accessibilityIdentifier("tasksKernel.core.detail.menu.delete")
     }
 
     @ViewBuilder
@@ -441,11 +458,15 @@ struct CoreTaskDetailView: View {
         !done && phase != .done && phase != .cancelled && !hasActiveAgent
     }
 
+    private func offersHandOff(_ detail: CoreTaskDetail) -> Bool {
+        Self.offersHandOff(phase: detail.task.summary.phase, done: detail.task.doneAt != nil,
+                           hasActiveAgent: detail.task.agents.contains { $0.releasedAt == nil })
+    }
+
     @ViewBuilder
     private func quickActionsBar(_ detail: CoreTaskDetail) -> some View {
         let isDone = detail.task.doneAt != nil
-        let handOff = Self.offersHandOff(phase: detail.task.summary.phase, done: isDone,
-                                         hasActiveAgent: detail.task.agents.contains { $0.releasedAt == nil })
+        let handOff = layout.shows(.handoff) && offersHandOff(detail)
         let completeProminent = !isDone && !handOff
         // One row while the labels fit whole; otherwise the main action takes its own row, then each its own (long
         // languages, large text). The labels keep their full width, so a row that would cut one off doesn't fit.

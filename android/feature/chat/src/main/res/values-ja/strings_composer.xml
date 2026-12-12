@@ -46,4 +46,13 @@
     <string name="chat_modes_bypass_restart">このターンが終わるとセッションを再起動して適用します。会話はそのまま続きます</string>
     <string name="chat_modes_bypass_pending">このターンが終わるとセッションを再起動してフルアクセスに切り替えます</string>
     <string name="chat_modes_bypass_next_message">次のメッセージから適用されます</string>
+    <string name="chat_layout_attach_local">このデバイスから添付</string>
+    <string name="chat_layout_reference_file">ファイルを参照</string>
+    <string name="chat_layout_reference_session">会話を参照</string>
+    <string name="chat_layout_other_references">ロールやタスクを参照</string>
+    <string name="chat_layout_no_file">一致するファイルがありません</string>
+    <string name="chat_layout_no_session">一致する会話がありません</string>
+    <string name="chat_layout_no_other_reference">一致するロールやタスクがありません</string>
+    <string name="chat_layout_model">モデル</string>
+    <string name="chat_layout_more_tools">その他の入力ツール</string>
 </resources>

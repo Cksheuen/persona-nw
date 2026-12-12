@@ -707,7 +707,11 @@ struct FeedLine: View {
             // (#1666): "Persona → @task" folded in Persona's box, the user's own "Me → @task" in the user's box.
             // Hub-relayed answers to decision/conclusion/acceptance cards render as a compact expandable capsule (#19825).
             if item.sentByPersona {
-                if layout.on { RoutedExchange(item: item, taskTitle: taskTitle, layout: layout) } else { AgentSentLine(item: item, taskTitle: taskTitle) }
+                if layout.on, item.inboxForwardStatus == nil {
+                    RoutedExchange(item: item, taskTitle: taskTitle, layout: layout)
+                } else {
+                    AgentSentLine(item: item, taskTitle: taskTitle)
+                }
             } else if item.relayedAnswer {
                 AnsweredLine(item: item, taskTitle: taskTitle)
             } else if layout.on {
@@ -1190,37 +1194,36 @@ struct RouteChip: View {
     }
 }
 
-/// The @ list: the conversation's tasks; picking one routes the next message to it.
+/// The @ list of a composer that has no list of its own over it (visionOS's): the conversation's tasks, ranked and
+/// narrowed by the word after the @ as the composer's list ranks them (`MentionRows.taskRows`) and drawn by the same
+/// compact list (`MentionMenu`); picking one routes the next message to it. Where the composer has its @ list
+/// (`ComposerMentionMenu`, the iPhone's and the iPad's) the tasks lead that list instead.
 struct TaskMentionList: View {
     var conversation: String
+    /// What is typed after the @.
+    var query = ""
     var pick: (TodoItem) -> Void
     private var store: TasksStore { .shared }
+    /// The tasks, read outside `body` while the list is open, and the rows as ranked for `query` (kept in that order
+    /// while it stays, `MentionRows.refreshed`).
+    @State private var feed = MentionTaskFeed()
+    @State private var page = TaskMentionPage.none
 
     var body: some View {
-        let tasks = store.tasks(of: conversation).filter { store.state($0) != .done && store.state($0) != .failed }
-        VStack(alignment: .leading, spacing: 0) {
-            Text(tasks.isEmpty ? String(localized: "No tasks in this chat yet") : String(localized: "Message a Task"))
-                .font(Theme.Font.sectionHeader)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, Theme.Space.m)
-                .padding(.vertical, Theme.Space.s)
-            ForEach(tasks) { todo in
-                Button { pick(todo) } label: {
-                    HStack(spacing: Theme.Space.s) {
-                        TaskMark(state: store.state(todo)).scaledFrame(width: Theme.Size.markM)
-                        Text(todo.title).font(Theme.Font.body).lineLimit(1)
-                        Spacer(minLength: Theme.Space.s)
-                        Text(TaskPlace.line(todo, lead: nil)).font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                    .padding(.horizontal, Theme.Space.m)
-                    .padding(.vertical, Theme.Space.s)
-                    .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-            }
+        MentionMenu(rows: page.rows, empty: query.isEmpty ? .noTasks : .noMatchingTasks, moreTasks: page.more,
+                    moreFiltered: page.filtered, tasksOnly: true, pick: { row in
+            guard case .task(let id) = row.kind, let todo = store.todos[id] else { return }
+            pick(todo)
+        })
+        .onAppear {
+            feed.follow(conversation)
+            page = MentionRows.taskRows(feed.candidates, query: query)
         }
-        .padding(.vertical, Theme.Space.xs)
-        .surface(in: .rect(cornerRadius: Theme.Radius.panel, style: .continuous))
+        .onDisappear { feed.stop() }
+        .onChange(of: query) { _, query in page = MentionRows.taskRows(feed.candidates, query: query) }
+        .onChange(of: feed.candidates) { _, tasks in
+            page = page.rows.isEmpty ? MentionRows.taskRows(tasks, query: query) : MentionRows.refreshed(page, with: tasks)
+        }
         .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 
@@ -1231,6 +1234,27 @@ struct TaskMentionList: View {
         guard !rest.contains(where: \.isWhitespace) else { return nil }
         if at > draft.startIndex, !draft[draft.index(before: at)].isWhitespace { return nil } // an address, not a mention
         return at..<draft.endIndex
+    }
+}
+
+extension TasksStore {
+    /// The conversation's tasks as the @ list ranks them (`MentionRows.taskRows`), finished ones too: the list shows
+    /// those only for a typed word that matches them. A task is found by its title, where it runs (`TaskPlace.line`),
+    /// its computer, its folder and its Agent's name and session title.
+    func mentionCandidates(of conversation: String) -> [TaskMentionCandidate] {
+        tasks(of: conversation).map { todo in
+            let lead = leadSession(todo)
+            var names: [String] = []
+            if let agent = todo.activeAgents.first ?? todo.agents.first {
+                names.append(TaskPlace.machineName(agent.machineID))
+                if let cwd = agent.cwd, !cwd.isEmpty { names.append((cwd as NSString).lastPathComponent) }
+                if let title = agent.title, !title.isEmpty { names.append(title) }
+            }
+            if let lead { names += [lead.agentLabel, lead.displayTitle] }
+            let recent = [todo.updatedAt, todo.createdAt, lead?.updatedAt].compactMap { $0 }.max()
+            return TaskMentionCandidate(id: todo.id, title: todo.title, place: TaskPlace.line(todo, lead: nil),
+                                        names: names, state: state(todo), recent: recent)
+        }
     }
 }
 

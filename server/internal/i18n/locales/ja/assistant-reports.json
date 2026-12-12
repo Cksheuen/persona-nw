@@ -1,4 +1,5 @@
 {
+  "condition_cleared": "条件は解消しました。引き続き所有者の確認が必要です。",
   "acceptance_recheck_stale": "最新の再確認依頼を読み、その delivery_review_key を指定して承認してください。",
   "manual_terminal_resume": "エージェントのターミナルを開いて「再開」を選んでください。決定は保留中です。",
   "title": "タスクの進捗：{n} 件",
@@ -97,10 +98,10 @@
   "live_held_off": "デプロイ済み・既定でオフ",
   "goal_summary": "{title}：{tasks}",
   "pr_checks_pending": "プルリクエストのチェックを実行中",
-  "deploy_gate_out": "デプロイ待ち：稼働中の hub（{hub}）にマージ {merge} がまだ入っていません",
+  "deploy_gate_out": "デプロイ待ち：稼働中の Persona サーバー（{hub}）にマージ {merge} がまだ入っていません",
   "deploy_gate_unmerged": "PR がまだマージされていないため、デプロイされていません",
-  "deploy_gate_unknown": "デプロイ未確認：稼働中の hub にこのマージが入っているか確認できません",
-  "deploy_gate_not_in": "デプロイ待ち：稼働中の hub（{hub}）にこの PR のマージがまだ入っていません",
+  "deploy_gate_unknown": "デプロイ未確認：稼働中の Persona サーバーにこのマージが入っているか確認できません",
+  "deploy_gate_not_in": "デプロイ待ち：稼働中の Persona サーバー（{hub}）にこの PR のマージがまだ入っていません",
   "leader_reached": "達成：{task}",
   "leader_decision": "判断が必要：{task}",
   "leader_decision_why": "判断が必要：{task}。{why}",
@@ -120,6 +121,7 @@
   "decision_from_hub": "Persona が {date} に{where}で開始",
   "decision_stands": "現状：{stands}",
   "decision_option": "{n}. {label}：{leads_to}",
+  "decision_executes": "default 権限モードでの書き込み可能な作業の続行を承認します。",
   "decision_option_short": "{n}. {label}",
   "decision_option_recommended": "{n}. おすすめ：{label} — {leads_to}",
   "decision_option_recommended_short": "{n}. おすすめ：{label}",
@@ -144,6 +146,7 @@
   "decision_visual_screenshot_default": "スクリーンショット {n}",
   "decision_visual_screenshot_fallback_link": "カード内に画像を表示できません — プレビューを開く：{link}",
   "decision_visual_screenshot_unavailable": "画像をプレビューできません（タスク詳細で確認してください）",
+  "decision_visual_screenshot_unavailable_badge": "画像を利用できません",
   "decision_visual_links_heading": "**プレビュー・録画リンク**",
   "decision_visual_link_kind_preview": "プレビュー",
   "decision_visual_link_kind_recording": "録画",
@@ -173,6 +176,8 @@
   "park_delay_now": "今すぐ進める",
   "park_delay_now_leads": "保留は記録せず、監督役をすぐに起こしてタスクを進めます。",
   "park_delay_cost": "待つ間、監督役や Agent が進められる作業が遅れる可能性があります。",
+  "park_delay_reason_past_due": "監督役は {when} まで延期したいとしています。理由：{reason}。これはタスクの期限（{due}）より後です。回答がない間は保留になりません。",
+  "park_delay_agree_cost": "回答があるまで、タスクは保留も続行もされません。",
   "decision_response_decide_yourself": "任せます",
   "decision_response_not_what_i_asked": "頼んだことと違います",
   "decision_response_explain_first": "先に背景を教えてください",
@@ -244,5 +249,5 @@
   "accept_delivery_changed": "レビュー後に成果物の記録が変更されました。監督者の再確認まで承認を停止します。依頼の状況はカードで確認できます。",
   "accept_round_changed": "確認のラウンドが変わりました。タスクを更新し、最新の承認ボタンを使用してください。",
   "answer_recorded": "回答「{answer}」は記録済みです。送り直せるのはこの回答だけです。",
-  "accept_store_unavailable": "承認を保存できませんでした。しばらくしてから再試行してください。続く場合は、このタスクをハブの管理者に共有してください。"
+  "accept_store_unavailable": "承認を保存できませんでした。しばらくしてから再試行してください。続く場合は、このタスクを、この Persona サーバーを管理している人に共有してください。"
 }

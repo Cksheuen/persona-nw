@@ -8,11 +8,14 @@ import { Haptics } from '../platform/Haptics';
 import { SpeedOption } from '../core/ModelSpeed';
 import { nativeEnvironment } from '../platform/NativeEnvironment';
 import { AssistantModelSheet } from './AssistantModelSheet';
+import { ComposerModelLabel } from './ComposerModelLabel';
 
 @ComponentV2
 export struct SessionComposerModeChip {
   @Require @Param model: ClientModel;
   @Param active: boolean = false;
+  @Param showButton: boolean = true;
+  @Param compact: boolean = false;
   @Param openMenuRequest: number = 0;
   @Event onMenu: (open: boolean) => void = () => {};
   @Local modes: SessionComposerModes = new SessionComposerModes();
@@ -72,12 +75,17 @@ export struct SessionComposerModeChip {
     return ['auto', 'low', 'medium', 'high', 'xhigh', 'max'].includes(key) ? tr(key) : key;
   }
 
+  private modelLabel(): string {
+    return this.modes.modelName(this.model) || (this.modes.usesAssistantPicker(this.model) ? tr('model') : '');
+  }
+
   private description(): string {
     const pendingSw = this.modes.pendingSwitch(this.model);
     if (pendingSw) {
       return tr('engine_switch_agent_pending_note').replace('{target}', pendingSw.launcher);
     }
     return [
+      this.compact ? tr('model') : '',
       this.modes.modelName(this.model),
       this.level(this.modes.currentEffort(this.model)),
       this.modes.pendingEffort(this.model) ? tr('pending') + ' ' + this.level(this.modes.pendingEffort(this.model)) : ''
@@ -257,7 +265,7 @@ export struct SessionComposerModeChip {
 
   build() {
     Row() {
-      if (this.eligible()) Button({ type: ButtonType.Normal }) {
+      if (this.eligible() && this.showButton) Button({ type: ButtonType.Normal }) {
         Row({ space: 4 }) {
           if (this.modes.pendingSwitch(this.model)) {
             SymbolGlyph($r('sys.symbol.clock')).fontSize('12vp').fontColor([Colors.link])
@@ -271,30 +279,16 @@ export struct SessionComposerModeChip {
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .flexShrink(1)
           } else {
-            if (this.modes.modelName(this.model) || this.modes.usesAssistantPicker(this.model)) {
-              Text(this.modes.modelName(this.model) || tr('model'))
-                .fontSize(Tokens.typeSize('caption', nativeEnvironment.isCompactSlab))
-                .minFontScale(Tokens.typeMinScale('caption'))
-                .maxFontScale(Tokens.typeMaxScale('caption'))
-                .fontWeight(FontWeight.Medium)
-                .fontColor(Colors.ink)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .flexShrink(1)
-            }
-            if (this.modes.currentEffort(this.model)) {
-              Text(this.level(this.modes.currentEffort(this.model)))
-                .fontSize(Tokens.typeSize('label', nativeEnvironment.isCompactSlab))
-                .minFontScale(Tokens.typeMinScale('label'))
-                .maxFontScale(Tokens.typeMaxScale('label'))
-                .fontColor(Colors.secondary)
-                .maxLines(1)
-            }
+            ComposerModelLabel({ compact: this.compact, name: this.modelLabel(), effort: this.level(this.modes.currentEffort(this.model)) })
+              .flexShrink(1)
             if (this.modes.pendingEffort(this.model)) SymbolGlyph($r('sys.symbol.clock')).fontSize('12vp').fontColor([Colors.secondary])
           }
         }.constraintSize({ maxWidth: '100%' }).justifyContent(FlexAlign.End)
-      }.constraintSize({ minHeight: 44, maxWidth: '100%' }).padding({ left: 3, right: 3 }).backgroundColor(Color.Transparent)
+      }.constraintSize({ minHeight: 44, minWidth: this.compact ? Tokens.touch : undefined, maxWidth: '100%' })
+        .padding({ left: 3, right: 3 }).backgroundColor(Color.Transparent)
         .accessibilityText(this.description()).id('chat.composer.mode').onClick(() => this.begin())
+        .bindMenu(this.opened, this.menu, { placement: Placement.TopRight, onDisappear: () => this.close() })
+      else if (this.eligible()) Column().width(Tokens.divider).height(Tokens.divider)
         .bindMenu(this.opened, this.menu, { placement: Placement.TopRight, onDisappear: () => this.close() })
 
       Column().width(0).height(0).bindSheet($$this.custom, this.customModel(), {

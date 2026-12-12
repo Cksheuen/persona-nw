@@ -18,6 +18,9 @@ the "Apple Distribution" identity in the login keychain (see docs/operations/rel
   python3 scripts/release/asc_signing.py --check         # only report what is there, change nothing; fails when
                                                          # a release would (release.sh runs this first)
   python3 scripts/release/asc_signing.py --only <bundle id>  # just that target (the others' profiles stay untouched)
+  python3 scripts/release/asc_signing.py --prune-ci-dev-certificates [--prune-keep N] [--check]
+                                                             # revoke old Xcode/API-minted DEVELOPMENT certs so the
+                                                             # account never hits the certificate cap (#29873)
 
 The App Group itself (group.<bundle id>, or config.json app.app_group) can't be made or put on an App ID through the
 API, only on the developer website (docs/operations/release.md "App Group"): each profile is checked for it, and a missing one
@@ -113,6 +116,46 @@ def certificate(kind: str) -> str:
     return max(certs, key=lambda c: c["attributes"]["expirationDate"])["id"]
 
 
+# xcodebuild -allowProvisioningUpdates (used by ios-release.yml with the ASC API key) mints this exact
+# DEVELOPMENT certificate on every fresh runner: the temporary keychain holds only the Distribution identity from the
+# P12 secret, so the archive asks Xcode to create a new development certificate each time. They accumulate until the
+# team hits the ASC certificate cap and later archives fail in signing preparation (#29873). The name is stable on the
+# wire ("Apple Development: Created via API"; the common name additionally carries the API key id).
+CI_DEVELOPMENT_CERTIFICATE_NAME = "Apple Development: Created via API"
+# Keep this many newest CI-minted development certificates. The run that just minted its certificate may still be
+# archiving, and one spare covers the next queued run's signing prep; every older CI cert is safe to revoke because no
+# runner keychain retains its private key across jobs.
+KEEP_CI_DEVELOPMENT_CERTIFICATES = 2
+
+
+def prune_ci_development_certificates(keep: int = KEEP_CI_DEVELOPMENT_CERTIFICATES, check_only: bool = False) -> list:
+    """Revoke oldest CI-minted DEVELOPMENT certs beyond the newest ``keep``.
+
+    The selector is deliberately exact: certificateType DEVELOPMENT plus the exact Xcode/API-generated name. Owner
+    development certificates ("Apple Development: <name>"), Distribution, Mac Installer and Developer ID certificates
+    can never match. ASC exposes no createdDate on certificates; API-created certs share a one-year lifetime, so later
+    expiration dates order by creation. Returns the ids selected for revocation.
+    """
+    certs = [c for c in get_all("/v1/certificates")
+             if c["attributes"].get("certificateType") == "DEVELOPMENT"
+             and c["attributes"].get("name") == CI_DEVELOPMENT_CERTIFICATE_NAME]
+    certs.sort(key=lambda c: c["attributes"].get("expirationDate") or "", reverse=True)
+    stale = certs[keep:]
+    for cert in stale:
+        attrs = cert["attributes"]
+        expires = (attrs.get("expirationDate") or "")[:10]
+        action = "would revoke" if check_only else "revoke"
+        print(f"{action} CI development certificate {cert['id']} (expires {expires})")
+        if not check_only:
+            request("DELETE", f"/v1/certificates/{cert['id']}")
+    if not stale:
+        print(f"CI development certificates: {len(certs)} (keeping {keep}); nothing to prune")
+    else:
+        print(f"CI development certificates: {len(certs)} total, kept {min(keep, len(certs))}, "
+              f"{'would revoke' if check_only else 'revoked'} {len(stale)}")
+    return [c["id"] for c in stale]
+
+
 def groups(content: str) -> list:
     """The App Groups a profile (its base64 profileContent) allows."""
     with tempfile.NamedTemporaryFile(suffix=".mobileprovision") as f:
@@ -168,6 +211,14 @@ def profile(bid: str, name: str, cert: str, kind: str = "IOS_APP_STORE", check_o
 
 def main():
     check_only = "--check" in sys.argv
+    if "--prune-ci-dev-certificates" in sys.argv:
+        keep = KEEP_CI_DEVELOPMENT_CERTIFICATES
+        if "--prune-keep" in sys.argv:
+            keep = int(sys.argv[sys.argv.index("--prune-keep") + 1])
+        prune_ci_development_certificates(keep=keep, check_only=check_only)
+        # The prune is a standalone maintenance action; do not also rebuild profiles unless asked.
+        if "--profiles" not in sys.argv:
+            return
     cert = certificate("dist")
     print("distribution certificate", cert)
     ids = {}

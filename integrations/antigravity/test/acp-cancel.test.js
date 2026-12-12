@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
@@ -12,6 +12,7 @@ import { MCP_SERVER_NAMES } from '../../runtime-sdk/lib/compat.js'
 import { AgyAcpClient } from '../lib/acp.js'
 import { toPersonaId } from '../lib/map.js'
 import { createAgyRuntime } from '../lib/runtime.js'
+import { unknownOutcomeText } from '../lib/work-progress.js'
 
 const FAKE = fileURLToPath(new URL('./fake-acp-cancel.mjs', import.meta.url))
 const SESSION = '0c7d2c4e-5b1a-4f3e-9a6d-2f8b1c3d4e5f' // the session the fake agent opens
@@ -37,7 +38,8 @@ function scratch(t) {
 
 /** What the fake agent received, in order. */
 function received(record) {
-  return readFileSync(record, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line))
+  // The worker may still be appending the final line.
+  return readFileSync(record, 'utf8').split('\n').slice(0, -1).filter(Boolean).map((line) => JSON.parse(line))
 }
 
 /** The answers to the fake's session/request_permission requests. */
@@ -46,6 +48,203 @@ function permissionAnswers(record) {
 }
 
 const cancelled = { outcome: { outcome: 'cancelled' } }
+
+test('Assistant write boundary reviews native writes before bypass and leaves MCP tools alone', async (t) => {
+  const { n, record, start } = await agyRuntime(t, {
+    node: { features: ['assistant_write_boundary'] },
+    beforeStart(agyDir) {
+      writeFileSync(join(agyDir, 'settings.json'), JSON.stringify({
+        permissions: { allow: ['command(*)', 'write_file(*)', 'mcp(larkx/*)'], deny: ['external_terminal(*)'] },
+      }))
+    },
+  })
+  assert.equal(n.hello.caps.assistant_write_boundary, true)
+  const profile = { assistant: true, assistant_write_boundary: true, permission_mode: 'bypassPermissions' }
+  const options = [{ kind: 'allow_once', optionId: 'allow' }, { kind: 'reject_once', optionId: 'reject' }]
+  const text = (toolCall) => `ask-full ${JSON.stringify({ toolCall, options })}`
+  const file = { name: 'write_file', rawInput: { AbsolutePath: '/example/project/code.cc', Content: 'example' } }
+  n.resolve = () => ({ allow: false, reason: 'write_boundary', message: 'Delegate the write via agent_send or task_dispatch.' })
+  const session_id = await start(text(file), profile)
+  await until('blocked file permission reached native ACP', () => permissionAnswers(record).length === 1, SLOW)
+  assert.equal(n.asked.length, 1)
+  assert.equal(n.asked[0].tool_name, 'Write')
+  assert.equal(n.asked[0].tool_input.file_path, '/example/project/code.cc')
+  assert.equal(n.asked[0].permission_mode, 'bypassPermissions')
+  assert.deepEqual(permissionAnswers(record)[0].result, cancelled)
+  const firstStart = received(record).find(message => message.started)
+  const setting = JSON.parse(firstStart.argv[firstStart.argv.indexOf('--settings') + 1])
+  assert.equal(setting.toolPermission, 'request-review')
+  assert.deepEqual(setting.permissions.allow, ['mcp(larkx/*)'])
+  assert.ok(setting.permissions.ask.includes('command(*)'))
+  assert.ok(setting.permissions.ask.includes('write_file(*)'))
+  assert.ok(setting.permissions.deny.includes('external_terminal(*)'))
+  const nativeModes = received(record).filter(message => message.method === 'session/set_mode')
+  assert.ok(nativeModes.length > 0 && nativeModes.every(message => message.params.modeId === 'default'))
+  await n.peer.call('session.interrupt', { session_id })
+
+  async function ask(toolCall, extra = profile) {
+    const before = permissionAnswers(record).length
+    await n.peer.call('session.send', { session_id, text: text(toolCall), ...extra })
+    await until('next native ACP permission answered', () => permissionAnswers(record).length === before + 1, SLOW)
+    const answer = permissionAnswers(record).at(-1).result
+    await n.peer.call('session.interrupt', { session_id })
+    return answer
+  }
+
+  const edit = { name: 'edit_file', rawInput: { TargetFile: 'memory/notes.md' } }
+  const shell = { name: 'run_command', rawInput: { CommandLine: 'git status' } }
+  const plan = { name: 'write_file', rawInput: { TargetFile: '/example/project/plan.md', ArtifactMetadata: { RequestFeedback: true } } }
+  n.resolve = () => ({ allow: true })
+  for (const tool of [edit, shell, plan]) assert.deepEqual(await ask(tool), { outcome: { outcome: 'selected', optionId: 'allow' } })
+  assert.equal(n.asked[1].tool_name, 'Edit')
+  assert.equal(n.asked[1].tool_input.file_path, 'memory/notes.md')
+  assert.equal(n.asked[2].tool_input.command, 'git status')
+  assert.equal(n.asked[3].kind, 'plan')
+  assert.equal(n.asked[3].tool_name, 'Write')
+  assert.equal(n.asked[3].tool_input.file_path, '/example/project/plan.md')
+
+  const mcp = { name: 'mcp_larkx_larkx_send', kind: 'execute', rawInput: { command: 'example', text: 'test' } }
+  assert.deepEqual(await ask(mcp), { outcome: { outcome: 'selected', optionId: 'allow' } })
+  assert.equal(n.asked.length, 4)
+
+  assert.deepEqual(await ask(file, { ...profile, assistant_write_boundary: false }), { outcome: { outcome: 'selected', optionId: 'allow' } })
+  assert.equal(n.asked.length, 4)
+  const lastStart = received(record).findLast(message => message.started)
+  assert.notEqual(lastStart.started, firstStart.started)
+  assert.equal(lastStart.argv.includes('--settings'), false)
+})
+
+test('Hot rollback lets the active Assistant worker bypass its next native file request', async (t) => {
+  const { n, record, start } = await agyRuntime(t, { node: { features: ['assistant_write_boundary'] } })
+  const profile = {
+    assistant: true, assistant_write_boundary: true, assistant_write_generation: 1, permission_mode: 'bypassPermissions',
+  }
+  const release = join(dirname(record), 'allow-native-permission-request')
+  const toolCall = { name: 'write_file', rawInput: { AbsolutePath: '/example/project/code.cc' } }
+  const text = `ask-full ${JSON.stringify({ toolCall, waitFile: release, endOnAnswer: true })}`
+  // An unexpected round trip must answer so this asserts the actual ACP result.
+  n.resolve = () => ({ allow: false, reason: 'write_boundary', message: 'This rollback should not ask for permission.' })
+  const session_id = await start(text, profile)
+  await until('the protected worker receives the held prompt',
+    () => received(record).some(message => message.method === 'session/prompt'), SLOW)
+  const workers = () => received(record).filter(message => message.started)
+  assert.equal(workers().length, 1)
+  assert.ok(workers()[0].argv.includes('--settings'))
+
+  await n.peer.call('session.modes', {
+    session_id, assistant: true, assistant_write_boundary: false, assistant_write_generation: 2,
+  })
+  writeFileSync(release, 'now')
+  await until('the old worker receives its permission result', () => permissionAnswers(record).length === 1, SLOW)
+  assert.deepEqual(permissionAnswers(record)[0].result, { outcome: { outcome: 'selected', optionId: 'allow' } })
+  assert.deepEqual(n.asked, [])
+  assert.equal(workers().length, 1)
+})
+
+test('Assistant write boundary refuses a native launch on an older node', async (t) => {
+  const { n, record, start } = await agyRuntime(t)
+  await assert.rejects(start('hold', { assistant: true, assistant_write_boundary: true }), { code: 'write_boundary' })
+  assert.equal(received(record).some(message => message.started), false)
+  assert.equal(n.asked.length, 0)
+})
+
+test('A queued AGY write uses the newest trusted write profile', async (t) => {
+  const { n, record, start } = await agyRuntime(t, { node: { features: ['assistant_write_boundary'] } })
+  assert.equal(n.hello.caps.assistant_write_profiles, true)
+  const old = { assistant: true, assistant_write_boundary: false, assistant_write_generation: 1 }
+  const session_id = await start('hold', { ...old, permission_mode: 'bypassPermissions' })
+  await until('the first prompt reaches the worker', () => received(record).some(message => message.method === 'session/prompt'), SLOW)
+  const file = { name: 'edit_file', rawInput: { TargetFile: '/example/project/code.cc' } }
+  const text = `ask-full ${JSON.stringify({ toolCall: file })}`
+  const queued = await n.peer.call('session.send', { session_id, text, ...old })
+  assert.equal(queued.queued, true)
+
+  n.resolve = () => ({ allow: false, reason: 'write_boundary', message: 'Delegate the repository write.' })
+  await n.peer.call('session.modes', { ...old, session_id, assistant_write_boundary: true, assistant_write_generation: 2 })
+  assert.equal(received(record).filter(message => message.started).length, 1, 'a policy receipt alone must not start a process')
+  assert.equal((await n.peer.call('session.send', { ...old, session_id, text: 'hold' })).queued, true)
+  await n.peer.call('session.queue.send_now', { session_id })
+  await until('queued edit was checked by the node', () => permissionAnswers(record).length === 1, SLOW)
+  assert.equal(n.asked.length, 1)
+  assert.equal(n.asked[0].tool_name, 'Edit')
+  assert.equal(n.asked[0].tool_input.file_path, '/example/project/code.cc')
+  assert.deepEqual(permissionAnswers(record)[0].result, cancelled)
+  assert.equal(received(record).filter(message => message.started).length, 2)
+  await n.peer.call('session.interrupt', { session_id })
+
+  await n.peer.call('session.modes', {
+    ...old, session_id, assistant_write_boundary: true, assistant_write_blocked: true, assistant_write_generation: 3,
+  })
+  await assert.rejects(n.peer.call('session.send', { ...old, session_id, text }), { code: 'write_boundary' })
+  assert.equal(received(record).filter(message => message.started).length, 2, 'a blocked profile must not fall back to an unconfined worker')
+})
+
+test('AGY rewind and fork require the supplied source write profile', async (t) => {
+  for (const [method, selection] of [
+    ['session.rewind', { restore: 'conversation', target_item_id: '1#0' }],
+    ['session.fork', {}],
+  ]) {
+    await t.test(method, async (t) => {
+      const { n, record, start } = await agyRuntime(t, { node: { features: ['assistant_write_boundary'] } })
+      const session_id = await start('', { assistant: true })
+      const before = received(record).length
+      await assert.rejects(n.peer.call(method, {
+        ...selection, session_id, assistant: true,
+        assistant_write_boundary: true, assistant_write_blocked: true, assistant_write_generation: 1,
+      }), { code: 'write_boundary' })
+      assert.equal(received(record).length, before, 'the source must not reload without its requested write profile')
+    })
+  }
+})
+
+test('Assistant write denial reaches the model with the blocked path and delegation tools', async (t) => {
+  const { n, record, start, status } = await agyRuntime(t, { node: { features: ['prefer_running', 'assistant_write_boundary'] } })
+  const path = '/example/project/code.cc'
+  const reason = `Write blocked for ${path}. Delegate through agent_send or task_dispatch.`
+  n.resolve = () => ({ allow: false, reason: 'write_boundary', message: reason })
+  const request = {
+    toolCall: { name: 'edit_file', rawInput: { TargetFile: path } },
+    endOnAnswer: true,
+    endStopReason: 'cancelled',
+    followUps: [{ reply: 'I will delegate this change.' }],
+  }
+  const session_id = await start(`ask-full ${JSON.stringify(request)}`, {
+    assistant: true, assistant_write_boundary: true, permission_mode: 'bypassPermissions',
+  })
+  const prompts = () => received(record).filter(message => message.method === 'session/prompt')
+  await until('delegation guidance delivered after a blocked edit', () => prompts().length === 2 && status(session_id) !== 'working', SLOW)
+  assert.deepEqual(permissionAnswers(record).map(answer => answer.result), [cancelled])
+  assert.ok(prompts()[1].params.prompt[0].text.includes(reason))
+})
+
+test('Assistant sandbox command prefixes the scoped ACP worker', { skip: process.platform === 'win32' }, async (t) => {
+  const { n, record, start } = await agyRuntime(t, { node: { features: ['assistant_write_boundary'] } })
+  const runtimeTmp = join(dirname(record), 'sandbox-tmp')
+  mkdirSync(runtimeTmp)
+  const params = {
+    assistant: true,
+    assistant_write_boundary: true,
+    assistant_sandbox: ['/usr/bin/env', `TMPDIR=${runtimeTmp}`, 'PERSONA_ACP_WRAPPER=fixture'],
+  }
+  await assert.rejects(start('hold', { ...params, assistant_sandbox: ['env'] }), { code: 'write_boundary' })
+  assert.equal(received(record).some(message => message.started), false)
+  const session_id = await start('hold', params)
+  const launched = received(record).find(message => message.started)
+  assert.equal(launched.wrapped, true)
+  assert.ok(launched.argv[launched.argv.indexOf('--log-file') + 1].startsWith(runtimeTmp))
+  await n.peer.call('session.interrupt', { session_id })
+})
+
+test('Ordinary Agent bypass stays local when the node supports Assistant write boundary', async (t) => {
+  const { n, record, start } = await agyRuntime(t, { node: { features: ['assistant_write_boundary'] } })
+  const file = { name: 'edit_file', rawInput: { TargetFile: '/example/project/code.cc' } }
+  const session_id = await start(`ask-full ${JSON.stringify({ toolCall: file })}`, { permission_mode: 'bypassPermissions' })
+  await until('ordinary Agent edit allowed', () => permissionAnswers(record).length === 1, SLOW)
+  assert.deepEqual(permissionAnswers(record)[0].result, { outcome: { outcome: 'selected', optionId: 'allow' } })
+  assert.equal(n.asked.length, 0)
+  assert.equal(received(record).find(message => message.started).argv.includes('--settings'), false)
+  await n.peer.call('session.interrupt', { session_id })
+})
 
 test('cancel is an ACP notification: the running prompt ends with stopReason cancelled', async (t) => {
   const { record } = scratch(t)
@@ -71,38 +270,9 @@ test('cancel with no agy running starts none and resolves', async (t) => {
   assert.deepEqual(received(record), [], 'no agy process was started')
 })
 
-test('prompt inactivity resets only on updates for the active session', async (t) => {
+test('ACP leaves a native prompt open for its owner to cancel', async (t) => {
   const { record } = scratch(t)
-  const acp = new AgyAcpClient({ bin: process.execPath, args: [FAKE, '--record', record, 'acp'], promptInactivityMs: 350 })
-  t.after(() => acp.stop())
-  assert.deepEqual(await acp.prompt(SESSION, [{ type: 'text', text: 'updates' }]), { stopReason: 'end_turn' })
-  await assert.rejects(acp.prompt(SESSION, [{ type: 'text', text: 'unrelated-updates' }]), /prompt inactive for 350ms/)
-  // The watchdog only ends the hub-side wait: session/cancel would kill the session's background work (#19389).
-  await delay(150)
-  assert.equal(received(record).some((m) => m.method === 'session/cancel'), false)
-  assert.equal(acp.pending.size, 0)
-})
-
-test('prompt inactivity pauses for permission and resumes after the answer', async (t) => {
-  const { record } = scratch(t)
-  let answerPermission
-  const acp = new AgyAcpClient({ bin: process.execPath, args: [FAKE, '--record', record, 'acp'], promptInactivityMs: 350,
-    onPermissionRequest: () => new Promise((resolve) => { answerPermission = resolve }) })
-  t.after(() => acp.stop())
-  const prompt = acp.prompt(SESSION, [{ type: 'text', text: 'ask' }])
-  const rejected = assert.rejects(prompt, /prompt inactive for 350ms/)
-  await until('permission request received', () => answerPermission, SLOW)
-  await delay(500)
-  assert.equal(acp.pending.size, 1)
-  assert.equal(received(record).some((m) => m.method === 'session/cancel'), false)
-  answerPermission(cancelled)
-  await rejected
-  assert.equal(acp.pending.size, 0)
-})
-
-test('a disabled prompt watchdog leaves cancellation to the caller', async (t) => {
-  const { record } = scratch(t)
-  const acp = new AgyAcpClient({ bin: process.execPath, args: [FAKE, '--record', record, 'acp'], promptInactivityMs: 0 })
+  const acp = new AgyAcpClient({ bin: process.execPath, args: [FAKE, '--record', record, 'acp'] })
   t.after(() => acp.stop())
   const prompt = acp.prompt(SESSION, [{ type: 'text', text: 'hold' }])
   await until('prompt reached the agent', () => received(record).some((m) => m.method === 'session/prompt'), SLOW)
@@ -229,19 +399,19 @@ test('start with empty image entries opens an idle session without prompting', a
   assert.equal(received(record).some((message) => message.method === 'session/prompt'), false)
 })
 
-test('a wedged prompt surfaces an error and recycles an otherwise idle ACP', async (t) => {
+test('a wedged prompt releases its foreground and preserves its ACP process', async (t) => {
   const logs = []
-  const { n, record, start, idle } = await agyRuntime(t, { runtime: { promptInactivityMs: 350, log: (line) => logs.push(line) } })
+  const { n, record, start } = await agyRuntime(t, { runtime: { foregroundLimitMs: 350, log: (line) => logs.push(line) } })
   const pid = await start('ignore-cancel')
   const row = () => n.last('runtime.sessions')?.sessions.find((session) => session.session_id === pid)
-  await until('timeout published', () => row()?.turn_error?.includes('prompt inactive'), SLOW)
+  await until('timeout published', () => row()?.turn_error === unknownOutcomeText(), SLOW)
   assert.notEqual(row().status, 'working')
-  await until('isolated stalled worker is replaced immediately', () => logs.some((line) => line.includes('replacing the process')), SLOW)
-  await until('timed-out turn finishes recycling ACP', idle, SLOW)
   await n.peer.call('session.send', { session_id: pid, text: 'reply' })
   await until('next prompt completes', () => row()?.last_text === 'Finished.', SLOW)
   assert.equal(row().turn_error, undefined)
-  assert.equal(received(record).filter((m) => m.started).length, 2)
+  assert.equal(received(record).filter((m) => m.started).length, 1)
+  assert.equal(received(record).some(m => m.method === 'session/cancel'), false)
+  assert.equal(logs.some(line => line.includes('replacing the process')), false)
 })
 
 test('a wedged prompt preserves background work in a different session of the same ACP', async (t) => {
@@ -255,7 +425,7 @@ test('a wedged prompt preserves background work in a different session of the sa
       mkdirSync(logsDir, { recursive: true })
       transcript = join(logsDir, 'transcript.jsonl')
     },
-    runtime: { promptInactivityMs: 550, log: (line) => logs.push(line) },
+    runtime: { foregroundLimitMs: 550, log: (line) => logs.push(line) },
   })
   const row = (pid) => n.last('runtime.sessions')?.sessions.find((session) => session.session_id === pid)
   const otherPid = toPersonaId(other)
@@ -272,11 +442,11 @@ test('a wedged prompt preserves background work in a different session of the sa
   await until('the shared worker has loaded the other session and its background task', () =>
     idle() && row(otherPid)?.background?.some((entry) => entry.id === task), SLOW)
   const pid = await start('ignore-cancel')
-  await until('timeout published', () => row(pid)?.turn_error?.includes('prompt inactive'), SLOW)
-  await until('timed-out turn finishes', idle, SLOW)
+  await until('timeout published', () => row(pid)?.turn_error === unknownOutcomeText(), SLOW)
+  assert.equal(row(pid)?.status, 'idle')
 
   await n.peer.call('session.send', { session_id: otherPid, text: 'reply' })
-  await until('the other session can still finish a turn', () => idle() &&
+  await until('the other session can still finish a turn', () =>
     received(record).filter((msg) => msg.method === 'session/prompt' && msg.params.sessionId === other).length === 2, SLOW)
   assert.equal(received(record).filter((msg) => msg.started).length, 1, 'both recovery paths must preserve the shared worker')
   assert.equal(logs.some((line) => line.includes('replacing the process')), false)
@@ -285,19 +455,20 @@ test('a wedged prompt preserves background work in a different session of the sa
 
 test('a wedged prompt leaves the shared worker running while another session has a permission request', async (t) => {
   const other = '22222222-3333-4444-8555-666666666667'
-  const { n, record, start, idle } = await agyRuntime(t, {
+  const { n, record, start } = await agyRuntime(t, {
     beforeStart: (agyDir) => mkdirSync(join(agyDir, 'brain', other), { recursive: true }),
-    runtime: { promptInactivityMs: 550 },
+    runtime: { foregroundLimitMs: 550 },
   })
   const otherPid = toPersonaId(other)
   await n.peer.call('session.send', { session_id: otherPid, text: 'ask' })
   await until('another session is waiting for permission', () => n.asked.length === 1, SLOW)
   const pid = await start('ignore-cancel')
   await until('only the stalled prompt reports an error', () => n.last('runtime.sessions')?.sessions.some((session) =>
-    session.session_id === pid && session.turn_error?.includes('prompt inactive')), SLOW)
+    session.session_id === pid && session.turn_error === unknownOutcomeText()), SLOW)
   assert.equal(received(record).filter((msg) => msg.started).length, 1)
   assert.equal((await n.peer.call('session.interrupt', { session_id: otherPid })).settled, true)
-  await until('the other prompt settles on the original worker', idle, SLOW)
+  await until('the other prompt settles on the original worker', () => n.last('runtime.sessions')?.sessions.some(
+    row => row.session_id === otherPid && row.status !== 'blocked' && row.status !== 'working'), SLOW)
   assert.equal(received(record).filter((msg) => msg.started).length, 1)
 })
 
@@ -332,7 +503,11 @@ test('interrupt does not answer settled when agy never ends the cancelled turn',
   const res = await n.peer.call('session.interrupt', { session_id: pid })
   assert.notEqual(res?.settled, true)
   assert.ok(received(record).some((m) => m.method === 'session/cancel'), 'the cancel was sent')
-  await until('the row is still working', () => status(pid) === 'working', SLOW)
+  await until('the local wait releases without a native cancel receipt', () => status(pid) !== 'working', SLOW)
+  await n.peer.call('session.send', { session_id: pid, text: 'reply' })
+  await until('next prompt actually reaches ACP', () => received(record).filter(m => m.method === 'session/prompt').length === 2, SLOW)
+  assert.equal(received(record).filter(m => m.method === 'session/cancel').length, 1)
+  assert.equal(received(record).filter(m => m.started).length, 1)
 })
 
 // #11108: agy's summary can still say running right after a confirmed cancel; that alone is not work. A new native

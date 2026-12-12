@@ -16,6 +16,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import persona.core.designsystem.*
+import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.icons.PhIcons
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -255,6 +256,7 @@ private fun SettingsContent(
         } else page = when {
             page == "mail-add" -> "mail"
             page in setOf("sent", "connectors/sent", "phone", "mail", "feishu", "feishu-bot") || page.startsWith("connector/") -> "connectors"
+            page.startsWith("capability/") -> "integrations"
             else -> "settings"
         }
     }
@@ -541,6 +543,13 @@ private fun SettingsPageContent(
                         connectorManager = dest.manager
                         page = "connector/${dest.connectorId}"
                     }
+                    is IntegrationDestination.Capability -> onNavigate?.invoke(
+                        persona.core.navigation.CapabilityDetailRoute(dest.kind, dest.id, dest.manager),
+                    ) ?: run {
+                        parents = parents + page
+                        connectorManager = dest.manager
+                        page = "capability/${dest.kind}/${dest.id}"
+                    }
                     is IntegrationDestination.Page ->
                         if (dest.page == SettingsPage.PhoneData && onNavigate == null && onPhoneData != null) onPhoneData()
                         else open(dest.page)
@@ -605,7 +614,9 @@ private fun SettingsPageContent(
                 machines = services.sessions.machines,
                 launchers = services.providers.takeUnless { services.demo }?.let { p -> { p.launchers() } },
                 onUpgrade = onNavigate?.let { navigate -> { market, ext -> navigate(persona.core.navigation.ExtensionCatalogRoute(market, ext, manager = extensionManager)) } },
-                trust = services.extensionTrust.takeUnless { services.demo }) }
+                trust = services.extensionTrust.takeUnless { services.demo },
+                models = services.models.takeUnless { services.demo },
+                onModel = onNavigate?.let { navigate -> { id, owner -> navigate(persona.core.navigation.ModelPurposeRoute(id, owner)) } }) }
             ?: ExtensionsPage(mine.extensions.takeUnless { services.demo }, back,
                 onExtension = { id, manager -> onNavigate?.invoke(persona.core.navigation.ExtensionRoute(id, manager = manager)) ?: run { extension = id; extensionManager = manager } },
                 onMarket = onNavigate?.let { navigate -> { navigate(persona.core.navigation.ExtensionMarketRoute) } },
@@ -723,10 +734,23 @@ private fun SettingsPageContent(
         "general" -> GeneralSettingsPage(services, translationValue, updateValue, detailKey, ::open, back, deviceFeedback)
         "advanced" -> AdvancedSettingsPage(services, detailKey, ::open, back, deviceFeedback)
         "labs" -> LabsPage(services, assistant, connection, onBack = back, footer = deviceFeedback)
-        "style" -> JListPage(title = stringResource(R.string.settings_style_title), onBack = back) {
-            item { AppearanceSettings(agentsDisplay = services.agentsDisplay) }
-            item { deviceFeedback() }
+        "style" -> {
+            val layoutAvailable = services.hasInterfaceLayout()
+            JListPage(title = stringResource(R.string.settings_style_title), onBack = back) {
+                if (layoutAvailable) item("interface-layout") {
+                    JGroupItem(GroupPosition.Single, Modifier.padding(bottom = Tokens.Space.l)) {
+                        JRow(stringResource(R.string.settings_layout_title), subtitle = stringResource(R.string.settings_layout_detail),
+                            leadingIcon = PersonaIcons.options, titleLines = 2, subtitleLines = Int.MAX_VALUE,
+                            onClick = { open(SettingsPage.InterfaceLayout) })
+                    }
+                }
+                item { AppearanceSettings(agentsDisplay = services.agentsDisplay) }
+                item { deviceFeedback() }
+            }
         }
+        "interface-layout" -> InterfaceLayoutSettingsPage(services.uiPlacements,
+            assistant.roster.assistantDisplayName(assistant.id, LocalPersonaName.current),
+            services.sidebarNavigation, services.sidebarOrganizerPages, onBack = back, onSidebar = { open(SettingsPage.SidebarPages) })
         "sidebar-pages" -> SidebarPagesSettingsPage(services.sidebarNavigation, services.sidebarOrganizerPages, onBack = back)
         "language" -> LanguagePage(onBack = back, footer = deviceFeedback)
         "persona" -> JListPage(title = stringResource(R.string.settings_avatar_title), onBack = back) {
@@ -794,6 +818,21 @@ private fun SettingsPageContent(
             MessagesConnectorPage(connectorsService, onBack = back)
         } else if (page.startsWith("connector/")) {
             HubConnectorPage(connectorsService, connectorId = page.removePrefix("connector/"), onBack = back, manager = connectorManager, externalSources = externalSourcesApi, onOpenTodo = openTodo)
+        } else if (page.startsWith("capability/")) {
+            val rest = page.removePrefix("capability/")
+            val capKind = rest.substringBefore('/')
+            val capId = rest.substringAfter('/', "")
+            CapabilityDetailPage(
+                capabilitiesApi = services.capabilitiesCatalog.takeUnless { services.demo },
+                modulesApi = services.assistantModules.takeUnless { services.demo },
+                managersApi = services.managers.takeUnless { services.demo },
+                managerId = connectorManager?.takeIf(String::isNotBlank) ?: assistant.id,
+                kind = capKind,
+                id = capId,
+                onBack = back,
+                onNavigate = onNavigate,
+                onOpenPage = ::open,
+            )
         } else SettingsHomePage(
             services, searchQuery, { searchQuery = it }, extensionsAvailable, inboxSources, extensionSummary, channelsAvailable, channelList,
             knowledgeSelectionAvailable, connection, translationValue, hubUpdateStatus,

@@ -40,8 +40,8 @@
   "photo_deleted": "This photo was deleted, so it can’t be added again.",
   "photo_id_reused": "This id was already used for another photo.",
   "photos_full": "This meeting already has {max} photos.",
-  "hub_transcribes": "The hub is transcribing this meeting. Send audio instead of live sentences.",
-  "not_hub": "This meeting uses on-device transcription. It can’t receive audio on the hub.",
+  "hub_transcribes": "The Persona server is transcribing this meeting. Send audio instead of live sentences.",
+  "not_hub": "This meeting uses on-device transcription. It can’t receive audio on the Persona server.",
   "transcription_final": "The final transcription of this meeting has started, so no more audio can be added.",
   "audio_full": "This meeting has reached the audio limit. No more audio can be added.",
   "recording_stopped": "This meeting was stopped, so audio after its end can’t be added.",
@@ -65,5 +65,6 @@
   "bad_speakers": "The speaker request isn’t valid.",
   "speaker_run_reused": "This speaker timeline run id was already used for a different timeline.",
   "too_many_speaker_turns": "At most {max} speaker turns per import.",
-  "bad_attendance": "attendance must be participant or listener."
+  "bad_attendance": "attendance must be participant or listener.",
+  "phone_confirm_sent": "Sent to the owner’s phone for confirmation. Continue the meeting without waiting or retrying."
 }

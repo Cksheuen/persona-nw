@@ -3,8 +3,13 @@
 ## What the three entry points control
 
 - **Settings › Model Providers**: connection method, API protocol, gateway, encrypted credentials, default model, and existing launchers on your computers. The old “Models” page lives here; existing synchronization, hiding, details, and quota features remain.
-- **Settings › Model Settings**: configures six default-model categories: conversation defaults, Agents, information processing, information screening, question delegation and translation. Each selects a provider, specific model, and supported thinking effort; launcher-backed purposes (`kind: "launcher"`) also support an optional unified `permission_mode` (`default`, `acceptEdits`, `plan`, `auto`, `bypassPermissions`, filtered by what the selected launcher supports; never exposed for direct API or plugin purposes). Their purposes follow them, with opt-in exceptions: translation has its own setting and starts from information screening's provider/model, using a cheap Haiku model for Claude Messages connections; the Inbox's **AI twin** can override Agents and be reset to follow it, and **Lark /agent** can override Conversation defaults and be reset to follow them, and **Meeting minutes** and the **In-meeting conversation** can each override their category (Information processing, Main chat) the same way (#7980, "Meeting minutes and the in-meeting conversation (#7980)" below), as can the owner-words triage (`owner_words.triage`) under information screening (#28773, `docs/assistant/owner-utterances.md` "Triage"). Named [model profiles](model-profiles.md) switch the category bindings and launcher model fields together; `agent_start` and `task_plan` can select a profile tier or explicit model override. The assistant's shared default launcher / model is selected under “Conversation defaults”; “Main chat” can override it for the main conversation only; a chat switched to another model in the chat keeps that until it is reset (“A conversation's own model”). Effective permission mode follows `explicit caller/session override > tier preset > purpose binding > CLI native default`, normally applies only to new starts/conversations; the Inbox exception below also applies when a stopped chat resumes, and neither path restarts a running one, and never weakens `readonly: true` task constraints, Inbox AI twin allowlists, or guest tool sandboxes.
+- **Settings › Model Settings** configures the shared choices for Persona conversations, coding Agents, and background processing. The catalog keeps six editable categories. Each can select a provider, a model, and supported thinking effort. Main chat can have its own choice for the main conversation. Choosing a model within a chat applies to that chat until reset (“A conversation's own model”). [Model profiles](model-profiles.md) switch category bindings and launcher model fields together. `agent_start` and `task_plan` can select a profile tier or an explicit model.
 - **Settings › Assistant**: Persona itself: proactive work (scheduled tasks, run history), understanding you (about me, memory), Skills, the machine it runs on, and its working directory. It neither displays nor configures models (#1291): the “Assistant” row on the settings home page has no launcher name, and the page has no “Chat model” entry. This is consistent across iOS, Mac, web, and Android. Switching one chat's model from the chat itself is not configuration either: the pick stays with that chat (“A conversation's own model”).
+
+Launcher-backed purposes support the permission modes their launcher accepts (`default`, `acceptEdits`, `plan`, `auto`,
+and `bypassPermissions`). The order is `explicit caller/session override > tier preset > purpose binding > CLI native default`.
+The setting normally applies to new starts, with the Inbox AI twin also applying it on resume. Read-only task constraints,
+AI twin allowlists, and guest tool sandboxes continue to limit what a conversation can do.
 
 Providers, connections, and uses are the core model configuration and work without execution pools.
 Execution pools are a separate opt-in module (`execution-pools`), off by default on new hubs.
@@ -13,22 +18,31 @@ See [how to enable execution pools](execution-pools.md#off-by-default-the-execut
 
 The home page has six category rows and separate **AI twin runs** and **Lark /agent** rows, each showing whether it is separately configured or follows its parent (Agents for the AI twin, Conversation defaults for Lark /agent), and the **Meeting minutes** and **In-meeting conversation** rows, each showing whether it is separately configured or follows its category. “Applies To” remains read-only and collapsed by default; those rows open their own editors rather than a category. The manager supplies the catalog and descriptions (forwarded by hub; see “Who owns models” below). Model names take priority; provider details live in the editor. “Unverified” is not repeated across the home page, but real errors and rate limits still appear.
 
-| Category | Preserved configuration ID | Scope |
-| --- | --- | --- |
-| Conversation defaults | `assistant` | Direct chats with the current persona, scheduled tasks, a meeting's room conversation unless the In-meeting conversation is separately configured (`meeting.room`, #7980) |
-| Agents | `agent.new` | New Agents, AI twin execution and Lark `/agent`, each unless separately configured |
-| Information processing | `kb` | Reply drafting, knowledge organization and session compaction, project organization and action-item extraction, chat titles and Agent label names, meeting and note titles while they record (`meeting.title`, #8873, [meeting-minutes.md](meeting-minutes.md) "Titles (#8873)"), meeting minutes unless Meeting minutes is separately configured (`meeting.minutes`, #7980), answers in an attended meeting when no room conversation answers them (`meeting.answer`), next-message suggestions (`suggest.next`, `docs/assistant/assistant.md` "Next-message suggestions"), drafting source subscription recipes (`subscription.recipe`, called by the manager through `models.purpose_complete`, `docs/extensions/subscriptions.md` "Drafting with a model") |
-| Information screening | `inbox.triage` | Inbox triage and summaries, importance assessment, deciding whether a reply or Agent handoff is needed, automatic Agent session-name corrections and periodic refreshes (#4812, `docs/assistant/agent-work.md` "Automatic session names (#4812)") |
-| Question delegation | `agent.delegate` | First assesses whether to answer an Agent's question on the user's behalf (#3029, `docs/assistant/assistant.md`, “Assistant answers questions first”). Added as the fifth category on 2026-11-05: this assessment must be more accurate than triage and must not follow information screening's cheap model. If never selected, it uses information screening's connection with the model changed to Opus 5.5 (`claude-opus-5-5`; if that connection is not for Claude models, it keeps its own model). Change the provider or model here. “Inherited From” shows the actual connection name and model (`inheritedLabel`; before 2026-11-06 it always said “Model uses Opus 5.5,” which was wrong for non-Claude connections or a manually changed model). Explicitly selecting a connection hides the inheritance source |
-| Translation | `translate` | Reply, text and mail translation. Starts from information screening's provider and model; Claude Messages connections use their configured Haiku tier when present, otherwise `claude-haiku-5-5`, with reasoning disabled by default (even if the provider defaults to high effort). Other providers keep the screening model and its effort. Reply (streamed), text and mail translation all send the effort this row resolves to (#21578). Provider/model choices here are independent |
+| Category | Configuration ID | Default source | Scope |
+| --- | --- | --- | --- |
+| Conversation defaults | `assistant` | The assistant's conversation launcher | Persona conversations, Main chat, scheduled tasks, background supervision, In-meeting conversation, and Lark /agent. Each separately configurable purpose can choose its own model |
+| Agents | `agent.new` | Claude Code | New Agents and Inbox AI twin execution. The AI twin can choose its own model |
+| Information processing | `kb` | The configured background connection or automatic selection | Reply drafting, knowledge organization, session compaction, project organization, action-item extraction, titles, meeting minutes and fallback meeting answers, next-message suggestions, and drafting source subscription recipes. See [meeting and note titles](meeting-minutes.md#titles-8873), [next-message suggestions](assistant.md#next-message-suggestions-4644), and [drafting with a model](../extensions/subscriptions.md#drafting-with-a-model) |
+| Information screening | `inbox.triage` | Information processing (`kb`) | Inbox triage and summaries, importance assessment, deciding whether to reply or hand work to an Agent, and automatic Agent session-name refreshes. Screening defaults to `off` when the final binding leaves effort empty. [Automatic session names](agent-work.md#automatic-session-names-4812) |
+| Question delegation | `agent.delegate` | Information screening (`inbox.triage`) | Assesses whether to answer an Agent's question on your behalf. On a connection serving Claude over Messages, it selects Opus 5.5 (`claude-opus-5-5`) and clears inherited effort. Other connections keep the screening model and effort |
+| Translation | `translate` | Information screening (`inbox.triage`) | Reply, text and mail translation. On a connection serving Claude over Messages, it selects the connection's configured Haiku model or `claude-haiku-5-5`, with effort set to `off`. Other connections keep the screening model and effort |
+
+Meeting minutes and extension purposes can each choose their own model and otherwise follow Information processing.
+Owner-words triage can choose its own model and otherwise follows Information screening. See [owner-words triage](owner-utterances.md#triage).
 
 The web settings editor exposes the independent translation row. Native SwiftUI and Compose action bars do not share this React settings view; native model-settings parity remains a separate follow-up.
 
-The background supervisor (`docs/assistant/unified-entry.md` "Background supervisor") runs under the purpose `assistant.supervise`: it follows Main chat until it is given its own launcher, model or effort with `PATCH /api/v1/model-config/purposes/assistant.supervise` (sparse, revision-checked, a record of its own under `model_config.assistant.supervise`), so it can run on a cheaper or a stronger model than the main chat. The catalog `GET /api/v1/model-config` returns lists it (#5806; see “The background supervisor in the catalog” below), and a hub before that answers it by its own ID only. A Persona-managed provider it runs on is not deleted underneath it (“Deleting a provider in use”). It applies when the background supervisor's conversation starts and on every message sent to it.
+The background supervisor follows Conversation defaults. It can choose its own launcher, model or effort with a sparse,
+revision-checked `PATCH /api/v1/model-config/purposes/assistant.supervise`. Its record is `model_config.assistant.supervise`.
+The choice applies when the supervisor's conversation starts and to each new message. See [Background supervisor](unified-entry.md#background-supervisor).
 
 ### The background supervisor in the catalog
 
-Since #5806 the catalog lists `assistant.supervise` once, as the last built-in purpose: after the six categories, the AI twin and Lark /agent, and before the extensions' purposes. The row is the one `GET /api/v1/model-config/purposes/assistant.supervise` answers: `kind: "launcher"`, `launch: "headless"`, `parent` and `category_id` `assistant`, the group of Main chat's other uses (`group_assistant`), no `uses`, its own `override` and `revision`, nonempty `fields` (provider, model, effort), `inherited_from` Main chat while its override is empty, and its `description`. Its place is last so the rows the installed apps drew before it was listed keep their order: Apple appends its own copy after the catalog and Android groups by `group` in the hub's order, so a row right after Main chat would reorder both in builds that cannot be changed from here. The price was on the web, which the hub serves and which ships with it: its row moved within its group (table below) until the web sorted it after its parent, which the web's part of #5806 does. Model profiles are unchanged: they hold the six categories only.
+Since #5806 the catalog lists `assistant.supervise` once, after the six categories, the AI twin and Lark /agent.
+The row matches `GET /api/v1/model-config/purposes/assistant.supervise`. It has `kind: "launcher"`,
+`launch: "headless"`, `parent` and `category_id` of `assistant`, and an independent override and revision.
+Its group is `group_assistant` and `inherited_from` names Conversation defaults when the override is empty.
+The catalog order preserves the positions older clients expect. Profiles keep their six category slots.
 
 Before #5806 the catalog left it out and each client asked for it by its ID with one more request. No client changed with #5806; each of them already draws one row when the catalog lists the purpose:
 
@@ -73,14 +87,11 @@ permission and resume choices are unchanged.
 
 The web page groups purposes by `(kind, launch)`: **Persona chats · Background process**, **Agents · Interactive**,
 **Background processing · Direct API**, then **Extensions** (only when installed; extensions' own API purposes stay here).
-These groups describe execution, not inheritance levels. The AI twin and Lark /agent sit alongside the main chat in the
-background-process group, each with **Inherits the Agents model · Runs as a background process** when following Agents, or
-**Separately configured** when overridden. Their reset action still says **Follow Agents**. Only **New agent** sits in the interactive group.
-The In-meeting conversation sits in the same background-process group right after Main chat and the background supervisor,
-and Meeting minutes in the direct-API group right after Information processing (#7980): each says **Follows Main chat** or
-**Follows Information processing** while it follows, **Separately configured** when overridden, and its reset action
-**Follow Main chat** or **Follow Information processing**.
-Scheduled tasks follow the main chat's category; this presentation does not add independent task settings.
+The background-process group includes the AI twin, Lark /agent, and the In-meeting conversation. The AI twin takes
+its model from Agents. Lark /agent and the In-meeting conversation take their models from Conversation defaults.
+Meeting minutes follows Information processing in the direct-API group. Each editable purpose shows its current
+source and can return to following its default. Scheduled tasks use Conversation defaults unless they have their
+own model choices.
 
 Each row's neutral execution chip has a fixed form and a backend that follows the effective provider:
 `Background process · claude -p`, `Background process · codex app-server`, `Interactive · herdr · claude`, `Direct API · Messages` / `Responses` / `Chat`, or `Direct API · claude -p` / `codex exec` / `agy -p` when a launcher without a Messages gateway is picked for an API purpose (#12027).
@@ -207,6 +218,15 @@ only the prompt and the answer travel.
   its own address and key, as before; direct API connections are unchanged. Other CLIs/runtimes without a verified
   zero-tool contract (such as `omp` or external runtimes) are not offered. A launcher deleted since it was picked fails
   with "can't call this provider", never a run.
+- **An external Antigravity companion on the node's own sign-in** (#28936): the node yields to an external `agy`
+  companion (`docs/integrations/runtimes.md`, "Antigravity CLI"), and its `agy` launcher is then offered here too when the
+  node verified, as the companion said hello, that the run would be the same account: the companion's own process
+  connected on the node's `runtime.sock` (not a daemon's link, a named pipe or a relay) as the node's user, it is the
+  default `agy` runtime (not a custom runtime id nor a remote-agent instance) on the node's own companion package, and
+  the agy directory its hello names (`data_dir`) is the node's. The node then lists the launcher with `model_run: true`
+  and answers `model.run` with its own `agy`, as for the built-in companion; nothing runs through the companion. Without
+  any one of these the launcher stays refused, so a companion on another agy directory never runs on the node's
+  sign-in (#12120). Code: `localAgyAccount` in `server/internal/node/agybridge.go`.
 - **Which computer**: the main chat's (Settings › Assistant), which the purpose's `machine_id` in
   `GET /api/v1/model-config` names. With none set, the purpose says so.
 - **What is sent**: the manager resolves the purpose as always, then sends one `model.run` call to that computer's node
@@ -245,9 +265,12 @@ only the prompt and the answer travel.
   through", failures in the window show beside the status ("Recent: 2 of 6 failed"), and a tripped breaker's status
   is red (open) or orange (half open). `circuit.last_failure` is the last failure's one line (`ai.LogReason`) and
   `last_failure_kind` what it ran into, which the hub tells from the error itself, never its text
-  (`purposeFailureKindFor`: `timeout`, `truncated`, `rate_limit`, `auth`, `upstream`, `other`). The row's **?** and
-  the editor show both, and suggest a lower effort when the purpose runs at the highest (`xhigh`, `max`) and ran out
-  of time or output. The Apple and Android apps do not show it yet.
+  (`purposeFailureKindFor`: `timeout`, `truncated`, `rate_limit`, `auth`, `upstream`, `other`). The live window
+  excludes caller cancellation, a model refusal, a missing configuration, unsupported image input and a short-budget
+  best-effort call's timeout (logged `result=timeout_fallback`, not counted as a failure anywhere). An excluded
+  half-open probe only releases its probe generation. The separate 7-day usage accounting still records a completed
+  refused call as a failure. The row's **?** and the editor show both, and suggest a lower effort when the purpose runs
+  at the highest (`xhigh`, `max`) and ran out of time or output. The Apple and Android apps do not show it yet.
 - **How it runs and isolation guarantees**: the node runs the launcher in a fresh `persona-check-*` temporary directory
   that is removed afterwards. Prompts and system instructions are passed through `0600` temp files / stdin (never argv)
   and are never logged. Each supported CLI enforces zero-tool, zero-MCP, zero-hook, and no-session-persistence boundaries
@@ -308,6 +331,164 @@ only the prompt and the answer travel.
   "Send through" (#4775) belongs to HTTP connections and is not involved; the upstream rate-limit gate does not apply
   (the CLI's own subscription limits do).
 
+## Model inheritance catalog
+
+Settings clients can request `GET /api/v1/model-config?view=inheritance` to show where a purpose's model comes from
+and what it would use after clearing an override. The selected Assistant Manager computes the response. Version 1
+adds `layout_version`, an opaque `overrides_revision` scoped to that Manager, and `counts` to the catalog. The
+revision covers the listed purposes, record revisions and the configuration their defaults depend on. Usage,
+health and localized text are excluded.
+
+Each listed purpose includes `inheritance`, and `GET /api/v1/model-config/purposes/{id}` includes the same
+projection. The `kind` is `root`, `child`, `independent` or `read_only`. `root_id` and `parent_id` describe
+the model tree. The legacy `parent` and `category_id` still serve existing clients and profiles. Lark /agent
+follows `assistant` for its model and `agent.new` for its permission mode. Information screening follows `kb`.
+Question delegation, translation and owner-words triage follow information screening directly.
+
+`model_state` is `overridden` when a purpose saves any of the four `overridden_fields` (`provider`, `model`,
+`effort`, `orchestrator`). Other rows report `inherited` when they follow a model parent, `disabled` for an
+unconfigured plan reviewer, or `default` when they use their own default. `counts.total` adds up `counts.by_root`
+for `assistant`, `agent.new` and `kb`. Each writable child with an explicit model field contributes one, even
+when it explicitly selects a value it already inherits. The three roots, independent reviewers, read-only uses,
+permission-only changes, extension candidate chains and role text contribute zero. The view includes eligible voice
+plugins and existing tasks with model overrides. `counts.plugins` counts voice plugin overrides separately.
+
+A child or voice plugin with a model override carries `reset`. Its `target_kind` and `target_id` name the direct
+parent purpose or the plugin's own default. `effective_resolved` previews the actual model after the purpose's
+policy runs, such as translation's Haiku and question delegation's Opus on a Claude Messages connection. Compatibility
+uses the execution computer's saved capability facts. `compatible` is `true`, `false` or `null` when the facts
+cannot confirm it. `reason_code` identifies the reason and `reason` uses the request language (English, Simplified
+Chinese or Japanese). The compatibility check makes no node or model probes. It checks guest isolation for meeting
+rooms, Inbox support for the AI twin, and background execution for Lark /agent. A desktop default can fall back to
+Claude Code, which is shown as the target provider. The preview also identifies the supervision role's speed and
+fallback choices that a reset would clear when those choices are saved.
+
+An unqualified catalog GET retains the original six category slots and their order, grouping and field presence.
+Older Managers omit `layout_version` even when asked for the inheritance view, so clients can use their legacy
+catalog. A detail request with `?view=inheritance` also reads the existing launcher and local default snapshots for
+its other fields. The shared types and compatibility samples live in `schema/wire/model-inheritance.schema.json`
+and `spec/fixtures/model-inheritance/catalogs.json`.
+
+### Reset and undo model overrides
+
+The inheritance catalog includes `override_writes: true` when both the Hub and the selected Manager support reset
+and undo. Settings clients use a full device credential and name the Manager in `X-Persona-Manager` on both writes.
+
+- `POST /api/v1/model-config/overrides/reset` takes `scope`, `expected_revision` from the inheritance catalog, and
+  `dry_run`. A scope of `all` covers visible overrides across the three everyday defaults. Use `root` with a root
+  `id` for one group, `purpose` with a purpose `id` for one use, or `plugins` for independent voice plugins. The
+  everyday default rows and both independent review models stay outside these scopes.
+- The Manager evaluates parents first and keeps any override whose replacement is incompatible or unverified. Bulk
+  resets also keep overrides whose replacement would require a desktop-to-Claude-Code fallback. The response lists
+  `planned`, `applied`, `skipped` and `unchanged` rows. A dry run returns projected counts and an empty `applied`
+  list. A committed change returns its new revision and an `undo_receipt`. A dry run or no-op keeps the current
+  revision and omits the receipt.
+- Reset clears the model override fields, retaining permission mode, configuration directory, execution pool, and
+  extension candidate settings. Supervision also clears its saved speed and fallbacks while retaining the role text.
+  If a parent change would leave a retained use incompatible, or information screening would stop working for an
+  enabled plugin, the Manager returns `422`. An unreadable screening dependency list returns `503`.
+- `POST /api/v1/model-config/overrides/restore` takes the same `undo_receipt` within ten minutes. The Manager
+  authenticates it, resolves the earlier choices against the current configuration, and returns the new revision,
+  restored rows and counts. A changed row, stale catalog revision or reused receipt returns `409`. An expired
+  receipt returns `410`. A choice that cannot be restored returns `422`. Both commands write all accepted
+  rows in one revision-checked transaction.
+
+### Switch all models
+
+Settings › Models offers one **Switch all models** action when the inheritance catalog includes `switch_all: true`
+(both the Hub and the selected Manager support it). It changes the **defaults only**: the three everyday defaults
+(`assistant`, `agent.new`, `kb`), and on request the explicit overrides under them, the scheduled tasks' own model
+fields and the active profile's Agent presets. Uses that inherit follow without a write. Voice plugins, the
+independent review models and per-conversation picks are never written by the switch itself. The shared types and
+samples live in `schema/wire/model-switch-all.schema.json` and `spec/fixtures/model-switch-all/commands.json`.
+
+- `GET /api/v1/model-config/switch-sources` lists the sources the switch can name, grouped as `launcher` (a launcher
+  on your computers), `managed` (a launcher or channel added in Persona) and `api` (a direct API or extension
+  connection), with each source's models and thinking levels. `health` comes from the provider's saved status only;
+  nothing is probed.
+- `POST /api/v1/model-config/switch-all` takes `provider`, an optional `model` and `effort`, `include_overrides`,
+  `include_tiers`, `tiers_mode`, `follow_defaults`, `clear_routine_overrides`, `dry_run` and `expected_revision`
+  from the inheritance catalog. It uses the same full device credential and `X-Persona-Manager` header as the
+  override commands. Each target is checked the way a single edit is (the model ID, the final screening binding,
+  the connection) and then with the override reset's compatibility evaluator. A target that fails is listed in
+  `skipped` with a localized reason (`already_matches`, `incompatible`, `read_only`, `triage_in_use`,
+  `launcher_required`, `invalid_model`, `no_active_profile`, `balanced_kept`, `keeps_its_agent`). A default whose
+  change would leave an inheriting use unable to run, or break a plugin that needs information screening, is
+  skipped rather than failing the switch. A dry run writes nothing and returns the projected revision.
+- **Thinking levels are kept.** With no `effort`, each target keeps its own level when the new model takes it, else
+  gets its rung of a ladder (core deepest, dev medium or high, economy light). core, dev and economy never collapse
+  into one level, and every preset level passes the tier check before it is written.
+- **Balanced presets** (several candidates paced by quota headroom) are kept as they are unless `tiers_mode` is
+  `all`, which replaces them with the single target.
+- **One write, one Undo.** The accepted purpose rows and the model profile catalog are written in one
+  revision-checked transaction under the model lock. A committed switch returns the same ten-minute
+  `undo_receipt` as an override reset; `POST /api/v1/model-config/overrides/restore` puts back every row and
+  preset it wrote (`restored_presets` names the presets) if nothing changed them since, else returns `409`.
+- **Following the defaults is a separate choice, off by default.** With `follow_defaults`, every conversation that
+  runs on a model of its own drops it and follows the defaults from its next turn. A conversation whose defaults
+  run another kind of agent (Claude Code and Codex, say) keeps its own agent and is listed as `keeps_its_agent`,
+  unless `assistant.follow_defaults_across_agents` is on (below).
+  Undo does not give conversations their old model back. Without `follow_defaults`, no conversation is touched.
+  Each conversation it made follow is marked in `assistant.follow_defaults` (`models_switch_follow_book.go`): without
+  the mark an ordinary conversation with no pick would keep the launcher and model it already runs. A marked
+  conversation follows Model configuration on every message, as the main conversation does, until a model is picked
+  for it again.
+- **No model means the source's default.** A request without `model` switches to the source's own default model: a
+  row pinned to another model of that source changes whatever its effort, and counts as `already_matches` only when it
+  already runs the source's default (or, when the default cannot be told, names no model either).
+- `GET /api/v1/model-config/conversation-picks` lists the conversations with a model of their own (`role`
+  `main`, `supervisor` or `other`, `picked_at`, `launcher_change`, `other_engine`) and the scheduled tasks with
+  their own model fields, so a client can show what following the defaults would mean before the switch.
+- **Clients.** The web offers it on the Everyday models card (`web/e2e/switch-all-models.mjs`). Android offers it in
+  Settings › Model configuration under what runs now (`ModelSwitchAllPage.kt`, shots in `ModelSwitchAllShotsTest`).
+  Both show the hub's changes and skipped rows before applying, keep every option off by default, read the catalog again
+  after a `409` so the next preview carries the new revision, and say a failed Undo where Undo was, taking Undo away
+  when the receipt expired (`410`) or the rows changed since (`409`). An older Hub or Manager hides the entry.
+
+### Direction pins
+
+A direction lead can pin the model it runs and the Agents it starts (`server/internal/assistant/models/direction_pins.go`).
+Pins live in their own settings key, `assistant.direction_model_pins`, which is empty until someone sets one; without
+a pin nothing below runs.
+
+- `PUT /api/v1/model-config/direction-pins/{direction}` with `{"provider", "model"?, "effort"?}` pins a launcher
+  (`launcher.<name>`, one the server knows and does not hide). Only a direction lead conversation can be pinned (400
+  otherwise); only full credentials can write (403). `DELETE` on the same path returns the direction to the
+  defaults; `GET /api/v1/model-config/direction-pins` lists the pins.
+- **Agents of the direction.** An Agent the lead starts, or a plan task of its direction (its `direction_id`, else the
+  supervisor it counts against when that is a lead), that names no preset, launcher, model, runtime or channel starts on the pin, ahead
+  of the space's dispatch defaults, the `agent.new` default and a balanced pool. A start that chose any of them keeps
+  its choice.
+- **The lead itself.** A message from the lead with no model picked runs on the pin when the conversation has no model
+  of its own and the pin runs the same kind of agent it already runs. A pin on another kind of agent applies to the
+  Agents it starts only: moving the lead would take a handoff, which pins never do.
+- **Switch all models** lists each pinned lead as skipped (`pinned_direction`) and never changes it, and
+  `follow_defaults` leaves its own model alone.
+- A pin of a conversation that is no longer a lead is kept but not applied.
+
+### Handing off to another kind of agent
+
+A conversation that follows Model configuration on every message (the main conversation, the supervisors, a scheduled
+task's conversation, one Switch all models made follow) cannot move by itself when the defaults go to another kind of
+agent: Claude Code cannot resume a Codex session. By default it keeps its own agent. The setting
+`assistant.follow_defaults_across_agents` (`follow_defaults_across_agents` in `GET/PUT /api/v1/assistant`, off by
+default) hands such a conversation off on its next message instead (`server/internal/assistant/follow_handoff.go`):
+
+- The handoff is the conversation switch, begun for the defaults' launcher with `follows_default`; the message waits
+  in the switch's queue and goes as the new agent's first turn. The new segment has no model of its own, so it keeps
+  following the defaults' model and effort on that launcher.
+- It runs only for a message that says something (not one that only asks what it would run on) and that picked no
+  model, and only with conversation segments enabled. It never interrupts: a turn under way, a queue or another
+  switch leaves it for a later message.
+- A handoff that cannot begin, or ends without taking over, is not tried again for the same launcher for 30 minutes;
+  the conversation stays on its agent, where its queued messages go. A move of the defaults to another launcher is
+  tried at once.
+- With the setting on and conversation segments enabled, Switch all models with `follow_defaults` lists a
+  conversation on another kind of agent in `conversations` (`other_engine: true`) instead of skipping it, and marks it
+  to follow. With segments off no handoff could start, so it stays skipped as `keeps_its_agent`, as with the setting off
+  (`Service.followHandoffOn` answers both).
+- A conversation already switched by hand (a later segment) keeps the agent it was switched to.
+
 ## Editing and inheritance
 
 The web model, profile and scheduled task editors group launcher models when at least two catalog IDs share a base
@@ -321,7 +502,7 @@ Each category shows both “In Effect” and “Model Settings”:
 
 - Empty provider: inherit; empty specific model: use that source's default model.
 - Changing providers clears the previous model and thinking effort, preventing fields from different providers being combined.
-- “Restore defaults” clears only that category's choices; it takes effect after “Save,” and all its purposes reset together.
+- “Restore defaults” clears the choices in the edited row when saved. Each dependent purpose keeps its own saved fields.
 - The web provider wizard can test all three direct API protocols and discover paginated model lists. Catalog context windows take precedence over server-reported values; a server value fills a missing catalog window. If discovery fails, a valid model ID can be entered. Saving is not a paid-availability test. Chat Completions uses Bearer authentication and supports direct model purposes; the server accepts reasoning effort for Responses, Messages and Chat Completions. The web purpose editor offers the same saved and cleared effort controls for Chat Completions on direct categories and purposes with their own records, using stored model capabilities with discovery as a fallback in the direct editor and the direct-purpose protocol levels when metadata is unknown. `providers[].models` carries the stored capabilities used by Chat requests and named probes; `providers[].model_aliases` resolves legacy Chat tier aliases to those stored model IDs. Current hubs mark Chat providers with `chat_effort: true`; an unmarked hub that already lists `effort` for the effective Chat provider remains supported. When an older hub lists effort only for Messages or Responses, switching to a different Chat provider hides the field and omits it from purpose saves. Voice uses its own real-time provider configuration, independently of these model connections.
 - Offline, protocol mismatch, missing provider, and similar states are explicit. An invalid explicit configuration never silently switches providers. Direct-API Messages, Responses and Chat Completions providers carry sealed custom headers on saving, named connection testing/discovery and real calls, including Send Through and compatible launcher HTTP fallback. Values never return through the read API; `header_names` identifies configured fields without exposing them. Reserved protocol and credential fields are rejected, same-origin redirects retain headers, cross-origin redirects omit them, and probes never follow redirects. Direct-API proxy and no_proxy remain rejected because the manager cannot honor those settings. Existing stored entries remain available for repair: explicitly clear these proxy fields in the provider settings; saving, named connection testing/discovery, and direct calls otherwise refuse the unsupported configuration. Antigravity and omp outside its documented Anthropic-compatible custom-gateway path cannot launch with arbitrary headers, so their header-dependent checks fail explicitly instead of implying runtime support.
 - **The main chat on a computer's own launcher** (#11772): `provider_ids` lists Model providers only, and they leave out a runtime's launchers. A main-chat purpose (`assistant`, `schedule`, `assistant.supervise`, a task's) set to a launcher that its computer's main-chat picker offers (`?purpose=assistant`, "A conversation's own model (#5033)": a runtime that declares the assistant capability, or a hub.json wrapper only that computer names) gets the status any launcher there gets (unverified, computer offline, node outdated), not "Provider missing or incompatible". The check reads the computer's launchers as last seen and asks no node, by the picker's rule: a Persona-managed provider in that computer's scope takes the place of the computer's own launcher by the same name, so the provider's own compatibility decides. It does not ask whether a provider that skips computers with their own service is used there either: an answer missing or out of date counts as no own service, so reading Model settings never waits on a node (the pickers still ask). A launcher gone from that list, or one there that can't run assistant chats (a runtime without the capability), is still reported incompatible. `meeting.room` keeps its own status for a runtime ("Meeting minutes and the in-meeting conversation (#7980)"). Code: `mainChatOffers` in `server/internal/assistant/models/launcher_mainchat.go`.
@@ -329,7 +510,32 @@ Each category shows both “In Effect” and “Model Settings”:
 
 For launcher purposes without a bound machine (such as Agents), saving a specific model uses the model picker's online-machine selection among the provider's reported machines. This also applies to effort-only edits with an existing model and to model-profile switches. If every candidate is offline, the binding can still be saved without a live model check; it remains unverified. A purpose bound to a known machine still validates there, and an online node's model-validation error still rejects the save. These checks do not make a paid model request.
 
-For API purposes (triage, assessment, drafting, translation, knowledge processing, titles), when there is no override or legacy `ai` configuration in the manager's `manager.json`, automatically choose a connection directly callable from the hub: first the first `kind: api` entry, then the first Persona-managed launcher with a key and Messages protocol (excluding hidden entries or those missing an address / default model / key). Use its default model. “Inherited From” shows “Automatic selection”; no override is written, and later selections here still take priority. Automatic selection by these built-in categories alone does not block provider deletion when another eligible connection can take over: the next eligible connection takes over, while an explicit provider choice (or deleting the last provider that leaves no eligible connection) still returns 409. If none exists, status and errors explain where to configure one (#388, 2026-11-02: with only “Claude Code default” configured, reply drafting immediately returned no model configured). Responses, Messages and Chat Completions protocols support thinking effort configuration; Information screening (`inbox.triage`) defaults to no thinking (`effort: "off"`), including after a provider-only selection, while explicit effort levels are preserved. The caller maps `off` to Chat Completions or Responses `none` and the model's supported Messages no-thinking mode (`thinking: {"type":"disabled"}`, or `between_tools` for Sonnet 5.5); Messages models that cannot disable thinking use `output_config.effort: "low"` instead. Chat sends `reasoning_effort`, and like Responses it passes accepted levels such as `max` through without a local clamp; direct-purpose validation rejects `ultra` for both. For Chat, a provider model entry with `no_effort` suppresses the field, as does a nonempty direct capability list (`all_efforts` when present, otherwise `efforts`) that excludes the requested level (`off` counts as `none` for `all_efforts`); empty lists remain unknown, and an `efforts`-only entry keeps `off` as a separate control. A 400 that explicitly rejects the parameter itself causes one logged retry without it; for an off request only, a 400 rejecting `none` as a value gets the same retry. Explicit non-off levels, effort ceilings and other 400 responses are not retried, and `X-Should-Retry: false` prevents both retry and learning. Whole-field and none-only rejections are cached separately for one hour by Base URL, credential, route computer and model (128 connection/model entries at most process-wide), so subsequent probes and real calls skip the field without first failing again.
+With no saved choice or legacy API address for Information processing, the manager automatically chooses the first
+eligible direct API connection, then the first eligible managed launcher that speaks Messages. Eligible connections
+have an address, a default model, and a key, and are visible in settings. Automatic selection uses the connection's
+default and writes no override. Information screening follows the effective Information processing binding, then
+provides the connection for Question delegation and Translation. A provider-only selection for Information screening
+uses that connection's own default model, with effort `off` unless screening sets its own effort. This holds when the
+selected connection is also used by Information processing. Automatic selection can move to the next eligible
+connection when a provider is deleted. Deleting a provider still in use returns 409.
+
+For older installations, the Information processing connection falls back to the raw legacy triage connection when
+`kb.ai` is absent. An upgrade saves separately configured `inbox.triage_ai` and repairs any saved screening choices
+that would otherwise change their calls. The manager applies this repair once, including affected profile and rollback
+entries. A global `ai` configuration by itself leaves screening following Information processing. Clearing the screening
+override persists across a restart, including when the original file still contains `inbox.triage_ai`.
+
+Responses, Messages and Chat Completions support thinking effort configuration. The caller maps `off` to Chat Completions
+or Responses `none` and the model's supported Messages no-thinking mode (`thinking: {"type":"disabled"}`, or `between_tools`
+for Sonnet 5.5). Messages models that cannot disable thinking use `output_config.effort: "low"`. Chat sends `reasoning_effort`,
+and like Responses it passes accepted levels such as `max` through without a local clamp. Direct-purpose validation rejects
+`ultra` for both. For Chat, a provider model entry with `no_effort` suppresses the field, as does a nonempty direct capability
+list (`all_efforts` when present, otherwise `efforts`) that excludes the requested level. In `all_efforts`, `off` counts as `none`.
+Empty lists leave capabilities unknown, and an `efforts`-only entry keeps `off` as a separate control. A 400 that explicitly
+rejects the parameter itself causes one logged retry without it. For an off request, a 400 rejecting `none` also triggers
+that retry. Explicit non-off levels, effort ceilings, and other 400 responses leave the call failed.
+`X-Should-Retry: false` prevents retry and learning. Whole-field and none-only rejections are cached separately for one hour
+by Base URL, credential, route computer, and model, up to 128 connection/model entries process-wide.
 
 Launchers such as “Claude Code default” are only CLIs on computers, without an API address or key, so automatic selection never picks them. Chosen explicitly, they run each request headless on the main chat's computer (“Running API purposes on a launcher”); `off` / `none` effort then leaves the launcher's own.
 
@@ -352,13 +558,18 @@ so a caller never relies on the order. The owner-words triage is the first calle
 
 The assistant can read and change the four independently stored background API categories through `persona_settings`: `model_config.kb`, `model_config.inbox.triage`, `model_config.agent.delegate`, and `model_config.translate`. Uses that merely inherit from one of these categories are not separate settings. `list` exposes all four; `get` returns the category's override, effective provider/model/effort, revision, compatible `purpose.provider_ids`, and credential-free provider metadata.
 
-For `set`, `value` is exactly one provider ID string from `purpose.provider_ids`, for example `{"action":"set","key":"model_config.kb","value":"launcher.example"}`. Unknown, unconfigured, and incompatible IDs are rejected before a card is created, and the error lists the valid configured choices. The phone card shows the effective before → after bindings, including the provider default model. Nothing is written before approval. Approval revalidates the record revision, provider catalog, compatibility, and exact proposal under the model-configuration lock; a different provider clears the old model, effort, and permission mode just as Model Settings does. Setting the previous provider again is the rollback path.
+To choose a provider, set `value` to an ID from `purpose.provider_ids`, as in
+`{"action":"set","key":"model_config.kb","value":"launcher.example"}`. A different provider clears the old model, effort,
+and permission mode, as in Model Settings. For `model_config.inbox.triage`, `model_config.agent.delegate`, and
+`model_config.translate`, `value: null` clears that row's model override and follows its default again. The phone card
+shows the effective model before and after the change. On approval, the manager rechecks the row revision,
+compatibility and the effective model the card showed.
 
 `test` takes the same provider ID string, for example `{"action":"test","key":"model_config.kb","value":"launcher.example"}`. It reuses the existing bounded Direct API or computer-launcher connection check and returns its structured result without creating an approval card or changing the model-group record. It is intentionally separate from `set`: Model Settings permits saving an unverified or offline provider, so a successful probe is not a new save requirement. Neither `get` nor `test` returns credentials, sealed credentials, tokens, or secret header values.
 
 ## Lark /agent override (#5921)
 
-`lark.agent` is an editable headless launcher purpose with `parent: "assistant"` and `category_id: "assistant"` since #25834 (older catalogs said `agent.new`), not a sixth default category. It supports the provider (including launcher providers), model, effort and permission fields of a background assistant conversation. Nonempty fields override the Conversation defaults binding; choosing a different provider drops the inherited model and effort before applying this purpose's selections. The permission mode is the exception: with none saved on `lark.agent` itself it still follows Agents (`agent.new`), as before #25834 (`models.PermissionParent`). Moving the model to the Conversation defaults did not change what Lark /agent may do without asking: Agents on `plan` starts Lark /agent in `plan`, not in the Conversation defaults' `bypassPermissions`. A provider of its own other than Agents' drops the inherited mode, as it did before, and the row's permission source names Agents. With an empty binding, separately opened `larkx` `/agent` and self-mention conversations inherit Conversation defaults, including subsequent changes there. The main chat's own `assistant.main` override, ordinary new chats, other channels and scheduled tasks do not read this record. An explicit `target: {kind: "main"}` Lark turn stays on the main chat.
+`lark.agent` is an editable headless launcher purpose with `parent: "assistant"` and `category_id: "assistant"` since #25834 (older catalogs said `agent.new`), not one of the six profile slots. It supports the provider (including launcher providers), model, effort and permission fields of a background assistant conversation. Nonempty fields override the Conversation defaults binding; choosing a different provider drops the inherited model and effort before applying this purpose's selections. The permission mode is the exception: with none saved on `lark.agent` itself it still follows Agents (`agent.new`), as before #25834 (`models.PermissionParent`). Moving the model to the Conversation defaults did not change what Lark /agent may do without asking: Agents on `plan` starts Lark /agent in `plan`, not in the Conversation defaults' `bypassPermissions`. A provider of its own other than Agents' drops the inherited mode, as it did before, and the row's permission source names Agents. With an empty binding, separately opened `larkx` `/agent` and self-mention conversations inherit Conversation defaults, including subsequent changes there. The main chat's own `assistant.main` override, ordinary new chats, other channels and scheduled tasks do not read this record. An explicit `target: {kind: "main"}` Lark turn stays on the main chat.
 
 The current binding applies to new conversations and to an existing Lark-origin topic conversation on its next input; it does not interrupt a running turn or change its permission mode. A different execution engine uses the durable logical-switch flow: the original input is queued behind the switch and carries its context handoff, rather than silently running on the old model. An explicit launcher or model on one message still takes precedence (#14750).
 
@@ -397,14 +608,17 @@ conversation that answers the questions asked there ([meeting-minutes.md](meetin
 Before #7980 the minutes ran as `kb.compress`, together with translation, titles and knowledge organization, and the room on
 the main chat's launcher and model, so moving either one meant moving the rest with it. Each is now a purpose set apart
 from its category like Lark /agent and the AI twin: a record and revision of its own, sparse `provider`, `model` and
-`effort`, empty = follow the category (including later changes there), and one step back to following it.
+`effort`, empty = follow the category (including later changes there), and one step back to following it. For
+`meeting.room`, when `effort` is left empty, its inherited default effort is `low` (visible in Model settings) whenever
+the inherited model supports `low` effort, so live in-meeting answers stay responsive while explicit overrides still win
+and models that take no effort keep effort empty.
 
 | | Meeting minutes | In-meeting conversation |
 | --- | --- | --- |
 | ID | `meeting.minutes` | `meeting.room` |
 | `kind`, `launch` | `api`, none | `launcher`, `headless` |
-| `parent`, `category_id` | `kb` (Information processing) | `assistant` (Main chat) |
-| `group` | Information processing's other uses (`group_processing`) | Main chat's other uses (`group_assistant`) |
+| `parent`, `category_id` | `kb` (Information processing) | `assistant` (Conversation defaults) |
+| `group` | Information processing's other uses (`group_processing`) | Other uses of Conversation defaults (`group_assistant`) |
 | What it runs | Every model call of a meeting's minutes: the whole transcript in one call, or each part's notes and the merge of a long one, with the summary card in the same answers ("How the hub generates them", "Summary card (#6563)") | The room conversation of every meeting that starts after a save: the questions asked in it, its topics, highlights and photo notes |
 | `fields` | `provider`, `model`, `effort` (effort only on a connection that takes one, as for its category) | `provider`, `model`, `effort` |
 | Providers | Those of Information processing: direct API connections and the launchers an API purpose may run on ("Running API purposes on a launcher (#5823)") | Claude Code only: a launcher whose CLI is Claude Code on the assistant's computer, or a Messages API connection (Claude Code started with its address and key, as for the main chat). Codex and every other runtime are refused with a localized `err_meeting_room_claude_only` |
@@ -413,23 +627,22 @@ from its category like Lark /agent and the AI twin: a record and revision of its
 | Takes effect | At the next call (a minutes job already running finishes its calls on what it resolved when each call started) | When the next room starts; a room keeps the launcher and model it started with until it is deleted, as every guest conversation does |
 
 - **Unset follows the category.** With nothing saved, or after a reset, each resolves exactly as before #7980: the minutes
-  on Information processing's binding (its automatic choice of a connection included), the room on Main chat's launcher,
-  model and effort. Nobody who never opens the two rows sees a change. `inherited_from` names the category while the
+  on Information processing's binding (its automatic choice of a connection included), the room on the launcher,
+  model, and effort from Conversation defaults. `inherited_from` names the category while the
   override is empty; `uses` is absent (they are uses themselves).
 - **The room is always Claude Code's CLI.** Its removal of built-in tools and of the owner's own setup is defined on the CLI
   ([meeting-minutes.md](meeting-minutes.md) "The room conversation"), so a save naming a provider that is not Claude
-  Code is refused before anything is stored. While it follows a main chat that
-  runs on Codex or another runtime, its `status` says rooms cannot start until a Claude Code launcher is picked here, and a
-  meeting's room is `unavailable` with `runtime_unsupported` as before; picking one here lets rooms run while the main chat
-  stays on Codex.
+  Code is refused before anything is stored. With Conversation defaults on Codex or another runtime, the room's
+  `status` asks for a Claude Code launcher and the room reports `unavailable` with `runtime_unsupported`.
+  Choosing a Claude Code launcher for this purpose lets rooms run with the existing Conversation defaults.
 - **`meeting.answer` stays a use of Information processing.** It answers a question from meeting material with no tools
   for a #2981 meeting and for a room that is `unavailable` ([meeting-minutes.md](meeting-minutes.md) "What the hub gives the
   answering model"): it is the fallback for when the room cannot run (its computer offline, a launcher that is not Claude
   Code, a sign-in or model error). Following the In-meeting conversation would make it fail in exactly those cases, and a
   direct call with no tools cannot run on a purpose that takes only Claude Code launchers. It follows `kb` as before.
 - **What the categories list.** Information processing's `uses` name **Meeting minutes** (`use_meeting_minutes`) and
-  **Meeting answers when the room can't answer** (`use_meeting_answer`), and Main chat's **In-meeting conversation**
-  (`use_meeting_room`): wording only, as Agents' list names the AI twin and Lark /agent.
+  **Meeting answers when the room can't answer** (`use_meeting_answer`). Conversation defaults lists
+  **In-meeting conversation** (`use_meeting_room`) and Lark /agent. Agents lists the AI twin.
 - **Unchanged elsewhere.** Saving changes neither category, neither the recording summaries and the daily recap (they stay
   `kb.compress`) nor running rooms. Category-default assignment and [model profiles](model-profiles.md) never write the two
   records (profiles switch the six categories only). Deleting a provider either one uses is refused ("Deleting a provider
@@ -457,7 +670,7 @@ IDs; no client asks for them by ID.
 An extension granted the `models` scope (docs/extensions/extensions.md "Model calls") gets an API purpose `extension.<extension id>`, named after the extension, in the group "Extensions":
 `kind: "api"`, `parent: "kb"`, `category_id: "kb"`, with its own record (`model_config.extension.<id>`), revision and writable `provider` / `model` (`effort` with a Responses, Messages or Chat Completions connection), the same shape as Lark /agent.
 With an empty binding it follows "Information processing" (`kb`), including later changes there; a pick here is the extension's alone and does not touch `kb`. Its `model.complete` calls resolve this purpose at the start of each call,
-so a change applies from the next call. The extension never chooses the connection and never sees a key. The prefix is not `plugin.`: the apps take `plugin.<id>` for a voice plugin and fetch its own model list for it. No budget and no cap (the user's decision).
+so a change applies from the next call. The extension never chooses the connection and never sees a key. The prefix is not `plugin.`: the apps take `plugin.<id>` for a voice plugin and fetch its own model list for it. No budget and no cap.
 
 **Candidate models (#10398).** A call may name candidate models (`models`, docs/extensions/extensions.md "Model calls"), tried in order. Each candidate runs only on a provider the user configured here that
 the manager calls directly and that offers the model: one that lists it, the purpose's own provider for the model the purpose is bound to, or the purpose's own provider when it declares no model
@@ -486,15 +699,29 @@ Deleting a Persona-managed provider used by a current extension purpose returns 
 
 ### Deleting a provider in use
 
-`DELETE /api/v1/launchers/{name}` of a Persona-managed provider reads `providerModelUses`: every purpose of the catalog (the six categories, the AI twin, Lark /agent, the background supervisor since #5806, Meeting minutes and the In-meeting conversation since #7980) and every current extension purpose whose effective provider is that one. Any use answers 409 with the localized “still used” error (`assistant-models_launchers.err_in_use`) naming the purposes in the request's language, and nothing is changed. The background supervisor counts with its own provider, and with Main chat's while it follows it (the error then names both). Before #5806 it was not counted, so a provider only it ran on could be deleted underneath it. To delete such a provider, give the background supervisor another one or clear its override so it follows Main chat. An automatic selection by an API category is not a use when another provider would be selected without this one. The same list decides `in_use` when an import offers to hide an alias.
+`DELETE /api/v1/launchers/{name}` checks the effective provider of every catalog purpose, including current extension
+purposes. A provider still in use returns 409 and names the affected purposes. This includes the background supervisor
+while it follows Conversation defaults and the background children while they follow their parents. Automatic selection
+can move to another eligible API provider. The same use check applies when an import offers to hide an alias.
 
 ## Legacy configuration compatibility and unified application (#697)
 
-No configuration copying or bulk database changes: reuse the four existing records `model_config.assistant`, `model_config.agent.new`, `model_config.kb`, and `model_config.inbox.triage` as category settings, preserving revisions and atomic concurrency checks. Without explicit selections, main chat uses the assistant's original default; Agents uses the original new-Agent default (Claude Code); information processing uses the old `kb.ai` / compatible triage-API baseline; information screening uses the old triage-API baseline. If the API baseline has no connection, continue automatically selecting a connection callable from the hub.
+The six categories keep their existing `model_config.*` records and revision checks. The manager prepares the screening
+inheritance upgrade after it has read its own configuration and merged any legacy Hub settings. It commits the needed
+binding changes and completion marker in one Postgres transaction. The upgrade updates revisions where it changes saved
+choices and keeps connection credentials in their provider's existing storage.
 
-Other `model_config.*` purpose records, old `inbox.agent` / `lark.agent` dedicated launchers, assessment-specific APIs, and scheduled tasks' `Launcher/Model/Effort` no longer create hidden overrides. Original records remain for traceability. Resolution reads the owning category, except a newly saved opt-in AI twin or Lark /agent binding or a task's own binding, all in their separate namespaces. Do not claim every legacy purpose is preserved exactly.
+Retired purpose records, the old Inbox AI twin and Lark launcher settings, and assessment-specific APIs remain for
+traceability. The AI twin, Lark /agent, and tasks with their own bindings use their current storage namespaces.
 
-Creating or normally editing a task through the tasks API or the app does not accept model settings, and returned task views do not show the legacy `Launcher` / `Model` / `Effort` fields; a task's own model configuration goes through its model purpose instead. Scheduled tasks (purposes `schedule`, `task.<task id>`) follow “Main chat” (#1570, old tracker #1544, decided 2026-11-04; they belonged to Agents before #697): they run in the assistant's working directory with its instructions, memory, and tools, so they are assistant chats, not newly created Agents. Under Agents, an unconfigured task used default Claude Code, making the “Morning briefing” fail every time with `Not logged in` on a hub machine not logged into it. New task runs and resuming their own chats resolve `task.<task id>`, which inherits the main-chat category until that task is given its own launcher / model / effort. An override is written through `PATCH /api/v1/model-config/purposes/task.<task id>` (sparse, revision-checked) or the `schedule_routine` / `schedule_followup` `launcher` / `model` / `effort` arguments, and is validated against the machine that starts the task's new runs. Its record lives under `model_config.overrides.v1.task.<id>`, so the dormant pre-#1570 `model_config.task.<id>` records never revive, and deleting the task clears it. The override applies when a run starts or continues the task's own conversation; a run sent into the conversation the task came from keeps that conversation's launcher, so the tools refuse a task's own launcher for a follow-up that continues its source conversation (`new_conversation: true` gives it one). A model or effort given without a launcher pins the launcher the task runs on at that moment, so a later Main chat change cannot pair the model with another agent. Messages the user sends into that task's conversation, and follow-ups sent back to it, still follow “Main chat” for every message, just like the main chat, rather than retaining the previous turn's launcher. Returning to a source chat (a follow-up the assistant schedules for itself with `schedule_followup`) is a turn in that assistant chat, using the same rules as phone messages: the main chat, scheduled tasks' own chats, leader conversations and the background supervisor use “Main chat” (leaders and the background supervisor since 2026-11-13: the hub's supervision messages drive them and pick nothing, so a model a failed turn's recovery stepped one down to — Opus to Haiku on a run of 429s — stayed for good); the assistant's other chats retain their running launcher and model (#1518: previously classified as Agents, a follow-up switched the main chat to default Claude Code, which was not logged in on the hub machine; every later message returned `Not logged in`). Task permissions, run history, and session associations remain unchanged. GET for old purposes returns read-only information; PATCH is rejected. Apple's old purpose-editing links open the owning category editor and explicitly explain that changes apply throughout the category. Old hubs without the four-category catalog prompt for an update rather than pretending different effective models are four category defaults.
+Scheduled tasks follow Conversation defaults on the execution computer. They run as Assistant conversations with
+the assistant's working directory, instructions, memory, and tools. A task can choose its own launcher, model or effort
+with a sparse, revision-checked `PATCH /api/v1/model-config/purposes/task.<task id>` or through the corresponding
+`schedule_routine` and `schedule_followup` arguments. The manager validates the selection on the computer that starts
+the task and saves it under `model_config.overrides.v1.task.<id>`. Deleting the task clears this record. The override
+applies to the task's own conversation. A follow-up that continues its source conversation uses that conversation's
+choice. Set `new_conversation: true` to give the task its own conversation. A task that supplies only a model or effort
+pins the launcher it currently uses, so a change to Conversation defaults cannot pair its model with another runtime.
 
 ## Tier candidates are not a silent change
 
@@ -504,14 +731,15 @@ An Agent preset (a model profile's tier) may list several ordered candidates (`d
 
 Model configuration belongs to the **manager** (the assistant process `personad assistant`, `docs/assistant/assistant.md`, “Boundary with hub”). hub neither uses models nor stores model configuration:
 
-- The manager owns: the four category records `model_config.*`, providers added in Persona and their sealed keys (settings `launchers.managed`), hidden ~/.zshrc launchers (`launchers.hidden`),
-  each computer's last reported ~/.zshrc launchers (`launchers.zshrc`; offline computers still show their last report), presets, and rate-limit pauses. Code lives in `server/internal/assistant/models*.go`. Keys and tables are unchanged; no data migration.
+- The manager owns the model bindings and upgrade marker, providers added in Persona and their sealed keys
+  (`launchers.managed`), hidden launchers (`launchers.hidden`), each computer's last launcher report
+  (`launchers.zshrc`), presets, and rate-limit pauses. The code is in `server/internal/assistant/models/`.
 - Routes: CRUD for `/api/v1/model-config…`, `/api/v1/launchers`, and `…/check`, `…/restore`, `/api/v1/launchers/presets`, `…/quota`, `…/test`, `…/discover`, `…/import`, plus the new-Agent picker
   `GET /api/v1/machines/{mid}/launchers…`, belong to the manager (`assistantwire.Routes`). hub forwards them unchanged: paths, fields, and errors stay the same; no app changes needed.
 - Every model consumer calls the manager's own configuration directly: triage, assessment, drafting, translation, knowledge, titles, Agent label names and triage, new Agents (`applyModel`), and Agents opened from Lark cards.
 - The manager names Persona-added launchers to the computers in each one's device scope (after changes, when it connects, or when a node connection is new, `launchers.catalog`; `launchers.managed` for old nodes), and a node fetches a provider's key when it needs it (`launchers.pull`, `docs/integrations/launchers.md` "Device scope and on-demand delivery"). Keys pass through the manager's connection to the node; hub neither stores nor decrypts them. A launcher purpose bound to a computer (the main chat's) cannot pick a provider out of that computer's scope, and its status says why when one picked before the scope changed is still set.
 - The legacy baseline is the manager's own: `ai`, `kb.ai`, `inbox.triage_ai` / `judge_ai` and `inbox.agent.machine` come from its `manager.json` (`docs/operations/config.md` ("manager.json")). hub supplies only the facts it knows: each computer's `machines[].launchers` from hub.json
-  arrive with the handshake (`models.launchers` in `manager.hello`'s answer, `manager.updated` on changes). Inheritance rules remain unchanged. The manager queries plugin provider presets, voice-plugin models, and which enabled plugins need “Information screening”
+  arrive with the handshake (`models.launchers` in `manager.hello`'s answer, `manager.updated` on changes). The manager queries plugin provider presets, voice-plugin models, and which enabled plugins need “Information screening”
   through `app.call plugins.presets` / `plugins.voice` / `plugins.quota` / `plugins.need_triage` (these three are removed after the plugin system moves into the manager).
   `api_key_file` is a path read by the manager on its own machine: the default child process runs on the same computer as hub, as the same user, so it can still read it.
 - The manager answers the two questions hub plugins need: whether “Information screening” is currently callable (`models.usable`, governing whether dependent plugins can be enabled), and requests that quota plugins or plugin launcher panels need to send with a key
@@ -634,7 +862,7 @@ The model panel of a Persona chat switches that conversation to another launcher
 - **Shell launchers' private profiles** (#11694): a conversation whose newest transcript is in another, non-managed launcher's private profile (`<PERSONA_HOME>/profiles/<launcher>`, for example a shell function that sets a gateway and its token in its environment) resumes on a selected launcher that sets no profile of its own only where that launcher is signed in. When `claude auth status`, run as the start runs it, says the launcher is signed out of that profile, the node copies the transcript and its directory (subagents, tool results) into the first profile where it says signed in, Persona's own profile of the launcher, then the user's own setup (`claude_start_dir`, the service's or login shell's `CLAUDE_CONFIG_DIR`, else `~/.claude`), and resumes there. The original copy stays, so picking the previous launcher again resumes the newest copy as any switch does. Signed in where it is, a state Claude Code can't tell, no signed-in profile, or a live process that has the conversation keep the resume where it is. Answers are kept per launcher and profile (10 minutes signed in, otherwise a minute). Code: `server/internal/node/assistant_resume_signin.go`.
 - **Which conversations** (#9248): every assistant conversation may have a pick: the main one, a leader, the background supervisor, a scheduled task's and a one-off conversation (#6911 had limited it to the main one so that a pick nobody saw could not lock a leader onto a small model; the pick is now published as `model_pick` on its conversation, so what the apps show is what runs). A conversation that is no assistant conversation (an Agent, an unknown id) is refused (`err_not_assistant`). A pick an older build had stored for a side conversation applies again, and shows. The web draws the picker on all of them. Without a pick it shows what the next message runs on: Model configuration › Main chat for the main conversation, a leader and every conversation a scheduled task started (origin `task`; the hub follows Main chat for all of them, also once the task moved on to a new one, `startedByTask`); the background supervisor's own purpose (`assistant.supervise`, read with `?purpose=assistant.supervise`) for the supervisor, which the hub uses for a message typed to it as for the ones it relays; what it started with for the others. The hub's own messages to a conversation (supervision, notices, another conversation's) run on its pick like typed ones (`relayOnPick`); one the pick can't run is sent on what the conversation ran last and the reason goes to the log. iOS and Android still draw it on the main chat only (not yet changed).
 - **Kept on the hub side** (`assistant/models/model_pick.go`): `PUT /api/v1/assistant/conversations/{id}/model` `{launcher, model?, effort?}` keeps the pick in the manager's settings `assistant.model_picks` (Postgres, by session id with its computer; at most 512, the oldest go first but never the main conversation's; a change is computed under the book's lock and written outside it, so reading the picks never waits on the database); `DELETE` on the same path goes back to the default. Assistant conversations are never deleted (they archive, and `DELETE /api/v1/sessions/{mid}/{sid}` refuses them), so an archived one keeps its pick for when it comes back. Every device sees it as `model_pick` on the conversation (absent: it follows the default), so a client can tell "the default" from "picked for this chat" and offer a reset. Feature `assistant_model_pick`; an older hub keeps nothing, and the apps send the pick with each message there as before. API details: `docs/protocol/protocol.md`, "REST (App → hub)".
-- **Picked when the conversation starts**: `POST /api/v1/assistant/conversations` takes `launcher`, `model` and `effort` for the first message, checked like a message's pick (a model ID, typed ones kept; refused for a launcher that sets its own model or takes none, before anything starts), and keeps what was named as the new conversation's pick when it named a launcher, a model or a runtime and channel, under a purpose too (#26324: an extension's `lark.agent` conversation keeps the model it opened with; under a purpose an effort alone counts as well). A guest conversation and a scheduled task's run keep none, and so does a start that names nothing (the inbox's own `inbox.agent` conversations, for example). A bare `effort` does not override model configuration or create a pick: older iOS builds send their saved effort without a launcher or model, and the hub cannot tell that apart from an intentional override. The Apple starter keeps effort only for the current draft. A launcher that isn't on the computer follows the bounded recovery rule above: it can run again after fresh discovery, use an explicitly configured substitute, or fail; it never silently falls back to built-in `claude`, and no pick is kept when the start fails. An older app that sends only `launcher` now gets that launcher kept for the conversation too. The apps name nothing when nothing was picked: the web's new-conversation panel and, since #11472, the iOS starter's model menu (a model picked under a launcher goes as `launcher` + `model`, its Default entry as `launcher` alone).
+- **Picked when the conversation starts**: `POST /api/v1/assistant/conversations` takes `launcher`, `model` and `effort` for the first message, checked like a message's pick (a model ID, typed ones kept; refused for a launcher that sets its own model or takes none, before anything starts), and keeps what was named as the new conversation's pick when it named a launcher, a model or a runtime and channel, under a purpose too (#26324: an extension's `lark.agent` conversation keeps the model it opened with; under a purpose an effort alone counts as well). A guest conversation and a scheduled task's run keep none, and so does a start that names nothing (the inbox's own `inbox.agent` conversations, for example). Exception: when a scheduled task starts a **new** conversation and the task itself pins launcher / model / effort (its `task.<id>` model record) or runs a tier, the hub seeds that conversation's pick with the binding the start actually settled on, so the composer shows the task's model and a manual reply in the chat keeps it; the task's own scheduled rounds still send the explicit `task.<id>` binding and are not changed by the pick. A task without its own binding keeps following Main chat as above, and an existing pick (an owner choice or a reconciled start) is never overwritten. A task's source conversation (one that continues the conversation it was created from) is not seeded. A bare `effort` does not override model configuration or create a pick: older iOS builds send their saved effort without a launcher or model, and the hub cannot tell that apart from an intentional override. The Apple starter keeps effort only for the current draft. A launcher that isn't on the computer follows the bounded recovery rule above: it can run again after fresh discovery, use an explicitly configured substitute, or fail; it never silently falls back to built-in `claude`, and no pick is kept when the start fails. An older app that sends only `launcher` now gets that launcher kept for the conversation too. The apps name nothing when nothing was picked: the web's new-conversation panel and, since #11472, the iOS starter's model menu (a model picked under a launcher goes as `launcher` + `model`, its Default entry as `launcher` alone).
 - **Applied to every message that picks nothing** (`sendModel`, `sendOnPick`, `applyPick`): the pick's launcher, model and effort, checked and fingerprinted like a message's pick (`applyPickedModel`); an effort sent with the message wins over the pick's. A pick without a model runs what its start ran: Model configuration › Main chat's model when the launcher is the one configured there (and that model's later changes), else the launcher's own default (`applyModel`). An effort the apps set later through `POST …/modes` (#2416) becomes the pick's effort (the manager sees the hub's `session.modes` call go through, `nodeCallDone`), so the next message doesn't put the old one back. A launcher or model sent with the message (an older app, an extension) wins for that message. It also becomes the conversation's pick from then on when the conversation already has one, is an extension's `lark.agent` conversation (#26324, #26454) or was switched to another engine (its active part keeps it); otherwise it is for that message only, so the main conversation and a scheduled task's follow Main chat again on the next one. A scheduled task's follow-up into the conversation and a rich view's message run on the pick too, and `POST /api/v1/assistant/warm` with no launcher warms the main conversation's pick, on the main conversation's machine.
 - **Clearing and new main chats**: `/clear` ("Clear context", #5095) starts the main conversation over under a new session id; its pick goes with it (`mainHandoff.pick`, kept when `/clear` comes again before a new main conversation started): the next main conversation starts on it and keeps it, unless that start names its own launcher, model or execution route. The carried pick supplies the first turn's effort too; it does not turn a bare `effort` from the client into a pick. That start is held to what a message on the pick is held to: a pick that can't run there any more refuses it once with the same codes (409 `launcher_out_of_scope` / `launcher_own_service` / `launcher_missing`, 400 when the launcher can't run assistant chats or its model can't reach the agent) and is dropped, so the next start runs on the default; it never falls back silently. `POST /api/v1/assistant/warm` with no launcher warms the carried pick until then. "New main chat" (`POST /api/v1/assistant/main/new`) is a fresh start: the new main conversation follows Model configuration › Main chat, the old one keeps its pick in the archive, and after `/clear` it drops the carried pick.
 - **An existing main chat on the other agent kind** (#4662, web): changing Model configuration › Main chat does not migrate its transcript. With no conversation pick, the launcher list loaded, both the configured and actual launchers known, and their agent kinds different, the main chat's model pill and setup name the session's actual launcher, model and effort rather than presenting the new default as already running. A notice above the composer explains that a new main chat uses the configured launcher and opens the existing **New main chat…** dialog; the Main chat editor shows the same explanation and updates it as the provider draft changes. Another launcher of the same kind, an unloaded list, an unknown default and a conversation's own pick keep their existing behavior and show no mismatch notice.
@@ -799,7 +1027,7 @@ Persona names no model in code and preselects none (`docs/design/PRINCIPLES.md` 
 | Role | Bound by | What it does | Start with | Move when |
 | --- | --- | --- | --- | --- |
 | Conversation defaults | `assistant` | Talks with the owner, splits and hands out work, reads outcomes from its snapshot | The daily-driver tier (Opus 5.5) at `medium` | Reply wait on idle days is over its threshold: lower the effort, then try one tier down (Sonnet 5.5) at `low` or `medium`. Plans come out wrong or directions get confused: raise the effort, then the tier |
-| Background supervisor | `assistant.supervise` | Reads signals, checks evidence, nudges, reviews | Inherits the main chat, as built (nothing is preselected). Guidance: one tier below the daily driver (Sonnet 5.5) at `medium` | Accepted tasks are reopened, or `needs_user` decisions come back as `undecidable` or `owner_cannot_answer`: raise the effort, then move to the main chat's tier |
+| Background supervisor | `assistant.supervise` | Reads signals, checks evidence, nudges, reviews | Follows Conversation defaults. Guidance: one tier below the daily driver (Sonnet 5.5) at `medium` | Accepted tasks are reopened, or `needs_user` decisions come back as `undecidable` or `owner_cannot_answer`: raise the effort, then move to the main chat's tier |
 | Leader conversation | its conversation's | Supervises one direction over days | The main chat's tier | As the background supervisor; a direction whose tasks are routine can go a tier down |
 | Task leader | the task's | Splits one large task, reviews its workers | The top tier (Fable 5.2) at `medium` for a migration or a major refactor; else the worker's tier | Worker rework rounds stay high after the criteria were fixed |
 | Worker, well-scoped | the task's (`agent.new`) | A bug fix, a feature against a spec, a read-only investigation | One tier below the daily driver (Sonnet 5.5) at `medium` | A second rework round: raise to `high`, then to the daily-driver tier (Opus 5.5) at `medium` |
@@ -818,9 +1046,23 @@ What each purpose is for, in one sentence, comes with the purpose from the manag
 
 ## API
 
-`purposes` in `GET /api/v1/model-config` returns the five ordered category configurations followed by the editable AI twin (`inbox.agent`) and Lark /agent purposes, the background supervisor (`assistant.supervise`), the In-meeting conversation (`meeting.room`) and Meeting minutes (`meeting.minutes`, #7980) and the extensions' own purposes (`extension.<id>`, see "Extensions' own purposes"), plus `providers`; `GET /api/v1/model-config/purposes/{id}` returns one `purpose` and available `providers`, supporting legacy-purpose queries.
+`GET /api/v1/model-config` returns the six ordered categories, separately editable purposes, and `providers`.
+Extensions can supply their own purposes (`extension.<id>`, see "Extensions' own purposes").
+`GET /api/v1/model-config/purposes/{id}` returns one purpose with its available providers, including read-only uses.
 
-`Purpose` includes `id/name/group/kind`, `description` (#5086: what the purpose is for, one sentence in the request's language; every built-in purpose has one, including `assistant.supervise` and the read-only purposes under a category; a task's own, an extension's and a voice plugin's have none, and a hub before #5086 sends none. Android draws it under the purpose's name since #5802 (`docs/android/android.md`) and the Apple apps do in Model Settings (#5806, `docs/apple/ios.md`); the web shows it under each purpose's name in Settings › Models (#5806), with its own sentence for the background supervisor only on a hub that sends none; the catalog's row for `assistant.supervise` carries it since #5806), `category_id`, `override`, `effective`, `revision`, `inherited_from/status`, `limit` when the connection is paused (see “Upstream rate limits”), and `fields/provider_ids` to constrain the form. The categories' `category_id` equals their own ID, with `uses: [{"name":"Read-only purpose description"}]`. The AI twin points `category_id` and `parent` to Agents; Lark /agent points them to Conversation defaults (`assistant`) and keeps its own `override`, `revision`, storage namespace and nonempty `fields`; clients determine editability from `fields`, not solely `category_id`. The background supervisor's purpose (in the catalog since #5806) points `category_id` and `parent` to Main chat the same way, with its own `override`, `revision` and nonempty `fields`; so does the In-meeting conversation's (`meeting.room`), and Meeting minutes (`meeting.minutes`) points them to Information processing (#7980). Other legacy purposes point `category_id` to their owning category; `override` is empty, `fields` is `[]`, and revision and effective model come from the category. A task purpose (`task.<task id>`, requested by its own `GET`) points `category_id` and `parent` to Main chat but has its own `revision` and `override` and nonempty `fields` (provider, model, effort); with an empty override it follows Main chat, including later changes there. Real task names do not appear on the configuration home page. The `plugin.<plugin id>` model protocol remains independent and is not added to the four-category catalog. Responses contain no secrets.
+`Purpose` includes `id`, `name`, `group`, `kind` and the localized `description` for built-in purposes.
+`fields` and `provider_ids` constrain the editor. `override` and `revision` describe the saved choice.
+`effective`, `effective_resolved`, and `inherited_from` describe what the next call will use and where that choice comes from.
+`status` and `limit` describe availability (see “Upstream rate limits”). Responses contain no secrets.
+
+Each category has its own `category_id` and a `uses` list. For compatibility, Information screening, Question delegation,
+and Translation omit `parent` and use their own IDs as `category_id`. The existing source jump under `effective_resolved`
+points to the model parent when the row inherits its connection. The translation preview shows the Haiku model that will
+run when that policy applies. Separate purposes have their own overrides and revisions. `parent` and `category_id` identify
+Agents for the AI twin, Conversation defaults for Lark /agent, background supervision, Main chat, In-meeting conversation
+and scheduled tasks, and Information processing for Meeting minutes. Use `fields` to determine whether a row is editable.
+Read-only uses have empty `fields` and report the owning category's effective model and revision. Task purposes are available
+by ID, and voice plugins have independent `plugin.<plugin id>` model settings.
 
 Saving one item:
 
@@ -835,10 +1077,16 @@ Saving one item:
 
 Only `assistant` may write `config_dir` (`"private"` or `"legacy"`, see “Main chat's profile for new conversations”). A `runtime` an older client sends is accepted and ignored on every purpose (“How the main chat runs (#9799)”).
 
-“Information screening” (`inbox.triage`) also governs plugins: plugins using the Inbox without their own fallback require it to be callable before they can be enabled. With such plugins enabled, a change making it unusable returns 422 `triage_model_in_use`,
-listing plugin names (clearing a selection still saves normally if fallback to `manager.json`'s `ai` / `inbox.triage_ai` or automatic selection remains callable; `docs/extensions/extensions.md`, “General rules for the Inbox”).
+Plugins using Inbox screening without a fallback require a callable Information screening model. Edits to Information
+processing or screening and Model Profile apply or rollback check the screening binding that would take effect.
+If it would be uncallable and a dependent plugin is enabled, the write returns HTTP 422 `triage_model_in_use` with
+plugin names in `plugins[]`. An unavailable plugin inventory returns HTTP 503 when the manager needs it to decide.
+An Information processing edit can proceed when screening has a separate binding that the edit leaves intact.
+See [General rules for the Inbox](../extensions/extensions.md#general-rules-for-the-inbox-1730).
 
-Send to `PUT /api/v1/model-config/purposes/{id}` or the compatible `PATCH` endpoint. The five category configurations, the AI twin, Lark /agent, the background supervisor, Meeting minutes, the In-meeting conversation, the extensions' own purposes, and independent plugins are writable; other legacy purposes or task IDs return 400 (purpose models are read-only; edit the owning category). Missing fields are unchanged, `null` clears a selection, and nonempty values override. Success returns the same structure as a single-item GET. Only supported fields may be selected; a revision mismatch returns 409, and unknown purposes are not created ad hoc.
+Send to `PUT /api/v1/model-config/purposes/{id}` or the compatible `PATCH` endpoint. Both take sparse updates for editable
+purposes. Missing fields keep their saved values, and `null` clears a field. Success returns the single-purpose GET view.
+A read-only purpose returns 400, a revision mismatch returns 409, and an unknown purpose returns 404.
 
 ## Validation
 
@@ -855,7 +1103,7 @@ The manager stores its revision-checked binding in `model_config.assistant.main`
 
 An explicit conversation or message pick takes precedence over the main default. A carried pick survives clearing the main chat as before. Without a pick, main creation, subsequent sends, warm preparation and readiness probes resolve `assistant.main`. New side starts still resolve `assistant`. The web's empty main starter and running main pill read the separate effective binding; an ordinary new-conversation page continues to read the shared default.
 
-A launcher of another engine still requires the explicit logical-conversation switch operation from phase 2; saving a model setting is not permission to reinterpret the existing engine's transcript. A switched conversation's explicit segment choice remains ahead of inherited defaults. Resetting the main default does not undo an explicit segment switch or discard its history.
+A launcher of another engine still requires the explicit logical-conversation switch operation; saving a model setting is not permission to reinterpret the existing engine's transcript. A switched conversation's explicit segment choice remains ahead of inherited defaults. Resetting the main default does not undo an explicit segment switch or discard its history.
 
 Rollback to a build without main-only settings ignores the extra record and uses `assistant`; the stored main binding is retained for re-enable. A conversation already switched between engines still requires a segment-aware manager for rollback. No deployment or production acceptance is implied by this setting.
 

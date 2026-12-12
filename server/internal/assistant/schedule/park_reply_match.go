@@ -124,5 +124,15 @@ func ParkReviewURL(raw string) bool {
 	}
 	n, err := strconv.Atoi(p[len(p)-1])
 	return err == nil && n > 0 && (p[len(p)-2] == "pull" ||
-		len(p) >= 5 && p[len(p)-3] == "-" && p[len(p)-2] == "merge_requests")
+		p[len(p)-2] == "merge_requests" && (p[len(p)-3] != "-" || len(p) >= 5))
+}
+
+// BareMergeRequestURL recognizes the MR object path without the GitLab route separator.
+func BareMergeRequestURL(raw string) bool {
+	if !ParkReviewURL(raw) {
+		return false
+	}
+	u, _ := url.Parse(raw)
+	p := strings.Split(strings.Trim(u.Path, "/"), "/")
+	return p[len(p)-2] == "merge_requests" && p[len(p)-3] != "-"
 }

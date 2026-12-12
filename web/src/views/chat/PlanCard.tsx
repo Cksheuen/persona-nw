@@ -93,11 +93,12 @@ function ProgressRing({ progress }: { progress: number }) {
  *  and closes the whole list in place (`Collapse`, its chevron turning, as every fold in the chat). It starts open, and
  *  is not remembered; closed, a 2 px bar under the head says how far along it is. Like every tool call it sits inside
  *  its exchange's work summary (super rule 2; cindy draws it in the open, #5162). */
-export function PlanCard({ id, todos, live }: { id?: string; todos: Todo[]; live?: boolean }) {
+export function PlanCard({ id, todos, done: hubDone, total: hubTotal, live }: { id?: string; todos: Todo[]; done?: number; total?: number; live?: boolean }) {
   const [open, setOpen] = useState(true);
   if (!todos.length) return null;
-  const done = todos.filter((todo) => todo.status === "completed").length;
-  const total = todos.length;
+  // the hub's counts where it sent them (work-groups.ts PlanList); a TodoWrite's own list from an older hub counts its items
+  const done = hubDone ?? todos.filter((todo) => todo.status === "completed").length;
+  const total = hubTotal ?? todos.length;
   // cindy's card names the step in progress, else the last one (the pill counts the next pending one instead)
   const head = todos.find((todo) => todo.status === "in_progress")?.content ?? todos[total - 1].content;
   return (
@@ -204,7 +205,7 @@ function useFlyoutPlace(shown: boolean, pill: RefObject<HTMLElement | null>): Pl
  *  Hovering opens the whole list in a flyout above it and leaving closes it; a click pins it open, and a second click, a
  *  click outside or Esc closes it. The flyout's ✕ (Close Plan, `onClose`) hides the pill for this plan; the agent's plan
  *  itself is untouched. `live`: the turn runs, so the step in progress turns. */
-export function PlanPill({ todos, live, onClose }: { todos: Todo[]; live?: boolean; onClose?: () => void }) {
+export function PlanPill({ todos, total, step, live, onClose }: { todos: Todo[]; total?: number; step?: number; live?: boolean; onClose?: () => void }) {
   const flyoutId = useId();
   const pillId = `${flyoutId}-pill`;
   const wrap = useRef<HTMLDivElement>(null);
@@ -233,7 +234,9 @@ export function PlanPill({ todos, live, onClose }: { todos: Todo[]; live?: boole
   }, [pinned]);
 
   if (!todos.length) return null;
-  const p = planProgress(todos);
+  // the hub's count where it sent one; the step comes from the items unless only the counts say it (an older node)
+  const own = planProgress(todos);
+  const p = { total: total ?? own.total, step: step ?? own.step };
   // The flyout is drawn on the body, so the browser's Tab order would reach its ✕ only at the end of the page: Tab goes
   // from the pill to the ✕ while it shows, and from the ✕ on to what comes after the pill (cindy's DOM order).
   const tabIn = (e: React.KeyboardEvent) => {

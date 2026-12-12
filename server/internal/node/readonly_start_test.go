@@ -1,13 +1,23 @@
 package node
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/mcpserver"
+	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -77,10 +87,12 @@ func TestReadOnlyCodexTerminalStart(t *testing.T) {
 			want := slices.Clone(tc.argv)
 			if tc.mode == "plan" {
 				want = append(want, codexCapabilitySpecFor(codexCapReadOnly).cliReadOnlyArgs()...)
+				want = wantReadonlyReports(want, n.bin)
 			}
 			if !slices.Equal(ran, want) {
 				t.Fatalf("started with %q, want %q", ran, want)
 			}
+			requireReadonlyReportGrant(t, n, ranReportToken, startThread, tc.mode)
 			wantMode := ""
 			if tc.mode == "plan" {
 				wantMode = "plan"
@@ -89,6 +101,240 @@ func TestReadOnlyCodexTerminalStart(t *testing.T) {
 				t.Fatalf("saved mode = %q, want %q", st.AppMode, wantMode)
 			}
 		})
+	}
+}
+
+func wantReadonlyReports(argv []string, binary string) []string {
+	if runtime.GOOS != "linux" || binary == "" {
+		return argv
+	}
+	return append(argv,
+		"-c", fmt.Sprintf("mcp_servers.persona_reports.command=%q", binary),
+		"-c", `mcp_servers.persona_reports.args=["mcp"]`,
+		"-c", `mcp_servers.persona_reports.env={PERSONA_TOOL_SET="readonly_reports",PERSONA_ASSISTANT="0",PERSONA_SESSION_ID="",PERSONA_A2A_TOKEN="",PERSONA_MCP_EXCLUDE_A2A="0"}`,
+		"-c", `mcp_servers.persona_reports.env_vars=["PERSONA_HOME","PERSONA_READONLY_REPORT_TOKEN"]`,
+		"-c", `mcp_servers.persona_reports.enabled_tools=["a2a_report","report_to_supervisor"]`,
+		"-c", `shell_environment_policy.set.PERSONA_READONLY_REPORT_TOKEN=""`)
+}
+
+func requireReadonlyReportGrant(t *testing.T, n *Node, token, session, mode string) {
+	t.Helper()
+	if runtime.GOOS != "linux" || n.bin == "" || mode != "plan" {
+		if token != "" {
+			t.Fatal("a session without local read-only reporting received a grant")
+		}
+		return
+	}
+	n.mu.Lock()
+	grant := n.readonlyReports[token]
+	n.mu.Unlock()
+	if len(token) != 64 || grant.session != session || grant.pane == "" || grant.ready != nil {
+		t.Fatal("the terminal start did not receive a bound reporting grant")
+	}
+}
+
+func TestReadonlyReportingSocketToolGate(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux Codex reporting channel")
+	}
+	t.Setenv("PERSONA_HOME", t.TempDir())
+	if _, err := ensureLaunchKey(nodeclient.LaunchKeyPath()); err != nil {
+		t.Fatal(err)
+	}
+	n, hub := runtimeNode(t)
+	const verified = "50000000-0000-4000-8000-000000000001"
+	n.panes = map[string]string{"w1:p2": verified, "w1:p3": "fake-session"}
+	token, err := n.issueReadonlyReports()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.bindReadonlyReports(token, "w1:p2", verified)
+	relayed := make(chan string, 4)
+	hub.mu.Lock()
+	hub.answer = func(method string, raw json.RawMessage) (any, error, bool) {
+		if method != "mcp.call" {
+			return nil, nil, false
+		}
+		var request struct {
+			Name    string `json:"name"`
+			Session string `json:"session_id"`
+		}
+		if err := json.Unmarshal(raw, &request); err != nil {
+			return nil, err, true
+		}
+		relayed <- request.Session + "/" + request.Name
+		return proto.TextResult("recorded", false), nil, true
+	}
+	hub.mu.Unlock()
+	listener, err := net.Listen("unix", filepath.Join(t.TempDir(), "node.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	for _, tc := range []struct {
+		label, kind, name, toolSet, token string
+		allowed                           bool
+	}{
+		{"report with forged session and pane", "mcp.call", "report_to_supervisor", "supervise", token, true},
+		{"A2A without self-reported toolset", "mcp.call", "a2a_report", "", token, true},
+		{"write with forged toolset", "mcp.call", "task_plan", "supervise", token, false},
+		{"write without toolset", "mcp.call", "kb_update", "", token, false},
+		{"different RPC kind", "cli.call", "a2a_report", "", token, false},
+		{"no grant", "mcp.call", "a2a_report", assistantwire.ReadonlyReportsToolSet, "", false},
+		{"fabricated token", "mcp.call", "report_to_supervisor", "", "fabricated", false},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			client, err := net.Dial("unix", listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			server, err := listener.Accept()
+			if err != nil {
+				t.Fatal(err)
+			}
+			go n.serveSock(t.Context(), server)
+			req := sockRequest{Kind: tc.kind, ToolSet: tc.toolSet, Name: tc.name, Args: json.RawMessage(`{}`),
+				ReadonlyReportToken: tc.token, SessionID: "fake-session", Pane: "w1:p3", Assistant: true}
+			if err := json.NewEncoder(client).Encode(req); err != nil {
+				t.Fatal(err)
+			}
+			var result proto.ToolResult
+			if err := json.NewDecoder(bufio.NewReader(client)).Decode(&result); err != nil || result.IsError == tc.allowed {
+				t.Fatalf("readonly report response: %+v (%v)", result, err)
+			}
+			if tc.allowed {
+				if got := <-relayed; got != verified+"/"+tc.name {
+					t.Fatalf("relayed as %q", got)
+				}
+			} else if len(relayed) != 0 {
+				t.Fatal("a tool outside the report channel reached the hub")
+			}
+		})
+	}
+}
+
+func runReadonlyReportsMCP() int {
+	if err := mcpserver.Serve(context.Background(), "test", os.Stdin, os.Stdout); err != nil {
+		return 1
+	}
+	return 0
+}
+
+func TestReadonlyReportingWorkerMCP(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux Codex reporting channel")
+	}
+	home, err := os.MkdirTemp("/tmp", "persona-reports-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(home) })
+	t.Setenv("PERSONA_HOME", home)
+	if _, err := ensureLaunchKey(nodeclient.LaunchKeyPath()); err != nil {
+		t.Fatal(err)
+	}
+	socket := nodeclient.SocketPath()
+	if err := os.MkdirAll(filepath.Dir(socket), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	n, hub := runtimeNode(t)
+	const workerSession = "50000000-0000-4000-8000-000000000001"
+	n.panes = map[string]string{"w1:p2": workerSession}
+	token, err := n.issueReadonlyReports()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.bindReadonlyReports(token, "w1:p2", workerSession)
+	relayed := make(chan string, 4)
+	hub.mu.Lock()
+	hub.answer = func(method string, raw json.RawMessage) (any, error, bool) {
+		switch method {
+		case "mcp.tools":
+			return assistantwire.MCPToolsReply{Tools: []proto.Tool{
+				{Name: "a2a_report"}, {Name: "report_to_supervisor"}, {Name: "task_plan"},
+			}}, nil, true
+		case "mcp.call":
+			var call struct {
+				Name    string `json:"name"`
+				Session string `json:"session_id"`
+			}
+			if err := json.Unmarshal(raw, &call); err != nil {
+				return nil, err, true
+			}
+			relayed <- call.Session + "/" + call.Name
+			return proto.TextResult("recorded", false), nil, true
+		}
+		return nil, nil, false
+	}
+	hub.mu.Unlock()
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go n.serveSock(t.Context(), conn)
+		}
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "readonly-reports-mcp-test")
+	cmd.Env = append(os.Environ(), "HOME="+home,
+		nodeclient.ReadonlyReportTokenEnv+"="+token,
+		"PERSONA_TOOL_SET="+assistantwire.ReadonlyReportsToolSet, "PERSONA_A2A_TOKEN=", "PERSONA_ASSISTANT=0",
+		"PERSONA_SESSION_ID=forged", "PERSONA_MCP_EXCLUDE_A2A=0", nodeclient.HerdrPaneEnv+"=w9:p9",
+		nodeclient.HerdrSessionEnv+"=", nodeclient.HerdrSocketEnv+"=")
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	decoder := json.NewDecoder(output)
+	request := func(line string) map[string]json.RawMessage {
+		t.Helper()
+		if _, err := fmt.Fprintln(input, line); err != nil {
+			t.Fatal(err)
+		}
+		var reply map[string]json.RawMessage
+		if err := decoder.Decode(&reply); err != nil {
+			t.Fatal(err)
+		}
+		return reply
+	}
+	list := request(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	var discovery struct {
+		Tools []struct{ Name string }
+	}
+	if err := json.Unmarshal(list["result"], &discovery); err != nil || len(discovery.Tools) != 2 ||
+		discovery.Tools[0].Name != "a2a_report" || discovery.Tools[1].Name != "report_to_supervisor" {
+		t.Fatalf("worker MCP tools: %s (%v)", list["result"], err)
+	}
+	for _, tool := range []string{"a2a_report", "report_to_supervisor"} {
+		reply := request(fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":%q,"arguments":{}}}`, tool))
+		var result proto.ToolResult
+		if err := json.Unmarshal(reply["result"], &result); err != nil || result.IsError || len(relayed) != 1 {
+			t.Fatalf("worker MCP %s: %s (%v)", tool, reply["result"], err)
+		}
+		if caller := <-relayed; caller != workerSession+"/"+tool {
+			t.Fatalf("worker MCP caller: %s", caller)
+		}
+	}
+	blocked := request(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"task_plan","arguments":{}}}`)
+	if blocked["error"] == nil || len(relayed) != 0 {
+		t.Fatalf("worker MCP write call: %v", blocked)
 	}
 }
 
@@ -203,12 +449,15 @@ func TestReadOnlyCodexResume(t *testing.T) {
 			wantMode := ""
 			if tc.mode == "plan" || tc.mode == "" && tc.savedMode == "plan" {
 				want = append(want, codexCapabilitySpecFor(codexCapReadOnly).cliReadOnlyArgs()...)
+				want = wantReadonlyReports(want, n.bin)
 				wantMode = "plan"
 			}
 			want = append(want, "resume", startThread)
-			if file := got(); !slices.Equal(file.Argv, want) || file.Prompt != "Inspect the project" {
+			file := got()
+			if !slices.Equal(file.Argv, want) || file.Prompt != "Inspect the project" {
 				t.Fatalf("resumed with %q and %q, want %q", file.Argv, file.Prompt, want)
 			}
+			requireReadonlyReportGrant(t, n, file.ReadonlyReportToken, startThread, wantMode)
 			if st, _ := n.state.get(startThread); st.AppMode != wantMode {
 				t.Fatalf("resumed mode = %q, want %q", st.AppMode, wantMode)
 			}
@@ -278,18 +527,22 @@ func TestReadOnlyCodexLiveResumeWithoutLocalRollout(t *testing.T) {
 
 func TestReadOnlyCodexArgumentsKeepOptionValues(t *testing.T) {
 	n, _, _ := startNode(t)
+	n.bin = "/test/persona-node"
 	argv := []string{"codex", "--model", "-sample", "--config", "model_reasoning_effort=low"}
 	want := append(slices.Clone(argv), codexCapabilitySpecFor(codexCapReadOnly).cliReadOnlyArgs()...)
 	got, err := n.codexReadonlyArgs("codex", argv, "plan")
 	if err != nil || !slices.Equal(got, want) {
 		t.Fatalf("a model value was treated as a permission flag: %q (%v)", got, err)
 	}
-	n.setManaged([]proto.ManagedLauncher{{Name: "managed-codex", Agent: "codex", Args: []string{"--model", "-sample"}}})
+	if runtime.GOOS == "linux" && !n.localReadonlyReports("codex", got, "plan") {
+		t.Fatal("local launcher did not get a reporting channel")
+	}
+	n.setManaged([]proto.ManagedLauncher{{Name: "managed-codex", Agent: "codex", Args: []string{"--remote", "ws://127.0.0.1:4567"}}})
 	wrapper := []string{n.bin, "launch", "managed-codex"}
 	want = append(slices.Clone(wrapper), codexCapabilitySpecFor(codexCapReadOnly).cliReadOnlyArgs()...)
 	got, err = n.codexReadonlyArgs("managed-codex", wrapper, "plan")
-	if err != nil || !slices.Equal(got, want) {
-		t.Fatalf("safe managed arguments were refused: %q (%v)", got, err)
+	if err != nil || !slices.Equal(got, want) || n.localReadonlyReports("managed-codex", got, "plan") {
+		t.Fatalf("remote launcher received local reporting configuration: %q (%v)", got, err)
 	}
 }
 

@@ -49,6 +49,8 @@ export struct PhoneMessageLift {
   @Param own: boolean = false;
   @Param hasMore: boolean = false;
   @Param canForward: boolean = false;
+  @Require @Param barActions: string[];
+  @Param quoteAllowed: boolean = true;
   @Param editLabelKey: string = '';
   @Param editEnabled: boolean = true;
   @Event onEdit: () => void = () => {};
@@ -81,8 +83,8 @@ export struct PhoneMessageLift {
   @Computed get multipleHeight(): number { return Math.max(44,44*Math.min(this.environment.fontScale,1.31)); }
   @Computed get barHeight(): number { return this.actionsHeight + (this.canForward ? this.multipleHeight : 0); }
   @Computed get barWidth(): number {
-    const editWidth = this.editLabelKey ? (this.editLabelKey === 'edit_as_new' ? 74 : 58) : 0;
-    return Math.min(Math.max(1,this.windowWidth-16),12+editWidth+58*(3+(this.hasMore ? 1 : 0)+(this.canForward ? 1 : 0)));
+    const wideEdit = this.barActions.includes('core/message.edit') && this.editLabelKey === 'edit_as_new';
+    return Math.min(Math.max(1,this.windowWidth-16),12+58*(this.barActions.length+(this.hasMore ? 1 : 0))+(wideEdit ? 16 : 0));
   }
   @Computed get placement(): MessageLiftPlacement {
     const ui=this.getUIContext();
@@ -112,12 +114,12 @@ export struct PhoneMessageLift {
   private finishCopy(text: string): void { if (text) this.onCopyText(text); this.onClose(); }
   private quote(text?: string): void { this.onQuoteText(text); this.onClose(); }
   private actions(items: TextMenuItem[]): TextMenuItem[] {
-    return [{ id:this.quoteId,content:tr('chat_lift_quote') }, ...items];
+    return this.quoteAllowed ? [{ id:this.quoteId,content:tr('chat_lift_quote') }, ...items] : items;
   }
   private act(item: TextMenuItem, range: TextRange): boolean {
     const start = range.start ?? this.start, end = range.end ?? this.end;
     const value = this.words.slice(start,end);
-    if (item.id.equals(this.quoteId)) { if (value.trim()) this.quote(value); return true; }
+    if (item.id.equals(this.quoteId)) { if (this.quoteAllowed && value.trim()) this.quote(value); return true; }
     if (item.id.equals(TextMenuItemId.COPY)) { if (value) this.finishCopy(value); return true; }
     // Search, Translate and the other actions offered by the installed system keep their native handlers.
     return false;
@@ -179,28 +181,30 @@ export struct PhoneMessageLift {
             if (this.placement.offset>0) this.scroll.scrollTo({xOffset:0,yOffset:this.placement.offset});
           }));
         })
-      if (!this.selecting) {
+      if (!this.selecting && (this.barActions.length > 0 || this.hasMore || this.canForward)) {
         Column() {
         Row() {
-          this.barButton('copy',IconActions.symbol('copy'),'copy',() => this.finishCopy(this.text))
-          this.barButton('chat_lift_select',$r('sys.symbol.textformat'),'select',() => this.select())
-          this.barButton('chat_lift_quote',$r('sys.symbol.ellipsis_bubble'),'quote',() => this.quote())
-          if (this.editLabelKey) {
-            Button({type:ButtonType.Normal}) {
-              Column({space:4}) {
-                SymbolGlyph(Symbols.edit).fontSize(Tokens.cappedFontVp('pageTitle', this.environment.fontScale, this.environment.isCompactSlab)).fontColor([this.editEnabled ? Colors.ink : Colors.secondary])
-                Text(tr(this.editLabelKey))
-                  .fontSize(Tokens.typeSize('label', this.environment.isCompactSlab)).minFontSize(9).maxFontSize(12)
-                  .minFontScale(Tokens.typeMinScale('label'))
-                  .maxFontScale(Tokens.typeMaxScale('label'))
-                  .fontColor(this.editEnabled ? Colors.ink : Colors.secondary)
-                  .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
-              }.alignItems(HorizontalAlign.Center)
-            }.width(this.editLabelKey === 'edit_as_new' ? 74 : 58).height(this.actionsHeight).padding({left:4,right:4})
-              .backgroundColor(Color.Transparent).opacity(this.editEnabled ? 1 : 0.45)
-              .accessibilityText(tr(this.editLabelKey)).id('chat.lift.edit').onClick(() => { this.onEdit(); })
-          }
-          if (this.canForward) this.barButton('chat_forward_action',$r('sys.symbol.rectangle_and_arrowshape_turn_up_right'),'forward',this.onForward)
+          ForEach(this.barActions, (id: string) => {
+            if (id === 'core/message.copy') this.barButton('copy',IconActions.symbol('copy'),'copy',() => this.finishCopy(this.text))
+            else if (id === 'core/message.select-text') this.barButton('chat_lift_select',$r('sys.symbol.textformat'),'select',() => this.select())
+            else if (id === 'core/message.quote') this.barButton('chat_lift_quote',$r('sys.symbol.ellipsis_bubble'),'quote',() => this.quote())
+            else if (id === 'core/message.forward') this.barButton('chat_forward_action',$r('sys.symbol.rectangle_and_arrowshape_turn_up_right'),'forward',this.onForward)
+            else if (id === 'core/message.edit') {
+              Button({type:ButtonType.Normal}) {
+                Column({space:4}) {
+                  SymbolGlyph(Symbols.edit).fontSize(Tokens.cappedFontVp('pageTitle', this.environment.fontScale, this.environment.isCompactSlab)).fontColor([this.editEnabled ? Colors.ink : Colors.secondary])
+                  Text(tr(this.editLabelKey))
+                    .fontSize(Tokens.typeSize('label', this.environment.isCompactSlab)).minFontSize(9).maxFontSize(12)
+                    .minFontScale(Tokens.typeMinScale('label'))
+                    .maxFontScale(Tokens.typeMaxScale('label'))
+                    .fontColor(this.editEnabled ? Colors.ink : Colors.secondary)
+                    .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
+                }.alignItems(HorizontalAlign.Center)
+              }.width(this.editLabelKey === 'edit_as_new' ? 74 : 58).height(this.actionsHeight).padding({left:4,right:4})
+                .backgroundColor(Color.Transparent).opacity(this.editEnabled ? 1 : 0.45)
+                .accessibilityText(tr(this.editLabelKey)).id('chat.lift.edit').onClick(() => { this.onEdit(); })
+            }
+          }, (id: string) => id)
           if (this.hasMore) {
             Button({type:ButtonType.Normal}) {
               Column({space:4}) {

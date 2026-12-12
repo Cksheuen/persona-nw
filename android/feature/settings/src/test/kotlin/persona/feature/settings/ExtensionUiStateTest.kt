@@ -9,6 +9,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonPrimitive
+import persona.core.contracts.JsonCodec
 import persona.core.designsystem.JChartKind
 import org.junit.Assert.*
 import org.junit.Test
@@ -380,6 +382,33 @@ class ExtensionUiStateTest {
         assertEquals("已保存", out.toast)
         assertEquals("已保存", model.state.value.view?.title)
         assertNull(model.state.value.acting)
+    }
+
+    @Test fun setUpdatesPageBindingsLocallyAndTheRevealedButtonStillSends() = runTest {
+        val api = FakeUi()
+        api.view = JsonCodec.decodeFromString(ExtensionView.serializer(), """
+            {"state":"page-1","model":{"tab":"summary","next":"details"},"sections":[{"items":[
+              {"type":"button","title":"Switch","action":{"id":"switch","set":{
+                "tab":{"${'$'}expr":["get","next"]},"next":{"${'$'}expr":["get","tab"]}}}},
+              {"type":"button","title":"Save","visible":{"${'$'}expr":["eq",["get","tab"],"details"]},
+                "action":{"id":"save","values":{"mode":"full"}}}
+            ]}]}
+        """.trimIndent())
+        val model = ExtensionViewModel(api, "demo", "home")
+        model.load()
+        val section = api.view.sections.single()
+        val switch = model.state.value.visibleItems(section).single()
+        model.press(requireNotNull(switch.action))
+
+        assertTrue(api.actions.isEmpty())
+        assertEquals(1, api.renders.size)
+        val updated = model.state.value
+        assertEquals(JsonPrimitive("details"), updated.viewModel["tab"])
+        assertEquals(JsonPrimitive("summary"), updated.viewModel["next"])
+        val save = updated.visibleItems(section).single { it.action?.id == "save" }
+        api.answer = ExtensionUiResult(toast = "Saved")
+        assertEquals("Saved", model.press(requireNotNull(save.action)).toast)
+        assertEquals(Triple("save", "page-1", mapOf("mode" to "full")), api.actions.single())
     }
 
     @Test fun aPlainButtonSendsNoValuesAndNothingBackDrawsAgain() = runBlocking {

@@ -31,22 +31,53 @@ type GoalSyncParams struct {
 	// Reconcile asks the node to compare its own pause ownership with Waiting after a reconnect.
 	// It never resumes a goal the user paused.
 	Reconcile bool `json:"reconcile,omitempty"`
+	// Retry asks the node to repeat a failed wake-recovery attempt for the same generation. Pause generations are
+	// never retried through this field.
+	Retry bool `json:"retry,omitempty"`
+	// WakeCheck asks the node to verify that a terminal Codex session can accept the wake after goal recovery.
+	// App-server sessions have no terminal input barrier and omit this check.
+	WakeCheck bool `json:"wake_check,omitempty"`
 }
 
 // GoalSyncReply reports what the node did. Failed is true after the one attempt for this generation;
 // the manager records it once and does not send the same generation again except for reconciliation.
 type GoalSyncReply struct {
-	Action string        `json:"action,omitempty"` // pause, resume, unchanged, failed
-	Error  GoalSyncError `json:"error,omitempty"`
+	Action string            `json:"action,omitempty"` // pause, resume, unchanged, failed
+	Error  GoalSyncError     `json:"error,omitempty"`
+	Code   GoalSyncErrorCode `json:"code,omitempty"`
 }
 
 // GoalSyncError is why a failed goal sync failed, as the node or the manager's call reported it; empty unless Action
 // is failed.
 type GoalSyncError string
 
+// GoalSyncErrorCode is the stable, language-independent failure class of a goal sync. Empty means a
+// transient failure the manager may retry on a new process generation. Terminal codes describe a
+// session/goal that cannot accept a goal transition until the terminal is reopened or the session
+// changes; the manager persists that suppression across restarts.
+type GoalSyncErrorCode string
+
 const (
 	GoalSyncUnchanged = "unchanged"
 	GoalSyncPaused    = "paused"
 	GoalSyncResumed   = "resumed"
 	GoalSyncFailed    = "failed"
+
+	// GoalSyncErrorTerminalFinished: the Codex terminal/process has ended and typed input is impossible.
+	GoalSyncErrorTerminalFinished GoalSyncErrorCode = "terminal_finished"
+	// GoalSyncErrorThreadMissing: the Codex thread/rollout no longer exists (archived or deleted).
+	GoalSyncErrorThreadMissing GoalSyncErrorCode = "thread_not_found"
+	// GoalSyncErrorNoGoal: the thread has no goal row and a status-only transition cannot create one.
+	GoalSyncErrorNoGoal GoalSyncErrorCode = "no_goal"
 )
+
+// TerminalGoalSyncCode reports whether code is a durable terminal class whose suppression must
+// survive manager restarts.
+func TerminalGoalSyncCode(code GoalSyncErrorCode) bool {
+	switch code {
+	case GoalSyncErrorTerminalFinished, GoalSyncErrorThreadMissing, GoalSyncErrorNoGoal:
+		return true
+	default:
+		return false
+	}
+}

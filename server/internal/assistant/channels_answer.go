@@ -8,40 +8,35 @@ import (
 
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/modelretry"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// hasPending: a card of the conversation's turn waits for an answer. A question asked without waiting is no such
-// card: its turn ended when it went up, and that turn's closing words are the answer to send (ask_later.go). Nor is
-// a detachable command card whose initial wait has already released its tool call (approval_detached.go, keepWaiting):
-// the card stays up for a day while the turn has ended. While its initial hook still blocks, or while local coordinator
-// state is absent/unprepared (e.g. during a restart or handover before journal restoration completes), the card holds
-// the run conservatively.
-func (s *Service) hasPending(ctx context.Context, machine, session string) bool {
+// heldBy is the card that holds the conversation's turn, if any. Not one asked without waiting (its turn ended when it
+// went up, and its closing words are the answer: ask_later.go), nor a prepared approval whose original tool call was
+// released (kept waiting a day after its initial wait: a detachable command or message_send card, #29260) or ended. In
+// its initial wait, or with no local coordinator state (a restart before journal restoration), a card holds the run.
+func (s *Service) heldBy(ctx context.Context, machine, session string) *proto.Interaction {
 	var res struct {
 		Interactions []proto.Interaction `json:"interactions"`
 	}
 	if err := s.call(ctx, DeviceAll, DeviceInteractionsList, map[string]any{}, &res); err != nil {
-		return false
+		return nil
 	}
-	return slices.ContainsFunc(res.Interactions, func(ix proto.Interaction) bool {
-		return ix.MachineID == machine && ix.SessionID == session && !ix.AskedWithoutWaiting() &&
-			!s.detachedCommandCard(ix)
-	})
+	for i, ix := range res.Interactions {
+		if ix.MachineID == machine && ix.SessionID == session && !ix.AskedWithoutWaiting() && !s.releasedCard(ix) {
+			return &res.Interactions[i]
+		}
+	}
+	return nil
 }
 
-func (s *Service) detachedCommandCard(ix proto.Interaction) bool {
-	if ix.Kind != proto.IxPermission || !ix.Detachable {
-		return false
-	}
+func (s *Service) releasedCard(ix proto.Interaction) bool {
 	s.fleet.mu.Lock()
 	defer s.fleet.mu.Unlock()
 	p := s.fleet.interactions[ix.ID]
-	if p == nil || p.prepared == nil {
-		return false
-	}
-	return p.prepared.waiting || p.prepared.terminal
+	return ix.Kind == proto.IxPermission && p != nil && p.prepared != nil && (p.prepared.waiting || p.prepared.terminal)
 }
 
 // pendingIDs maps each waiting card's ID to its occurrence timestamp (nil when the hub could not be asked).
@@ -83,14 +78,19 @@ func (s *Service) checkChannelRun(id string) (unrelated bool) {
 	if err != nil {
 		return // the hub could not be asked: next tick
 	}
-	look := channel.Look{Exists: exists, Working: working(sess), Offline: sess.Status == proto.StatusOffline, Background: channel.Background(sess),
+	look := channel.Look{Exists: exists, Working: channel.Working(sess), Offline: sess.Status == proto.StatusOffline, Background: channel.Background(sess),
 		Lang: s.botLang(ctx)}
 	if !exists {
 		d, _, _ := s.deviceKnown(ctx, r.MachineID)
 		look.Online = d.Online
 	} else if !look.Working {
-		look.Waiting = sess.Status == proto.StatusBlocked || s.hasPending(ctx, r.MachineID, r.SessionID)
+		held := s.heldBy(ctx, r.MachineID, r.SessionID)
+		look.Waiting = sess.Status == proto.StatusBlocked || held != nil
 		look.Failed = !look.Waiting && func() bool { e, _ := turnError(sess); return e != "" }()
+		if held != nil && prog.heldBy != held.ID { // said once per card, not on every tick
+			prog.heldBy = held.ID
+			s.logf("channels: %s: held by card %s (%s, raised %s ago)", r.ID, held.ID, held.ToolName, c.clock().Sub(held.CreatedAt).Round(time.Second))
+		}
 	}
 	c.mu.Lock()
 	look.Now = c.clock()
@@ -420,10 +420,9 @@ func (s *Service) channelAnswered(ctx context.Context, machine, session string) 
 	return ok && c.clock().Sub(at) < window
 }
 
-// transientRetryTurn is a failed turn the mechanical auto-continue loop will retry. Mirroring each attempt would
-// present transient retry state as a series of final answers; the chain's eventual non-transient turn mirrors as usual.
+// transientRetryTurn is a failed turn the mechanical auto-continue loop will retry, suppressing intermediate mirrors.
 func (s *Service) transientRetryTurn(ctx context.Context, sess proto.Session) bool {
-	return s.triageSwitches(ctx).transientOn() && turnErrorTransient(sess)
+	return s.triageSwitches(ctx).transientOn() && turnErrorTransient(sess) && !modelretry.LocalNetworkFailure(sess.TurnError)
 }
 
 // channelTurnEnded: a conversation finished a turn (session.turn_ended). Its runs are checked at once rather than on

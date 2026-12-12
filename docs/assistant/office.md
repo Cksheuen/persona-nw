@@ -14,7 +14,7 @@ Markdown is parsed with goldmark (MIT). We borrowed ideas from Anthropic's offic
 ## skill (persona-office)
 
 Built-in skill `server/internal/assistantskills/builtin/persona-office`: SKILL.md says when to use it, how to write the source file, to look at `check` after generating, and to write the file's absolute path in the reply.
-The skill's own `office.sh` finds the local personad (first `PERSONA_BIN`, then `~/.persona/bin`, `~/.persona/bin`, `/opt/persona/bin`, finally PATH; if none, exit code 3).
+The skill's own `office.sh` finds the local Persona program (first `PERSONA_BIN`, then `~/.persona/bin/personad`, `~/.persona/bin/persona-node`, `/opt/persona/bin/personad`, then `personad`/`persona-node` on PATH; if none is executable, exit code 3).
 
 Who gets it (decided by the user 2026-11-04): **only the assistant and Agents started by Persona**. It is not written into the machine's user-level Claude / Codex skills directories, so sessions the user opens themselves are unaffected.
 

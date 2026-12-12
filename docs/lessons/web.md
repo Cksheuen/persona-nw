@@ -1,5 +1,28 @@
 # Lessons: web UI and interactions
 
+## A link box belongs in a link bar (#29513)
+
+`.share-link-box` (ui/share-tokens.css) sizes itself as a flex item of a row (`flex: 1 1 16rem`). Put straight into a
+column (a link row, a stack) that basis becomes a 16rem height, and an invite's one-line link drew as a tall grey
+block. Wrap it in `.share-link-bar`, which is the row it was written for. Likewise `.share-buttons > button` takes the
+44px touch height: a dialog footer's buttons go in `.share-footer`, which puts them back to the 32px of `Button`.
+
+## Live totals can precede the first snapshot (#26180)
+
+A settings push can arrive while the initial assistant request is pending, before there is an assistant object to
+update. Keep the manager-scoped push revision independently and apply it over any response whose read started
+earlier; clear it with account state. Testing only a mounted sidebar misses this ordering. Older responses can omit
+`manager`, so use the established built-in manager identity rather than a new fallback.
+
+## A suffix Range on an empty file is a malformed 206, not a failure (#28980)
+
+The hub serves files through Go's `http.ServeContent`. For a 0-byte file and `Range: bytes=-N` it answers `206` with
+`Content-Range: bytes 0--1/0`, `Content-Length: 0` and no body. Background tasks read a command's output that way and
+showed "Couldn't load output" for every command that had printed nothing yet. Accept exactly that answer, with no
+body, as empty output; a server that ignores Range and every other malformed range still fail. The mock hub
+answered such a file with `416`, so screenshots and UI tests could not show the bug: make a mock answer what the hub
+answers, not what a range handler ought to.
+
 ## Resolve source references before sending file paths to a node (#28699)
 
 Markdown encodes Windows backslashes as `%5C` before the URL transform runs. Test the rendered link, not only the
@@ -849,6 +872,10 @@ A background wake can reopen an exchange before its recap. Find the live exchang
 
 A paged list can publish rows before its independent source-status request completes. Gate the optional Personal agents section on both results, not merely a loaded count, and keep its subscription mounted while hidden. An `agents` event that says the list changed (`session_ids: []`, which the hub sends when a source is added or removed, when its listing starts or stops failing, and for an extension's keyless `agentsrc.updated`) must reread source status as well as sessions in bounded mode; otherwise enabling a source leaves the entry hidden until a reload. An event naming sessions rereads only the sessions, and the status with them once it is a minute old (#7681): the status read asks every source's extension in turn, and a session's new message does not change it. Cold failures with no conversations stay hidden, while refresh errors for existing conversations retain their retry UI. Regress both result orders and live empty/setup transitions under StrictMode.
 
+## Edit the saved sidebar arrangement by group ID (#28869)
+
+An assistant switch changes the visible groups. Merge its group edits into the saved order by ID so other assistants' groups keep their titles, positions, and assignments. Legacy navigation replaces the whole `pages` object on a write. Carry along unedited fields, including another client's `more: false`, even when the Web sidebar does not use them to render.
+
 ## Report evidence is separate from report prose (#2554)
 
 The supervision feed's `body.evidence` is a separate array, not part of `body.text`. Hide that array only in the report renderer: preserve authored links and newlines in the body, as well as review-checklist evidence. The server also carries report evidence into its supervision prompt and uses it to validate completion handoffs; removing the wire field would change supervision behavior and break compatibility. Check the actual feed renderer, including expanded progress reports, rather than filtering URL-shaped text.
@@ -1587,6 +1614,13 @@ Nothing may float under a page's header assuming its height: the connection-stat
 
 A narrow shell can unmount its sidebar list and mount the same list in the Agents page in one React commit. A hook-local snapshot and cooldown make every handoff download the whole inventory again. Share the credential-scoped snapshot, in-flight request and refresh deadline; a one-second last-consumer grace permits handoff but does not keep the full inventory indefinitely. Reset must synchronously abort and invalidate even when the same credentials reload in one commit. Test simultaneous consumers, StrictMode, expiry, late responses and local-edit overlays. An 8,356-row synthetic fixture with 20 handoffs went from 21 GETs (159,636,834 response bytes) to one (7,601,754 bytes); those are uncompressed test response bytes, not production transfer bytes.
 
+## Route public layout invalidations by their own source (#28869)
+
+The public layout carrier may differ from the assistant on screen. Match placement invalidations against the
+Hub scope and public owner from the authenticated socket hello, before page-event routing checks the displayed
+assistant. Keep the credential fence in that placement dispatch so other hello handlers can still refresh for the
+current sign-in. Test with a different assistant selected and let a retired read finish after switching credentials.
+
 ## Cache the main page without trusting old identity (#5025)
 
 - The saved device-token id can outlive the credential it described: pasting a device token and falling back to an old hub do not replace that id. Bind cache identity to a credential fingerprint as well as the device id, and include the proxy prefix in hub identity. Clear cached pages on sign-out/account change and fence asynchronous writes across logout followed by the same login.
@@ -1618,6 +1652,12 @@ A narrow shell can unmount its sidebar list and mount the same list in the Agent
 
 - A hover moment that several charts share re-renders whatever owns it on every `pointermove`. The machine page kept it in the page component, so each move rendered the page, the now tiles and all four charts, and every chart built each `points` string again (two `toFixed` a point, about 360 points a range): 20 moves cost 20 page renders and 71,505 `toFixed` calls. Keep the moment in the smallest component that renders everything following it (`Charts` in `views/machines/MachineDetail.tsx`), and draw what does not depend on it as `memo` layers (`YGrid` / `Lines` in `MetricChart.tsx`, `ThroughputLayers` / `HitRateLine` in `UsageSection.tsx`).
 - A memo holds only on stable props: memoized series, formatters at module level (an inline `(v) => ...` is new every render), primitives instead of a fresh `{ value, label }`, and memoized derived arrays (`kinds` filtered on each render recomputed the usage chart's layers on every move). Pin it in jsdom by counting `Number.prototype.toFixed` calls or renders over 20 moves, and compare the SVG markup before and after the change to show the look did not move.
+
+## A finger on a chart reads it; the drawer and the history stay out (health charts)
+
+- A touch read-out cleared on `pointerleave` vanishes the moment the finger lifts: a touch fires `pointerleave` right after `pointerup`. Clear on leave only for a mouse; keep a finger's last read-out until a `pointerdown` outside the plot, a `pointercancel` (the page took the drag for scrolling), a `scroll` anywhere (a capturing, passive listener on the document: scroll does not bubble) or a redraw with other labels.
+- `touch-action: pan-y` alone does not make a sideways drag the chart's. The drawer's root listener took it (mark the plot `[data-chart-hit]` so `yields` in `lib/drawer.ts` leaves it), and once nothing cancelled the move, Chromium read the drag as a swipe back through the history and left the page. Cancel `touchmove` on the plot only once the drag is decided sideways (8px from where the finger went down, `dragAxis`, then locked for the touch; a non-passive listener of its own: React's are passive). Deciding on the first move lets a small sideways wobble cancel a whole upright scroll on a browser that reports every move.
+- A line chart forced to zero squashes values far from it (a weight between 67 and 69 kg) into a flat line at the top. `valueAxis` hugs a line's values when zero is further away than they spread; bars and areas keep zero. Rounding the ends to a coarse step (a compact chart's two ticks) can carry them back to zero, so finer steps are tried until the axis stays off it; a compact chart then draws no zero line.
 
 ## Manual mail drafts belong to their manager and item (#1252)
 
@@ -2100,6 +2140,17 @@ branded type (`lib/ids-wire.ts`). After editing any `*.test.ts(x)`, run `npm run
 with their constructors (`todoID("a")`) and type the fixture as the wire type, so the compiler checks it where it is
 written.
 
+## A signed URL on screen may only move forward; one failed face load is not final (#29512)
+
+`useSignedURL` used to return the shared cache's URL while it was fresh and otherwise the first URL the hook had signed.
+A picture that stays on screen for minutes (the assistant's face in the sidebar and on the main conversation's row)
+showed the newer URL another copy of the same file had just signed, and on a later render went back to its own first
+one, expired by then. Signed answers are `private, no-store`, so the browser fetched it again, the hub answered 401,
+and the face fell back to the dumpling until the page reloaded. A hook that hands out signed URLs keeps the newest one
+it has shown, and a component that falls back on a load error signs the file again (`signURL(url, { fresh: true })`)
+and tries once more first. The mock signs like the hub with `MOCK_URL_SIGN=1` (and `MOCK_URL_SIGN_TTL=<seconds>` for
+short lives in a shot run); without it, the web takes the blob path and never meets this.
+
 ## A verdict on the session row reaches only the latest turn (#27007)
 
 The hub classifies a failed turn on the session row (`turn_error_kind`, `turn_error_resets_at`), and the chat draws that
@@ -2151,3 +2202,47 @@ assistant's capability catalog before making the detail request. A registered pr
 the module. An older assistant's integration projection omits standalone modules, so tests should exercise both the
 catalog entry and the older module switch receipt for the same assistant. Review notifications still open the saved
 review on `/reviews/<id>` when the weekly review module is off.
+
+## A smaller lazy chunk does not make a cold deep link faster (2026-12-12, #29794)
+
+Splitting Settings into a page per chunk cut its shell from ~560 KB to ~50 KB and made opening Settings from a loaded
+app about three times faster, yet a cold `/settings` under 4x CPU throttling drew 0.3-0.5 s later. During a cold start
+the main thread is busy from first paint until the sidebar settles, and the browser runs a loaded module only when it
+gets a turn: the smaller shell arrived earlier but ran later, after the sidebar's renders instead of before them.
+Two things helped the warm path and are worth keeping in mind: React holds a suspended `React.lazy` retry back until
+300 ms after its fallback showed, which a chunk that arrives quickly then waits out (`lazyPage` draws on arrival); and
+a chunk asked for by another lazy chunk's code starts only once that code has run, so start the page a route shows
+from the shell's own module. Measure a split under CPU throttling, cold and warm; the two can move in opposite
+directions.
+
+## Tailwind scans `web/public` unless told not to (2026-12-12, #29794)
+
+Tailwind v4 writes a rule for every class-like word in the files it scans, and `web/public/` is under the project. A
+vendored `tailwindcss.min.js` there names every utility, which added about 290 unused rules to every page's blocking
+CSS. `styles.css` excludes `../public` with `@source not`; anything vendored into the web tree belongs there or under
+an excluded path.
+
+## State a reply keeps in the browser survives the tests that draw it (#29428)
+
+Remembering a reply's translation by its item id (`lib/reply-translation-memory.ts`) made the paged-answer translation
+tests restore and request a translation the previous test left showing: they draw the same `m/s/paged-reply#0`, and
+jsdom's localStorage lasts for the whole file. Tests that start from an untouched reply clear the storage in
+`beforeEach`. To test a reload, load the page's modules afresh (`vi.resetModules()` and dynamic imports of i18n, api,
+the contexts and the component) and keep localStorage: React and the other packages are not reloaded, so the fresh
+components still render with the test's `createRoot` and `act`. Check that such a test fails with the old code before
+trusting it: the "behaves as before" cases (another language, Show original) pass either way.
+
+A reloaded page fetches its lazy chunks again, so on a busy machine a fixed number of `act` rounds is not enough: wait
+for the state you expect. Do not wait with `vi.waitFor` around an `act()` call: on timeout it gives up while that
+`act()` is still running, and the next test renders inside it and fails for no reason of its own. Loop instead,
+finishing each round before checking (`until` in `views/chat/Answer.translation-memory.test.tsx`).
+
+## A short linear fade over a picture shows where it starts; a tinted band behind media reads as a bar (2026-12-11, #29853)
+
+The voice call's avatar frame sat on a full-width band one step darker than the page (`bg-canvas/60`), with a rule
+under it and a page-coloured fade below that: three edges in a row, which read as a grey bar under the video. A first
+fix that laid a `from-transparent to-page` overlay over the picture's bottom fifth drew a new line where the gradient
+began: a linear ramp over a short distance has a visible start (a Mach band), worst over a flat backdrop. What looks
+finished is the media on the page itself, and a mask with eased stops over a longer run (`.avatar-tile-fade`: opaque
+to 60%, then 86/58/26/7% to clear), which also meets any background instead of assuming the page colour. Look at it
+over a flat colour in both themes before deciding a fade is invisible.

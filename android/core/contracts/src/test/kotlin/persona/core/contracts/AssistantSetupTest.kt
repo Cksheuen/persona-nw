@@ -25,9 +25,6 @@ import persona.core.contracts.api.AssistantConfigUpdate
 import persona.core.contracts.api.HubCodedFailure
 import persona.core.contracts.api.isAssistantConfigurationConflict
 import persona.core.contracts.api.AutoSupervisionMode
-import persona.core.contracts.api.ModelLedBundleApplyRequest
-import persona.core.contracts.api.ModelLedBundlePreview
-import persona.core.contracts.api.ModelLedBundleSettingKey
 import persona.core.contracts.api.OrchestrationPolicy
 import persona.core.contracts.api.ConversationTagFilters
 import persona.core.contracts.api.StandingMemoryBytes
@@ -288,11 +285,21 @@ class AssistantSetupTest {
         assertEquals(OrchestrationPolicy.Guided, guided.orchestrationPolicy)
         assertEquals(OrchestrationPolicy.Guided, guided.effectiveOrchestrationPolicy)
 
+        // An older hub can still report the retired model_led: it parses (never offered, never written by this app).
         val modelLed = JsonCodec.decodeFromJsonElement<AssistantConfig>(buildJsonObject {
             put("orchestration_policy", "model_led")
         })
+        @Suppress("DEPRECATION")
         assertEquals(OrchestrationPolicy.ModelLed, modelLed.orchestrationPolicy)
-        assertEquals(OrchestrationPolicy.ModelLed, modelLed.effectiveOrchestrationPolicy)
+        assertEquals("model_led", modelLed.effectiveOrchestrationPolicy?.wire)
+        assertEquals(listOf(OrchestrationPolicy.Guided, OrchestrationPolicy.Autonomous), OrchestrationPolicy.OPTIONS)
+        assertNull(guided.orchestrationPolicyNotice)
+        val migrated = JsonCodec.decodeFromJsonElement<AssistantConfig>(buildJsonObject {
+            put("orchestration_policy", "guided")
+            put("orchestration_policy_notice", "model_led_retired")
+        })
+        assertEquals(OrchestrationPolicy.Guided, migrated.effectiveOrchestrationPolicy)
+        assertEquals("model_led_retired", migrated.orchestrationPolicyNotice)
 
         val autonomous = JsonCodec.decodeFromJsonElement<AssistantConfig>(buildJsonObject {
             put("orchestration_policy", "autonomous")
@@ -324,59 +331,39 @@ class AssistantSetupTest {
         assertFalse("confirm_autonomous" in emptyUpdate)
     }
 
-    @Test fun modelLedBundleContractsRoundTripAndUnmetCounter() {
-        val cfg = JsonCodec.decodeFromJsonElement<AssistantConfig>(buildJsonObject {
-            put("orchestration_policy", "model_led")
-            put("agent_card_supervision", "main_only")
-            put("task_lessons", false)
-            put("auto_supervision_mode", "all")
-            put("autopull_idle_directions", false)
-            put("supervision_batch_minutes", 0)
+    @Test fun promptSlimSwitchesDecodeOrAbsentAndWriteSparseUpdates() {
+        val older = JsonCodec.decodeFromJsonElement<AssistantConfig>(buildJsonObject { put("orchestration_policy", "guided") })
+        assertNull(older.promptRuntimeSlim)
+        assertNull(older.promptContextDedup)
+        assertNull(older.promptWorkerSlim)
+
+        val modern = JsonCodec.decodeFromJsonElement<AssistantConfig>(buildJsonObject {
+            put("orchestration_policy", "guided")
+            put("prompt_runtime_slim", true)
+            put("prompt_context_dedup", false)
+            put("prompt_worker_slim", true)
         })
-        assertEquals(4, cfg.unmetModelLedCompanionCount)
+        assertEquals(true, modern.promptRuntimeSlim)
+        assertEquals(false, modern.promptContextDedup)
+        assertEquals(true, modern.promptWorkerSlim)
 
-        val allMet = cfg.copy(
-            agentCardSupervision = "supervised",
-            taskLessons = true,
-            autopullIdleDirections = true,
-            supervisionBatchMinutes = 15,
-        )
-        assertEquals(0, allMet.unmetModelLedCompanionCount)
+        for ((update, key) in listOf(
+            AssistantConfigUpdate(promptRuntimeSlim = true) to "prompt_runtime_slim",
+            AssistantConfigUpdate(promptContextDedup = false) to "prompt_context_dedup",
+            AssistantConfigUpdate(promptWorkerSlim = true) to "prompt_worker_slim",
+        )) {
+            val body = JsonCodec.encodeToJsonElement(update).jsonObject
+            assertEquals(setOf(key), body.keys)
+        }
+        assertEquals("""{"prompt_context_dedup":false}""", JsonCodec.encodeToString(AssistantConfigUpdate(promptContextDedup = false)))
 
-        val preview = JsonCodec.decodeFromJsonElement<ModelLedBundlePreview>(
-            JsonCodec.parseToJsonElement(
-                """{
-                  "manager":"assistant",
-                  "current_policy":"guided",
-                  "target_policy":"model_led",
-                  "policy_already_met":false,
-                  "settings":[
-                    {"key":"agent_card_supervision","tool_key":"assistant.agent_card_supervision","current":"main_only","recommended":"supervised","value_kind":"enum","already_met":false,"default_checked":true},
-                    {"key":"auto_supervision_mode","tool_key":"assistant.auto_supervision_mode","current":"all","recommended":"all","value_kind":"enum","already_met":true,"default_checked":false},
-                    {"key":"future_key","tool_key":"assistant.future_key","current":"a","recommended":"b","value_kind":"enum","already_met":false,"default_checked":false}
-                  ],
-                  "directories":[
-                    {"key":"m1|/srv/app|edit","machine":"m1","machine_name":"Box","directory":"/srv/app","project":"App","online":true,"default_checked":true}
-                  ],
-                  "already_trusted_count":2,
-                  "skipped_offline_count":1
-                }""",
-            ),
-        )
-        assertEquals(2, preview.pendingSettings.size)
-        assertEquals(1, preview.alreadyMetSettingsCount)
-        assertEquals(ModelLedBundleSettingKey.Unknown("future_key"), preview.settings[2].key)
-        assertEquals(2, preview.alreadyTrustedCount)
-        assertEquals(1, preview.skippedOfflineCount)
-
-        val req = JsonCodec.encodeToJsonElement(
-            ModelLedBundleApplyRequest(
-                settingKeys = listOf(ModelLedBundleSettingKey.AgentCardSupervision, ModelLedBundleSettingKey.SupervisionBatchMinutes),
-                directoryKeys = listOf("m1|/srv/app|edit"),
-            ),
+        // A policy switch never carries the prompt slimming switches.
+        val policy = JsonCodec.encodeToJsonElement(
+            AssistantConfigUpdate(orchestrationPolicy = OrchestrationPolicy.Autonomous, confirmAutonomous = true),
         ).jsonObject
-        assertEquals(listOf("agent_card_supervision", "supervision_batch_minutes"), req.getValue("setting_keys").jsonArray.map { it.jsonPrimitive.content })
-        assertEquals(listOf("m1|/srv/app|edit"), req.getValue("directory_keys").jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(setOf("orchestration_policy", "confirm_autonomous"), policy.keys)
+        val empty = JsonCodec.encodeToJsonElement(AssistantConfigUpdate()).jsonObject
+        assertFalse("prompt_runtime_slim" in empty || "prompt_context_dedup" in empty || "prompt_worker_slim" in empty)
     }
 
     @Test fun assistantConfigIgnoresRetiredIntegrationsFlag() {

@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/spaceborrow"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/deeplink"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -79,7 +80,8 @@ func (p Preferences) Run(ctx context.Context, machine, session, cwd, assistant s
 		}
 		progress.History = page.History
 	}
-	messages, sources, seq := Messages(page.Items, progress.Seq, p.host.Message)
+	// A turn that holds a private space's one-time borrow is never distilled (spaceborrow, #29609).
+	messages, sources, seq := Messages(spaceborrow.Without(session, page.Items), progress.Seq, p.host.Message)
 	if len(messages) == 0 {
 		wait(assistantwire.MemoryDreamReasonNoInput, time.Time{})
 		return

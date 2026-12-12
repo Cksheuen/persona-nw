@@ -62,9 +62,9 @@ export struct AttachmentStrip {
       .width(52)
       .height(52)
       .padding(1)
-      .borderRadius(Tokens.radiusControl)
+      .borderRadius(Tokens.radiusBadge)
       .backgroundColor(Colors.control)
-      .border({ width: Tokens.hairline, color: Colors.divider })
+      .border({ width: Tokens.hairline, color: Colors.divider, radius: Tokens.radiusBadge })
       .hitTestBehavior(HitTestMode.None)
 
       Button({ type: ButtonType.Circle }) {
@@ -93,7 +93,7 @@ export struct AttachmentStrip {
       this.preparingTile(item)
     } else {
     Row({ space: Tokens.gap }) {
-      if (item.kind === 'image') Image(item.previewUri).width(42).height(42).borderRadius(6).objectFit(ImageFit.Cover)
+      if (item.kind === 'image') Image(item.previewUri).width(42).height(42).borderRadius(Tokens.radiusBadge).objectFit(ImageFit.Cover)
         .accessibilityText(item.name).onClick(() => this.onPreview(item)).bindContextMenu(this.imageMenu(item), ResponseType.LongPress)
       else SymbolGlyph(Symbols.document).fontSize(Tokens.symbolFont).fontColor([Colors.link])
       Column({ space: Tokens.fine }) {
@@ -111,7 +111,7 @@ export struct AttachmentStrip {
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('remove')).fontSize(Tokens.cappedFontVp('caption', this.env.fontScale, this.env.isCompactSlab)).fontColor([Colors.secondary]) }.width(26).height(26).padding(0).backgroundColor(Colors.surface).responseRegion(ButtonStyles.touchRegion(26)).accessibilityText(tr('remove') + ' ' + item.name).bindTips(tr('remove') + ' ' + item.name).enabled(this.actionsEnabled).onClick(() => this.onRemove(item.id))
     }.width(183).constraintSize({ minHeight: Tokens.touch }).padding({left:6,right:8,top:3,bottom:3})
-      .borderRadius(10).backgroundColor(Colors.control).alignItems(VerticalAlign.Center).id('chat.attachment.' + item.id)
+      .borderRadius(Tokens.radiusControl).backgroundColor(Colors.control).alignItems(VerticalAlign.Center).id('chat.attachment.' + item.id)
     }
   }
   build() {

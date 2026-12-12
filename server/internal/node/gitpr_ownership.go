@@ -66,7 +66,7 @@ func (n *Node) gitPROwnership(ctx context.Context, cwd string, requested string)
 	if err != nil || address.Hostname() == "" {
 		return nil, fmt.Errorf("GitHub did not return a valid PR URL")
 	}
-	if explicit && pr.URL != selector {
+	if explicit && !strings.EqualFold(pr.URL, selector) {
 		return nil, fmt.Errorf("GitHub returned a different pull request")
 	}
 	if explicit || pr.HeadRepository.Name != "" {
@@ -132,7 +132,7 @@ func (n *Node) gitPRURLIdentity(ctx context.Context, requested string) (map[stri
 	if err := json.Unmarshal(raw, &pr); err != nil {
 		return nil, err
 	}
-	if pr.URL != link.CanonicalURL || pr.Head == "" || pr.OID == "" || pr.Repository.Name == "" || pr.Owner.Login == "" {
+	if !strings.EqualFold(pr.URL, link.CanonicalURL) || pr.Head == "" || pr.OID == "" || pr.Repository.Name == "" || pr.Owner.Login == "" {
 		return nil, fmt.Errorf("GitHub did not return the requested pull request's complete identity")
 	}
 	viewer, err := ghRun(ctx, n.home, 15*time.Second, "api", "user", "--hostname", instance.Hostname(), "--jq", ".login")

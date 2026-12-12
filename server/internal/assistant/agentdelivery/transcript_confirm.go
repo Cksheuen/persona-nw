@@ -28,10 +28,10 @@ func RelayTranscriptPageParams(sessionID string, beforeSeq int) map[string]any {
 // It returns an error when a read fails or the scan cannot cover that window.
 func ConfirmRelayTranscript(
 	ctx context.Context,
-	onceID, replayID, from, text, want, todoDeliveryID, eventIDPrefix string,
+	onceID, from, text, want, todoDeliveryID string,
 	triedAt time.Time,
 	clockSlack time.Duration,
-	supervision, approvalResult, fromConversation bool,
+	approvalResult, fromConversation bool,
 	maxPages int,
 	fetch func(ctx context.Context, page, beforeSeq int) (items []proto.Item, hasMore bool, err error),
 ) (bool, error) {
@@ -61,8 +61,18 @@ func ConfirmRelayTranscript(
 			}
 			relayID := prompts.RelayMessageID(it.Text)
 			// A Claude Code queued_command already in the transcript counts as delivery (#19292).
-			if todoDeliveryID != "" || (supervision && relayID != "") {
-				if relayID == replayID {
+			clientID := proto.SegmentOnceIDPrefix + onceID
+			if relayID != "" {
+				if relayID == onceID && (it.ClientMsgID == "" || it.ClientMsgID == clientID) {
+					return true, nil
+				}
+				continue
+			}
+			if todoDeliveryID != "" {
+				continue // a to-do outbox acknowledgment requires the transcript envelope
+			}
+			if strings.HasPrefix(it.ClientMsgID, proto.SegmentOnceIDPrefix) {
+				if it.ClientMsgID == clientID {
 					return true, nil
 				}
 				continue
@@ -72,16 +82,7 @@ func ConfirmRelayTranscript(
 					continue
 				}
 			}
-			if strings.Contains(it.Text, `"expand_event":{"id":"`+eventIDPrefix) && relayID == replayID {
-				return true, nil // An event summary carries the original delivery identity.
-			}
 			if want == "" {
-				if relayID != "" {
-					if relayID == onceID && it.ClientMsgID == "" {
-						return true, nil
-					}
-					continue
-				}
 				// A relay sent before IDs were kept in the transcript must match its rendered context.
 				if text == "" || !strings.HasSuffix(strings.TrimSpace(it.Text), text) {
 					continue
@@ -89,8 +90,7 @@ func ConfirmRelayTranscript(
 			}
 			got := RelayWords(it.Text)
 			if approvalResult {
-				if it.From != "" || prompts.UserAuthoredContext(it.Text) ||
-					it.ClientMsgID != "" && it.ClientMsgID != proto.SegmentOnceIDPrefix+replayID {
+				if it.From != "" || prompts.UserAuthoredContext(it.Text) || it.ClientMsgID != "" {
 					continue
 				}
 				got = strings.TrimSpace(prompts.ApprovalResultBody(got))

@@ -899,8 +899,8 @@
 }
 
 .tasks-core-timeline-dot {
-  width: 7px;
-  height: 7px;
+  width: var(--mark-dot-sm);
+  height: var(--mark-dot-sm);
   border-radius: 9999px;
   background: var(--ink-3);
   margin-top: 6px;
@@ -937,5 +937,107 @@
   .tasks-core-pane-enter,
   .tasks-core-placeholder-enter {
     animation: none;
+  }
+}
+
+/* The detail and session panes right of the tree (#30043, docs/web/web.md "Tasks page panes"). The session pane keeps
+ * its width (--tasks-session-w) while the detail takes the rest; with the detail folded it takes the whole room. */
+.tasks-panes {
+  display: flex;
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.tasks-panes-detail {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.tasks-panes-detail[hidden] {
+  display: none;
+}
+
+.tasks-panes-session {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 var(--tasks-session-w, 480px);
+  width: var(--tasks-session-w, 480px);
+  min-width: 0;
+  min-height: 0;
+  border-left: 1px solid var(--line);
+  background: var(--page);
+}
+
+.tasks-panes-session[data-full="true"] {
+  flex: 1 1 0%;
+  width: auto;
+  border-left: 0;
+}
+
+.tasks-panes:has(> .tasks-split-splitter) > .tasks-panes-session {
+  border-left: 0;
+}
+
+/* "Task name ›" above the session's title while the detail is folded. */
+.tasks-session-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+  min-width: 0;
+  align-self: flex-start;
+  color: var(--ink-3);
+  font-size: var(--text-submeta);
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  border-radius: var(--radius-chip);
+  transition: color 140ms ease;
+}
+
+.tasks-session-eyebrow:hover {
+  color: var(--ink);
+}
+
+.tasks-session-eyebrow:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* A pane toggle (TasksSessionToggle, TasksDetailToggle): the rail toggle's button, with the shown Agent's state dot. */
+.tasks-pane-toggle-btn {
+  position: relative;
+}
+
+.tasks-pane-toggle-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: var(--mark-dot-sm);
+  height: var(--mark-dot-sm);
+  border-radius: 9999px;
+  box-shadow: 0 0 0 2px var(--surface);
+  pointer-events: none;
+}
+
+.tasks-pane-toggle-dot[data-state="needs_you"] {
+  background: var(--status-needs);
+}
+
+.tasks-pane-toggle-dot[data-state="working"] {
+  background: var(--status-working);
+}
+
+.tasks-pane-toggle-dot[data-state="unread"] {
+  background: var(--status-unread);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tasks-session-eyebrow {
+    transition: none;
   }
 }

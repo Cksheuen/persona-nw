@@ -41,6 +41,7 @@ vi.mock("../../lib/store", async (original) => ({
 }));
 vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof import("../../ui/atoms")>()), toast: (text: string, kind: string) => hub.toasts.push([kind, text]) }));
 import { ExtensionUI } from "./ExtensionView";
+import { loadPages } from "../../lib/lazy-page";
 import { setRosterDefault } from "../../lib/manager-choice";
 
 vi.hoisted(() => {
@@ -93,6 +94,36 @@ const open = async (view: unknown, manager?: string) => {
   await act(async () => root.render(<ExtensionUI extension="demo" ui="home" history={false} manager={manager} />));
   await answer(hub.asked.find((a) => a.kind === "draw"), view);
 };
+
+it("applies set locally to page controls and visibility, then sends the revealed server action", async () => {
+  await loadPages();
+  await open({
+    model: { tab: "summary", next: "details" },
+    sections: [
+      { items: [
+        { type: "control_bar", kind: "pills", bind: "tab", options: [
+          { label: "Summary", value: "summary" }, { label: "Details", value: "details" },
+        ] },
+        { type: "button", title: "Switch", action: { id: "switch", set: {
+          tab: { $expr: ["get", "next"] }, next: { $expr: ["get", "tab"] },
+        } } },
+      ] },
+      { visible: { $expr: ["eq", ["get", "tab"], "details"] }, items: [
+        { type: "button", title: "Save", visible: { $expr: ["eq", ["get", "next"], "summary"] },
+          action: { id: "save", values: { mode: "full" } } },
+      ] },
+    ],
+  });
+  const button = (label: string) => [...host.querySelectorAll("button")].find((item) => item.textContent === label);
+  expect(button("Details")?.getAttribute("aria-checked")).toBe("false");
+  expect(button("Save")).toBeUndefined();
+  await act(async () => button("Switch")!.click());
+  expect(hub.asked.map((request) => request.kind)).toEqual(["draw"]);
+  expect(button("Details")?.getAttribute("aria-checked")).toBe("true");
+  await act(async () => button("Save")!.click());
+  expect(acts()).toMatchObject([{ action: "save", values: { mode: "full" } }]);
+  await answer(acts()[0], { toast: "Saved" });
+});
 
 describe("UI 6：行内控件", () => {
   it("shows the change at once and sends the new value with the action's own", async () => {

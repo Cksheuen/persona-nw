@@ -10,25 +10,45 @@
 // A logical conversation's input that has not gone in (`reason` set, #17431) is drawn the same way: queued or waiting
 // behind an unconfirmed one (no Delete: it goes by itself), awaiting its own receipt with the seconds left, or expired
 // with Resend (sent once more) and Ignore. DeliveryBanner sums them up over the composer.
+//
+// A kept message that waits for the current work (refused "busy": it has to start on new task follow-up rules or a
+// restarted worker, so it cannot be steered into the running turn) says what the conversation is doing and for how
+// long, and offers Send now beside Delete where the turn can be interrupted (#29556): it interrupts the turn as the
+// composer's Interrupt does, and the assistant sends the message as soon as the conversation settles.
 import { useEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { errorText } from "../../lib/api";
+import { shortDuration } from "../../lib/format";
 import type { UndeliveredMessage } from "../../lib/types";
 import { deliverySummary, keptBubble, secondsLeft } from "../../lib/undelivered";
 import { deleteUndelivered, retryUndelivered, stopBackgroundTasksAndSend } from "../../lib/undelivered-actions";
 import { toast } from "../../ui/atoms";
+import { askConfirm } from "../../ui/confirm";
 import { UserBubble } from "./SegmentView";
 
-/** The clock a countdown draws with: ticks each second while `on`. */
-function useNow(on: boolean): number {
+/** The clock a countdown draws with: ticks every `every` ms (each second by default) while `on`. */
+function useNow(on: boolean, every = 1000): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!on) return;
     setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1000);
+    const timer = setInterval(() => setNow(Date.now()), every);
     return () => clearInterval(timer);
-  }, [on]);
+  }, [on, every]);
   return now;
+}
+
+/** The wait line counts whole minutes: a look twice a minute keeps it right. */
+const WAIT_TICK_MS = 30_000;
+
+/** What the conversation a kept message waits for is doing, from its session row (ChatView). */
+export interface KeptWork {
+  /** Interrupts the current turn, as the composer's Interrupt does. Set only while the conversation works and can be
+   *  interrupted: the assistant then sends the waiting kept message once it settled. */
+  interrupt?: () => Promise<void>;
+  /** The current step in the owner's language (the session's activity_summary) and when it began (activity_at). */
+  activity?: string;
+  activityAt?: string;
 }
 
 /** Runs one action at a time: a second tap while the first is on its way does nothing (it never sends twice). */
@@ -68,7 +88,7 @@ function backgroundBlockerLine(m: UndeliveredMessage): string {
 /** The line under a kept message's bubble. */
 function keptLine(m: UndeliveredMessage, failed: boolean, now: number): string {
   if (m.reason) {
-    const line = m.error || t("lib-outbox.delivery_unknown");
+    const line = m.error || t(m.reason === "queued" ? "chat-undeliveredbubbles.queued_default" : "lib-outbox.delivery_unknown");
     const left = m.reason === "awaiting_receipt" ? secondsLeft(m.deadline, now) : undefined;
     return left === undefined ? line : `${line} · ${t("chat-undeliveredbubbles.time_left", { seconds: left })}`;
   }
@@ -79,10 +99,27 @@ function keptLine(m: UndeliveredMessage, failed: boolean, now: number): string {
   return t(failed ? "chat-undeliveredbubbles.failed" : "chat-undeliveredbubbles.waiting", { reason: m.error || t("lib-outbox.delivery_unknown") });
 }
 
+/** How long since `iso`, in whole minutes and up ("12 min"); "" under a minute or without a time. */
+function minutesSince(iso: string | undefined, now: number): string {
+  const ms = now - Date.parse(iso ?? "");
+  return Number.isFinite(ms) && ms >= 60_000 ? shortDuration(ms) : "";
+}
+
+/** After a waiting-for-work line: the conversation's current step and for how long, or else how long the message has
+ *  waited; "" when there is nothing to say yet. */
+function waitDetail(m: UndeliveredMessage, work: KeptWork | undefined, now: number): string {
+  if (work?.activity) {
+    const duration = minutesSince(work.activityAt, now);
+    return duration ? t("chat-undeliveredbubbles.wait_activity", { activity: work.activity, duration }) : work.activity;
+  }
+  const duration = minutesSince(m.at, now);
+  return duration ? t("chat-undeliveredbubbles.waited", { duration }) : "";
+}
+
 /** What an Agent's message box says while its computer is away, on a hub that holds the messages sent meanwhile. */
 export const heldPlaceholder = (computer: string): string => t("chat-undeliveredbubbles.held_placeholder", { computer });
 
-export function UndeliveredBubble({ mid, sid, m, compacting }: { mid: string; sid: string; m: UndeliveredMessage; compacting?: boolean }) {
+export function UndeliveredBubble({ mid, sid, m, compacting, work }: { mid: string; sid: string; m: UndeliveredMessage; compacting?: boolean; work?: KeptWork }) {
   const [busy, run] = useOnce();
   const failed = m.state === "failed";
   const backgroundBlocked = isBackgroundBlocked(m);
@@ -91,6 +128,19 @@ export function UndeliveredBubble({ mid, sid, m, compacting }: { mid: string; si
   // a logical input still on its way goes by itself: nothing to delete until it expires
   const canDelete = !(m.reason && !failed);
   const now = useNow(m.reason === "awaiting_receipt");
+  // kept until the current work ends (or behind one that is): what that work is, and Send now where it can be stopped
+  const waitsForWork = queued && !m.reason && !m.computer && !backgroundBlocked && !compacting;
+  const workNow = useNow(waitsForWork, WAIT_TICK_MS);
+  const detail = waitsForWork ? waitDetail(m, work, workNow) : "";
+  const interrupt = waitsForWork ? work?.interrupt : undefined;
+  const sendNow = interrupt && (async () => {
+    const ok = await askConfirm({
+      title: t("chat-undeliveredbubbles.confirm_send_now_title"),
+      message: t("chat-undeliveredbubbles.confirm_send_now_body"),
+      confirmLabel: t("chat-undeliveredbubbles.confirm_send_now_label"),
+    });
+    if (ok) await interrupt();
+  });
   return (
     <div data-undelivered={m.id} data-undelivered-state={m.state} data-undelivered-reason={m.reason} data-undelivered-blocker={m.blocker} data-undelivered-queued={queued ? "" : undefined} data-undelivered-held={m.computer ? "" : undefined} className="flex flex-col gap-1.5">
       <UserBubble msg={keptBubble(m)} mid={mid} sid={sid} sendState={queued ? "sending" : "failed"}
@@ -99,8 +149,21 @@ export function UndeliveredBubble({ mid, sid, m, compacting }: { mid: string; si
       <div role={failed ? "alert" : "status"} className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1 pl-[12%] text-submeta">
         <span className={`min-w-0 break-words ${failed ? "text-red" : backgroundBlocked ? "text-orange" : queued ? "text-ink-2" : "text-orange"}`}>
           {queued && compacting && !backgroundBlocked ? t("chat-undeliveredbubbles.queued_default") : keptLine(m, failed, now)}
+          {detail ? ` · ${detail}` : ""}
           {m.images ? ` · ${t("chat-undeliveredbubbles.images", { count: m.images })}` : ""}
         </span>
+        {sendNow && (
+          <button
+            type="button"
+            disabled={busy}
+            aria-busy={busy}
+            data-undelivered-send-now={m.id}
+            onClick={() => void run(sendNow)}
+            className="whitespace-nowrap font-medium text-accent-ink hover:underline [@media(pointer:coarse)]:min-h-11"
+          >
+            {t("chat-undeliveredbubbles.send_now")}
+          </button>
+        )}
         {backgroundBlocked && (
           <button
             type="button"
@@ -148,29 +211,8 @@ function BackgroundBlockedLine({ mid, sid, m }: { mid: string; sid: string; m: U
   );
 }
 
-/** One expired input in the banner: its words, Resend and Ignore. */
-function ExpiredLine({ mid, sid, m }: { mid: string; sid: string; m: UndeliveredMessage }) {
-  const [busy, run] = useOnce();
-  const words = m.text.trim() || (m.images ? t("chat-undeliveredbubbles.images", { count: m.images }) : "");
-  return (
-    <li data-delivery-expired={m.id} className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-      <span className="min-w-0 flex-1 truncate text-ink-2" title={m.text}>{words}</span>
-      <button type="button" disabled={busy} aria-busy={busy} onClick={() => void run(() => retryUndelivered(mid, sid, m))} className="whitespace-nowrap font-medium text-accent-ink hover:underline [@media(pointer:coarse)]:min-h-11">
-        {t("chat-undeliveredbubbles.resend")}
-      </button>
-      <button type="button" disabled={busy} onClick={() => void run(() => deleteUndelivered(mid, sid, m))} className="whitespace-nowrap text-ink-3 hover:text-ink-2 [@media(pointer:coarse)]:min-h-11">
-        {t("chat-undeliveredbubbles.ignore")}
-      </button>
-    </li>
-  );
-}
-
-/** At most this many expired inputs get their own line in the banner; the rest are counted (their bubbles have it all). */
-const BANNER_EXPIRED_LINES = 3;
-
-/** Over the composer while a logical conversation holds input that has not gone in (#17431): which one waits for its
- *  receipt and how long it still waits, how many wait behind it, and the expired ones with Resend / Ignore. Never an
- *  idle-looking chat that swallowed the message. Nothing for kept or held messages: their bubbles say it. */
+/** Summarize delivery over the composer. Only the original bubble shows the failure and recovery actions,
+ *  so even a long list of expired messages has one set of controls per message. */
 export function DeliveryBanner({ mid, sid, list, compacting }: { mid: string; sid: string; list: readonly UndeliveredMessage[]; compacting?: boolean }) {
   const summary = deliverySummary(list);
   const bgBlocked = list.find(isBackgroundBlocked);
@@ -183,8 +225,6 @@ export function DeliveryBanner({ mid, sid, list, compacting }: { mid: string; si
       behind > 0 ? t("chat-undeliveredbubbles.banner_behind", { count: behind }) : ""].filter(Boolean).join(" ")
     : !compacting && summary.waiting ? t("chat-undeliveredbubbles.banner_queued", { count: summary.waiting }) : "";
   if (!status && !bgBlocked && !summary.expired.length) return null;
-  const shown = summary.expired.slice(0, BANNER_EXPIRED_LINES);
-  const more = summary.expired.length - shown.length;
   return (
     <div data-delivery-banner="" className="flex flex-col gap-1.5 rounded-card border border-line bg-inset px-3 py-2 text-xs">
       {status && (
@@ -194,13 +234,9 @@ export function DeliveryBanner({ mid, sid, list, compacting }: { mid: string; si
       )}
       {bgBlocked && <BackgroundBlockedLine mid={mid} sid={sid} m={bgBlocked} />}
       {summary.expired.length > 0 && (
-        <div role="alert" className="flex min-w-0 flex-col gap-1">
-          <p className="min-w-0 break-words font-medium text-red">{t("chat-undeliveredbubbles.banner_expired", { count: summary.expired.length })}</p>
-          <ul className="flex min-w-0 flex-col gap-1">
-            {shown.map((m) => <ExpiredLine key={m.id} mid={mid} sid={sid} m={m} />)}
-          </ul>
-          {more > 0 && <p className="text-ink-3">{t("chat-undeliveredbubbles.banner_expired_more", { count: more })}</p>}
-        </div>
+        <p data-delivery-status="expired" className="min-w-0 break-words text-ink-2">
+          {t("chat-undeliveredbubbles.banner_expired", { count: summary.expired.length })}
+        </p>
       )}
     </div>
   );

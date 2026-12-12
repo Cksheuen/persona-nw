@@ -34,6 +34,8 @@ type logicalDeviceState struct {
 	running    map[[2]string]bool
 	sweepAfter [2]string
 	watches    map[[2]string]json.RawMessage
+	// handoffs holds back, for a while, a handoff for the defaults that failed (follow_handoff.go).
+	handoffs followHandoffs
 }
 
 // logicalIndex is for display projections. Callers that act on the index or make a

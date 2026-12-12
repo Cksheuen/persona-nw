@@ -14,7 +14,9 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func assertRepositoryDuplicateNoDispatch(t *testing.T, s *Service, f *fakeHub, database *db.DB, plans, todos int) {
@@ -71,65 +73,118 @@ func TestTaskPlanRepositoryDuplicateRefusesBeforeSideEffects(t *testing.T) {
 	})
 }
 
-func TestTaskPlanRepositoryReferencesNormalizeIdentity(t *testing.T) {
-	const canonical = "https://github.com/example/project/issues/17"
-	for _, raw := range []string{
-		canonical,
-		"[issue](" + canonical + ").",
-		"https://GITHUB.COM/Example/Project/issues/17#issuecomment-9",
-		"http://github.com/example/project/issues/17/?utm_source=task",
-	} {
-		if got, err := planRepositoryReferences(PlanTask{Prompt: raw}); err != nil || len(got) != 1 || !got[canonical] {
-			t.Errorf("reference %q: %v, %v", raw, got, err)
-		}
+func TestTaskPlanParentPreviewAndExplicitSelection(t *testing.T) {
+	const issue = "https://github.com/example/project/issues/17"
+	s, f, database, matched := repositoryDuplicateService(t, issue)
+	ctx := t.Context()
+	f.setSessions("server", proto.Session{SessionID: "conv1", Assistant: true}, proto.Session{SessionID: "other", Assistant: true})
+	if _, err := s.sessions(ctx, "server"); err != nil {
+		t.Fatal(err)
 	}
-	for _, raw := range []string{
-		"#17", "example/project#17", "https://github.com/example/project",
-		"https://github.com/example/project/issues/017",
-		"https://github.com/example/project/issues/17extra",
-	} {
-		if got, err := planRepositoryReferences(PlanTask{Prompt: raw}); err != nil || len(got) != 0 {
-			t.Errorf("not an exact issue/PR reference %q: %v, %v", raw, got, err)
+	root, err := s.createTodo(ctx, "Parser project", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pieceTool(t, s, "conv1", "todo_update", map[string]any{"id": matched.ID, "part_of": root.ID})
+	foreign, err := s.createTodo(ctx, matched.Title, "", "other", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addRepositoryDuplicateLinks(t, s, foreign.ID, issue)
+	s.todos.mu.Lock()
+	s.todos.activeBySession[[2]string{"server", "conv1"}] = matched.ID
+	s.todos.mu.Unlock()
+
+	preview := func(fields map[string]any) assistantwire.ParentPreview {
+		t.Helper()
+		input := briefTask(fields)
+		input["preview_parents"] = true
+		got, failed := tool(t, s, "task_plan", input)
+		_, raw, found := strings.Cut(got, "\n")
+		var rows []assistantwire.ParentPreview
+		if failed || !found || json.Unmarshal([]byte(raw), &rows) != nil || len(rows) != 1 {
+			t.Fatalf("expected a parent preview, got %q", got)
+		}
+		assertRepositoryDuplicateNoDispatch(t, s, f, database, 0, 3)
+		return rows[0]
+	}
+	fields := map[string]any{"title": matched.Title + " tests", "prompt": "Check parser test coverage at " + issue}
+	row := preview(fields)
+	if !row.ConfirmParent || len(row.ParentCandidates) != 1 {
+		t.Fatalf("expected one root to confirm: %+v", row)
+	}
+	candidate := row.ParentCandidates[0]
+	if string(candidate.TodoID) != matched.ID || string(candidate.SuggestedPartOf) != root.ID ||
+		len(candidate.Evidence) != 3 || candidate.Evidence[0].Kind != assistantwire.ParentEvidenceSourceTask ||
+		candidate.Evidence[1] != (assistantwire.ParentEvidence{Kind: assistantwire.ParentEvidenceRepositoryLink, Detail: issue}) ||
+		candidate.Evidence[2].Kind != assistantwire.ParentEvidencePossibleDuplicate {
+		t.Fatalf("wrong parent or evidence: %+v", candidate)
+	}
+	fields["part_of"] = root.ID
+	if explicit := preview(fields); string(explicit.PartOf) != root.ID || explicit.ConfirmParent || len(explicit.ParentCandidates) != 0 {
+		t.Fatalf("preview should preserve an explicit choice: %+v", explicit)
+	}
+	fields["distinct_from"] = []TaskDistinctFrom{
+		{TodoID: matched.ID, Reason: "Independent test coverage review"},
+		{TodoID: foreign.ID, Reason: "Independent test coverage review"},
+	}
+	fields["owner_step"] = "irreversible"
+	out, failed := tool(t, s, "task_plan", briefTask(fields))
+	if failed {
+		t.Fatal(out)
+	}
+	plans, err := database.TaskPlans(ctx, "conv1")
+	if err != nil || len(plans) != 1 {
+		t.Fatalf("dispatch should save exactly one plan: %v, %v", plans, err)
+	}
+	plan, err := s.loadPlan(ctx, plans[0].ID)
+	if err != nil || len(plan.Tasks) != 1 || plan.Tasks[0].PartOf != root.ID {
+		t.Fatalf("saved plan did not retain the explicit parent: %+v, %v", plan, err)
+	}
+	delete(fields, "part_of")
+	fields["title"] = "Independent regression check"
+	out, failed = tool(t, s, "task_plan", briefTask(fields))
+	if failed {
+		t.Fatal(out)
+	}
+	plans, err = database.TaskPlans(ctx, "conv1")
+	if err != nil || len(plans) != 2 {
+		t.Fatalf("expected a second plan: %v, %v", plans, err)
+	}
+	for _, saved := range plans {
+		if saved.ID == plan.ID {
+			continue
+		}
+		independent, err := s.loadPlan(ctx, saved.ID)
+		if err != nil || len(independent.Tasks) != 1 || independent.Tasks[0].PartOf != "" {
+			t.Fatalf("normal dispatch inferred a parent: %+v, %v", independent, err)
 		}
 	}
 }
 
-func TestTaskPlanRepositoryReferencesRejectUnsafeURLs(t *testing.T) {
-	links := []string{
-		"https://github.com/example/project/issues/17",
-		"https://github.com/example/project/pull/17",
-		"https://gitlab.com/group/project/-/issues/17",
-		"https://gitlab.example.com/group/project/-/merge_requests/17",
+type failedParentPreviewFeedStore struct{ *db.DB }
+
+func (failedParentPreviewFeedStore) FeedConversations(context.Context, []string, []string) (map[string][]string, error) {
+	return nil, errors.New("test parent preview feed read failure")
+}
+
+func TestTaskPlanParentPreviewFailsClosedOnReadError(t *testing.T) {
+	database := taskRecoveryDatabase(t)
+	s, f := newQuietServiceOn(t, failedParentPreviewFeedStore{database})
+	todo, err := s.createTodo(t.Context(), "Repair the parser", "Existing work", "conv1", "")
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, link := range links {
-		for _, key := range []string{"token", "access_token", "private_token", "auth", "authorization", "password", "api_key", "apikey", "signature", "PRIVATE_TOKEN", "private%5Ftoken"} {
-			raw := link + "?utm_source=task&" + key + "=test-only"
-			refs, err := planRepositoryReferences(PlanTask{Prompt: raw})
-			if err == nil || !strings.Contains(err.Error(), "unsafe repository") || len(refs) != 0 ||
-				strings.Contains(err.Error(), raw) || strings.Contains(err.Error(), "test-only") {
-				t.Fatalf("credential-bearing %s reference was accepted or echoed: refs=%v, error=%v", key, refs, err)
-			}
-		}
+	s.todos.mu.Lock()
+	s.todos.activeBySession[[2]string{"server", "conv1"}] = todo.ID
+	s.todos.mu.Unlock()
+	input := briefTask(map[string]any{"prompt": "Check parser coverage"})
+	input["preview_parents"] = true
+	got, failed := tool(t, s, "task_plan", input)
+	if !failed || !strings.Contains(got, "test parent preview feed read failure") {
+		t.Fatalf("parent preview did not surface the read failure: %s", got)
 	}
-	for _, raw := range []string{
-		"https://me@example.com/example/project/issues/17",
-		links[0] + "?private_token=%zz",
-		links[0] + "?tracking=one;private_token=test-only",
-		links[0] + "?private_token=test-only#%zz",
-		links[0] + "#%zz",
-		"https://%zz:@github.com/example/project/issues/17",
-		"https://github.com:invalid/example/project/issues/17",
-		"https://github.com/example/proj%zz/issues/17",
-		links[3] + "#%zz",
-	} {
-		if refs, err := planRepositoryReferences(PlanTask{Prompt: raw}); err == nil || !strings.Contains(err.Error(), "unsafe repository") ||
-			len(refs) != 0 || strings.Contains(err.Error(), raw) || strings.Contains(err.Error(), "test-only") {
-			t.Fatalf("unsafe reference %q was accepted or echoed: refs=%v, error=%v", raw, refs, err)
-		}
-	}
-	if refs, err := planRepositoryReferences(PlanTask{Prompt: "https://example.com/docs#%zz"}); err != nil || len(refs) != 0 {
-		t.Fatalf("unrelated malformed URL was treated as a repository reference: refs=%v, error=%v", refs, err)
-	}
+	assertRepositoryDuplicateNoDispatch(t, s, f, database, 0, 1)
 }
 
 func TestTaskPlanRepositoryRejectsUnsafeURLsBeforePlanning(t *testing.T) {

@@ -294,6 +294,7 @@ func (s *Service) renameConversation(ctx context.Context, c proto.Session, title
 		}
 	}
 	s.titleSet(c.MachineID, c.SessionID, title, by)
+	s.invalidateSpaceCatalog()
 	return nil
 }
 
@@ -486,7 +487,7 @@ func (s *Service) titleExchanges(ctx context.Context, machine, id string, limit 
 		for _, it := range page.Items {
 			switch {
 			case it.Kind == proto.KindText && it.Role == "user" && !it.Queued && strings.TrimSpace(it.Text) != "":
-				exchanges = append(exchanges, titleExchange{user: it.Text})
+				exchanges = append(exchanges, titleExchange{user: transcript.DisplayUserPrompt(it)})
 				if len(exchanges) == limit {
 					return exchanges, !page.Fallback
 				}
@@ -536,7 +537,7 @@ func prepareTitleInput(exchanges []titleExchange, hint string) prompts.SessionTi
 var titleContextSourceNote = lazyre.New(`(?m)^[ \t]*[（(][^\n]*(?:\bfeedId\b|\baccount_id\b[^\n]*\bmailbox\b|[:：][ \t]*https?://)[^\n]*[）)][ \t]*$`)
 
 func titleMessageExcerpts(raw string, budget int) (string, []prompts.SessionTitleContext) {
-	raw = transcript.StripInterject(raw)
+	raw = transcript.StripAutomaticPromptContext(transcript.StripInterject(raw))
 	blocks := compat.FindContextBlocks(raw)
 	if len(blocks) == 0 {
 		return raw, nil

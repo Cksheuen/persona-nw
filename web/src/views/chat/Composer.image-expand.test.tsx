@@ -128,7 +128,7 @@ describe("Composer expanded image stage", () => {
     expect([before.selectionStart, before.selectionEnd]).toEqual([9, 9]);
     expect(previewImg()?.getAttribute("src")).toBe("blob:expand/1");
     expect(tileButton("shot-1.png").getAttribute("aria-pressed")).toBe("true");
-    expect(host.querySelector("[data-composer-attachments] [data-comment-chip]")).not.toBeNull();
+    expect(host.querySelector("[data-composer-staged-area] [data-comment-chip]")).not.toBeNull();
 
     // Continue typing while expanded
     typeText("Check the top header alignment", 13);

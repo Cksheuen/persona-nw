@@ -544,7 +544,7 @@ func TestAutoSupervisionOffKeepsLedgerReviewAndApprovals(t *testing.T) {
 		t.Fatalf("a supervision message went out while off: %q", n)
 	}
 	// The owner's active query and acceptance: the review tool answers and closes the task.
-	if out, err := s.toolTodoList(ctx, json.RawMessage(`{}`)); err != nil || !strings.Contains(out, todo.ID) {
+	if out, err := s.toolTodoListFor(ctx, "", json.RawMessage(`{}`)); err != nil || !strings.Contains(out, todo.ID) {
 		t.Fatalf("listing the tasks: %v %q", err, out)
 	}
 	raw, _ := json.Marshal(map[string]any{"todo_id": todo.ID, "verdict": "accepted", "note": "checked by hand",
@@ -737,7 +737,7 @@ func TestSupervisionSignalAllowedByMode(t *testing.T) {
 		{Kind: sigEscalated}, {Kind: sigDecisionReply}, {Kind: sigUndecidable}, {Kind: sigDeliveryHold},
 		{Kind: sigOwnerCannot}, {Kind: sigCardlessWait}, {Kind: sigNeedsUserExternalInfo}, {Kind: sigParkDecided},
 		{Kind: sigParkedDue}, {Kind: sigRecheck}, {Kind: sigOwnerPresent}, {Kind: sigOutageRecovery}, {Kind: sigTodoReady},
-		{Kind: sigBlockersUnblocked}, {Kind: sigMergeTrainTurn}, {Kind: sigWriteConflict},
+		{Kind: sigBlockersUnblocked}, {Kind: sigMergeTrainTurn}, {Kind: sigWriteConflict}, {Kind: sigOwnerWords},
 		{Kind: sigReport, Report: upReportDone}, {Kind: sigReport, Report: upReportBlocked},
 		{Kind: sigReport, Report: upReportQuestion}, {Kind: sigCheck, Report: checkDecidedReport},
 	}

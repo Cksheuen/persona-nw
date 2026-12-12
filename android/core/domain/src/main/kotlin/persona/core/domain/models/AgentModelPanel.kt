@@ -188,7 +188,7 @@ object AgentModelPanel {
         aliases = m.aliases,
         efforts = when {
             current && s.efforts.isNotEmpty() -> s.efforts
-            listed && !m.custom -> m.efforts
+            listed && !m.custom -> m.selectableEfforts
             engine == "claude" -> CLAUDE_EFFORTS
             else -> emptyList()
         },

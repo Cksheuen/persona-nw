@@ -75,7 +75,7 @@ func TestExecutionTransitions(t *testing.T) {
 		{"running", running, opt.None[state.AskID](), []state.ExecutionState{idle, agent, review, external, failed, queued, owner}},
 		{"waiting_agent_input", agent, opt.Some(ask), []state.ExecutionState{running, queued, review, owner, external}},
 		{"waiting_owner", owner, opt.Some(ask), []state.ExecutionState{running, review, idle, queued, external}},
-		{"waiting_external", external, opt.None[state.AskID](), []state.ExecutionState{review, running, queued, owner, agent}},
+		{"waiting_external", external, opt.None[state.AskID](), []state.ExecutionState{idle, review, running, queued, owner, agent}},
 		{"needs_review", review, opt.None[state.AskID](), []state.ExecutionState{running, owner, external, idle, queued, agent}},
 		{"start_failed", failed, opt.None[state.AskID](), []state.ExecutionState{queued, running, idle}},
 	}

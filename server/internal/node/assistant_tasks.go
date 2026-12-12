@@ -290,10 +290,7 @@ func (p *assistantProc) recordBackgroundTasksChanged(raw json.RawMessage) ([]str
 			return nil, false, errors.New("background task entry is not an object")
 		}
 		tasks = append(tasks, item.Description)
-		kind := proto.BackgroundTaskKindShell
-		if strings.Contains(strings.ToLower(item.TaskType), "monitor") {
-			kind = proto.BackgroundTaskKindMonitor
-		}
+		kind := assistantBackgroundTaskKind(item.TaskType)
 		var started time.Time
 		if ts := strings.TrimSpace(item.StartedAt); ts != "" {
 			if parsed, parseErr := time.Parse(time.RFC3339Nano, ts); parseErr == nil {
@@ -498,9 +495,6 @@ func (n *Node) assistantStopBackgroundTasks(ctx context.Context, id string) ([]s
 	n.cancelAssistantRecovery(id)
 	n.stopAssistantProcessAndForgetTasks(id)
 	stopAndWait([]*assistantProc{p})
-	// The runner slot retirement is no longer waited on by a per-call-site helper: the owner stop-and-send's next
-	// spawn reaches runnerSlots.acquireRunnerSlot, which waits bounded for this retiring runner's slot release and
-	// returns a structured busy refusal only on a genuine live collision.
 	n.notifySessionsSoon()
 	lang := i18n.From(ctx)
 	out := make([]string, 0, len(stopped))
@@ -535,6 +529,14 @@ func mergeLiveBackgroundTasks(s *proto.Session, live []assistantBackgroundTask) 
 		if lt.id != "" && seenID[lt.id] {
 			continue
 		}
+		kind := cmp.Or(lt.kind, proto.BackgroundTaskKindShell)
+		// A native agent/workflow already represented by its typed running list is not also a background shell.
+		// Check only running entries: finished history must not suppress a newly started live task whose meta has
+		// not reached disk yet.
+		if kind == proto.BackgroundTaskKindAgent && runningNativeSubagent(s.Subagents) ||
+			kind == proto.BackgroundTaskKindWorkflow && runningNativeWorkflow(s.Workflows) {
+			continue
+		}
 		d := strings.TrimSpace(lt.description)
 		if lt.id == "" && d != "" && seenDesc[d] > 0 {
 			seenDesc[d]--
@@ -545,11 +547,42 @@ func mergeLiveBackgroundTasks(s *proto.Session, live []assistantBackgroundTask) 
 		}
 		s.Background = append(s.Background, proto.BackgroundTask{
 			ID:          lt.id,
-			Kind:        cmp.Or(lt.kind, proto.BackgroundTaskKindShell),
+			Kind:        kind,
 			Description: truncateTaskDescription(lt.description, maxBlockingTaskDescRunes),
 			StartedAt:   lt.startedAt,
 		})
 	}
+}
+
+func assistantBackgroundTaskKind(taskType string) proto.BackgroundTaskKind {
+	switch t := strings.ToLower(strings.TrimSpace(taskType)); {
+	case strings.Contains(t, "monitor"):
+		return proto.BackgroundTaskKindMonitor
+	case strings.Contains(t, "workflow"):
+		return proto.BackgroundTaskKindWorkflow
+	case strings.Contains(t, "agent"), strings.Contains(t, "teammate"):
+		return proto.BackgroundTaskKindAgent
+	default:
+		return proto.BackgroundTaskKindShell
+	}
+}
+
+func runningNativeSubagent(agents []proto.Subagent) bool {
+	for _, a := range agents {
+		if a.Running {
+			return true
+		}
+	}
+	return false
+}
+
+func runningNativeWorkflow(flows []proto.Workflow) bool {
+	for _, w := range flows {
+		if w.Running || w.Status == proto.WorkflowRunning {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *assistantProc) invalidateUpdateTasks() {

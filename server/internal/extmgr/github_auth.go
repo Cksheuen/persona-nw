@@ -76,7 +76,9 @@ func (h *Manager) githubExtension() *proc.Conn {
 func (h *Manager) githubChoice(ctx context.Context) (githubAuth, bool) {
 	var a githubAuth
 	if h.store != nil {
-		if ok, err := h.store.Setting(ctx, githubAuthKey, &a); err == nil && ok {
+		readCtx, cancel := context.WithTimeout(ctx, botSettingsReadTimeout)
+		defer cancel()
+		if ok, err := h.store.Setting(readCtx, githubAuthKey, &a); err == nil && ok {
 			return a, true
 		}
 	}
@@ -86,13 +88,13 @@ func (h *Manager) githubChoice(ctx context.Context) (githubAuth, bool) {
 	return githubAuth{Source: githubwire.SourceDevice}, false
 }
 
-// restoreGitHubSource applies the user's choice, kept from before, at start.
+// restoreGitHubSource applies a choice made while an extension owned the connector slot.
 func (h *Manager) restoreGitHubSource(ctx context.Context) {
 	c := h.githubConnector()
 	if c == nil {
 		return
 	}
-	if a, chosen := h.githubChoice(ctx); chosen {
+	if a, chosen := h.githubChoice(ctx); chosen && (c.Source() != a.Source || c.MachineID() != a.Machine) {
 		h.applyGitHubSource(ctx, c, a)
 	}
 }
@@ -189,11 +191,6 @@ func (h *Manager) githubAuthRoutes(api *http.ServeMux) {
 	// Choose where the token comes from: {"source": "machine", "machine": "<id>"} or {"source": "device"}. Choosing
 	// one leaves the other (the device flow's token is forgotten when a computer is chosen).
 	api.HandleFunc("PUT /api/v1/connectors/github/auth", func(w http.ResponseWriter, r *http.Request) {
-		c := h.ownGitHub()
-		if c == nil {
-			writeErr(w, http.StatusNotFound, errNoGitHub)
-			return
-		}
 		var a githubAuth
 		if err := decodeJSONBody(w, r, &a, 4<<10); err != nil {
 			writeBodyErr(w, err, err)
@@ -207,28 +204,40 @@ func (h *Manager) githubAuthRoutes(api *http.ServeMux) {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("source %q / machine %q", a.Source, a.Machine))
 			return
 		}
+		ch := h.connectorChange(githubwire.ID)
+		ch.mu.Lock()
+		c := h.ownGitHub()
+		if c == nil {
+			ch.mu.Unlock()
+			writeErr(w, http.StatusNotFound, errNoGitHub)
+			return
+		}
 		if h.store != nil {
 			if err := h.store.PutSetting(r.Context(), githubAuthKey, a); err != nil {
+				ch.mu.Unlock()
 				writeErr(w, http.StatusInternalServerError, err)
 				return
 			}
 		}
+		h.clearGitHubExtToken()
+		ext := h.githubExtension()
+		var err error
+		if ext != nil {
+			_, err = h.applyGitHubExtensionSource(r.Context(), ext, a)
+		} else {
+			h.applyGitHubSource(r.Context(), c, a)
+		}
+		ch.mu.Unlock()
 		detail := map[string]any{"source": a.Source}
 		if a.Machine != "" {
 			detail["machine"] = a.Machine
 		}
 		h.auditConnector(r.Context(), c.ID(), auditConnectorAuthSource, detail)
-		h.clearGitHubExtToken()
-		if ext := h.githubExtension(); ext != nil {
-			if _, err := h.applyGitHubExtensionSource(r.Context(), ext, a); err != nil {
-				writeErr(w, http.StatusBadGateway, err)
-				return
-			}
-			writeJSON(w, h.githubAuthNow(r.Context(), c, ext))
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, err)
 			return
 		}
-		h.applyGitHubSource(r.Context(), c, a)
-		writeJSON(w, h.githubAuthNow(r.Context(), c, nil))
+		writeJSON(w, h.githubAuthNow(r.Context(), c, ext))
 	})
 }
 

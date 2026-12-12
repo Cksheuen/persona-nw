@@ -21,6 +21,7 @@ type TodoAgentDecisionView struct {
 	PhaseCompletedAt time.Time `json:"phase_completed_at,omitzero"`
 	SourceSession    string    `json:"source_session,omitempty"`
 	Historical       bool      `json:"historical,omitempty"`
+	GrantsExecute    bool      `json:"grants_execute,omitempty"`
 }
 
 // TodoAgentBlockerView is the hashed blocker projection exposed to an assigned Agent. Kind and State carry the stored

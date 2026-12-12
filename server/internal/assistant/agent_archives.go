@@ -413,6 +413,7 @@ func (svc *Service) archivedInventory(ctx context.Context, machine string) ([]pr
 func (svc *Service) archiveInventory(ctx context.Context, machine string, list []proto.Session, mark uint64) ([]proto.Session, bool, error) {
 	list, changed, err := svc.archivedSessions(ctx, machine, list, mark)
 	svc.foldInventory(machine, list)
+	svc.decorateConversationWork(machine, list)
 	return list, changed, err
 }
 

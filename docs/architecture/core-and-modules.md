@@ -200,10 +200,12 @@ Because a missing flag means off, every flag a client gates on has to be announc
   `ReadModuleSwitch`) and hands it to `assistant.New` as `Options.ModulesOff`. The kernel and provider seams start with
   the same choices. For built-ins that declare `"hot_reload": true`, the settings coordinator applies subsequent
   choices in commit order after the database releases the row lock. It refreshes MCP discovery and the manager's
-  advertised capabilities after publication. Second opinion, briefing, web publishing, personal to-dos, weekly review
-  and Task Workspace accept live changes. Second opinion retains its per-manager quota, briefing finishes admitted runs
-  with the same runner, and publishing confirms work through the same port. Core owns the single to-do reminder job.
-  Weekly review and Task Workspace cancel and join their jobs on disable. Cold choices apply at the next manager start.
+  advertised capabilities after publication. Second opinion, briefing, web publishing, personal to-dos, weekly review,
+  Task Workspace, Cache Monitor, and GitHub accept live changes. Second opinion retains its per-manager quota, briefing finishes
+  admitted runs with the same runner, and publishing confirms work through the same port. Core owns the single to-do
+  reminder job. Weekly review and Task Workspace cancel and join their jobs on disable. The extension host reconciles
+  Cache Monitor's registry entry and UI with the published switch before the settings write returns. Its extension
+  preferences survive withdrawal. Cold choices apply at the next manager start.
   A built-in module switched off withdraws its contributions. Core still serves retained data and settles admitted work.
   A client-only module loses its hub flag, so the clients hide it. An id in
   `modapi.ImpliedOff` switches off the modules it names with it (`disabled: ["knowledge-ui"]` is the history import
@@ -217,8 +219,9 @@ Because a missing flag means off, every flag a client gates on has to be announc
   evaluation in `modules.tasks_kernel_seeded`. On an empty database both modules stay off and only the marker is written.
   When modules are inherited, the manager saves the switch and the marker in one transaction. A read failure keeps the
   affected modules available for that start and leaves the evaluation pending for the next start.
-- `GET /api/v1/assistant/modules` lets an owner read the saved `enabled` and `disabled` lists, the known
-  opt-in IDs in `opt_in`, and the loaded built-in IDs in `loaded`. The selected Assistant Manager computes
+- `GET /api/v1/assistant/modules` lets an owner read the saved `enabled` and `disabled` lists, the known opt-in
+  IDs in `opt_in`, the loaded built-in IDs in `loaded`, and the compiled hot-reloadable IDs in `hot_reload` when
+  present. The selected Assistant Manager computes
   `restart_required` by comparing the saved switch with its loaded cold built-ins and the startup choices for
   client-only and extension-supplied modules.
   `PUT /api/v1/assistant/modules` takes `{"module":"<id>","state":"enabled"}` and returns the
@@ -232,8 +235,9 @@ Because a missing flag means off, every flag a client gates on has to be announc
 - **One predicate for the seams** (#14405): `server/internal/moduleswitch`. A module that reaches the core through a
   provider seam (a port its file in a composition root fills in `init`, "Provider seams" below) is switched off by that
   port: the port is a `moduleswitch.Port`, which keeps the provider under the module's id and hands it out (`Get`)
-  only to a caller whose `moduleswitch.Set` has the module on (`Set.On`). The `Set` is a value each manager carries
-  (`extmgr.Options.Modules`), never process state: one process can run several managers (`internal/manager`). A node
+  only to a caller whose `moduleswitch.Set` has the module on (`Set.On`). Each extension host reads its manager's
+  effective set, initialized through `extmgr.Options.Modules` and replaced when the runtime publishes hot choices.
+  One process can run several managers (`internal/manager`). A node
   has no settings row; it reads the switch from the hub's features it gets in `node.configure` (`hub_features`), by
   the clients' rule (`moduleswitch.FromFeatures`: with the `modules` marker, a module whose `module.<id>` flag is
   missing is off), and keeps it for the process (a node serves one hub). Before its first `node.configure`, or from a
@@ -330,14 +334,15 @@ Persona Core is a product on its own: a hub built without any module starts, ser
   behaviour skips without it (`needsBriefingModule`, `needsVoiceModule`, `needsVolcModule`). Locally the `other` shard
   needs Bun 1.4.2 on `PATH`, as in CI.
 - **CI** (`scripts/ci/server.sh`): the `core-other` lane runs 'Core-only install from packages'; the `build` lane runs 'Core-only hub smoke' and 'Builds without each module' (each
-  `server/internal/modules/<id>/module.json`: `go build -tags persona_without_<id> ./...` and the module list and guard
-  tests, so a module that moves is covered with no edit); the `core-node`, `core-managers` and `core-other` lanes (and
+  `server/internal/modules/<id>/module.json`: `go build -tags persona_without_<id> ./...` and the module list tests, so
+  a module that moves is covered with no edit; then the guard tests once, untagged, since no tag changes what they
+  check, #30089); the `core-node`, `core-managers` and `core-other` lanes (and
   `all`) run 'Server <shard> tests with Postgres, core only'. Measured on the hub machine (64 cores, shared): node
   about 5.5 minutes, managers about 6, other about 3.5.
   The per-module steps ('Builds without the … module(s)', 'Core-only and module-less builds') run in the `node`,
   `managers`, `core-node` and `core-other` lanes, one or two each, not in `build`: together they outgrow a hosted job's
   20 minutes. Each runs only its own `persona_without_<id>` tests (#14412): the module's `go build ./...` and the module
-  list and guard tests are 'Builds without each module', and every package's tests with `persona_core_only` are the
+  list tests are 'Builds without each module' (with the guard tests once), and every package's tests with `persona_core_only` are the
   core lanes' (the node step keeps the one `persona_core_only` build, Windows' node included). Where a module section
   below names `persona_core_only` among a step's tags, the core lanes run those tests.
 - **Size**: `python3 scripts/diag/core_size.py [--no-build] [--json] <ref> …` prints the core's non-test Go lines (every
@@ -400,8 +405,10 @@ an extension's GitHub connector can still take the id (`TestManagerWithoutGitHub
 `scripts/ci/server.sh build` runs "Builds without the connector modules" with both tags, and
 `scripts/ci/core-only-smoke.py` checks that a core-only hub lists no GitHub connector.
 Its `module.json` declares `feature` = `module.github`, so a hub whose manager loaded the module announces it.
-Switched off in the `modules` row, `githubport` hands the manager no factory, so the connector is absent as in a build
-without it (`TestManagerWithoutGitHub` runs both ways).
+Live module updates are applied per Manager. Switching off withdraws its built-in connector and joins its background
+workers before another module change can start them again. Switching on restores the saved connector switch, feeds,
+options and token source before the new connector can run. An installed extension holding the `github` connector id
+keeps it through either change. When that extension gives up the id, the built-in connector returns if its module is on.
 
 The iMessage connector (`server/internal/modules/imessage`, #13936) is the same kind of connector, with a second side:
 the reader of a Mac's Messages runs in that Mac's node. The manager reaches the connector through the contract
@@ -484,6 +491,12 @@ needs in its own terms:
   `rexhost`/`rexcli` through `server/internal/modules/all/node/enginesextra.go`; without it or when switched off,
   `node.info` reports Tern and Rex as unavailable without calling external binaries, selecting Tern or Rex returns an
   error, and core engines keep working.
+
+The hub relays the default manager's effective extra-engine switch to connected computers through `node.configure`.
+Each computer's own manager delivers the call. A computer that reconnects gets the same policy in its handoff.
+Turning the module off removes the Tern and Rex views, watchers and terminal streams while preserving the saved
+engine choice and the other live hosts. Turning it back on restores the selected extra hosts and refreshes the
+engine picker through the existing `engines.changed` event.
 
 Such a module keeps its manager side small: the module's root package (`internal/modules/<id>`) holds only its
 manifest and a `modapi.Module` that registers nothing, and `internal/modules/all` lists it, so a hub announces its flag
@@ -678,9 +691,9 @@ chosen extension or on the phone. The apps' composer dictation is core; the exte
 `dictation` feature. Still in the core and named by string, to move as the host serves their slots: the channel kind
 (`channel.KindVoice`), `assistantwire.PluginsVoice`, the `voice` and `speech` extension points, the extension host's
 glue (`internal/extmgr/voice_extension.go`) and the `hub-voice_extension.*` strings. The official `voice` package
-(#16264) takes the built-in's row over as volc's does ("Modules from extensions"); the host keeps two guarantees for
-it on any build: its key follows its address (`isVoiceProvider`), and the default meeting transcription (`""`) follows
-the built-in's verified successor, never a package installed fresh. A gateway change restarts only the built-in. The developer tool
+(#16264) takes the built-in's row over as volc's does ("Modules from extensions"); the host keeps one guarantee for it
+on any build (`isVoiceProvider`): the default meeting transcription (`""`) follows the built-in's verified successor,
+never a package installed fresh. Its keys stay when its addresses change, as the built-in's do (#28946). A gateway change restarts only the built-in. The developer tool
 `server/scripts/transcribelive` measures live transcription and reads the knowledge base.
 
 ### Recording
@@ -826,7 +839,7 @@ which the kernel announces while it is loaded (it left `modapi.ClientModules` wi
   aliases); the `health_intake` table and its SQL stay in `internal/db`; the tool's description stays in
   `server/internal/prompts/mcp/health`. The Health *space* (its conversations' directory, policies and outbound
   confirmation, `server/internal/assistant/health.go`) is core: every core tool's space check reads it.
-  Tell Health (#14714, `server/internal/assistant/health_tell.go`) also belongs to the core, alongside workout uploads:
+  Tell Health (#14714, `server/internal/assistant/healthtell`) also belongs to the core, alongside workout uploads:
   it stores receipts and controls Health conversations, their delivery and their training-chat pointer. Its route
   and `health_tell` capability remain available when the Health data module is absent or switched off.
 - **Tests**: the module's tests run on a fake core (`fakecore_test.go`); the water import's acceptance also runs on the
@@ -1023,7 +1036,7 @@ workbench, topics and pushes, about 10k lines) is moving into the `lark` module 
   the channels' runs, their finishing, folding and dropping, and the hub's transport; `chat_fake_test.go`: the chat's
   host methods as the core answers the plain case); the assistant's tests of the turns through the channels' pipeline
   stay in `internal/assistant` and skip without the module (`needsLarkLayer`), and its tests of the chat hand it the
-  owner's messages and presses as the hub does (`server/internal/assistant/lark_chat_test.go`); its tests of the
+  owner's messages and presses as the hub does (`server/internal/assistant/lark_test.go`); its tests of the
   agents' cards drive the interaction port with the real core behind it
   (`server/internal/assistant/lark_asks_test.go`).
 - **With the module absent** (`persona_without_lark`, `persona_core_only`) the port is `larkhost.None`, a bot switched

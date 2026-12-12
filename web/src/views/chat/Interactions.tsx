@@ -1824,7 +1824,7 @@ export function revealPendingCard(bar: HTMLElement, id: string, keepBar: boolean
  * screen (#1996) they sit in a box that scrolls on its own; while the keyboard is up, one line for all of them (tapping
  * it puts the keyboard away), and on a phone on its side one line until tapped.
  */
-export function PendingCards({ interactions, answered, delegated = [], offerNext, narrow, short = false, keyboard, onDismissKeyboard, reveal }: {
+export function PendingCards({ interactions, answered, delegated = [], offerNext, narrow, short = false, keyboard, onDismissKeyboard, reveal, onOpenChange }: {
   interactions: Interaction[];
   answered: Answered[];
   /** The questions the assistant answered for the user (#544): shown with the answered ones, until put away. */
@@ -1838,6 +1838,8 @@ export function PendingCards({ interactions, answered, delegated = [], offerNext
   onDismissKeyboard: () => void;
   /** Open the short-screen fold when the composer points to an existing card. */
   reveal?: boolean;
+  /** Reports whether at least one pending card is currently expanded on screen (not folded into a single summary line). */
+  onOpenChange?: (open: boolean) => void;
 }) {
   const [open, setOpen] = useState(false);
   const count = interactions.length;
@@ -1861,6 +1863,11 @@ export function PendingCards({ interactions, answered, delegated = [], offerNext
   const run = useRun(ids);
   const slot = useSlotFocus(interactions[0]?.id);
   const { full, summary } = cardFold(count, { narrow, keyboard, open: open || (short && reveal === true), short });
+  const cardShown = full > 0;
+  useEffect(() => {
+    onOpenChange?.(cardShown);
+    return () => onOpenChange?.(false);
+  }, [cardShown, onOpenChange]);
   if (!count && !answered.length && !delegated.length) return null;
   const shown = showsAnswered({ narrow, keyboard, open, short });
   const done = shown

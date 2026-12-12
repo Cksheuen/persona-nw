@@ -440,6 +440,7 @@ struct ToolCallRow: View {
     /// A row of an open work line's card (`WorkCardSlice` draws the card): no gray tile of its own, 44 pt tall.
     var grouped = false
     var headerID = "chat.tool-call"
+    var plan: ChatPlan?
     @State private var expanded: Bool?
     @Environment(\.openTools) private var openTools
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -468,40 +469,55 @@ struct ToolCallRow: View {
     /// A tap on its head: a plan opens the plan sheet, any other call opens or folds its details.
     private func tapped() {
         Haptics.tap()
-        if ToolPresentation.baseName(call.name) == "TodoWrite", let openPlan { return openPlan() }
+        if let plan, let openPlan { return openPlan(plan) }
+        toggleDetails()
+    }
+
+    private func toggleDetails() {
         toggleInPlace(pin, pinKey, animation: Theme.Motion.state, unfold: $unfold, closing: isOpen) { setOpen(!isOpen) }
     }
+
     @State private var unfold = Unfolding()
 
     var body: some View {
         let base = ToolPresentation.baseName(call.name)
         VStack(alignment: .leading, spacing: 0) {
-            Group { if AppStyle.current.usesBeautifulUI { chipHeader } else { header(base) } }
+            let head = Group { if AppStyle.current.usesBeautifulUI { chipHeader } else { header(base) } }
                 .chatPinned(pinKey)
+            if plan != nil, openPlan != nil {
+                head.contextMenu { Button("Details", action: toggleDetails) }
+                    .accessibilityAction(named: Text("Details"), toggleDetails)
+            } else {
+                head
+            }
 
-            if base == "TodoWrite", openPlan != nil {
+            if let plan, openPlan != nil {
                 // The plan in one line: how far along, as a thin bar; its whole list in the plan sheet (#5602).
-                let todos = ChatPlan.todos(call.input["todos"]?.array ?? [])
-                PlanBar(done: todos.filter { $0.status == "completed" }.count, total: todos.count)
+                PlanBar(done: plan.done, total: plan.total)
                     .padding(.leading, AppStyle.current.usesBeautifulUI ? pad : detailLeading)
                     .padding(.trailing, pad)
                     .padding(.bottom, Theme.Space.m)
-            } else if base == "TodoWrite" {
+                if isOpen { details }
+            } else if base == "TodoWrite", openPlan == nil || isOpen {
                 if AppStyle.current.usesBeautifulUI {
                     TodoList(todos: call.input["todos"]?.array ?? []).padding(.horizontal, pad).padding(.bottom, Theme.Space.m)
                 } else {
                     TodoList(todos: call.input["todos"]?.array ?? []).padding(.leading, detailLeading).padding(.trailing, pad).padding(.bottom, Theme.Space.s)
                 }
             } else if isOpen {
-                ToolDetail(call: call)
-                    .padding(.leading, detailLeading)
-                    .padding(.trailing, pad)
-                    .padding(.bottom, Theme.Space.m)
-                    .unfolding(unfold)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                details
             }
         }
         .background(grouped ? Color.clear : Theme.Fill.well, in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
+    }
+
+    private var details: some View {
+        ToolDetail(call: call)
+            .padding(.leading, detailLeading)
+            .padding(.trailing, pad)
+            .padding(.bottom, Theme.Space.m)
+            .unfolding(unfold)
+            .transition(.opacity.combined(with: .move(edge: .top)))
     }
 
     private var pad: CGFloat { grouped ? WorkCardSlice.inset : 10 }
@@ -537,7 +553,7 @@ struct ToolCallRow: View {
                 verbText
                     .lineLimit(1)
                     .layoutPriority(1)
-                subjectText(ToolPresentation.subject(call))
+                subjectText(plan.map(PlanProgress.summary) ?? ToolPresentation.subject(call))
                 Spacer(minLength: 4)
                 taskBadge
                 ToolOutcomeMark(call: call)
@@ -569,7 +585,7 @@ struct ToolCallRow: View {
     /// The row's head: BeautifulUI's tool row — kind icon (a chevron once open), the verb, the subject in a chip. A call
     /// with nothing to name (Enter Plan Mode, List Agents) draws no empty box beside its verb.
     private var chipHeader: some View {
-        let subject = ToolPresentation.subject(call)
+        let subject = plan.map(PlanProgress.summary) ?? ToolPresentation.subject(call)
         return VStack(alignment: .leading, spacing: Theme.Space.xxs) {
             ToolChipRow(chip(subject), isOpen: isOpen, isRunning: call.isRunning, chipStyle: subject.isEmpty ? .plain : .boxed,
                         action: tapped) {
@@ -821,13 +837,14 @@ nonisolated enum ToolTextMemo {
 
     /// An unknown tool's input as its detail lists it (`ToolArgumentsDetail`), once per call, keyed as `input`.
     static func arguments(_ item: Item, scope: String) -> [ToolNaming.Argument] {
-        argumentRows(RowMemo.key(scope, item.id)) { _ in ToolNaming.arguments(item.toolInput ?? .object([:])) }
+        argumentRows(RowMemo.key(scope, item.id)) { _ in ToolNaming.arguments(ToolCall(use: item, result: nil).input) }
     }
 
     static func prewarm(_ item: Item, scope: String) {
         if item.kind == .toolResult { _ = codeLines(item.cutText); return }
-        let input = item.toolInput ?? .object([:])
-        let name = item.toolName ?? ""
+        let call = ToolCall(use: item, result: nil)
+        let input = call.input
+        let name = call.name
         switch ToolNaming.tableName(name) {
         case "Bash", "PowerShell", "Monitor": _ = codeLines(ToolNaming.commandLine(name, input) ?? "")
         case "NotebookEdit": _ = codeLines(input["new_source"]?.string ?? "")
@@ -1429,11 +1446,16 @@ enum PlanProgress {
         return String(localized: "Step \(at + 1) of \(todos.count) [Plan Progress]")
     }
 
-    static func text(_ plan: ChatPlan) -> String { text(plan.todos.map { .object(["status": .string($0.status)]) }) }
+    static func text(_ plan: ChatPlan) -> String {
+        if plan.allDone { return String(localized: "All \(plan.total) steps done [Plan Progress]") }
+        if let step = plan.step { return String(localized: "Step \(step) of \(plan.total) [Plan Progress]") }
+        if plan.total > 0 { return String(localized: "\(plan.done) of \(plan.total) steps done") }
+        return ""
+    }
 
     /// "Step 3 of 4 · Make both sizes' layouts", the step it is on after how far along; once all are done, that alone.
     static func summary(_ plan: ChatPlan) -> String {
-        [text(plan), plan.allDone ? nil : plan.current?.content].compactMap { $0 }.joined(separator: " · ")
+        [text(plan), plan.allDone ? nil : plan.current].compactMap { $0 }.joined(separator: " · ")
     }
 }
 
@@ -1567,7 +1589,7 @@ struct FoldedWorkRow: View {
         .font(Theme.Font.caption)
         .foregroundStyle(.secondary)
         .scaledFrame(minHeight: Theme.Size.wellXS)
-        .task(id: attempt) {
+        .task(id: "\(fold.foldRequestID)/\(attempt)") {
             guard let openFold, !exporting else { return }
             do {
                 try await openFold(fold)

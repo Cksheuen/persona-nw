@@ -58,6 +58,23 @@ import { lazyOverlay } from "../../LazyOverlay";
 import { defaultReviewTitle } from "../../../sharing/review-assets";
 import { matchReviewSnapshotForFile, useReviewSnapshots } from "../../../sharing/review-unread";
 import { FileExternalReviewsBanner } from "./FileExternalReviewsBanner";
+import { usePublicUIPlacements } from "../../../lib/ui-placements-client";
+import { NARROW, useMedia } from "../../../lib/viewport";
+import {
+  FILE_BROWSER_COPY_PATH,
+  FILE_BROWSER_DOWNLOAD,
+  projectFileBrowserToolbar,
+} from "./file-browser-toolbar-placements";
+import {
+  FILE_EDIT,
+  FILE_PREVIEW_HISTORY,
+  FILE_PREVIEW_RELOAD,
+  FILE_PUBLISH_REVIEW,
+  FILE_REVIEW_COMMENTS,
+  FILE_VIEW_MODE,
+  projectFilePreviewToolbar,
+  type FileViewHeaderEntryID,
+} from "./file-preview-toolbar-placements";
 
 const ReviewShareDialog = lazyOverlay(() => import("../../../sharing/ReviewShareDialog").then((m) => m.default));
 
@@ -259,6 +276,7 @@ export function FileView({
   onClose,
   onOpenPath,
   onShowInFolder,
+  onShowHistory,
   onMissing,
 }: {
   mid: string;
@@ -281,6 +299,8 @@ export function FileView({
   onOpenPath: (path: string, line?: number) => void;
   /** Show in Files (#5827): the Files panel at the file's folder with the file marked. */
   onShowInFolder?: (path: string) => void;
+  /** Optional file history handler for `core/files.preview-history`. */
+  onShowHistory?: () => void;
   /** The file is not on the computer: the caller shows something else instead of a page saying so. */
   onMissing?: () => void;
 }) {
@@ -417,61 +437,153 @@ export function FileView({
     : kind === "notebook" && notebook?.nb ? [["rendered", t("session-files-fileview.mode_notebook")], ["source", t("session-files-fileview.mode_source_file")]]
     : kind === "sheet" && typeof f?.text === "string" ? [["rendered", t("session-files-fileview.mode_sheet")], ["source", t("session-files-fileview.mode_source_file")]]
     : null;
+  const publicPlacements = usePublicUIPlacements();
+  const narrow = useMedia(NARROW);
+  const toolbarPlacement = useMemo(
+    () => projectFilePreviewToolbar(publicPlacements, narrow ? "compact" : "regular"),
+    [publicPlacements, narrow],
+  );
+  const browserPlacement = useMemo(
+    () => projectFileBrowserToolbar(publicPlacements, narrow ? "compact" : "regular"),
+    [publicPlacements, narrow],
+  );
   const problem = f ? editProblem(f, doc.next === 0) : null;
   const downloadLabel = saving ? t("session-files-fileview.downloading") : t("session-files-fileview.download");
-  // the buttons fold into ⋯ from the end as the panel narrows, the switch last (ui/HeaderActions.tsx)
-  const items: HeaderAction[] = [
-    ...(views ? [{
+  const governedActions: Record<FileViewHeaderEntryID, HeaderAction | null> = {
+    [FILE_VIEW_MODE]: views ? {
       key: "view",
-      node: <Segmented label={t("session-files-fileview.view_mode")} value={mode} onChange={setMode} options={views} />,
+      node: (
+        <span data-ui-placement={FILE_VIEW_MODE} className="inline-flex shrink-0 items-center">
+          <Segmented label={t("session-files-fileview.view_mode")} value={mode} onChange={setMode} options={views} />
+        </span>
+      ),
       menu: views.map(([v, text]): MenuItem => ({ key: `view-${v}`, label: text, icon: v === "source" ? "code" : "eye", radio: true, checked: v === mode, onSelect: () => setMode(v) })),
-    }] : []),
-    ...(canWrite && kind !== "directory" && kind !== "image" && f ? [{
+    } : null,
+    [FILE_EDIT]: canWrite && kind !== "directory" && kind !== "image" && f ? {
       key: "edit",
-      node: <IconButton icon="pencil" label={problem ?? t("files-editor.edit")} onClick={() => setEditing(true)} disabled={problem !== null || doc.changed} />,
-      menu: [{ key: "edit", label: t("files-editor.edit"), detail: problem ?? undefined, icon: "pencil" as const, disabled: problem !== null || doc.changed, onSelect: () => setEditing(true) }],
-    }] : []),
-    ...(matchedReview ? [{
+      node: (
+        <span data-ui-placement={FILE_EDIT} className="inline-flex shrink-0 items-center">
+          {/* ui-placement-ok: projected file edit action */}
+          <IconButton icon="pencil" label={problem ?? t("files-editor.edit")} onClick={() => setEditing(true)} disabled={problem !== null || doc.changed} />
+        </span>
+      ),
+      menu: [
+        // ui-placement-ok: overflow row for the projected file edit action
+        { key: "edit", label: t("files-editor.edit"), detail: problem ?? undefined, icon: "pencil" as const, disabled: problem !== null || doc.changed, onSelect: () => setEditing(true) },
+      ],
+    } : null,
+    [FILE_REVIEW_COMMENTS]: matchedReview ? {
       key: "review-comments",
       node: (
-        <Button
-          size="sm"
-          tone={matchedUnread > 0 ? "primary" : "secondary"}
-          icon="chat"
-          onClick={() => setReviewDialog({ mode: "manage", reviewId: matchedReview.id })}
-        >
-          {t("review-sharing.file_comments_action", { count: matchedReview.comment_count })}
-        </Button>
+        <span data-ui-placement={FILE_REVIEW_COMMENTS} className="inline-flex shrink-0 items-center">
+          {/* ui-placement-ok: projected review comments action */}
+          <Button
+            size="sm"
+            tone={matchedUnread > 0 ? "primary" : "secondary"}
+            icon="chat"
+            onClick={() => setReviewDialog({ mode: "manage", reviewId: matchedReview.id })}
+          >
+            {t("review-sharing.file_comments_action", { count: matchedReview.comment_count })}
+          </Button>
+        </span>
       ),
-      menu: [{ key: "review-comments", label: t("review-sharing.file_comments_action", { count: matchedReview.comment_count }), icon: "chat" as const, onSelect: () => setReviewDialog({ mode: "manage", reviewId: matchedReview.id }) }],
-    }] : []),
-    ...(canPublishReview ? [{
+      menu: [
+        // ui-placement-ok: overflow row for the projected review comments action
+        { key: "review-comments", label: t("review-sharing.file_comments_action", { count: matchedReview.comment_count }), icon: "chat" as const, onSelect: () => setReviewDialog({ mode: "manage", reviewId: matchedReview.id }) },
+      ],
+    } : null,
+    [FILE_PUBLISH_REVIEW]: canPublishReview ? {
       key: "publish-review",
-      node: <IconButton icon="external" label={t("review-sharing.action")} onClick={() => setReviewDialog({ mode: "publish" })} />,
-      menu: [{ key: "publish-review", label: t("review-sharing.action"), icon: "external" as const, onSelect: () => setReviewDialog({ mode: "publish" }) }],
-    }] : []),
+      node: (
+        <span data-ui-placement={FILE_PUBLISH_REVIEW} className="inline-flex shrink-0 items-center">
+          {/* ui-placement-ok: projected publish-review action */}
+          <IconButton icon="external" label={t("review-sharing.action")} onClick={() => setReviewDialog({ mode: "publish" })} />
+        </span>
+      ),
+      menu: [
+        // ui-placement-ok: overflow row for the projected publish-review action
+        { key: "publish-review", label: t("review-sharing.action"), icon: "external" as const, onSelect: () => setReviewDialog({ mode: "publish" }) },
+      ],
+    } : null,
+    [FILE_PREVIEW_RELOAD]: f ? {
+      key: "preview-reload",
+      node: (
+        <span data-ui-placement={FILE_PREVIEW_RELOAD} className="inline-flex shrink-0 items-center">
+          {/* ui-placement-ok: projected preview reload action */}
+          <IconButton icon="retry" label={t("session-files-fileview.reload")} onClick={doc.reload} />
+        </span>
+      ),
+      menu: [
+        // ui-placement-ok: overflow row for the projected preview reload action
+        { key: "preview-reload", label: t("session-files-fileview.reload"), icon: "retry" as const, onSelect: doc.reload },
+      ],
+    } : null,
+    [FILE_PREVIEW_HISTORY]: onShowHistory && f ? {
+      key: "preview-history",
+      node: (
+        <span data-ui-placement={FILE_PREVIEW_HISTORY} className="inline-flex shrink-0 items-center">
+          {/* ui-placement-ok: projected file history action */}
+          <IconButton icon="history" label={t("session-files-fileview.file_history")} onClick={onShowHistory} />
+        </span>
+      ),
+      menu: [
+        // ui-placement-ok: overflow row for the projected file history action
+        { key: "preview-history", label: t("session-files-fileview.file_history"), icon: "history" as const, onSelect: onShowHistory },
+      ],
+    } : null,
+  };
+  const pinnedGoverned: HeaderAction[] = toolbarPlacement.pinned
+    .map((id) => governedActions[id])
+    .filter((item): item is HeaderAction => item !== null);
+  const moreGoverned: MenuItem[] = toolbarPlacement.more.flatMap((id) => governedActions[id]?.menu ?? []);
+  const copyPathVis = browserPlacement.visibility[FILE_BROWSER_COPY_PATH];
+  const downloadVis = browserPlacement.visibility[FILE_BROWSER_DOWNLOAD];
+  const copyPathMenu: MenuItem =
+    // ui-placement-ok: keeps path copying reachable in narrow headers or when tucked into More
+    { key: "copy", label: t("session-files-fileview.copy_path"), icon: "copy", onSelect: () => copyText(f?.path || path) };
+  const moreItems: MenuItem[] = [
+    ...moreGoverned,
+    ...(copyPathVis === "more" ? [copyPathMenu] : []),
+  ];
+  // the buttons fold into ⋯ from the end as the panel narrows, the switch last (ui/HeaderActions.tsx)
+  const items: HeaderAction[] = [
+    ...pinnedGoverned,
     ...(!readOnly && onShowInFolder && kind !== "directory" ? [{
       key: "folder",
-      node: <IconButton icon="folder" label={t("files-nav.show_in_files")} onClick={() => onShowInFolder(f?.path || path)} />,
-      menu: [{ key: "folder", label: t("files-nav.show_in_files"), icon: "folder" as const, onSelect: () => onShowInFolder(f?.path || path) }],
+      node:
+        // ui-placement-ok: reveals the current preview in the file browser
+        <IconButton icon="folder" label={t("files-nav.show_in_files")} onClick={() => onShowInFolder(f?.path || path)} />,
+      menu: [
+        // ui-placement-ok: preserves the file browser route in narrow headers
+        { key: "folder", label: t("files-nav.show_in_files"), icon: "folder" as const, onSelect: () => onShowInFolder(f?.path || path) },
+      ],
     }] : []),
-    {
+    ...(copyPathVis === "pinned" ? [{
       key: "copy",
-      node: <IconButton icon="copy" label={t("session-files-fileview.copy_path")} onClick={() => copyText(f?.path || path)} />,
-      menu: [{ key: "copy", label: t("session-files-fileview.copy_path"), icon: "copy", onSelect: () => copyText(f?.path || path) }],
-    },
-    ...(kind !== "directory" ? [{
+      node:
+        // ui-placement-ok: projected core/files.copy-path header action
+        <IconButton icon="copy" label={t("session-files-fileview.copy_path")} onClick={() => copyText(f?.path || path)} />,
+      menu: [copyPathMenu],
+    }] : []),
+    ...(kind !== "directory" && downloadVis !== "hidden" ? [{
       key: "download",
-      node: <IconButton icon="arrowDown" label={downloadLabel} onClick={download} disabled={!f || saving || doc.changed} />,
-      menu: [{ key: "download", label: downloadLabel, icon: "arrowDown" as const, disabled: !f || saving || doc.changed, onSelect: () => void download() }],
+      node:
+        // ui-placement-ok: projected core/files.download preview action
+        <IconButton icon="arrowDown" label={downloadLabel} onClick={download} disabled={!f || saving || doc.changed} />,
+      menu: [
+        // ui-placement-ok: keeps file download reachable in narrow headers
+        { key: "download", label: downloadLabel, icon: "arrowDown" as const, disabled: !f || saving || doc.changed, onSelect: () => void download() },
+      ],
     }] : []),
   ];
-  const actions = <HeaderActions items={items} label={t("session-files-fileview.more_actions")} />;
+  const actions = <HeaderActions items={items} menu={moreItems} label={t("session-files-fileview.more_actions")} />;
 
   let body: React.ReactNode;
   if (doc.changed) {
     body = <Empty icon="info" title={t("session-files-fileview.file_changed")} detail={t("session-files-fileview.file_changed_detail")}
-      action={<Button icon="retry" onClick={doc.reload}>{t("session-files-fileview.reload")}</Button>} />;
+      action={
+        // ui-placement-ok: reloads after the previewed file changes on disk
+        <Button icon="retry" onClick={doc.reload}>{t("session-files-fileview.reload")}</Button>} />;
   } else if (doc.missing && onMissing) {
     body = null; // the caller shows something else
   } else if (doc.missing) {
@@ -485,6 +597,7 @@ export function FileView({
         title={t("session-files-fileview.open_failed")}
         detail={doc.error}
         action={
+          // ui-placement-ok: retries the failed file preview
           <Button icon="retry" onClick={doc.reload}>
             {t("session-files-fileview.retry")}
           </Button>
@@ -531,6 +644,7 @@ export function FileView({
         title={t("session-files-fileview.no_preview")}
         detail={`${f.mime || t("session-files-fileview.binary_file")} · ${bytes(f.size)}`}
         action={
+          // ui-placement-ok: downloads a file with no inline preview
           <Button icon="arrowDown" onClick={download} busy={saving}>
             {t("session-files-fileview.download")}
           </Button>
@@ -611,6 +725,7 @@ export function FileView({
         )}
         {doc.pageError && !doc.changed && (kind !== "sheet" || mode === "source") && <div role="alert" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-3 py-2 text-xs text-ink-2">
           <span className="min-w-0 flex-1">{t("session-files-fileview.more_failed", { error: doc.pageError })}</span>
+          {/* ui-placement-ok: retries loading the next part of the file */}
           <Button icon="retry" busy={doc.loadingMore} onClick={() => { if (wantAll) void all(cap).catch(() => {}); else void doc.more(); }}>{t("session-files-fileview.retry")}</Button>
         </div>}
         {markdown && f && kind !== "markdown" && <MarkdownJumpNotice />}
@@ -862,6 +977,7 @@ function CodeView({ doc, file, text, line, lineTo, note, where, source, keep }: 
             {n}
           </span>
         ))}
+        {/* ui-placement-ok: toggles wrapping within the current code preview */}
         <button
           type="button"
           aria-label={t("ui-markdown.toggle_wrap")}
@@ -972,6 +1088,7 @@ function CodeRow({ n, digits, text, tokens, cut, wrapped, mark, picked, gutter }
 function MoreButton({ doc, file }: { doc: FileDoc; file: FileContent }) {
   return (
     <div className="sticky left-0 flex w-full max-w-[100vw] items-center gap-3 px-3 pt-3 pb-2 font-sans">
+      {/* ui-placement-ok: reads more of the current file */}
       <Button icon="arrowDown" onClick={() => void doc.more()} busy={doc.loadingMore}>
         {t("session-files-fileview.load_more")}
       </Button>
@@ -1135,6 +1252,7 @@ function MarkdownView({ doc, file, mid, onOpenPath, comment, jump, keep }: {
             </div>
             {doc.next > 0 && (
               <div className="flex items-center gap-3 pt-2">
+                {/* ui-placement-ok: loads the next part of the Markdown preview */}
                 <Button icon="arrowDown" onClick={() => void doc.more()} busy={doc.loadingMore}>
                   {t("session-files-fileview.load_more")}
                 </Button>
@@ -1196,6 +1314,7 @@ export function ImageView({ file, src: original, fallback }: { file: FileContent
         style={{ backgroundImage: "conic-gradient(var(--field) 25%, var(--inset) 0 50%, var(--field) 0 75%, var(--inset) 0)", backgroundSize: "20px 20px" }}
         {...pinch.handlers}
       >
+        {/* ui-placement-ok: opens the currently previewed image at full size */}
         <button
           type="button"
           // zoomed, a click ends a drag; at fit it opens the full-screen viewer as before
@@ -1283,6 +1402,7 @@ function FolderList({ file, onOpen }: { file: FileContent; onOpen: (p: string) =
         const dir = e.endsWith("/");
         const n = e.replace(/\/$/, "");
         return (
+          // ui-placement-ok: navigates to an entry within the previewed directory
           <button
             key={e}
             type="button"

@@ -39,6 +39,7 @@ type report struct {
 	Proxy string `json:"proxy,omitempty"`
 	// ProxyAlways: proxy-only mode is set in link.json (persona-link proxy --always).
 	ProxyAlways bool `json:"proxy_always,omitempty"`
+	ProxyFirst  bool `json:"proxy_first,omitempty"`
 	// Trust: how the hub is checked, "pin" (its key, from the pairing) | "system" (behind an HTTPS reverse proxy:
 	// the system's CAs and the host name).
 	Trust string `json:"trust,omitempty"`
@@ -102,6 +103,7 @@ func gather(e *env) report {
 			r.Proxy = proxyInvalid // nothing of an unusable setting is shown, but that there is one
 		}
 		r.ProxyAlways = c.ProxyAlways
+		r.ProxyFirst = c.ProxyFirst
 		if r.SSH == nil {
 			r.SSH = c.SSH
 		}
@@ -251,6 +253,7 @@ func (r report) text(now time.Time, user string) string {
 			}
 			// Proxy-only mode, unless Always use SSH (which wins) is set too.
 			proxyOnly := r.ProxyAlways && (r.SSH == nil || !r.SSH.Always)
+			proxyFirst := r.ProxyFirst && !proxyOnly && (r.SSH == nil || !r.SSH.Always)
 			sshLine := func() {
 				if r.SSH == nil {
 					return
@@ -287,6 +290,8 @@ func (r report) text(now time.Time, user string) string {
 				}
 				if proxyOnly {
 					notes = append(notes, terminalText("link-cli.note_always_proxy"))
+				} else if proxyFirst {
+					notes = append(notes, terminalText("link-cli.note_first_proxy"))
 				}
 				line("%s", terminalText("link-cli.candidate_endpoint", i18n.Args{"kind": kindName(link.KindProxy), "address": proxy, "notes": notesText(notes)}))
 			}
@@ -294,7 +299,7 @@ func (r report) text(now time.Time, user string) string {
 			switch {
 			case r.SSH != nil && r.SSH.Always:
 				sshLine()
-			case proxyOnly:
+			case proxyOnly || proxyFirst:
 				proxyLine()
 			}
 			for _, ep := range r.Endpoints {
@@ -313,7 +318,7 @@ func (r report) text(now time.Time, user string) string {
 				}
 				line("%s", terminalText("link-cli.candidate_endpoint", i18n.Args{"kind": kindName(ep.Kind), "address": ep.URL, "notes": notesText(notes)}))
 			}
-			if !proxyOnly {
+			if !proxyOnly && !proxyFirst {
 				proxyLine() // after the direct addresses, as it is tried
 			}
 			if r.SSH != nil && !r.SSH.Always {

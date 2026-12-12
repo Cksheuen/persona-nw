@@ -452,6 +452,24 @@ export interface PeerProbe {
   version?: string;
 }
 
+// ── assistants (docs/operations/admin.md "API": GET /api/v1/admin/managers) ──
+
+export interface AdminManager {
+  id: string;
+  name: string;
+  online: boolean;
+  default?: boolean;
+  builtin?: boolean;
+  host?: string;
+  version?: string;
+  last_seen?: string;
+}
+
+export interface AdminManagersView {
+  managers: AdminManager[];
+  default: string;
+}
+
 // ── extensions (docs/extensions/extensions.md "The hub's API", docs/operations/admin.md "Extensions") ──
 
 export interface PermissionLine {

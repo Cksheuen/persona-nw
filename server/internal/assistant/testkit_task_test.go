@@ -306,6 +306,7 @@ func discoveredTestService(t *testing.T) (*Service, *fakeHub) {
 	boxALaunchers := []proto.Launcher{
 		{Name: "claude", Source: "builtin", Agent: "claude"},
 		{Name: "codex", Source: "zshrc", Agent: "codex"},
+		{Name: "cursor", Source: "zshrc", Agent: "cursor", DisplayName: "Cursor"},
 		{Name: "agy", Source: "agy", Agent: "agy", BuiltinCompanion: true, Assistant: true},
 		{Name: "dsh", Source: "dsh", Agent: "dsh"},
 		{Name: "provider-a", Source: "dsh", Agent: "dsh"},

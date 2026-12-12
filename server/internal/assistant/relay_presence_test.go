@@ -15,46 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The ranks: the owner's late answer, what waits on a decision, an outcome to report, then the rest.
-func TestRelayRanks(t *testing.T) {
-	for _, tc := range []struct {
-		msg      relayMsg
-		rank     int
-		decision bool
-	}{
-		{relayMsg{Tool: askAnswerTool}, relayRankAnswer, true},
-		{relayMsg{Tool: superviseTool, Urgent: true}, relayRankDecision, true},
-		{relayMsg{Tool: noticeTool, State: "needs"}, relayRankDecision, true},
-		{relayMsg{Tool: noticeTool, State: "interrupted"}, relayRankDecision, true},
-		{relayMsg{Tool: noticeTool, State: "failed"}, relayRankDecision, true},
-		{relayMsg{Tool: noticeTool, State: "done"}, relayRankReport, false},
-		{relayMsg{Tool: superviseTool}, relayRankOther, false},
-		{relayMsg{Tool: "conversation_send"}, relayRankOther, false},
-		{relayMsg{Tool: spawnNoticeTool}, relayRankOther, false},
-		{relayMsg{Tool: taskEndTool}, relayRankOther, false},
-	} {
-		if got := tc.msg.rank(); got != tc.rank || tc.msg.decisionWaiting() != tc.decision {
-			t.Errorf("%s %q urgent=%v: rank %d decision %v, want %d %v", tc.msg.Tool, tc.msg.State, tc.msg.Urgent, got,
-				tc.msg.decisionWaiting(), tc.rank, tc.decision)
-		}
-		if got := tc.msg.rankIn(true); got != tc.rank {
-			t.Errorf("%s %q urgent=%v in a lead's queue: rank %d, want %d", tc.msg.Tool, tc.msg.State, tc.msg.Urgent, got, tc.rank)
-		}
-	}
-	// A hand-over of the owner's words (#11699): in a direction's lead's queue it goes after a late answer, a message
-	// that waits on a decision and a done notice, and before a routine supervision message and an ordinary message from
-	// another conversation; in any other queue it ranks as such a message.
-	handover := relayMsg{Tool: "conversation_send", Handover: "handover_1"}
-	if got := handover.rankIn(true); got != relayRankHandover {
-		t.Errorf("a hand-over in a lead's queue: rank %d, want %d", got, relayRankHandover)
-	}
-	if got := handover.rank(); got != relayRankOther {
-		t.Errorf("a hand-over in another queue: rank %d, want %d", got, relayRankOther)
-	}
-	if !(relayRankAnswer < relayRankDecision && relayRankDecision < relayRankReport && relayRankReport < relayRankHandover &&
-		relayRankHandover < relayRankOther) {
-		t.Error("the ranks are out of order")
-	}
+func TestSupervisionSignalWaitsOnDecision(t *testing.T) {
 	// A signal waits on a decision when somebody waits on its answer: not every signal that is told soon (urgent).
 	for _, tc := range []struct {
 		g    superviseSignal

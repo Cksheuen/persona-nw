@@ -70,6 +70,22 @@ func (c *codexConn) start(ctx context.Context, id, cwd string, resume bool, star
 		approval, sandbox := codexPolicy(mode)
 		params["approvalPolicy"], params["sandbox"] = approval, sandbox
 	}
+	writeBoundary := c.p.agent == "codex" && c.p.model.IsMain && c.p.origin != originInbox && !n.assistantLark(ctx).WriteBoundary.IsZero()
+	if writeBoundary {
+		if err := c.trustBoundaryHook(ctx, cwd, params); err != nil {
+			return err
+		}
+	}
+	if writeBoundary && !codexModeIsReadOnly(mode) {
+		params["approvalPolicy"], params["approvalsReviewer"] = "on-request", "user"
+		roots, err := n.codexBoundaryRoots(ctx, true, cwd)
+		if err != nil {
+			return err
+		}
+		if len(roots) > 0 && !codexModeIsReadOnly(mode) {
+			params["approvalPolicy"], params["sandbox"] = "on-request", "workspace-write"
+		}
+	}
 	if c.p.model.Model != "" {
 		params["model"] = c.p.model.Model
 	}
@@ -114,17 +130,34 @@ func (c *codexConn) start(ctx context.Context, id, cwd string, resume bool, star
 		params["threadId"] = rawID
 		params["excludeTurns"] = true
 	}
-	if err := c.call(ctx, method, params, &res); err != nil {
+	if err := c.openAssistantThread(ctx, method, params, &res); err != nil {
 		if resume && isCodexArchivedError(err) {
 			n.logger.Printf("assistant codex %s: thread is archived, unarchiving once and retrying resume", short(id))
 			if unarchiveErr := c.call(ctx, "thread/unarchive", map[string]any{"threadId": rawID}, nil); unarchiveErr != nil {
 				return fmt.Errorf("codex thread %s is archived and could not be unarchived: %w", short(id), unarchiveErr)
 			}
-			if retryErr := c.call(ctx, method, params, &res); retryErr != nil {
+			if retryErr := c.openAssistantThread(ctx, method, params, &res); retryErr != nil {
 				return retryErr
 			}
 		} else {
 			return err
+		}
+	}
+	if writeBoundary {
+		if res.Thread.ID == "" {
+			return errors.New("Codex did not return a thread id for the main conversation write hook")
+		}
+		if err := c.attestBoundaryHook(ctx, res.Thread.ID); err != nil {
+			return err
+		}
+	}
+	if writeBoundary && !codexModeIsReadOnly(mode) {
+		var approval string
+		if err := json.Unmarshal(res.ApprovalPolicy, &approval); err != nil || approval != "on-request" {
+			return errors.New("Codex did not attest the main conversation's approval policy")
+		}
+		if params["sandbox"] == "workspace-write" && res.Sandbox.Type != "workspaceWrite" {
+			return errors.New("Codex did not attest the main conversation's workspace sandbox")
 		}
 	}
 	if res.Thread.ID == "" {
@@ -158,6 +191,11 @@ func (c *codexConn) start(ctx context.Context, id, cwd string, resume bool, star
 			return errors.New("TRAE CLI did not attest the requested approval and sandbox policy")
 		}
 	}
+	if c.p.runner != nil && sessionID != id {
+		if err := runnerSlots.bindSession(c.p.runner, appServerRunnerSlot(n.dir, sessionID)); err != nil {
+			return err
+		}
+	}
 	c.mu.Lock()
 	c.threadID = res.Thread.ID
 	c.speedModel = res.Model
@@ -182,6 +220,33 @@ func (c *codexConn) start(ctx context.Context, id, cwd string, resume bool, star
 		c.nameGates(sessionID)
 	}
 	return nil
+}
+
+// openAssistantThread gives a writer outside this node's runner table a brief chance to exit.
+// A retry here only opens the thread. The assistant has not sent any user input.
+func (c *codexConn) openAssistantThread(ctx context.Context, method string, params map[string]any, out any) error {
+	err := c.call(ctx, method, params, out)
+	if method != "thread/resume" || c.p.agent != "codex" {
+		return err
+	}
+	busy := codexWriterConflict(err)
+	if busy == nil {
+		return err
+	}
+	retry, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	for _, delay := range [...]time.Duration{100 * time.Millisecond, 200 * time.Millisecond} {
+		select {
+		case <-retry.Done():
+			return busy
+		case <-time.After(delay):
+		}
+		err = c.call(retry, method, params, out)
+		if busy = codexWriterConflict(err); busy == nil {
+			return err
+		}
+	}
+	return busy
 }
 
 // isCodexArchivedError reports whether err is a Codex app-server JSON-RPC error indicating that the target thread
@@ -255,9 +320,22 @@ func (c *codexConn) deliver(ctx context.Context, live, text string, images []pro
 	for _, p := range paths {
 		input = append(input, map[string]any{"type": "localImage", "path": p})
 	}
+	c.p.mu.Lock()
+	sessionID := c.p.id
+	model := c.p.model.Model
+	isMain := c.p.model.IsMain
+	useEffort, modelEffort := c.p.model.UseEffort, c.p.model.Effort
+	c.p.mu.Unlock()
 	c.mu.Lock()
 	thread, turn := c.threadID, c.turnID
 	c.mu.Unlock()
+	_, main := n.writeBoundaryMain(sessionID)
+	writeBoundary := c.p.agent == "codex" && (main || isMain) && c.p.origin != originInbox && !n.assistantLark(ctx).WriteBoundary.IsZero()
+	if writeBoundary {
+		if err := c.attestBoundaryHook(ctx, thread); err != nil {
+			return err
+		}
+	}
 	if turn != "" {
 		err := c.call(ctx, "turn/steer", map[string]any{"threadId": thread, "input": input, "expectedTurnId": turn}, nil)
 		if err == nil {
@@ -268,11 +346,6 @@ func (c *codexConn) deliver(ctx context.Context, live, text string, images []pro
 		}
 		n.logger.Printf("assistant codex %s: steer: %v; starting a turn instead", short(thread), err) // the turn just ended
 	}
-	c.p.mu.Lock()
-	sessionID := c.p.id
-	model := c.p.model.Model
-	useEffort, modelEffort := c.p.model.UseEffort, c.p.model.Effort
-	c.p.mu.Unlock()
 	_, effort := n.modesOf(sessionID)
 	mode := n.codexPermissionMode(sessionID)
 	if useEffort {
@@ -289,6 +362,18 @@ func (c *codexConn) deliver(ctx context.Context, live, text string, images []pro
 	if mode != "" {
 		approval, _ := codexPolicy(mode)
 		params["approvalPolicy"], params["sandboxPolicy"] = approval, codexSandboxPolicy(mode, c.memDir)
+	}
+	if writeBoundary {
+		if !codexModeIsReadOnly(mode) {
+			params["approvalPolicy"], params["approvalsReviewer"] = "on-request", "user"
+		}
+		roots, err := n.codexBoundaryRoots(ctx, true, c.p.cwd)
+		if err != nil {
+			return err
+		}
+		if len(roots) > 0 && !codexModeIsReadOnly(mode) {
+			params["approvalPolicy"], params["sandboxPolicy"] = "on-request", codexBoundaryPolicy(roots)
+		}
 	}
 	if model != "" {
 		params["model"] = model

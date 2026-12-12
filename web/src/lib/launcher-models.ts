@@ -23,11 +23,19 @@ export interface OrchestratorConfig {
   executor?: string;
 }
 
+export interface ModelEffortOption {
+  /** Selectable thinking effort level (e.g. "minimal", "low", "medium", "high", "xhigh", "max"). */
+  id: string;
+  /** Concrete model ID used when this effort is chosen; absent means the parent row's ID is used directly. */
+  model?: string;
+}
+
 export interface AgentModel {
   /** What a start sends as `model` (Claude Code's aliases too: opus, sonnet…). */
   id: string;
   name: string;
   description?: string;
+  context_window?: number;
   /** The concrete model an alias stands for with this launcher's settings. */
   resolved?: string;
   /** What the agent runs when no model is given. A concrete ID is still selectable. */
@@ -35,6 +43,9 @@ export interface AgentModel {
   /** Thinking efforts it takes, weakest first; none: no effort setting. */
   efforts?: string[];
   default_effort?: string;
+  /** Server-supplied ordered thinking effort options, optionally with the concrete model ID each effort runs as.
+   *  When present, clients display these verbatim without deriving per-agent effort rules. */
+  effort_options?: ModelEffortOption[];
   /** Default Planner & Executor roles for Antigravity Orchestrator models. */
   orchestrator?: OrchestratorSpec;
   /** Native speed choices (Codex serviceTiers), preserved rather than inferred from the model name. */
@@ -55,10 +66,36 @@ export interface AgentModel {
   edge_tier?: "native" | "bridged_stable" | "bridged_experimental";
 }
 
-/** The effort `model` stands for on `row` when it is one of the row's effort-suffixed ids (`effort_models`), any case. */
-export function effortOfModel(row: Pick<AgentModel, "effort_models"> | undefined, model: string | undefined): string | undefined {
+/** Selectable effort IDs for a catalog row: server-supplied `effort_options` verbatim when present, else `efforts`. */
+export function modelEffortIds(row: Pick<AgentModel, "efforts" | "effort_options"> | undefined): string[] {
+  if (!row) return [];
+  if (row.effort_options !== undefined) return row.effort_options.map((o) => o.id);
+  return row.efforts ? [...row.efforts] : [];
+}
+
+/** Concrete model ID used when `effort` is selected on `row`, falling back to `row.id`. */
+export function effortModelId(
+  row: Pick<AgentModel, "id" | "effort_models" | "effort_options"> | undefined,
+  effort: string | undefined,
+): string | undefined {
+  if (!row) return undefined;
+  const level = effort?.trim();
+  if (level) {
+    const opt = row.effort_options?.find((o) => o.id === level);
+    if (opt) return opt.model || row.id;
+    const mapped = row.effort_models?.[level];
+    if (mapped) return mapped;
+  }
+  return row.id;
+}
+
+/** The effort `model` stands for on `row` when it is one of the row's effort-suffixed ids (`effort_options` or `effort_models`), any case. */
+export function effortOfModel(row: Pick<AgentModel, "effort_models" | "effort_options"> | undefined, model: string | undefined): string | undefined {
   const target = model?.trim().toLowerCase();
-  if (!row?.effort_models || !target) return undefined;
+  if (!row || !target) return undefined;
+  const fromOpt = row.effort_options?.find((o) => o.model?.toLowerCase() === target)?.id;
+  if (fromOpt) return fromOpt;
+  if (!row.effort_models) return undefined;
   return Object.entries(row.effort_models).find(([, id]) => id.toLowerCase() === target)?.[0];
 }
 
@@ -83,6 +120,8 @@ export interface LauncherModels {
   models: AgentModel[];
   /** How this launcher's channel treats models outside `models`: "fixed" (listed only) or "passthrough" (any ID). */
   model_policy?: "fixed" | "passthrough";
+  /** Server-declared thinking effort rule ("any", "listed", or "none"). Optional; absent falls back to legacy rules. */
+  effort_rule?: EffortRule;
   /** Why a pick would not reach the agent (the launcher fixes its own --model); the start sends no model then. */
   locked?: string;
   /** The node accepts a model when starting the native omp launcher on the queried host (#11964). */
@@ -299,14 +338,23 @@ export function listedModes(l: Pick<Launcher, "permission_modes"> | undefined): 
  *  reports, #8261, #13764), `none` (the rest keep their own). */
 export type EffortRule = "any" | "listed" | "none";
 
-export function effortRule(agent: string, l?: Pick<Launcher, "permission_modes">): EffortRule {
+export function effortRule(
+  agent: string,
+  l?: Pick<Launcher, "permission_modes">,
+  list?: Pick<LauncherModels, "effort_rule"> | null,
+): EffortRule {
+  if (list?.effort_rule) return list.effort_rule;
   if (agent === "claude" || agent === "agy") return "any";
   return agent === "codex" || agent === "traex" || listedModes(l) ? "listed" : "none";
 }
 
 /** Claude Code and Antigravity start with a thinking effort, and Codex or a launcher that lists its modes starts with
  *  the effort its model reports (`effortRule`); the rest keep their own. */
-export const takesEffort = (agent: string, l?: Pick<Launcher, "permission_modes">) => effortRule(agent, l) !== "none";
+export const takesEffort = (
+  agent: string,
+  l?: Pick<Launcher, "permission_modes">,
+  list?: Pick<LauncherModels, "effort_rule"> | null,
+) => effortRule(agent, l, list) !== "none";
 
 /** The catalog entry that stands for following the launcher default. */
 export const LAUNCHER_DEFAULT_MODEL_ID = "default";
@@ -371,11 +419,16 @@ const CODEX_LEVELS = new Set(CODEX_EFFORT_IDS);
  *  default entry's). No list to go by (loading, failed, older hub), or "Model configuration"'s model not in it under that id: all
  *  of them, or none under the `listed` rule (only what its model lists, #8261). */
 export function effortChoices(list: LauncherModels | null | undefined, model: string, followed: ModelBinding = {}, rule: EffortRule = "any"): string[] {
-  if (rule === "none") return [];
-  const unknown = rule === "listed" ? [] : ALL_EFFORTS;
+  const effectiveRule = list?.effort_rule ?? rule;
+  if (effectiveRule === "none") return [];
+  const unknown = effectiveRule === "listed" ? [] : ALL_EFFORTS;
   if (!list?.models.length) return unknown;
   const id = model || followed.model;
   const m = (id ? listedModel(list.models, id) : undefined) ?? (id ? undefined : defaultModel(list.models));
+  // Server-supplied effort_options are authoritative and rendered verbatim without per-agent filtering.
+  if (m && !m.custom && m.effort_options !== undefined) {
+    return m.effort_options.map((o) => o.id);
+  }
   // a typed ID (listed as typed before, or not at all): what it takes is not known
   const raw = m && !m.custom ? (m.efforts ?? []) : unknown;
   return list.agent === "codex" || list.agent === "traex" ? raw.filter((e) => CODEX_LEVELS.has(e)) : raw;
@@ -409,7 +462,7 @@ export function startPicks(o: StartModelOptions & { model: string; effort: strin
   } else if (o.model && o.list !== null && typedModelOffered(o.agent, o.list) && validModelId(o.model)) {
     out.model = o.model;
   }
-  const rule = effortRule(o.agent, o.launcher);
+  const rule = effortRule(o.agent, o.launcher, o.list);
   if (o.effort && rule !== "none" && effortChoices(o.list, out.model ?? "", o.followed, rule).includes(o.effort)) out.effort = o.effort;
   return out;
 }

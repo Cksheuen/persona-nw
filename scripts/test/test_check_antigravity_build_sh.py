@@ -1,4 +1,4 @@
-"""pre-commit and pre-push refuse stale integrations/antigravity TypeScript builds."""
+"""Pre-commit and pre-push refuse stale Antigravity builds."""
 from __future__ import annotations
 
 import hashlib
@@ -159,14 +159,17 @@ class AntigravityBuildHooksTests(unittest.TestCase):
         self.assertIn("lib/sample.js does not match", res.stderr)
         self.git("checkout", "--", "integrations/antigravity/lib/sample.js")
 
-        # 4. Add a new unlisted src/extra.ts without manifest -> pre-commit refuses
-        self.write("integrations/antigravity/src/extra.ts", "export const x = 1;\n")
-        self.git("add", "integrations/antigravity/src/extra.ts")
-        res = self.run_command("git", "commit", "-qm", "unlisted source", env=self.without_node)
-        self.assertNotEqual(res.returncode, 0)
-        self.assertIn("missing from", res.stderr)
-        self.git("reset", "-q", "HEAD", "--", "integrations/antigravity/src/extra.ts")
-        (self.repo / "integrations/antigravity/src/extra.ts").unlink()
+        # 4. Both source extensions require a manifest entry.
+        for suffix in ("ts", "js"):
+            with self.subTest(suffix=suffix):
+                path = f"integrations/antigravity/src/extra.{suffix}"
+                self.write(path, "export const x = 1;\n")
+                self.git("add", path)
+                res = self.run_command("git", "commit", "-qm", "unlisted source", env=self.without_node)
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn(f"{path} is missing from", res.stderr)
+                self.git("reset", "-q", "HEAD", "--", path)
+                (self.repo / path).unlink()
 
         # 5. Add or modify src/types/*.d.ts without rebuilding manifest -> pre-commit refuses
         self.write("integrations/antigravity/src/types/env.d.ts", "declare const EXTRA: string;\n")

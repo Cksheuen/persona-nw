@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../i18n";
 import { DEFAULT_SHORTCUTS, SHELL_SHORTCUTS } from "../../lib/terminal";
 import type { MenuItem } from "../../ui/atoms";
+import { TERMINAL_HISTORY } from "../terminal/terminal-actions-placements";
 import { PaneTerminal } from "./TerminalPanel";
 
 vi.hoisted(() => {
@@ -245,7 +246,10 @@ describe("zero-CLS Take control / View only transitions (#27676)", () => {
     const pill = host.querySelector<HTMLButtonElement>("[data-history-status]")!;
     expect(pill).toBeTruthy();
     expect(pill.textContent).toContain(t("session-terminalpanel.load_older"));
-    expect(pill.parentElement?.className).toContain("absolute");
+    // since #29559 the pill sits in its UI placement (core/terminal.history), and that wrapper in the absolute overlay
+    const placed = pill.closest<HTMLElement>(`[data-ui-placement="${TERMINAL_HISTORY}"]`);
+    expect(placed).toBeTruthy();
+    expect(placed!.parentElement?.className).toContain("absolute");
     // The outer panel root only holds the single flex viewport wrapper — no h-7 sibling above it.
     const panelRoot = host.firstElementChild!;
     expect(panelRoot.children).toHaveLength(1);

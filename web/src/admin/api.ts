@@ -6,7 +6,7 @@ import { HubUnreachableError, isNetworkFailure } from "../lib/network-failure";
 import { currentLanguage, t } from "../i18n";
 import { previewConsent } from "../lib/extension-model";
 import { catalogOf, catalogQuery, marketView, type Catalog, type Market, type ExtensionRemovalResult } from "../lib/extension-market";
-import type { AddedMachine, AdminArtifactPermanentDeleteResponse, AdminArtifactRevokeResponse, AdminArtifactsListResponse, AdminArtifactsPauseResponse, AdminExtension, AdminExtensions, AdminOwnerOverviewResponse, AdminSessionsResponse, AdminShareRevokeResult, ConnectorRepair, DeviceOwnerBinding, ExtensionMetrics, ExtensionPreview, LinkPair, LogLine, LogsPage, ManagerOwnerBinding, MeshView, MetricsOverview, MetricsWindow, OwnerSubject, OwnershipInspection, SessionAttributionResult, UsageSource, UsageSourceInput, UsageSources, UsageSourceType, UsageTestResult } from "./types";
+import type { AddedMachine, AdminArtifactPermanentDeleteResponse, AdminArtifactRevokeResponse, AdminArtifactsListResponse, AdminArtifactsPauseResponse, AdminExtension, AdminExtensions, AdminManagersView, AdminOwnerOverviewResponse, AdminSessionsResponse, AdminShareRevokeResult, ConnectorRepair, DeviceOwnerBinding, ExtensionMetrics, ExtensionPreview, LinkPair, LogLine, LogsPage, ManagerOwnerBinding, MeshView, MetricsOverview, MetricsWindow, OwnerSubject, OwnershipInspection, SessionAttributionResult, UsageSource, UsageSourceInput, UsageSources, UsageSourceType, UsageTestResult } from "./types";
 
 export class AdminError extends Error {
   status: number;
@@ -139,6 +139,9 @@ const MESSAGE_KEYS: Record<string, string> = {
   revision_conflict: "admin-api.err_revision_conflict",
   share_changed: "admin-api.err_revision_conflict",
   manager_owner_unbound: "admin-api.err_manager_owner_unbound",
+  assistant_offline: "admin-api.err_assistant_offline",
+  no_manager: "admin-api.err_no_manager",
+  invalid_manager: "admin-api.err_invalid_manager",
 };
 
 // errorText is what a person reads for a failed call. Codes not listed here (pair_failed, member_hub,
@@ -158,6 +161,20 @@ export function errorText(e: unknown): string {
 const enc = encodeURIComponent;
 
 export const getMesh = () => adminApi<MeshView>("/mesh");
+
+/** Read-only assistant roster (`GET /api/v1/admin/managers`). Returns null on older hubs (404). */
+export async function getAdminManagers(signal?: AbortSignal): Promise<AdminManagersView | null> {
+  try {
+    const view = await adminApi<AdminManagersView>("/managers", "GET", undefined, undefined, signal);
+    return {
+      managers: Array.isArray(view.managers) ? view.managers : [],
+      default: typeof view.default === "string" ? view.default : "",
+    };
+  } catch (e) {
+    if (e instanceof AdminError && e.status === 404) return null;
+    throw e;
+  }
+}
 
 // setCenter makes hubId (this hub's own id too) the group's center. confirm: go ahead although the center now in place
 // cannot be reached (409 confirm_required without it; that hub becomes a member when it comes back).

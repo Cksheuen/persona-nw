@@ -1,4 +1,6 @@
 import { pasteboard } from '@kit.BasicServicesKit';
+import { pinnedSavedPrompts, savedPromptPlacementProjection } from '../core/SavedPromptPlacements';
+import type { UIPlacementFormFactor } from '../core/UIPlacementProjection';
 import type { SavedPrompt } from '../core/SavedPrompts';
 import {
   decodeSavedPromptsCache,
@@ -123,6 +125,11 @@ export class SavedPromptsStore {
       model.connectionGeneration() === this.boundGeneration &&
       model.owns(this.boundGeneration, this.boundScope)
     );
+  }
+
+  promptsFor(model: ClientModel): SavedPrompt[] {
+    const prompts = this.prompts;
+    return this.matchesScope(model, this.scopeEpoch) ? prompts : [];
   }
 
   private isUnsupportedStatus(error: Object): boolean {
@@ -496,8 +503,10 @@ export class SavedPromptsStore {
         () => model.owns(generation, scope)
       );
       if (!this.matchesScope(model, epoch)) return false;
+      this.readSeq++;
       const next = this.prompts.filter((p: SavedPrompt) => p.id !== id);
       this.prompts = next;
+      this.state = 'ready';
       this.error = '';
       await this.writeCache(lease, next);
       Haptics.success();
@@ -526,6 +535,7 @@ export class SavedPromptsStore {
     id: string
   ): Promise<boolean> {
     if (!this.matchesScope(model, epoch)) return false;
+    this.readSeq++;
     const next = this.prompts.filter((p: SavedPrompt) => p.id !== id);
     this.mode = 'local';
     this.prompts = next;
@@ -563,12 +573,29 @@ export class SavedPromptsStore {
     if (model.isChat()) {
       const nextDraft = insertSavedPromptText(model.draft, normalized);
       model.updateDraft(nextDraft);
+      if (model.draft !== nextDraft) return false;
       Haptics.success();
       toastCenter.success(tr('saved_prompts_inserted_toast'));
       return true;
     }
     return this.copyPromptText(normalized);
   }
+
+  fillPlacedDraft(model: ClientModel, formFactor: UIPlacementFormFactor, id: string, target: string): boolean {
+    if (target !== model.composerPlacementTarget() || model.draftLoading || !model.canCompose()) return false;
+    const projection = savedPromptPlacementProjection(model.activePrivatePlacements(), formFactor);
+    const prompt = pinnedSavedPrompts(projection, this.promptsFor(model)).find((item: SavedPrompt) => item.id === id);
+    return !!prompt && this.insertIntoDraft(model, prompt.text);
+  }
 }
 
-export const savedPromptsStore: SavedPromptsStore = new SavedPromptsStore();
+const stores = new WeakMap<ClientModel, SavedPromptsStore>();
+
+export function savedPromptsFor(model: ClientModel): SavedPromptsStore {
+  let store = stores.get(model);
+  if (!store) {
+    store = new SavedPromptsStore();
+    stores.set(model, store);
+  }
+  return store;
+}

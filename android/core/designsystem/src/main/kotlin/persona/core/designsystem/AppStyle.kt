@@ -160,6 +160,22 @@ class AppStyleStore(context: Context) {
         false
     }
 
+    /** Settings › Appearance: show live and latest-turn token speed (TPS) in Assistant chats (#26174); off by default. */
+    private val currentAssistantTokenSpeed = MutableStateFlow(readAssistantTokenSpeed())
+    val assistantTokenSpeed: StateFlow<Boolean> = currentAssistantTokenSpeed.asStateFlow()
+    fun setAssistantTokenSpeed(enabled: Boolean) {
+        preferences.edit().apply {
+            if (enabled) putBoolean(KEY_ASSISTANT_TOKEN_SPEED, true) else remove(KEY_ASSISTANT_TOKEN_SPEED)
+        }.apply()
+        currentAssistantTokenSpeed.value = enabled
+    }
+
+    private fun readAssistantTokenSpeed(): Boolean = try {
+        preferences.getBoolean(KEY_ASSISTANT_TOKEN_SPEED, false)
+    } catch (_: ClassCastException) {
+        false
+    }
+
     private val currentSidebarChoice = MutableStateFlow(SidebarLayout.fromKeyOrNull(preferences.getString(KEY_SIDEBAR, null)))
     /** Explicit device-local layout choice, or null when automatic (Merged on regular windows, Separate on compact). */
     val sidebarChoice: StateFlow<SidebarLayout?> = currentSidebarChoice.asStateFlow()
@@ -198,6 +214,17 @@ class AppStyleStore(context: Context) {
         SidebarIconMode.fromKey(preferences.getString(KEY_SIDEBAR_ICON_MODE, null))
     } catch (_: ClassCastException) {
         SidebarIconMode.Default
+    }
+
+    /** Settings › Appearance: show conversation task trees on this device, off by default. */
+    private val currentSidebarConversationTree = MutableStateFlow(preferences.getBoolean(KEY_SIDEBAR_CONVERSATION_TREE, false))
+    val sidebarConversationTreeEnabled: StateFlow<Boolean> = currentSidebarConversationTree.asStateFlow()
+
+    fun setSidebarConversationTreeEnabled(enabled: Boolean) {
+        preferences.edit().apply {
+            if (enabled) putBoolean(KEY_SIDEBAR_CONVERSATION_TREE, true) else remove(KEY_SIDEBAR_CONVERSATION_TREE)
+        }.apply()
+        currentSidebarConversationTree.value = enabled
     }
 
     private val currentTheme = MutableStateFlow(preferences.getString(KEY_THEME, null))
@@ -350,6 +377,8 @@ class AppStyleStore(context: Context) {
         const val KEY_AGENT_ICON_BACKDROP = "agent_icon_backdrop"
         const val KEY_AGENT_ENGINE_BADGE = "agent_engine_badge"
         const val KEY_SIDEBAR_ICON_MODE = "sidebar_icons"
+        const val KEY_SIDEBAR_CONVERSATION_TREE = "sidebar_conversation_tree"
+        const val KEY_ASSISTANT_TOKEN_SPEED = "assistant_token_speed"
     }
 }
 

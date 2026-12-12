@@ -108,7 +108,9 @@ export function launcherBindingState(
   const choices = variants
     ? effortOrder.filter((level) => levelModel(variants, level))
     : selected && !selected.custom
-      ? (selected.efforts ?? []).filter((level) => allowed.includes(level))
+      ? selected.effort_options !== undefined
+        ? selected.effort_options.map((o) => o.id)
+        : (selected.efforts ?? []).filter((level) => allowed.includes(level))
       : allowUnknown ? allowed : [];
   return {
     model: model && legacy ? legacy.model : model,

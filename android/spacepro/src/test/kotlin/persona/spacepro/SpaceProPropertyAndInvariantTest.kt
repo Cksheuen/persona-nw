@@ -18,6 +18,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import persona.core.contracts.AgentState
+import persona.core.contracts.CoreText
+import persona.core.contracts.CoreTextException
 import persona.core.contracts.HubScope
 import persona.core.contracts.Interaction
 import persona.core.contracts.Item
@@ -26,6 +28,7 @@ import persona.core.contracts.Machine
 import persona.core.contracts.Resolution
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
+import persona.core.contracts.TerminalEvent
 import persona.core.contracts.api.ChatTransport
 import persona.core.contracts.api.ConnectionState
 import persona.core.contracts.api.ItemsQuery
@@ -35,6 +38,8 @@ import persona.core.contracts.api.MessageTransportResult
 import persona.core.contracts.api.ResolveOutcome
 import persona.core.contracts.api.TerminalSize
 import persona.core.domain.answer.AnswerAction
+import persona.core.hub.HubError
+import persona.core.hub.HubFailure
 import persona.core.domain.answer.AnswerDraft
 import persona.spacepro.hooks.AppFunctionDispatcher
 import persona.spacepro.hooks.PicoOsHooks
@@ -65,7 +70,10 @@ import persona.spacepro.state.VoiceEngineSource
 import persona.spacepro.state.VoiceOrbState
 import persona.spacepro.state.WorkspaceMode
 import persona.spacepro.state.projectTranscriptRows
+import persona.spacepro.ui.QuickSwitchEntry
+import persona.spacepro.ui.QuickSwitchTarget
 import persona.spacepro.ui.SpatialDictationHold
+import persona.spacepro.ui.SpatialQuickSwitcherModel
 import persona.spacepro.ui.SpatialMarkdownBlock
 import persona.spacepro.ui.SpatialMarkdownParser
 import persona.spacepro.ui.SpatialPalettes
@@ -73,6 +81,9 @@ import persona.spacepro.voice.HubDictationFrame
 import persona.spacepro.voice.HubDictationProtocol
 import persona.spacepro.voice.VoiceRmsMath
 import java.util.ArrayDeque
+import java.util.Base64
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
 /**
@@ -878,6 +889,323 @@ class SpaceProPropertyAndInvariantTest {
         val _ = thirdGate.complete(ResolveOutcome())
         runCurrent()
         assertNull(controller.state.value.approvalReceipt)
+    }
+
+    @Test
+    fun staleHubGenerationResultsCannotMutateStateAcrossExtractedCoordinators() = runTest {
+        val itemsGate = CompletableDeferred<ItemsResponse>()
+        val itemsStarted = CompletableDeferred<Unit>()
+        val chatTransport = object : ChatTransport {
+            override suspend fun machines(): List<Machine> = emptyList()
+            override suspend fun sessions(): List<Session> = emptyList()
+            override suspend fun interactions(): List<Interaction> = emptyList()
+            override suspend fun items(session: SessionKey, query: ItemsQuery): ItemsResponse {
+                itemsStarted.complete(Unit)
+                return itemsGate.await()
+            }
+            override suspend fun fullItem(session: SessionKey, itemId: String): Item = Item(itemId, 1)
+            override suspend fun image(session: SessionKey, itemId: String): ByteArray = ByteArray(0)
+            override suspend fun resolve(id: String, resolution: Resolution) = Unit
+            override suspend fun resolveOccurrence(
+                interaction: Interaction,
+                resolution: Resolution,
+                handoffCard: Boolean,
+            ): ResolveOutcome = ResolveOutcome()
+        }
+        val messages = object : MessageTransport {
+            override val readyToSend: StateFlow<Boolean> = MutableStateFlow(true)
+            override val supportsClientOps: Boolean = false
+            override suspend fun send(request: MessageRequest): MessageTransportResult = MessageTransportResult.Accepted
+        }
+        val controller = SpatialAppController(scope = backgroundScope)
+        val key = SessionKey("stale-machine", "stale-session")
+        controller.installLiveTransportsForTest(
+            hubScope = HubScope("hub-stale", "scope-old"),
+            transport = messages,
+            composer = null,
+            chatTransport = chatTransport,
+        )
+
+        controller.loadSessionItems(key)
+        runCurrent()
+        assertTrue(itemsStarted.isCompleted)
+        val oldGen = controller.currentLifecycleGenForTest()
+        controller.exitDemo()
+        assertTrue(controller.currentLifecycleGenForTest() > oldGen)
+        itemsGate.complete(ItemsResponse(items = listOf(sampleItem(1, "stale item", "stale-item"))))
+        runCurrent()
+        assertFalse(key in controller.state.value.itemsBySession)
+
+        val oldTerminalPayload = Base64.getEncoder().encodeToString("stale terminal\r\n".toByteArray())
+        controller.applyTerminalEvent(
+            TerminalEvent(
+                machineId = key.machineId,
+                sessionId = key.sessionId,
+                full = true,
+                cols = 80,
+                rows = 24,
+                data = oldTerminalPayload,
+            ),
+            expectedHubGen = oldGen,
+        )
+        assertNull(controller.state.value.terminalSnapshots[key])
+
+        val resolveGate = CompletableDeferred<ResolveOutcome>()
+        val resolveStarted = CompletableDeferred<Unit>()
+        val resolvingTransport = object : ChatTransport {
+            override suspend fun machines(): List<Machine> = emptyList()
+            override suspend fun sessions(): List<Session> = emptyList()
+            override suspend fun interactions(): List<Interaction> = emptyList()
+            override suspend fun items(session: SessionKey, query: ItemsQuery): ItemsResponse = ItemsResponse()
+            override suspend fun fullItem(session: SessionKey, itemId: String): Item = Item(itemId, 1)
+            override suspend fun image(session: SessionKey, itemId: String): ByteArray = ByteArray(0)
+            override suspend fun resolve(id: String, resolution: Resolution) = Unit
+            override suspend fun resolveOccurrence(
+                interaction: Interaction,
+                resolution: Resolution,
+                handoffCard: Boolean,
+            ): ResolveOutcome {
+                resolveStarted.complete(Unit)
+                return resolveGate.await()
+            }
+        }
+        controller.installLiveTransportsForTest(
+            hubScope = HubScope("hub-stale", "scope-new"),
+            transport = messages,
+            composer = null,
+            chatTransport = resolvingTransport,
+        )
+        val card = Interaction(
+            id = "stale-approval",
+            machineId = key.machineId,
+            sessionId = key.sessionId,
+            kind = "permission",
+            toolName = "shell",
+        )
+        controller.resolveInteraction(card, AnswerAction.Allow)
+        runCurrent()
+        assertTrue(resolveStarted.isCompleted)
+        controller.exitDemo()
+        resolveGate.complete(ResolveOutcome())
+        runCurrent()
+        assertNull(controller.state.value.approvalReceipt)
+        assertTrue(controller.state.value.resolvingInteractionIds.isEmpty())
+    }
+
+    @Test
+    fun olderSuccessAndFailureCannotReplaceOrHideTheNewestApprovalReceipt() = runTest {
+        val gates = List(5) { CompletableDeferred<ResolveOutcome>() }
+        var callCount = 0
+        val chatTransport = object : ChatTransport {
+            override suspend fun machines(): List<Machine> = emptyList()
+            override suspend fun sessions(): List<Session> = emptyList()
+            override suspend fun interactions(): List<Interaction> = emptyList()
+            override suspend fun items(session: SessionKey, query: ItemsQuery): ItemsResponse = ItemsResponse()
+            override suspend fun fullItem(session: SessionKey, itemId: String): Item = Item(itemId, 1)
+            override suspend fun image(session: SessionKey, itemId: String): ByteArray = ByteArray(0)
+            override suspend fun resolve(id: String, resolution: Resolution) = Unit
+            override suspend fun resolveOccurrence(
+                interaction: Interaction,
+                resolution: Resolution,
+                handoffCard: Boolean,
+            ): ResolveOutcome = gates[callCount++].await()
+        }
+        val messages = object : MessageTransport {
+            override val readyToSend: StateFlow<Boolean> = MutableStateFlow(true)
+            override val supportsClientOps: Boolean = false
+            override suspend fun send(request: MessageRequest): MessageTransportResult = MessageTransportResult.Accepted
+        }
+        val controller = SpatialAppController(scope = backgroundScope)
+        controller.installLiveTransportsForTest(
+            hubScope = HubScope("hub-order", "scope-order"),
+            transport = messages,
+            composer = null,
+            chatTransport = chatTransport,
+        )
+        val card = Interaction(id = "many-order", machineId = "m1", sessionId = "s1", kind = "permission", toolName = "shell")
+        val actions = listOf(AnswerAction.Allow, AnswerAction.Deny, AnswerAction.Allow, AnswerAction.Deny, AnswerAction.Deny)
+        actions.forEach { action ->
+            controller.resolveInteraction(card, action)
+            runCurrent()
+        }
+
+        // Sequence 5 is the newest receipt and completes first. Every older completion must be ignored.
+        for (index in gates.indices.reversed()) {
+            if (index == 2) {
+                gates[index].completeExceptionally(HubFailure(HubError.Timeout))
+            } else {
+                gates[index].complete(ResolveOutcome())
+            }
+            runCurrent()
+            assertNull("Older failure hid the latest receipt", controller.state.value.bannerNotice)
+            assertEquals(
+                "Older completion at index $index clobbered the newest receipt",
+                SpatialApprovalReceipt.Kind.Denied,
+                controller.state.value.approvalReceipt?.kind,
+            )
+        }
+    }
+
+    @Test
+    fun concurrentTerminalEventsAndViewportReportsKeepSnapshotsBoundedAndStateCoherent() {
+        val controller = SpatialAppController()
+        val key = SessionKey("concurrent-machine", "concurrent-terminal")
+        val payload = Base64.getEncoder().encodeToString("$ concurrent\r\n".toByteArray())
+        val executor = Executors.newFixedThreadPool(8)
+        try {
+            val futures = (0 until 600).map { index ->
+                executor.submit {
+                    if (index % 2 == 0) {
+                        controller.setTerminalViewport(
+                            key,
+                            if (index % 4 == 0) TerminalPanelRole.Detached else TerminalPanelRole.Inspector,
+                            TerminalSize(
+                                cols = 10 + (index * 37) % 991,
+                                rows = 4 + (index * 19) % 997,
+                            ),
+                        )
+                    } else {
+                        controller.applyTerminalEvent(
+                            TerminalEvent(
+                                machineId = key.machineId,
+                                sessionId = key.sessionId,
+                                full = index % 3 == 0,
+                                cols = when (index % 5) {
+                                    0 -> 0
+                                    1 -> 1
+                                    2 -> 1000
+                                    else -> 5000
+                                },
+                                rows = when (index % 7) {
+                                    0 -> 0
+                                    1 -> 1
+                                    2 -> 1000
+                                    else -> 5000
+                                },
+                                data = payload,
+                            ),
+                        )
+                    }
+                }
+            }
+            futures.forEach { it.get(10, TimeUnit.SECONDS) }
+            val snapshot = controller.state.value.terminalSnapshots[key]
+            assertNotNull(snapshot)
+            assertTrue(snapshot!!.cols in 1..1000)
+            assertTrue(snapshot.rows in 1..1000)
+            assertTrue(snapshot.lines.isNotEmpty())
+            assertTrue(controller.state.value.terminalSnapshots.values.all { it.cols in 1..1000 && it.rows in 1..1000 })
+        } finally {
+            executor.shutdownNow()
+            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS))
+        }
+    }
+
+    @Test
+    fun formatterNeverReturnsTechnicalMarkersOrSecretSuffixesAcrossHubFailureShapes() {
+        val secret = Base64.getEncoder().encodeToString("property-secret-20261210".toByteArray())
+        val technical = listOf(
+            HubFailure(
+                kind = HubError.Server,
+                message = "java.lang.IllegalStateException: worker failed $secret",
+                status = 500,
+                code = "internal",
+                userMessage = "java.lang.IllegalStateException: worker failed $secret",
+                cause = IllegalStateException("worker failed $secret"),
+            ),
+            HubFailure(
+                kind = HubError.Server,
+                message = "okhttp3.internal.http2.StreamResetException: CANCEL $secret",
+                status = 502,
+                code = "internal",
+                userMessage = "okhttp3.internal.http2.StreamResetException: CANCEL $secret",
+            ),
+            HubFailure(
+                kind = HubError.Server,
+                message = "connection reset while reading $secret",
+                status = 503,
+                code = "internal",
+                userMessage = "connection reset while reading $secret",
+            ),
+        )
+        technical.forEach { error ->
+            val formatted = SpatialAppController.formatUserFacingError(error, "en")
+            assertFalse("Leaked technical marker in '$formatted'", formatted.contains("Exception", ignoreCase = true))
+            assertFalse("Leaked secret suffix in '$formatted'", formatted.contains(secret))
+            assertFalse("Leaked raw exception name in '$formatted'", formatted.contains("IllegalStateException"))
+        }
+
+        // A normal sentence may use the word "exception"; only technical exception names are rejected.
+        val humanSentence = "An exception was recorded and the review can continue."
+        assertEquals(
+            humanSentence,
+            SpatialAppController.formatUserFacingError(
+                HubFailure(HubError.Server, humanSentence, status = 409, code = "busy", delivered = "none", userMessage = humanSentence),
+                "en",
+            ),
+        )
+
+        // CoreText.Verbatim is final user-facing copy, but it still cannot carry a raw technical exception.
+        assertEquals(
+            "core_err_start_rejected",
+            SpatialAppController.formatUserFacingError(
+                CoreTextException(CoreText.plain("java.lang.IllegalStateException: leaked $secret")),
+                "en",
+            ),
+        )
+        assertEquals("Custom hub refusal", SpatialAppController.formatCoreText(CoreText.plain("Custom hub refusal"), "en"))
+    }
+
+    @Test
+    fun formatterPreservesCleanHubUserMessageBeforeKnownRefusalCodes() {
+        val cases = listOf(
+            "voice_lint_ack_required" to "The voice transcript needs your approval.",
+            "approved_text_mismatch" to "The approved text changed on the workstation.",
+            "invalid_edit_reason" to "Add a short reason before editing this approval.",
+        )
+        cases.forEach { (code, message) ->
+            assertEquals(
+                message,
+                SpatialAppController.formatUserFacingError(
+                    HubFailure(HubError.Server, "HTTP 409", status = 409, code = code, delivered = "none", userMessage = message),
+                    "en",
+                ),
+            )
+        }
+    }
+
+    @Test
+    fun quickSwitcherVisibleSliceAndHighlightNavigationRemainBounded() {
+        val entries = (0 until 64).map { index ->
+            QuickSwitchEntry(
+                id = "quick-$index",
+                title = "Entry $index",
+                subtitle = "Machine $index",
+                target = QuickSwitchTarget.RemoteScreen(Machine(id = "machine-$index", name = "Machine $index")),
+            )
+        }
+        val visible = SpatialQuickSwitcherModel.visibleEntries(entries, query = "entry", limit = Int.MAX_VALUE)
+        assertEquals(SpatialQuickSwitcherModel.MAX_VISIBLE_ENTRIES, visible.size)
+        assertEquals(
+            visible.map { it.id },
+            SpatialQuickSwitcherModel.visibleEntries(
+                entries,
+                query = "entry",
+                limit = SpatialQuickSwitcherModel.MAX_VISIBLE_ENTRIES,
+            ).map { it.id },
+        )
+        assertTrue(SpatialQuickSwitcherModel.visibleEntries(entries, query = "entry", limit = -1).isEmpty())
+        assertEquals(0, SpatialQuickSwitcherModel.stepHighlight(42, 1, 0))
+
+        val count = visible.size
+        for (current in -count..(count * 2)) {
+            for (delta in -count * 3..(count * 3)) {
+                val next = SpatialQuickSwitcherModel.stepHighlight(current, delta, count)
+                assertTrue("highlight $next escaped visible slice of $count", next in 0 until count)
+            }
+        }
+        assertEquals(count - 1, SpatialQuickSwitcherModel.stepHighlight(0, -1, count))
+        assertEquals(0, SpatialQuickSwitcherModel.stepHighlight(count - 1, 1, count))
     }
 
     private fun sampleItem(seq: Int, text: String, id: String): Item =

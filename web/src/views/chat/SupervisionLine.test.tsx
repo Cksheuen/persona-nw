@@ -41,6 +41,14 @@ const structured = [
   "   - preview.png：/tmp/fictional-preview.png",
 ].join("\n");
 const u: Item = { id: "input#0", seq: 1, role: "user", kind: "text", text: input };
+// An input no reader understands shows its title and words, never the markers written for the model (#29529).
+function expectInputWords() {
+  const words = host.querySelector("[data-supervision-input] [data-supervision-words]");
+  expect(host.querySelector("[data-supervision-input] pre")).toBeNull();
+  expect(words?.textContent).toContain("📋 督办：你派出去的任务有 1 个要你处理");
+  expect(words?.textContent).toContain("Original fictional input");
+  expect(words?.textContent).not.toContain("<persona-supervision");
+}
 const image: Item = { id: "input#1", seq: 1, role: "user", kind: "image" };
 const thought: Item = { id: "thought#0", seq: 2, role: "assistant", kind: "thinking", text: "Inspecting fictional evidence" };
 const use: Item = { id: "read#0", seq: 3, role: "assistant", kind: "tool_use", tool_use_id: "read-call", tool_name: "Read", tool_input: { file_path: "/tmp/fictional-example.txt" } };
@@ -66,6 +74,7 @@ beforeEach(async () => {
 afterEach(async () => {
   act(() => root.unmount());
   host.remove();
+  vi.unstubAllGlobals();
   reset();
   resetDirectionNames();
   await initI18n(language);
@@ -104,13 +113,19 @@ describe("quiet supervision rendering", () => {
 
   it("shows the role activity mark, engine, outcome, and inline disclosure for a folded round", async () => {
     const lines = chatLines(initial, { live: false });
-    act(() => root.render(<ChatContext.Provider value={{ tasks: emptyTaskIndex(), subagents: [], scope, collaborationRoles: true }}>
+    const fetchCatalog = vi.fn(async () => Response.json({ roles: { supervise: { display_name: "Project guide" } } }));
+    vi.stubGlobal("fetch", fetchCatalog);
+    await act(async () => root.render(<ChatContext.Provider value={{ tasks: emptyTaskIndex(), subagents: [], scope, collaborationRoles: true, manager: "fictional-assistant" }}>
       <ChatLineView line={lines[0]} mid="fictional-machine" sid="fictional-chat" launcher="agy" assistant expandFold={async () => {}} />
     </ChatContext.Provider>));
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(host.querySelector("[data-supervision][data-role-activity-card]")).not.toBeNull();
     expect(toggle().querySelector('[data-state="done"]')).not.toBeNull();
     expect(toggle().querySelector("span:last-child svg path")).not.toBeNull();
-    expect(toggle().querySelector("[data-role-activity-binding]")?.textContent).toBe(`@${t("chat-messages.source_supervision")} · Agy`);
+    expect(toggle().querySelector("[data-role-activity-binding]")?.textContent).toBe("@Project guide · Agy");
+    expect(toggle().textContent).toContain(t("chat-supervision.activity_title"));
     expect(toggle().textContent).toContain("Fictional result");
+    expect(toggle().textContent).toContain(t("chat-supervision.activity_done"));
     expect(toggle().getAttribute("aria-expanded")).toBe("false");
     await openTrace();
     expect(toggle().getAttribute("aria-expanded")).toBe("true");
@@ -126,8 +141,8 @@ describe("quiet supervision rendering", () => {
         root.render(<ChatContext.Provider value={{ tasks: emptyTaskIndex(), subagents: [], scope, collaborationRoles: true }}>
           <ChatLineView line={line} mid="fictional-machine" sid="fictional-chat" launcher="agy" assistant expandFold={async () => {}} />
         </ChatContext.Provider>);
-        await vi.dynamicImportSettled();
       });
+      await act(async () => { await vi.dynamicImportSettled(); });
       const card = host.querySelector("[data-role-activity-card]")!;
       const button = card.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
       expect(card.className).toContain("overflow-hidden rounded-card bg-surface shadow-card");
@@ -163,7 +178,7 @@ describe("quiet supervision rendering", () => {
   it("expands the original input, thoughts, tool input/result and reply through the real renderer", async () => {
     draw(initial);
     await openTrace();
-    expect(host.querySelector("[data-supervision-input] pre")?.textContent).toBe(input);
+    expectInputWords();
     expect(host.querySelector("[data-answer]")?.textContent).toBe(answer.text);
     expect(host.querySelector('[data-action-row="supervision_finish"]')).toBeNull();
     await act(async () => host.querySelector<HTMLButtonElement>("[data-work-group] > button")!.click());
@@ -209,7 +224,7 @@ describe("quiet supervision rendering", () => {
     expect(expandFold).toHaveBeenCalledWith(f);
     expect(toggle().getAttribute("aria-expanded")).toBe("true");
     expect(host.querySelector('[data-action-row="Read"]')).not.toBeNull();
-    expect(host.querySelector("[data-supervision-input] pre")?.textContent).toBe(input);
+    expectInputWords();
   });
 
   it("promotes a user-visible round while its tool trace remains manually expandable", () => {

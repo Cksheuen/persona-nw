@@ -178,7 +178,7 @@ func TestLauncherImportToolErrorsAreRedacted(t *testing.T) {
 		`{"action":"commit","machine":"m1","names":["gcc"]}`,
 	} {
 		result := launcherImportToolCall(t, s, args)
-		if !result.IsError || toolText(result) != errLauncherImportDiscovery.Error() {
+		if !result.IsError || toolText(result) != models.ErrLauncherImportDiscovery.Error() {
 			t.Fatalf("discovery error result: %+v", result)
 		}
 		requireLauncherImportRedacted(t, toolText(result))
@@ -210,9 +210,9 @@ func TestLauncherImportToolCommitFailuresAreSpecificRedactedAndUnlocked(t *testi
 		want      error
 		committed bool
 	}{
-		{name: "apply", failRead: 2, want: errLauncherImportCommit},
-		{name: "readback", failRead: 3, want: errLauncherImportReadback, committed: true},
-		{name: "readback panic", failRead: 3, panicRead: true, want: errLauncherImportReadback, committed: true},
+		{name: "apply", failRead: 2, want: models.ErrLauncherImportCommit},
+		{name: "readback", failRead: 3, want: models.ErrLauncherImportReadback, committed: true},
+		{name: "readback panic", failRead: 3, panicRead: true, want: models.ErrLauncherImportReadback, committed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := newSettingsFaultStore()

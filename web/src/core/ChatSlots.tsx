@@ -2,7 +2,7 @@
 // and the pending cards draw what enabled modules' code fills. A module that names a slot has its code loaded when a
 // page first reaches the slot; until it is in, and for a module that is off, the slot draws nothing, so with no module
 // filling a slot every screen is as it was. A module's part that throws is left out, never the page.
-import { Component, createElement, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Component, createContext, createElement, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Interaction } from "../lib/types";
 import { lazyPage, type LazyPageComponent } from "../lib/lazy-page";
 import { cardRendererOf, chatSlotFillers, loadModule, useModuleStates, type ChatBarPlace, type ChatPageProps, type ChatSlot, type ChatSlotComponents, type ComposerAction, type ModuleCardProps } from "./module-host";
@@ -118,6 +118,23 @@ export function ModuleCard({ module, interaction }: { module: string; interactio
       <Suspense fallback={null}>{createElement(cardOf(module, interaction.kind), { interaction })}</Suspense>
     </SlotBoundary>
   );
+}
+
+/** Container above the chat transcript where a module (such as a live call's video stage) can mount without touching the scroll area. */
+export interface ChatStageHost {
+  host: HTMLDivElement | null;
+  visible: boolean;
+  /** True on narrow screens while an open waiting card or on-screen keyboard needs vertical room above the dock. */
+  compact?: boolean;
+  /** Keeps a bottom-pinned transcript aligned synchronously during stage height animations. */
+  syncScroll?: () => void;
+}
+
+const DEFAULT_STAGE_HOST: ChatStageHost = { host: null, visible: true, compact: false };
+export const ChatStageContext = createContext<ChatStageHost>(DEFAULT_STAGE_HOST);
+
+export function useChatStageHost(): ChatStageHost {
+  return useContext(ChatStageContext);
 }
 
 /** Tests only. */

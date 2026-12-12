@@ -17,6 +17,9 @@ import (
 // Exercise the actual extension conversation route and the node's launch parameters, not only resolution.
 func TestLarkAgentModelOverrideAndReset(t *testing.T) {
 	s, f, st := modelService(t)
+	f.mu.Lock()
+	f.launcherList = []proto.Launcher{{Name: "claude", Source: "builtin"}}
+	f.mu.Unlock()
 	ctx := context.Background()
 	inherited := ModelBinding{Provider: "launcher.claude", Model: "conversation-default", Effort: "medium"}
 	setModel(t, s, "assistant", inherited)

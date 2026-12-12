@@ -56,11 +56,15 @@ func TestMeetingPurposesInTheCatalog(t *testing.T) {
 		{kb.PurposeMeetingMinutes, "api", "", "kb", "group_processing", "server", purposeOf(t, s, "kb").Fields},
 	} {
 		p, own := rows[c.id], purposeOf(t, s, c.id)
+		own.Inheritance = nil // Purpose detail also publishes the additive model hierarchy.
 		if !reflect.DeepEqual(p, own) {
 			t.Fatalf("%s listed %+v, by its id %+v", c.id, p, own)
 		}
 		parent := purposeOf(t, s, c.parent)
 		follows := parent.Effective
+		if c.id == kb.PurposeMeetingRoom {
+			follows.Effort = "low"
+		}
 		if p.Kind != c.kind || p.Launch != c.launch || p.Parent != c.parent || p.CategoryID != c.parent || p.Group != Mc(l, c.group) ||
 			p.MachineID != c.machine || !slices.Equal(p.Fields, c.fields) || len(p.Uses) != 0 {
 			t.Fatalf("%s: %+v", c.id, p)
@@ -94,7 +98,8 @@ func TestMeetingPurposesInTheCatalog(t *testing.T) {
 // Each has its own revision from 0: a save, a sparse update, a stale revision refused by both verbs, explicit nulls
 // back to following its category (and its later changes). Its record is model_config.<id>; neither category moves.
 func TestMeetingPurposesEditAndReset(t *testing.T) {
-	s, _, st := modelService(t)
+	s, f, st := modelService(t)
+	f.zshrc = map[string][]proto.Launcher{"server": {{Name: "claude", Source: "builtin"}}}
 	ctx := context.Background()
 	putLaunchers(t, s, StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "room-cc", Model: "room-default"}}, apiProviderL1(t, s, "direct", "messages"))
 	setModel(t, s, "assistant", assistantwire.ModelBinding{Provider: "launcher.claude", Model: "main-model", Effort: "high"})
@@ -110,6 +115,9 @@ func TestMeetingPurposesEditAndReset(t *testing.T) {
 		{kb.PurposeMeetingMinutes, "kb", "launcher.direct", "minutes-model"},
 	} {
 		follows := purposeOf(t, s, c.parent).Effective
+		if c.id == kb.PurposeMeetingRoom {
+			follows.Effort = "low"
+		}
 		p := purposeOf(t, s, c.id)
 		if p.Revision != 0 || p.Override != (assistantwire.ModelBinding{}) || p.Effective != follows || p.InheritedFrom != PurposeName(l, c.parent) {
 			t.Fatalf("%s unset: %+v; want %+v", c.id, p, follows)
@@ -210,7 +218,11 @@ func TestMeetingPurposeSameProviderKeepsInheritedFields(t *testing.T) {
 			}
 			p := purposeOf(t, s, c.id)
 			want := assistantwire.ModelBinding{Provider: c.provider}
-			if p.Revision != 1 || p.Override != want || p.Effective.Provider != want.Provider || p.Effective.Model != "parent-model" || p.Effective.Effort != "high" {
+			wantEffort := "high"
+			if c.id == kb.PurposeMeetingRoom {
+				wantEffort = "low"
+			}
+			if p.Revision != 1 || p.Override != want || p.Effective.Provider != want.Provider || p.Effective.Model != "parent-model" || p.Effective.Effort != wantEffort {
 				t.Fatalf("same-provider override lost inherited fields: %+v", p)
 			}
 			if r := modelRecordOf(t, s, c.id); r.Revision != 1 || r.Binding != want {
@@ -233,7 +245,9 @@ func TestMeetingRoomRunsOnlyOnClaudeCode(t *testing.T) {
 	f.hello.Models.AI.Model = "legacy-model"
 	f.hello.Models.AI.ReasoningEffort = "low"
 	f.mu.Lock()
-	f.zshrc = map[string][]proto.Launcher{"server": {{Name: "cc-wrapper", Source: "zshrc"}, {Name: "cx", Agent: "codex", Source: "zshrc"}}}
+	f.zshrc = map[string][]proto.Launcher{"server": {
+		{Name: "claude", Source: "builtin"}, {Name: "cc-wrapper", Source: "zshrc"}, {Name: "cx", Agent: "codex", Source: "zshrc"},
+	}}
 	f.mu.Unlock()
 	putLaunchers(t, s, withFreshGatewayCatalogL1(t, apiProviderL1(t, s, "msgs", "messages")), withFreshGatewayCatalogL1(t, apiProviderL1(t, s, "resp", "responses")),
 		withFreshGatewayCatalogL1(t, StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "codex-gw", Agent: "codex", BaseURL: "https://gw.example.invalid/v1", Model: "gpt"}}))
@@ -299,7 +313,8 @@ func TestMeetingRoomRunsOnlyOnClaudeCode(t *testing.T) {
 // explicit one while the minutes follow it, the room's own. One Information processing only picks by itself, with
 // another it would pick without it, is no use of the minutes either.
 func TestMeetingPurposesProtectTheirProviders(t *testing.T) {
-	s, _, _ := modelService(t)
+	s, f, _ := modelService(t)
+	f.zshrc = map[string][]proto.Launcher{"server": {{Name: "claude", Source: "builtin"}}}
 	ctx := context.Background()
 	putLaunchers(t, s, apiProviderL1(t, s, "api1", "messages"), apiProviderL1(t, s, "api2", "messages"),
 		StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "room-only"}})
@@ -316,10 +331,7 @@ func TestMeetingPurposesProtectTheirProviders(t *testing.T) {
 	refused := func(name string, names ...string) {
 		t.Helper()
 		w := request(s, http.MethodDelete, "/api/v1/launchers/"+name, "")
-		want := i18n.T(l, "assistant-models_launchers.err_in_use", i18n.Args{"uses": names[0]})
-		if len(names) > 1 {
-			want = i18n.T(l, "assistant-models_launchers.err_in_use", i18n.Args{"uses": names[0] + i18n.T(l, "assistant-models_launchers.list_sep") + names[1]})
-		}
+		want := i18n.T(l, "assistant-models_launchers.err_in_use", i18n.Args{"uses": strings.Join(names, i18n.T(l, "assistant-models_launchers.list_sep"))})
 		if w.Code != http.StatusConflict || errorOfL1(t, w.Body.Bytes()) != want {
 			t.Fatalf("deleting %s: %d %s; want 409 %q", name, w.Code, w.Body.String(), want)
 		}
@@ -344,10 +356,11 @@ func TestMeetingPurposesProtectTheirProviders(t *testing.T) {
 	if w := modelRequest(s, http.MethodPatch, "kb", `{"revision":0,"provider":"launcher.api1"}`); w.Code != http.StatusOK {
 		t.Fatalf("Information processing's provider: %d %s", w.Code, w.Body.String())
 	}
-	if got := uses("api1"); !slices.Equal(got, []string{kbName, minutes}) {
-		t.Fatalf("uses of Information processing's explicit provider: %v; want %q and %q", got, kbName, minutes)
+	background := []string{kbName, PurposeName(l, "inbox.triage"), PurposeName(l, "agent.delegate"), PurposeName(l, PurposeTranslate), minutes}
+	if got := uses("api1"); !slices.Equal(got, background) {
+		t.Fatalf("uses of Information processing's explicit provider: %v, want %v", got, background)
 	}
-	refused("api1", kbName, minutes)
+	refused("api1", background...)
 
 	if got := uses("room-only"); len(got) != 0 {
 		t.Fatalf("before the room is given it: %v", got)

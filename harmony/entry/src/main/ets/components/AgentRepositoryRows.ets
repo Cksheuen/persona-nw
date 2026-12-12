@@ -1,3 +1,4 @@
+import type { UIPlacementFormFactor } from '../core/UIPlacementProjection';
 import { AgentWorkspace } from '../models/AgentWorkspace';
 import { ClientModel } from '../models/ClientModel';
 import { WorkingPeerOrder } from '../core/WorkingPeerOrder';
@@ -9,6 +10,8 @@ import { ProjectsPage } from './ProjectsPage';
 @ComponentV2
 export struct AgentRepositoryRows {
   @Require @Param model: ClientModel;
+  @Param placementFormFactor: UIPlacementFormFactor = 'compact';
+  @BuilderParam pinnedRowActions?:(row:ResourceRow)=>void;
   @Require @Param workspace: AgentWorkspace;
   @Require @Param catalog: ProjectCatalog;
   @Require @Param rows: ResourceRow[];
@@ -60,8 +63,9 @@ export struct AgentRepositoryRows {
   }
 
   @Builder repositoryList() {
-    ProjectsPage({ model:this.model, catalog:this.catalog, page:'agent_repositories', agentRepositories:this.visible, familyWorkspace:this.workspace,
+    ProjectsPage({ model:this.model, placementFormFactor:this.placementFormFactor, catalog:this.catalog, page:'agent_repositories', agentRepositories:this.visible, familyWorkspace:this.workspace,
       agentFilterActive:this.workspace.quickFilter !== 'all' || !!this.workspace.search.trim(),
+      pinnedAgentActions:(row:ResourceRow)=>{if(this.admitsSession(row) && this.pinnedRowActions)this.pinnedRowActions(row);},
       agentActions:(row:ResourceRow,spaceName:string)=>{if(this.admitsSession(row))this.rowActions(row,spaceName);},
       isMuted:(row:ResourceRow):boolean => this.workspace.isMuted(row),
       onSession:(row:ResourceRow) => {

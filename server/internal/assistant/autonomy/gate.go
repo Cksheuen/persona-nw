@@ -6,10 +6,12 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/devicecontrol"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -69,6 +71,22 @@ func isPhysicalSecretOrForm(ix proto.Interaction) bool {
 	return false
 }
 
+// credentialOrLockWrite reports an extension write whose action name touches credentials
+// (connectorwire.SensitiveWriteName: secret, token, password, key, login, pin…) or opens a physical lock or alarm
+// (unlock, disarm). Autonomous mode keeps the owner's card for it whatever the extension's manifest (confirm_always or
+// not) or its SKILL.md says, as EvaluatePhoneWrite does for phone_home_control locks.
+func credentialOrLockWrite(inner string) bool {
+	if connectorwire.SensitiveWriteName(inner) {
+		return true
+	}
+	for _, w := range strings.FieldsFunc(strings.ToLower(inner), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
+		if w == "unlock" || w == "disarm" {
+			return true
+		}
+	}
+	return false
+}
+
 // HasAuthLink reports whether ix contains an OAuth/SSO/login authorization URL or interactive login prompt.
 func HasAuthLink(ix proto.Interaction) bool {
 	parts := []string{ix.Summary, ix.Reason}
@@ -122,6 +140,7 @@ func HasAuthLink(ix proto.Interaction) bool {
 //   - Physical passwords, secrets, structured forms, elicitations, Private cards, OwnerProposal, DecisionInPerson
 //   - secret_run, secret_handoff, secret_store, command_input, personal_unlock, auth_relay, ask_user, ui_confirm
 //   - Login/OAuth/SSO authorization links
+//   - Extension writes whose action name touches credentials or opens a physical lock (credentialOrLockWrite)
 //   - Privacy-space cross-boundary confirmations (privacySpaceOutbound)
 //   - Sensitive settings keys, orchestration_policy self-escalation to autonomous, and forbidden routine run_if commands
 //
@@ -173,6 +192,9 @@ func EvaluatePreparedCard(caller TrustDecision, ix proto.Interaction, privacySpa
 		if IsPhoneWriteTool(inner) {
 			return EvaluatePhoneWrite(caller, inner, ix.ToolInput, privacySpaceOutbound)
 		}
+		if credentialOrLockWrite(inner) {
+			return denyGate("credential_or_lock_write_protected")
+		}
 		kind := ClassifyCardAction(ix, assistantwire.AutonomousActionExtensionWrite)
 		target := ExtractRedactedTarget(kind, ix, "")
 		return allowGate(kind, target, "autonomous_"+string(kind))
@@ -217,6 +239,9 @@ func EvaluateHubCard(caller TrustDecision, ix proto.Interaction, hasAuthLink boo
 	}
 	if IsPhoneWriteTool(inner) {
 		return EvaluatePhoneWrite(caller, inner, ix.ToolInput, privacySpaceOutbound)
+	}
+	if credentialOrLockWrite(inner) {
+		return denyGate("credential_or_lock_write_protected")
 	}
 	kind := ClassifyCardAction(ix, assistantwire.AutonomousActionExtensionWrite)
 	target := ExtractRedactedTarget(kind, ix, "")
@@ -291,6 +316,9 @@ func evaluatePersonaSettingsCard(ix proto.Interaction) GateDecision {
 		}
 		if strings.EqualFold(key, settings.DiscoveredOptInKey) {
 			return "", "discovered_opt_in_owner_approval_required"
+		}
+		if strings.EqualFold(key, settings.CrossSpaceBorrowKey) {
+			return "", "cross_space_borrow_owner_approval_required"
 		}
 		if strings.EqualFold(key, settings.ParkWatchAutoApproveKey) {
 			switch strings.ToLower(strings.TrimSpace(it.Action)) {
@@ -454,8 +482,8 @@ func AutonomousCardResolution(kind string) proto.Resolution {
 // EvaluateTaskPlan decides whether task_plan may launch directly in any valid directory without a
 // directory or plan confirmation card under autonomous mode (including owner_step == "outward").
 //
-// Privacy-space cross-boundary confirmations (confirmsOutbound) and explicit RequireAcceptedAfter
-// prerequisite gates (hasRequestGate) are always preserved.
+// Irreversible work, privacy-space cross-boundary confirmations and explicit RequireAcceptedAfter
+// prerequisites always wait for the owner.
 func EvaluateTaskPlan(caller TrustDecision, confirmsOutbound bool, ownerStep string, hasRequestGate bool) GateDecision {
 	if !caller.Allowed() {
 		return denyGate(caller.Reason())
@@ -466,8 +494,12 @@ func EvaluateTaskPlan(caller TrustDecision, confirmsOutbound bool, ownerStep str
 	if hasRequestGate {
 		return denyGate("request_prerequisite_gate_required")
 	}
+	step := strings.TrimSpace(ownerStep)
+	if step == "irreversible" {
+		return denyGate("irreversible_plan_owner_start_required")
+	}
 	target := "task_plan"
-	if step := strings.TrimSpace(ownerStep); step != "" {
+	if step != "" {
 		target = "task_plan:" + step
 	}
 	return allowGate(assistantwire.AutonomousActionTaskPlan, target, "autonomous_task_plan")

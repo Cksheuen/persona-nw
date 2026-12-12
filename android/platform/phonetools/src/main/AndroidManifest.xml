@@ -56,10 +56,45 @@
         <intent>
             <action android:name="android.intent.action.DIAL" />
         </intent>
+        <!-- Remote screen control launches and lists apps by their launcher entry, without QUERY_ALL_PACKAGES. -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
     </queries>
 
     <application>
         <receiver android:name=".PhoneConfirmationReceiver" android:exported="false" />
+        <!-- Take over / Stop on the remote screen control notification (PhoneControlNotifications). -->
+        <receiver android:name=".control.PhoneControlNotificationReceiver" android:exported="false" />
+
+        <!-- Remote screen control (phone_control): off until the person enables it in Android's accessibility settings,
+             and idle while the Remote screen control switch is off. -->
+        <service
+            android:name=".control.PhoneControlAccessibilityService"
+            android:exported="false"
+            android:label="@string/phonetools_control_a11y_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/phonetools_accessibility_service" />
+        </service>
+
+        <!-- Verification codes for remote screen control: bound once the person grants notification access, and
+             records nothing unless Remote screen control and Verification codes from notifications are both on. Exported
+             for the system to bind; only holders of BIND_NOTIFICATION_LISTENER_SERVICE can. -->
+        <service
+            android:name=".control.PhoneControlNotificationListener"
+            android:exported="true"
+            android:label="@string/phonetools_control_notif_listener_label"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
 
         <!-- Health Connect's permission dialog needs a rationale page (HealthRationaleActivity.kt): the action on
              Android 13 and older, the alias guarded by START_VIEW_PERMISSION_USAGE from 14. -->

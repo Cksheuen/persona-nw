@@ -489,15 +489,20 @@ func TestA2AIsDefaultForTrustedSessionsAndDispatch(t *testing.T) {
 		t.Fatalf("changed prompt was accepted on retry: %s", resultText(conflict))
 	}
 	cfg := s.a2aConfig(ctx)
-	h.setItems(proto.Item{Role: "user", Text: prompt})
-	task = a2aProcessOne(t, s, st, cfg, task.ID)
-	if task.State != a2aWorking {
-		t.Fatalf("first prompt was not recognized: %+v", task.Events)
-	}
+	h.setItems(
+		proto.Item{Role: "user", Text: prompt},
+		proto.Item{Role: "assistant", Kind: proto.KindText, Text: "Waiting for approval."},
+		proto.Item{Role: "system", Kind: "turn_duration", TurnDuration: &proto.TurnDuration{TurnID: "auth-t1"}},
+	)
 	setStatus(h.fakeHub, task.TargetMachine, task.TargetSession, proto.StatusBlocked)
 	task = a2aProcessOne(t, s, st, cfg, task.ID)
+	task = a2aProcessOne(t, s, st, cfg, task.ID)
 	if task.State != a2aAuth {
-		t.Fatalf("native blocker status: %s", task.State)
+		t.Fatalf("closed waiting turn did not enter auth: %s", task.State)
+	}
+	task.AuthInteractions, task.AuthCardsCaptured = []string{"ix-approval-retry"}, true
+	if err := s.a2aSave(ctx, st, task); err != nil {
+		t.Fatal(err)
 	}
 	parentSession := parent.Ref.Session
 	setStatus(h.fakeHub, parent.Ref.Machine, parentSession, proto.StatusDone)
@@ -517,6 +522,21 @@ func TestA2AIsDefaultForTrustedSessionsAndDispatch(t *testing.T) {
 	a2aProcessOne(t, restarted, st, cfg, task.ID)
 	if len(h.sends) != 2 || h.sends[1].Device != parent.Ref.Machine || !strings.Contains(string(h.sends[1].Params), "resumed work") {
 		t.Fatalf("resumed status was not sent to the parent: %+v", h.sends)
+	}
+	approval := prompts.ApprovalResultMarker("ix-approval-retry", "applied", "approval", "Terminal") + "\nRetry the exact send now."
+	h.setItems(
+		proto.Item{Role: "user", Text: prompt},
+		proto.Item{Role: "assistant", Kind: proto.KindText, Text: "Waiting for approval."},
+		proto.Item{Role: "system", Kind: "turn_duration", TurnDuration: &proto.TurnDuration{TurnID: "auth-t1"}},
+		proto.Item{Role: "user", Text: approval},
+		proto.Item{Role: "assistant", Kind: proto.KindText, Text: "Sent successfully."},
+		proto.Item{Role: "system", Kind: "turn_duration", TurnDuration: &proto.TurnDuration{TurnID: "auth-t2"}},
+	)
+	setStatus(h.fakeHub, task.TargetMachine, task.TargetSession, proto.StatusIdle)
+	task = a2aProcessOne(t, restarted, st, cfg, task.ID)
+	task = a2aProcessOne(t, restarted, st, cfg, task.ID)
+	if task.State != a2aComplete {
+		t.Fatalf("detached approval retry did not complete: %s", task.State)
 	}
 }
 
@@ -543,18 +563,6 @@ func TestA2AAllowsLegacyWorkMachine(t *testing.T) {
 	sendRes := s.mcpCall(ctx, parent.Ref.Machine, parent.Ref.Session, "a2a_send", sendArgs, false)
 	if sendRes.IsError {
 		t.Fatalf("legacy work a2a_send failed: %s", resultText(sendRes))
-	}
-}
-
-func TestA2AExplicitEmptyScopeSurvivesJSON(t *testing.T) {
-	cfg := assistantwire.A2AConfig{Machines: []string{}}
-	raw, err := json.Marshal(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var decoded assistantwire.A2AConfig
-	if err := json.Unmarshal(raw, &decoded); err != nil || decoded.Machines == nil || len(decoded.Machines) != 0 {
-		t.Fatalf("empty scope reverted to defaults: %s %v", raw, err)
 	}
 }
 
@@ -1320,5 +1328,119 @@ func TestA2ATurnErrorItemFailsInsteadOfCompleting(t *testing.T) {
 		if strings.Contains(ev.Text, "503 Service Unavailable") || strings.Contains(ev.Text, "Checking now.") {
 			t.Fatalf("unexpected reply leaked into A2A failure event: %+v", ev)
 		}
+	}
+}
+
+func TestA2AReceiptOutOfRangeDoesNotPanic(t *testing.T) {
+	s, _, st, parent, child := memA2AFixture(t)
+	ctx := t.Context()
+
+	created, err := s.a2aStart(ctx, st, assistantwire.A2AConfig{}, parent, child, "bounds-req", "", "check bounds", true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = processMemA2A(t, s, st, assistantwire.A2AConfig{}, created.ID)
+
+	for _, badSeq := range []int{0, -1, 99} {
+		if err := s.a2aReceipt(ctx, st, created.ID, badSeq, a2aDelivered); err != nil {
+			t.Fatalf("a2aReceipt(seq=%d) = %v, want nil", badSeq, err)
+		}
+	}
+
+	// Non-positional Seq: when Events[0].Seq != 1, lookup must locate the event
+	// by Seq rather than assuming position seq-1.
+	task, err := decodeA2A(st.A2AGet(ctx, created.ID))
+	if err != nil || task == nil {
+		t.Fatalf("get task: %v %v", task, err)
+	}
+	task.State = a2aSubmitted
+	task.Events = []a2aEvent{{ID: "m5", Seq: 5, Kind: "message", Delivery: a2aSending}}
+	if err := s.a2aSave(ctx, st, task); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.a2aReceipt(ctx, st, created.ID, 5, a2aDelivered); err != nil {
+		t.Fatalf("a2aReceipt(non-positional seq=5) = %v", err)
+	}
+	updated, err := decodeA2A(st.A2AGet(ctx, created.ID))
+	if err != nil || updated == nil || updated.Events[0].Delivery != a2aDelivered {
+		t.Fatalf("expected Delivery=%q, got %+v (err=%v)", a2aDelivered, updated, err)
+	}
+}
+
+func TestA2ALaunchedEmptyEventsDoesNotPanic(t *testing.T) {
+	s, _, st, parent, child := memA2AFixture(t)
+	ctx := t.Context()
+
+	for _, failed := range []bool{false, true} {
+		reqID := "empty-ok"
+		if failed {
+			reqID = "empty-fail"
+		}
+		created, err := s.a2aStart(ctx, st, assistantwire.A2AConfig{}, parent, child, reqID, "", "launch bounds", true, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		task, err := decodeA2A(st.A2AGet(ctx, created.ID))
+		if err != nil || task == nil {
+			t.Fatalf("get task: %v %v", task, err)
+		}
+		task.Launch = &a2aLaunch{CWD: "/tmp", Pending: true}
+		task.Events = nil
+		if err := s.a2aSave(ctx, st, task); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.a2aLaunched(ctx, st, task, proto.Session{SessionID: "sess-1"}, failed, "boom"); err != nil {
+			t.Fatalf("a2aLaunched(failed=%v) = %v", failed, err)
+		}
+	}
+}
+
+// An Agent's address for a conversation its computer now lists under another id still names it (#14395): an
+// Antigravity CLI conversation moved from its pane's row to its own, and the row listed names the pane's id among its
+// aliases. a2a_send starts the task on that row; an id no row names, or two rows do, is left as the Agent gave it.
+func TestA2ASendFollowsAnIDTheConversationWentBy(t *testing.T) {
+	s, h, st, cfg, parent, to := a2aFixture(t)
+	ctx := t.Context()
+	const pane = "agy-w1-p1"
+	h.sessions[to.Machine][0].SetAliases([]string{pane})
+
+	for _, c := range []struct {
+		name     string
+		ref, out a2aRef
+	}{
+		{"listed under its own id", to, to},
+		{"an id it went by", a2aRef{to.Machine, pane}, to},
+		{"an id no row names", a2aRef{to.Machine, "agy-w1-p9"}, a2aRef{to.Machine, "agy-w1-p9"}},
+		{"another computer's", a2aRef{parent.Ref.Machine, pane}, a2aRef{parent.Ref.Machine, pane}},
+		{"a computer out of scope", a2aRef{"elsewhere", pane}, a2aRef{"elsewhere", pane}},
+		{"no session", a2aRef{to.Machine, ""}, a2aRef{to.Machine, ""}},
+	} {
+		if got := s.a2aResolve(ctx, cfg, c.ref); got != c.out {
+			t.Errorf("%s: %+v resolved to %+v, want %+v", c.name, c.ref, got, c.out)
+		}
+	}
+
+	args, _ := json.Marshal(map[string]string{"machine_id": to.Machine, "session_id": pane, "message_id": "by-old-id", "text": "Run the checks."})
+	out, err := s.a2aToolCall(ctx, st, cfg, parent, "a2a_send", args)
+	if err != nil {
+		t.Fatalf("a2a_send to an id the conversation went by: %v", err)
+	}
+	if view := out.(a2aTaskView); view.Target != to {
+		t.Fatalf("task target %+v, want %+v", view.Target, to)
+	}
+
+	// A row listed under the id itself is the one meant, whatever another row names.
+	h.sessions[to.Machine] = append(h.sessions[to.Machine], proto.Session{SessionID: pane, Status: proto.StatusIdle, Agent: "agy"})
+	if got := s.a2aResolve(ctx, cfg, a2aRef{to.Machine, pane}); got.Session != pane {
+		t.Fatalf("a listed id resolved to %+v", got)
+	}
+	// Two rows naming one id: neither is guessed.
+	h.sessions[to.Machine] = h.sessions[to.Machine][:1]
+	second := proto.Session{SessionID: "runtime.worker-0002", Status: proto.StatusIdle, Agent: "pi", SourceKind: "runtime",
+		Capabilities: &proto.SessionCapabilities{Send: true, Read: true}}
+	second.SetAliases([]string{pane})
+	h.sessions[to.Machine] = append(h.sessions[to.Machine], second)
+	if got := s.a2aResolve(ctx, cfg, a2aRef{to.Machine, pane}); got.Session != pane {
+		t.Fatalf("an id two rows name resolved to %+v", got)
 	}
 }

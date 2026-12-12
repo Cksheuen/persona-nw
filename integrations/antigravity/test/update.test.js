@@ -443,6 +443,7 @@ test('a valid package whose hash differs from the hello offer is not installed',
 test('rejects a tampered package without touching current or retrying the bad hash', async (t) => {
   const { dir, binary, agyDir, store, socketPath } = makeEnv(t)
   const exits = []
+  const logs = []
   const node = await startFakeNode(t, { path: socketPath })
   const v2 = offerOf('tampered')
   node.offer = {
@@ -457,12 +458,14 @@ test('rejects a tampered package without touching current or retrying the bad ha
     home: dir,
     socketPath: node.path,
     retryMs: 20,
-    log: () => {},
+    log: (line) => logs.push(String(line)),
     update: { name: PACKAGE_NAME, hash: 'running-v1', store, exit: (h) => exits.push(h) },
   })
   t.after(() => runtime.stop())
   runtime.start()
   await until('package fetched once', () => node.packageCalls.length === 1)
+  // Reconnect only once the package was read and refused: a fetch the reconnect cuts off is retried on purpose.
+  await until('tampered package refused', () => logs.some((l) => l.includes(`${PACKAGE_NAME} update to`) && l.includes('failed')))
   const hellosBefore = node.hellos
   node.peer.close(new Error('reconnect'))
   await until('reconnected', () => node.hellos > hellosBefore)

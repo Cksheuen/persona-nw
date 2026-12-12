@@ -2,7 +2,6 @@ package assistant
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,63 +9,23 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/autonomy"
+	"github.com/nwverse/persona/server/internal/assistant/parkwatch"
+	"github.com/nwverse/persona/server/internal/assistant/routinecheck"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
-// parkWatch is the requested observation; defaults are fixed on admission.
-type parkWatch struct {
-	Machine  string `json:"machine"`
-	Command  string `json:"command"`
-	Interval int    `json:"interval_s,omitempty"`
-	Timeout  int    `json:"timeout_s,omitempty"`
-	Trigger  string `json:"trigger"`
-	ExitCode int    `json:"exit_code,omitempty"`
-	Match    string `json:"match,omitempty"`
-	Risk     string `json:"risk,omitempty"`
-}
+type parkWatch = db.ParkWatchCondition
+type parkWatchObservation = db.ParkWatchObservation
 
-type parkWatchObservation struct {
-	Baseline    string                              `json:"baseline,omitempty"`
-	CheckedAt   time.Time                           `json:"checked_at,omitzero"`
-	Result      proto.RoutineCheckResult            `json:"result"`
-	Failure     *assistantwire.TodoWaitWatchFailure `json:"failure,omitempty"`
-	Failures    int                                 `json:"failures,omitempty"`
-	FailureTold bool                                `json:"failure_told,omitempty"`
-	Hit         bool                                `json:"hit,omitempty"`
-}
-
-var errInvalidWatchResult = errors.New("node returned an invalid observation or execution failure")
-var errWatchUnavailable = errors.New("computer is offline or does not support command watches")
-
-// Older observations stored a string error. Only storage reads accept that shape;
-// new writes and public projections always use the typed failure.
-func (o *parkWatchObservation) UnmarshalJSON(data []byte) error {
-	type stored parkWatchObservation
-	var next stored
-	legacy := struct {
-		*stored
-		LegacyError string `json:"error"`
-	}{stored: &next}
-	if err := json.Unmarshal(data, &legacy); err != nil {
-		return err
-	}
-	if next.Failure == nil && legacy.LegacyError != "" {
-		next.Failure = &assistantwire.TodoWaitWatchFailure{Code: assistantwire.TodoWaitWatchFailureCodeExecutionFailed, Message: legacy.LegacyError}
-	}
-	*o = parkWatchObservation(next)
-	return nil
-}
-
-func (o parkWatchObservation) failureMessage() string {
-	if o.Failure == nil {
-		return ""
-	}
-	return o.Failure.Message
-}
+var errInvalidWatchResult = parkwatch.ErrInvalidResult
+var errWatchUnavailable = parkwatch.ErrUnavailable
+var errParkWatchApprovalRequired = errors.New("watch requires approval")
 
 type parkWatchStore interface {
 	PutParkWatch(context.Context, db.ParkWatchRow) error
@@ -77,42 +36,8 @@ type parkWatchStore interface {
 	ControlParkWatch(context.Context, string, time.Time, bool, time.Time) (bool, error)
 }
 
-func readParkWatch(w *parkWatch) error {
-	if w == nil {
-		return errors.New("evidence.watch is required")
-	}
-	if w.Interval == 0 {
-		w.Interval = 300
-	}
-	if w.Timeout == 0 {
-		w.Timeout = 30
-	}
-	if strings.TrimSpace(w.Machine) == "" || strings.TrimSpace(w.Command) == "" || len(w.Command) > 4096 || strings.ContainsRune(w.Command, 0) {
-		return errors.New("watch requires a computer and a command of at most 4096 bytes")
-	}
-	if w.Interval < 60 || w.Interval > 30*24*60*60 || w.Timeout < 1 || w.Timeout > 120 {
-		return errors.New("watch interval must be at least 60 seconds and timeout between 1 and 120 seconds")
-	}
-	switch w.Trigger {
-	case "exit_code":
-		if w.ExitCode < 0 || w.ExitCode > 1 {
-			return errors.New("watch exit_code must be 0 or 1; other statuses are execution failures")
-		}
-	case "changed":
-	case "match":
-		if w.Match == "" || len(w.Match) > 2048 {
-			return errors.New("watch match requires a literal of at most 2048 bytes")
-		}
-	default:
-		return errors.New("watch trigger must be exit_code, changed or match")
-	}
-	risk, reason := classifyParkWatchCommand(w.Command)
-	w.Risk = risk
-	if risk == "forbidden" {
-		return fmt.Errorf("watch command refused: %s", reason)
-	}
-	return nil
-}
+// readParkWatch validates a new admission before approval or parking.
+func readParkWatch(w *parkWatch) error { return routinecheck.ValidateWatch(w) }
 
 // parkWatchAsk is who asks to watch a command and why: the task it would park, the conversation or Agent that asked
 // (Machine, Session; never its own reviewer), and what the watch waits for. Agent: an ordinary Agent reported the wait
@@ -123,6 +48,7 @@ type parkWatchAsk struct {
 	Machine, Session     string
 	Agent                bool
 	Target, Wake, Reason string
+	recheckOnApproval    bool
 }
 
 // parkWatchAutoApproveOn is assistant.park_watch_auto_approve: off unless explicitly true.
@@ -142,11 +68,8 @@ func (s *Service) parkWatchAllowedBySetting(ctx context.Context, w *parkWatch) b
 	return parkWatchAutoApproveOn(s.settings(ctx))
 }
 
-// approveParkWatch admits w when it needs no approval, the owner's switch allows it, or the exact computer and command
-// were approved before. Otherwise it raises one approval card, never parks, and says so. The card goes to an internal
-// reviewer first (park_watch_route.go): a read-only query is the reviewer's to approve, anything else only the owner
-// approves after the reviewer escalates it or its hold runs out. Only a conversation with no reviewer at all keeps the
-// older owner card.
+// approveParkWatch applies the current watch policy. If approval is needed, it either signals an opted-in recheck
+// or routes an approval card through the review flow in park_watch_route.go.
 func (s *Service) approveParkWatch(ctx context.Context, ask parkWatchAsk, w *parkWatch) error {
 	if w == nil {
 		return errors.New("evidence.watch is required")
@@ -160,21 +83,24 @@ func (s *Service) approveParkWatch(ctx context.Context, ask parkWatchAsk, w *par
 		return errors.New("watch requires durable storage")
 	}
 	if w.Risk == "low" {
-		return nil
+		return s.preflightParkWatch(ctx, w)
 	}
 	if s.parkWatchAllowedBySetting(ctx, w) {
 		s.logf("watch approval automatically allowed by %s: computer %s, command %q", parkWatchAutoApproveKey, w.Machine, clip(w.Command, 500))
-		return nil
+		return s.preflightParkWatch(ctx, w)
 	}
 	approved, err := st.ParkWatchApproved(ctx, w.Machine, w.Command)
-	if err != nil || approved {
+	if err != nil {
 		return err
 	}
-	if s.tryAutonomousParkWatch(ctx, ask, w) {
-		return nil
+	if approved || s.tryAutonomousParkWatch(ctx, ask, w) {
+		return s.preflightParkWatch(ctx, w)
 	}
 	if ask.Session == "" {
 		return errors.New("watch approval has no requester; not parked")
+	}
+	if ask.recheckOnApproval {
+		return errParkWatchApprovalRequired
 	}
 	if ask.Machine == "" {
 		ask.Machine = s.conversationMachine(ctx, ask.Session, "")
@@ -183,7 +109,7 @@ func (s *Service) approveParkWatch(ctx context.Context, ask parkWatchAsk, w *par
 	// Who reviews it may start the background supervisor: known before the lock below, which only covers finding and
 	// raising the card.
 	scope := parkWatchScopeOwner
-	if parkWatchReviewable(w.Command) {
+	if autonomy.ParkWatchReviewable(w.Command) {
 		scope = parkWatchScopeReviewer
 	}
 	reviewer := s.parkWatchReviewer(ctx, ask)
@@ -220,7 +146,7 @@ func (s *Service) approveParkWatch(ctx context.Context, ask parkWatchAsk, w *par
 		ExpiresAt: now.Add(settingCardWait)}
 	switch {
 	case reviewer != "" && reviewer != ask.Session:
-		input.Scope, input.Requester, input.Reviewer, input.TodoID = scope, ask.Session, reviewer, ask.Todo.ID
+		input.Scope, input.Requester, input.Reviewer, input.TodoID = scope, ask.Session, reviewer, wireids.TodoID(ask.Todo.ID)
 		ix.MachineID, ix.SessionID = ask.Machine, ask.Session
 		ix.Summary = s.parkWatchSummary(ctx, ask, w, scope)
 	case !ask.Agent:
@@ -242,6 +168,50 @@ func (s *Service) approveParkWatch(ctx context.Context, ask parkWatchAsk, w *par
 	return parkWatchPendingError(id, ask.Agent)
 }
 
+// runParkWatchCheck executes once through the same capability and node path as polling. It never runs on the hub.
+func (s *Service) runParkWatchCheck(ctx context.Context, w *parkWatch) (proto.RoutineCheckResult, error) {
+	if s.devs != nil {
+		if err := routinecheck.RequireWatchCapabilities(w, s.physicalDevices()); err != nil {
+			return proto.RoutineCheckResult{}, err
+		}
+		return routinecheck.RunWatch(ctx, w, s.nodeCall)
+	}
+	return routinecheck.RunWatch(ctx, w, s.call)
+}
+
+// preflightParkWatch validates an available execution result before parking. Polling handles temporary failures.
+func (s *Service) preflightParkWatch(ctx context.Context, w *parkWatch) error {
+	result, err := s.runParkWatchCheck(ctx, w)
+	return routinecheck.PreflightWatch(*w, result, err)
+}
+
+// approveParkWatchOrRecheck turns a validated watch into a timed external wait only when a new approval is needed.
+func (s *Service) approveParkWatchOrRecheck(ctx context.Context, ask parkWatchAsk, p *Parked, source *string, target, until string) error {
+	e := p.Evidence
+	if e == nil || e.Watch == nil {
+		if source != nil {
+			return errors.New("recheck_url_if_approval_required requires a watch")
+		}
+		return nil
+	}
+	ask.Target, ask.Wake, ask.Reason = e.Target, e.Wake, p.Reason
+	ask.recheckOnApproval = source != nil
+	if err := s.approveParkWatch(ctx, ask, e.Watch); err != errParkWatchApprovalRequired {
+		return err
+	}
+	url := strings.TrimSpace(*source)
+	switch {
+	case !parkSourceURL(url):
+		return errors.New("recheck_url_if_approval_required requires the external job's HTTP(S) source URL")
+	case strings.TrimSpace(target) == "":
+		return errors.New("a scheduled recheck requires an explicit external job target")
+	case strings.TrimSpace(until) == "" || !p.Until.After(time.Now()):
+		return errors.New("a scheduled recheck requires an explicit future until")
+	}
+	e.Kind, e.URL, e.Watch, e.WatchFallback = parkExternalEvent, url, nil, assistantwire.WatchFallbackApprovalRequired
+	return nil
+}
+
 // parkWatchPendingError says the watch waits on card id. A supervising conversation may withdraw its own card; an
 // Agent's card is its supervisor's to decline, as the Agent has no withdraw tool.
 func parkWatchPendingError(id string, agent bool) error {
@@ -249,48 +219,6 @@ func parkWatchPendingError(id string, agent bool) error {
 		return fmt.Errorf("watch pending approval %s by your supervisor; not parked; retry after approval", id)
 	}
 	return fmt.Errorf("watch pending approval %s; not parked; retry after approval, or withdraw it with ask_user_withdraw (interaction_id %s) if it is no longer needed", id, id)
-}
-
-// observeParkWatch evaluates only a successful execution. The first changed result establishes the baseline.
-func observeParkWatch(w parkWatch, prev parkWatchObservation, result proto.RoutineCheckResult, runErr error, now time.Time) parkWatchObservation {
-	next := prev
-	next.CheckedAt = now
-	next.Result = result
-	next.Failure = nil
-	next.Hit = false
-	_, hashErr := hex.DecodeString(result.OutputHash)
-	if runErr == nil && (hashErr != nil || len(result.OutputHash) != 64 || result.ExitCode < 0 || result.ExitCode > 1) {
-		runErr = errInvalidWatchResult
-	}
-	if runErr != nil {
-		code := assistantwire.TodoWaitWatchFailureCodeExecutionFailed
-		switch {
-		case errors.Is(runErr, context.DeadlineExceeded):
-			code = assistantwire.TodoWaitWatchFailureCodeTimeout
-		case errors.Is(runErr, context.Canceled):
-			code = assistantwire.TodoWaitWatchFailureCodeCancelled
-		case errors.Is(runErr, errInvalidWatchResult):
-			code = assistantwire.TodoWaitWatchFailureCodeInvalidResult
-		case errors.Is(runErr, errWatchUnavailable):
-			code = assistantwire.TodoWaitWatchFailureCodeUnavailable
-		}
-		next.Failure = &assistantwire.TodoWaitWatchFailure{Code: code, Message: clip(runErr.Error(), 2048)}
-		next.Failures++
-		return next
-	}
-	next.Failures = 0
-	switch w.Trigger {
-	case "exit_code":
-		next.Hit = result.ExitCode == w.ExitCode
-	case "changed":
-		if result.ExitCode == 0 {
-			next.Hit = prev.Baseline != "" && prev.Baseline != result.OutputHash
-			next.Baseline = result.OutputHash
-		}
-	case "match":
-		next.Hit = result.ExitCode == 0 && result.Matched
-	}
-	return next
 }
 
 // sweepParkWatches reconstructs jobs from the review ledger and claims due jobs from durable storage.
@@ -334,69 +262,84 @@ func (s *Service) checkParkWatch(ctx context.Context, st parkWatchStore, row db.
 	}
 	var w parkWatch
 	var prev parkWatchObservation
-	if json.Unmarshal(row.Condition, &w) != nil || json.Unmarshal(row.Observation, &prev) != nil || readParkWatch(&w) != nil {
-		row.Stopped = true
-		_, _ = st.FinishParkWatch(ctx, row)
-		return
+	var configErr error
+	if err := json.Unmarshal(row.Condition, &w); err != nil {
+		configErr = fmt.Errorf("%w: stored condition: %v", errInvalidWatchResult, err)
+	} else if err := json.Unmarshal(row.Observation, &prev); err != nil {
+		configErr = fmt.Errorf("%w: stored observation: %v", errInvalidWatchResult, err)
+	} else if err := routinecheck.ValidateStoredWatch(&w); err != nil {
+		configErr = fmt.Errorf("%w: %v", errInvalidWatchResult, err)
 	}
-	s.parkWatchApprovedRisk(&w)
-	if w.Risk == "forbidden" {
-		row.Stopped = true
-		_, _ = st.FinishParkWatch(ctx, row)
-		return
+	if configErr == nil {
+		s.parkWatchApprovedRisk(&w)
+		if w.Risk == "forbidden" {
+			configErr = fmt.Errorf("%w: command is forbidden by the current policy; recreate the park with an allowed read-only command", errInvalidWatchResult)
+		}
 	}
 	if row.WakeKey != "" {
 		s.wakeParkWatch(ctx, row, prev)
 		return
 	}
-	settingAllowed := w.Risk != "low" && s.parkWatchAllowedBySetting(ctx, &w)
-	if settingAllowed {
-		s.logf("task %s: watch execution automatically allowed by %s: computer %s, command %q", row.TodoID, parkWatchAutoApproveKey, w.Machine, clip(w.Command, 500))
+	if configErr == nil {
+		settingAllowed := w.Risk != "low" && s.parkWatchAllowedBySetting(ctx, &w)
+		if settingAllowed {
+			s.logf("task %s: watch execution automatically allowed by %s: computer %s, command %q", row.TodoID, parkWatchAutoApproveKey, w.Machine, clip(w.Command, 500))
+		}
+		if w.Risk != "low" && !settingAllowed {
+			approved, err := st.ParkWatchApproved(ctx, w.Machine, w.Command)
+			if err != nil || !approved {
+				return
+			}
+		}
 	}
-	if w.Risk != "low" && !settingAllowed {
-		approved, err := st.ParkWatchApproved(ctx, w.Machine, w.Command)
-		if err != nil || !approved {
+	var result proto.RoutineCheckResult
+	runErr := configErr
+	if configErr == nil {
+		result, runErr = s.runParkWatchCheck(ctx, &w)
+	}
+	next := routinecheck.ObserveWatch(w, prev, result, runErr, time.Now().UTC())
+	s.logf("task %s: watch observation park=%s checked=%s baseline=%t hit=%t failures=%d terminal=%t error=%q", row.TodoID,
+		row.ParkAt.Format(time.RFC3339Nano), next.CheckedAt.Format(time.RFC3339Nano), next.Baseline != "", next.Hit, next.Failures, next.FailureTerminal, next.FailureMessage())
+	interval := max(60, w.Interval)
+	decision := routinecheck.DecideEpisode(next, prev, p.AgentWait != nil && p.AgentWait.Outcome == "")
+	if decision.Alert() {
+		next.FailureTold = true
+	}
+	if decision.FailedWait() || decision.TerminalStop() {
+		row.Stopped = true
+	}
+	row.NextAt = time.Now().UTC().Add(time.Duration(interval) * time.Second)
+	row.Observation, _ = json.Marshal(next)
+	if decision.WakeKey() != "" && row.WakeKey == "" {
+		row.WakeKey = decision.WakeKey()
+	}
+	if decision.FailedWait() {
+		s.todos.writing.Lock()
+		_, _, publishErr := s.updateSupervision(ctx, row.TodoID, func(v *Supervision) bool {
+			p := v.parking()
+			current, exists := s.todoNow(row.TodoID)
+			if !exists || current.DoneAt != nil || p == nil || p.WatchStopped || !sameWatchRound(p.At, row.ParkAt) {
+				return false
+			}
+			p.WatchObservation = &next
+			p.WatchStopped = true
+			p.ParkEndedAt = now.UTC()
+			p.AgentWait.Outcome = agentWaitOutcomeFailed
+			p.AgentWait.Failure = next.FailureMessage()
+			return true
+		})
+		s.todos.writing.Unlock()
+		if publishErr != nil {
+			s.logf("task %s: publish failed AgentWait watch outcome; durable watch remains retryable: %v", row.TodoID, publishErr)
 			return
 		}
 	}
-	cctx, cancel := context.WithTimeout(ctx, time.Duration(w.Timeout+3)*time.Second)
-	defer cancel()
-	call := s.call
-	if s.devs != nil {
-		call = s.nodeCall
-	}
-	var result proto.RoutineCheckResult
-	nodes, announced := s.physicalDevices().(nodeAnnouncer)
-	var err error
-	if !announced || !nodes.NodeAnnounced(w.Machine, nodeproto.ParkWatch) {
-		err = errWatchUnavailable
-	} else {
-		err = call(cctx, w.Machine, proto.MethodWatchCheck, proto.RoutineCheckParams{Command: w.Command, Timeout: w.Timeout, Match: w.Match}, &result)
-	}
-	next := observeParkWatch(w, prev, result, err, time.Now().UTC())
-	s.logf("task %s: watch observation park=%s checked=%s baseline=%t hit=%t failures=%d error=%q", row.TodoID,
-		row.ParkAt.Format(time.RFC3339Nano), next.CheckedAt.Format(time.RFC3339Nano), next.Baseline != "", next.Hit, next.Failures, next.failureMessage())
-	row.NextAt = now.Add(time.Duration(w.Interval) * time.Second)
-	agentWaitFailure := next.Failures >= 3 && p.AgentWait != nil && p.AgentWait.Outcome == ""
-	wake := ""
-	if next.Hit {
-		wake = "hit@" + result.OutputHash
-	}
-	if next.Failures >= 3 && !prev.FailureTold {
-		wake = "failures"
-		next.FailureTold = true
-	}
-	if agentWaitFailure {
-		row.Stopped = true
-		wake = ""
-	}
-	row.NextAt = time.Now().UTC().Add(time.Duration(w.Interval) * time.Second)
-	row.Observation, _ = json.Marshal(next)
-	if wake != "" && row.WakeKey == "" {
-		row.WakeKey = wake
-	}
 	changed, err := st.FinishParkWatch(ctx, row)
 	if err != nil || !changed {
+		return
+	}
+	if decision.FailedWait() {
+		s.startAgentWaitSweep(ctx, time.Now())
 		return
 	}
 	s.todos.writing.Lock()
@@ -407,21 +350,11 @@ func (s *Service) checkParkWatch(ctx context.Context, st parkWatchStore, row db.
 			return false
 		}
 		p.WatchObservation = &next
-		if agentWaitFailure {
-			p.WatchStopped = true
-			p.ParkEndedAt = now.UTC()
-			p.AgentWait.Outcome = agentWaitOutcomeFailed
-			p.AgentWait.Failure = next.failureMessage()
-		}
 		return true
 	})
 	s.todos.writing.Unlock()
 	if publishErr != nil {
 		s.logf("task %s: publish watch observation: %v", row.TodoID, publishErr)
-	}
-	if agentWaitFailure && publishErr == nil {
-		s.startAgentWaitSweep(ctx, time.Now())
-		return
 	}
 	if row.WakeKey != "" {
 		s.wakeParkWatch(ctx, row, next)
@@ -445,8 +378,10 @@ func (s *Service) wakeParkWatch(ctx context.Context, row db.ParkWatchRow, o park
 		s.logf("task %s: watch wake: %v", row.TodoID, err)
 	}
 	if changed {
-		s.logf("task %s: watch requested review park=%s hit=%t failures=%d", row.TodoID, row.ParkAt.Format(time.RFC3339Nano), o.Hit, o.Failures)
-		s.signal(superviseSignal{Todo: row.TodoID, Kind: sigReview, Key: reviewKey(&v), ParkWake: true})
+		s.logf("task %s: watch requested review park=%s hit=%t failures=%d terminal=%t", row.TodoID, row.ParkAt.Format(time.RFC3339Nano), o.Hit, o.Failures, o.FailureTerminal)
+		signal := superviseSignal{Todo: row.TodoID, Kind: sigReview, Key: reviewKey(&v), ParkWake: true}
+		signal.Detail = routinecheck.FailureAlertDetail(o, 3, 600)
+		s.signal(signal)
 	}
 }
 
@@ -476,8 +411,8 @@ type agentParkWatchRequest struct {
 }
 
 func (s *Service) parkAgentWatch(ctx context.Context, t Todo, machine, session string, input agentParkWatchRequest, reason string, now time.Time) (string, error) {
-	if t.DoneAt != nil || t.Supervision == nil {
-		return "", errors.New("watch requires your open supervised task")
+	if t.DoneAt != nil || t.Supervision == nil || taskapp.OwnerActionHeld(t.Supervision.state(t)) {
+		return "", errors.New("watch requires your open supervised task without a pending review or owner decision")
 	}
 	evidence := &ParkEvidence{Kind: "watch", Target: input.Target, Wake: input.Wake, NextActor: nextActorExternal, Watch: &input.Condition}
 	p, err := readPark(reason, input.Until, parkExternalEvent, evidence, now)
@@ -488,14 +423,11 @@ func (s *Service) parkAgentWatch(ctx context.Context, t Todo, machine, session s
 	if err := s.approveParkWatch(ctx, ask, p.Evidence.Watch); err != nil {
 		return "", err
 	}
-	s.todos.writing.Lock()
-	defer s.todos.writing.Unlock()
 	var admissionErr error
-	_, changed, err := s.updateSupervision(ctx, t.ID, func(v *Supervision) bool {
-		current, ok := s.taskOf(ctx, machine, session)
-		if !ok || current.ID != t.ID || current.DoneAt != nil {
-			return false
-		}
+	_, changed, err := s.updateSupervisionGuarded(ctx, t.ID, func(current Todo) bool {
+		bound, ok := s.taskOf(ctx, machine, session)
+		return ok && bound.ID == current.ID && current.DoneAt == nil && !taskapp.OwnerActionHeld(current.Supervision.state(current))
+	}, func(v *Supervision) bool {
 		var reading *parkWaitReading
 		reading, admissionErr = v.nextParkReading(p, nil)
 		if admissionErr != nil {
@@ -524,23 +456,11 @@ func sameWatchRound(a, b time.Time) bool {
 	return !a.IsZero() && a.Truncate(time.Microsecond).Equal(b.Truncate(time.Microsecond))
 }
 
-// Approval authorizes only the exact command/computer. It never parks a task on its own. Scope, Requester, Reviewer and
-// TodoID are set on a card that goes to an internal reviewer first; WhyOwner only on the older owner card.
-type parkWatchPermission struct {
-	WhyOwner  string `json:"why_owner,omitempty"`
-	Machine   string `json:"machine"`
-	Command   string `json:"command"`
-	Scope     string `json:"scope,omitempty"`
-	Requester string `json:"requester,omitempty"`
-	Reviewer  string `json:"reviewer,omitempty"`
-	TodoID    string `json:"todo_id,omitempty"`
-}
+type parkWatchPermission = assistantwire.WatchPermission
 
-// The two scopes of a reviewed watch command: a read-only query the internal reviewer may approve, or a command only
-// the owner approves (the reviewer may still decline it, or escalate it).
 const (
-	parkWatchScopeReviewer = "reviewer"
-	parkWatchScopeOwner    = "owner"
+	parkWatchScopeReviewer = routinecheck.WatchScopeReviewer
+	parkWatchScopeOwner    = routinecheck.WatchScopeOwner
 )
 
 // recordParkWatchPermission keeps the approval of the exact computer and command: the owner's own allow, or the internal
@@ -554,7 +474,7 @@ func (s *Service) recordParkWatchPermission(ctx context.Context, ix proto.Intera
 	if json.Unmarshal(ix.ToolInput, &input) != nil || input.Machine == "" || input.Command == "" {
 		return errors.New("invalid watch approval binding")
 	}
-	if !r.UserAllowed() && !parkWatchReviewerAllowed(ix, input, r) {
+	if !r.UserAllowed() && !routinecheck.WatchReviewerAllowed(input, ix, r) {
 		return nil
 	}
 	st, ok := s.store().(parkWatchStore)
@@ -562,11 +482,4 @@ func (s *Service) recordParkWatchPermission(ctx context.Context, ix proto.Intera
 		return errors.New("watch approval requires durable storage")
 	}
 	return st.ApproveParkWatch(ctx, input.Machine, input.Command, ix.ID, time.Now().UTC())
-}
-
-// parkWatchReviewerAllowed is the internal reviewer's allow of a read-only query on its own card.
-func parkWatchReviewerAllowed(ix proto.Interaction, input parkWatchPermission, r proto.Resolution) bool {
-	return r.AnsweredBy == proto.AnsweredByAssistant && r.Allow != nil && *r.Allow && !r.Late && !r.Dismiss && !r.Cancel &&
-		!ix.DecisionClass.Valid() && input.Scope == parkWatchScopeReviewer && input.Reviewer != "" &&
-		input.Requester == ix.SessionID && input.Reviewer != input.Requester
 }

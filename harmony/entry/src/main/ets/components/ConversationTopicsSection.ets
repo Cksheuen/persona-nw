@@ -30,6 +30,7 @@ import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironm
 export struct ConversationTopicsHeaderBadge {
   @Require @Param model: ClientModel;
   @Require @Param conversationId: string;
+  @Param pinned: boolean = false;
   @Event onOpen: () => void = () => {};
 
   @Local private env: NativeEnvironment = nativeEnvironment;
@@ -61,7 +62,7 @@ export struct ConversationTopicsHeaderBadge {
   }
 
   build() {
-    if (this.cell.badge.shown) {
+    if (this.pinned || this.cell.badge.shown) {
       Stack({ alignContent: Alignment.TopEnd }) {
         Button({ type: ButtonType.Circle }) {
           SymbolGlyph($r('sys.symbol.list_bullet'))

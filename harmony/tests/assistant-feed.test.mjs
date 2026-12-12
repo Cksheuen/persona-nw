@@ -5,7 +5,7 @@ import {readFileSync} from 'node:fs';
 
 registerHooks({
   resolve(specifier, context, next) {
-    if (context.parentURL?.endsWith('.ets') && ['../core/OutboundSenders', '../core/TransportPolicy', '../core/SurfaceStream', '../core/ViewExpr', '../core/FeedTailProtocol'].includes(specifier)) {
+    if (context.parentURL?.endsWith('.ets') && ['../core/OutboundSenders', '../core/ChatDiagnostics', '../core/TransportPolicy', '../core/SurfaceStream', '../core/ViewExpr', '../core/FeedTailProtocol'].includes(specifier)) {
       return {url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true};
     }
     if (context.parentURL?.endsWith('.ets') && specifier.startsWith('.')) {
@@ -602,6 +602,79 @@ test('only a real failed-start receipt with the server retry facts can be retrie
     assert.equal(feed.canRetryReceipt(failedReceipt.id, failedTodo.id), false);
   }
   assert.equal(feed.canRetryReceipt('not-the-clicked-receipt', failedTodo.id), false);
+});
+
+test('Retry and Continue index a snapshot once across 2,000 receipts with equal timestamps', async (t) => {
+  const {feed} = await opened(async () => feedPage(), {sessions: [listedSession()]});
+  const linked = [{machine_id: 'machine-receipt', session_id: 'session-receipt'}];
+  const failed = {done_at: timestamp, start_error: 'unavailable'};
+  for (const sharedTask of [false, true]) {
+    const rows = Array.from({length: 2000}, (_, i) => {
+      const todoId = sharedTask ? 'shared' : 'task-' + i;
+      return receipt('receipt-' + i, todoId, i % 2 === 0 ? 'failed' : 'interrupted');
+    });
+    feed.todos = rows.map((row, i) => receiptTodo({id: row.ref, ...(i % 2 === 0 ? failed : {agents: linked})}));
+    let reads = 0;
+    feed.items = new Proxy(rows, {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+        return Reflect.get(target, key, receiver);
+      }
+    });
+    for (const [i, row] of rows.entries()) {
+      assert.equal(feed.canRetryReceipt(row.id, row.ref), !sharedTask && i % 2 === 0);
+      assert.equal(feed.canContinueReceipt(row.id, row.ref), !sharedTask && i % 2 === 1);
+    }
+    t.diagnostic(rows.length + ' receipts, ' + (sharedTask ? 1 : rows.length) + ' tasks, ' + reads + ' feed row visits');
+    assert.ok(reads >= rows.length && reads <= 2 * rows.length, 'bounded feed row visits: ' + reads);
+  }
+});
+
+test('indexed feed helpers preserve blocked pinned views and dedupe task cards', () => {
+  const feed = new AssistantFeedModel();
+  feed.conversationId = conversationId;
+  feed.owner = managerId;
+  feed.items = [
+    {id: 'item-1', kind: 'task', title: 'Alpha', ref: 'todo-1', conversation: conversationId, manager: managerId},
+    {id: 'item-2', kind: 'task', title: 'Beta', ref: 'todo-2', conversation: conversationId, manager: managerId}
+  ];
+  feed.todos = [
+    {id: 'todo-1', title: 'First todo', origin: conversationId, manager: managerId},
+    {id: 'todo-2', title: 'Second todo', origin: conversationId, manager: managerId}
+  ];
+  feed.directoryTodos = [{id: 'todo-dir', title: 'Directory todo', conversation_id: conversationId}];
+  feed.viewBlocks = ['view-blocked'];
+  feed.views = {
+    'view-blocked': {id: 'view-blocked', pin: 'top', conversation: conversationId, version: 5},
+    'view-active': {id: 'view-active', pin: 'top', conversation: conversationId, version: 3}
+  };
+  assert.equal(feed.itemById('item-2')?.title, 'Beta');
+  assert.equal(feed.todo('todo-1')?.title, 'First todo');
+  assert.equal(feed.directoryTodoById('todo-dir')?.title, 'Directory todo');
+  assert.equal(feed.pinnedTopView()?.id, 'view-active');
+  feed.viewBlocks = [];
+  assert.equal(feed.pinnedTopView()?.id, 'view-blocked');
+  feed.taskCards = [
+    {id: 'card-1', todo_id: 'todo-1'},
+    {id: 'card-duplicate', todo_id: 'todo-1'}
+  ];
+  assert.deepEqual(feed.taskCardsForConversation().map(card => [card.id, card.todo_id]),
+    [['card-1', 'todo-1'], ['todo:todo-2', 'todo-2']]);
+});
+
+test('receipt recovery compares different IDs and selects the first receipt in scope', async () => {
+  const todo = receiptTodo({done_at: timestamp, start_error: 'unavailable'});
+  const current = receipt('receipt', todo.id, 'failed');
+  const {feed} = await opened(async call => call.path.includes('/feed') ? feedPage([current]) : {todos: [todo]});
+  const older = {...receipt('other', todo.id, 'failed'), at: '2026-11-10T10:00:00Z'};
+  const newerCopy = {...current, at: '2026-11-12T10:00:00Z'};
+  feed.items = [{...current, kind: 'message'}, {...current, ref: 'elsewhere'}, {...current, manager: 'elsewhere'},
+    {...current, conversation: 'elsewhere'}, current, newerCopy, older];
+  assert.equal(feed.canRetryReceipt(current.id, todo.id), true, 'a newer copy of the same receipt ID is not a competitor');
+  feed.items = [...feed.items, {...older, at: timestamp}];
+  assert.equal(feed.canRetryReceipt(current.id, todo.id), false, 'another ID now ties the first matching receipt');
+  feed.items = [{...current, manager: 'elsewhere'}];
+  assert.equal(feed.canRetryReceipt(current.id, todo.id), false);
 });
 
 test('receipt recovery admits retry and continue after their own pending journal but rejects an existing one', async () => {

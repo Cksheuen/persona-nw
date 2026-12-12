@@ -41,5 +41,7 @@
   "status_done": "完了",
   "verb_denied": "拒否",
   "no_content": "内容がありません",
-  "diff_skipped_other": "{count} 行省略"
+  "diff_skipped_other": "{count} 行省略",
+  "borrow_chip": "今回のみ · {space}",
+  "borrow_note": "「{space}」スペースをこの回答だけ一時的に読み取り専用で借りています。メモリ・ナレッジベース・検索には保存しません。"
 }

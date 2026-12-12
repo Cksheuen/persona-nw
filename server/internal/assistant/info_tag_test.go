@@ -18,36 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/testkit"
 )
 
-// The tagging prompt (#13246), byte for byte, with and without a track's focus; the text goes as the user message
-// as it is; an answer keeps only the categories the manager knows, each once, in order.
-func TestInfoTagPrompt(t *testing.T) {
-	ctx := context.Background()
-	m := &infoTagModel{answer: `{"categories":["Finance","someday","emotion","finance"," legal_id "]}`}
-	got, err := tagInfoWith(ctx, m, "qa: a placeholder turn about a monthly budget", nil)
-	if err != nil || !slices.Equal(got, []string{categoryEmotion, categoryFinance, categoryLegalID}) {
-		t.Fatalf("tagged %v, %v", got, err)
-	}
-	if _, err := tagInfoWith(ctx, m, "qa: another placeholder", []string{categoryHealth, categoryFinance}); err != nil {
-		t.Fatal(err)
-	}
-	golden(t, "info_tag", m.system[0])
-	golden(t, "info_tag.focus", m.system[1])
-	if m.user[0] != "qa: a placeholder turn about a monthly budget" {
-		t.Errorf("user message = %q", m.user[0])
-	}
-	m.answer = `{"categories":[]}`
-	if got, err := tagInfoWith(ctx, m, "qa: general", nil); err != nil || len(got) != 0 {
-		t.Errorf("general text = %v, %v", got, err)
-	}
-	m.err = errors.New("qa: model down")
-	if _, err := tagInfoWith(ctx, m, "qa: general", nil); err == nil {
-		t.Error("a failed call tags nothing and says so")
-	}
-}
-
-// A conversation's categories (#13246): its track's default categories, which nobody takes away, and what was tagged
-// since; a tagger only adds, the user takes one away for good unless they add it back; a store that cannot be read
-// says the categories are not all known.
+// Conversation categories combine the track floor and tags; only users remove categories, and store failures make the result unknown.
 func TestConversationCategories(t *testing.T) {
 	ctx := context.Background()
 	st := &infoCategoryMemStore{trackRegistryStore: &trackRegistryStore{memStore: &memStore{}, rows: []db.Track{
@@ -61,7 +32,7 @@ func TestConversationCategories(t *testing.T) {
 		{MachineID: "qa-machine", SessionID: "qa-health-1", Space: SpaceHealth}})
 	cats := func(sid string) []string {
 		t.Helper()
-		got, ok := s.conversationCategories(ctx, sid)
+		got, _, ok := infoTagOf(s).CategoryState(ctx, sid)
 		if !ok {
 			t.Fatalf("%s: categories not known", sid)
 		}
@@ -80,7 +51,7 @@ func TestConversationCategories(t *testing.T) {
 		}
 	}
 	must(s.tagConversation(ctx, "qa-plain-1", []string{categoryFinance, "someday"}, infoTaggedByModel, ""))
-	must(s.tagConversation(ctx, "qa-health-1", []string{categoryEmotion}, infoTaggedByAgent, ""))
+	must(s.tagConversation(ctx, "qa-health-1", []string{categoryEmotion}, "agent", "")) // an agent tags too
 	if got := cats("qa-plain-1"); !slices.Equal(got, []string{categoryFinance}) {
 		t.Errorf("tagged plain = %v", got)
 	}
@@ -98,34 +69,21 @@ func TestConversationCategories(t *testing.T) {
 	if got := cats("qa-health-1"); !slices.Contains(got, categoryHealth) {
 		t.Errorf("the health space's floor went away: %v", got)
 	}
-	must(s.tagConversation(ctx, "qa-plain-1", []string{categoryFinance}, infoTaggedByUser, ""))
+	must(s.tagConversation(ctx, "qa-plain-1", []string{categoryFinance}, db.InfoCategoryByUser, ""))
 	if got := cats("qa-plain-1"); !slices.Equal(got, []string{categoryFinance}) {
 		t.Errorf("the user added it back: %v", got)
 	}
 	st.readErr = errors.New("qa: store down")
-	if got, ok := s.conversationCategories(ctx, "qa-finance-1"); ok || !slices.Equal(got, []string{categoryFinance}) {
+	if got, _, ok := infoTagOf(s).CategoryState(ctx, "qa-finance-1"); ok || !slices.Equal(got, []string{categoryFinance}) {
 		t.Errorf("unreadable store = %v (%v), want the floor and not known", got, ok)
-	}
-}
-
-// The text tagged of a turn: what the user said, then the reply, at most infoTagTurnText runes.
-func TestInfoTagTurn(t *testing.T) {
-	if got := infoTagTurn("  ask ", " reply  "); got != "ask\n\nreply" {
-		t.Errorf("turn = %q", got)
-	}
-	if got := infoTagTurn("", ""); got != "" {
-		t.Errorf("empty turn = %q", got)
-	}
-	if n := len([]rune(infoTagTurn("q", string(make([]rune, 2000))))); n != infoTagTurnText {
-		t.Errorf("long turn has %d runes", n)
 	}
 }
 
 // A completed turn may be tagged by a slow Responses stream after the old 30-second deadline (every budget at 1/k: testkit.Scale).
 func TestInfoTagSettledTurnWaitsForSlowResponse(t *testing.T) {
-	turn, gate, k := infoTagTurnTimeout, outboundPrivacyTimeout, testkit.Scale(5) // the stream still outlasts gate/k and infoTagExitTimeout
-	infoTagTurnTimeout, outboundPrivacyTimeout = turn/k, gate/k
-	t.Cleanup(func() { infoTagTurnTimeout, outboundPrivacyTimeout = turn, gate })
+	turn, gate, k := *infoTagTurnTimeout, outboundPrivacyTimeout, testkit.Scale(5) // the stream still outlasts gate/k and infoTagExitTimeout
+	*infoTagTurnTimeout, outboundPrivacyTimeout = turn/k, gate/k
+	t.Cleanup(func() { *infoTagTurnTimeout, outboundPrivacyTimeout = turn, gate })
 	testInfoTagSettledResponse(t, 45*time.Second/k, 31*time.Second/k, true)
 }
 
@@ -160,7 +118,7 @@ func testInfoTagSettledResponse(t *testing.T, parentBudget, streamDelay time.Dur
 	ctx, cancel := context.WithTimeout(t.Context(), parentBudget)
 	defer cancel()
 	s.infoTagTurnEnded(ctx, "qa-main")
-	s.infoTagTurnSettled(ctx, "qa-machine", "qa-main")
+	infoTagOf(s).TurnSettled(ctx, "qa-machine", "qa-main")
 	select {
 	case <-started:
 	default:
@@ -169,7 +127,7 @@ func testInfoTagSettledResponse(t *testing.T, parentBudget, streamDelay time.Dur
 	if !wantTag && !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		t.Fatal("the parent deadline did not expire")
 	}
-	cats, _ := s.conversationCategories(t.Context(), "qa-main")
+	cats, _, _ := infoTagOf(s).CategoryState(t.Context(), "qa-main")
 	if slices.Contains(cats, categoryFinance) != wantTag || s.infoTagWaiting.Has("qa-main") == wantTag {
 		t.Fatalf("settled categories = %v, pending = %t, want saved tag = %t", cats, s.infoTagWaiting.Has("qa-main"), wantTag)
 	}

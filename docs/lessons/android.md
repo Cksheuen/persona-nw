@@ -1,5 +1,19 @@
 # Lessons: Android
 
+## A responsive widget knows its page size at the point of the tap
+
+The launcher picks a RemoteViews variant from the size map. Passing the widget ID alone makes it easy to advance
+by the wrong capacity. Give each instance its own request code and each capacity a distinct intent identifier.
+Extras alone do not distinguish pending intents. Clamp the page independently for each variant without writing
+during layout construction. Test the actual host selection at fractional sizes and right above and below each step.
+
+## A widget update can be caused by its own worker
+
+WorkManager can enable and disable its reschedule receiver around a one-time job. On some launchers the resulting
+package change sends another widget update. Unique work alone cannot coalesce it once the previous job has finished.
+Record automatic attempts before enqueueing, including failures. A repeated broadcast can redraw cached data without
+another fetch. Keep manual refresh independent and check the job count after a real launcher add and resize.
+
 ## A delayed settings GET must not undo an acknowledged PUT (#12680)
 
 A pull-to-refresh can remain pending while a settings switch is saved. Protecting the credential form alone does not
@@ -351,6 +365,17 @@ Test delayed reads, delayed writes, new messages during writes, pairing replacem
 Virtual-clock request timings prove ordering and request counts, not phone frame times or production latency. Run filesystem-backed
 restoration waits with a real timeout: a virtual timeout can fire before the IO dispatcher gets a turn.
 
+## A default method the production binding forgets compiles and fails silently (#30205)
+
+Contract interfaces give newer methods an Unsupported or null default so older fakes keep compiling. A hand-written
+production binding (the Hilt wrappers in `MachineManagementModule`) that does not override such a method still compiles,
+and the shipped app quietly takes the default, while feature tests and screenshots on fakes pass. Switch all models never
+showed on a phone because the model configuration binding did not forward `switchSources`, `switchAll` and
+`restoreOverrides`, and because its gate read the plain catalog, which never carries `switch_all` (only
+`?view=inheritance` does). Make the binding a named class and test it with a `java.lang.reflect.Proxy` delegate: every
+call must reach the delegate, and the test's list of calls must equal the interface's methods, so a new method fails it
+(`ForwardingModelConfigurationTest`). Test a gate's request path against the real HTTP client, not a fake catalog.
+
 ## Host-owned lifecycle controls need real application wiring (#2397)
 
 A fake `ExtensionManagement` can make Auto-upgrade tests pass while the application's handwritten facade silently uses the interface's
@@ -449,6 +474,8 @@ Pitfalls in the new multi-module Android App (`android/`, `docs/android/android.
 - `am start -W` can exit successfully while reporting `Status: timeout` (#21885). Check the launch report before resetting frame counters or swiping, so frames from another screen do not enter the requested scenario's report.
 - Validate every name in a performance capture's `ONLY` filter before contacting ADB (#23366). The build comparison offers
   `chat` only with a `CHAT` session. A silently skipped scenario can make an old report look like a new measurement.
+  Validate the entire ordered style list before ADB as well (#29766). An invalid later style can leave a partial
+  report and stop the app after earlier styles have already run.
 - A page-wait loop cannot bound a blocking `uiautomator dump` on its own (#23182). Pass the remaining wait time to the ADB subprocess so a stalled dump cannot outlive the wait or supply a late observation.
 - Several causes of Android page-switch flicker (isolated frame by frame 2026-11-01): ① Nav3 `NavDisplay` composes only the current tab; changing `key(selected)` rebuilds the whole page, flashing empty state, spinner,
   and "No messages yet" in sequence. Keep visited tabs composed but unplaced while hidden, and disable their back handling with `rememberNavigationEventDispatcherOwner(enabled = false)`.

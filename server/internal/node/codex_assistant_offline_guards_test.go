@@ -235,7 +235,7 @@ func TestOfflineCodexAssistantScopedManager(t *testing.T) {
 		if got := n.resolvedCodexAssistantDir(other, sessionState{}, pass); got != "" {
 			t.Fatalf("claimed another manager's directory %q with pass=%t", got, pass != nil)
 		}
-		if got := n.resolvedCodexAssistantDir(own, sessionState{}, pass); got != n.sessionScope.dir {
+		if got := n.resolvedCodexAssistantDir(own, sessionState{}, pass); !sameOnDisk(got, n.sessionScope.dir) { // as found on disk
 			t.Fatalf("scoped directory = %q with pass=%t, want %q", got, pass != nil, n.sessionScope.dir)
 		}
 	}

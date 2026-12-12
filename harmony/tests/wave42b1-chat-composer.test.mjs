@@ -509,7 +509,8 @@ test('Fix 3-7: Attachment batch/paste queue, collapsed field hold, supervision p
   assert.equal(conv.includes("Stack().width('100%').height('100%')"), false);
   assert.ok(conv.includes("id('chat.composer.hold_catcher')"));
   assert.ok(conv.includes(".zIndex(1)"));
-  assert.ok(conv.includes(".zIndex(2).onClick(() => this.expandDraftEditor()).id('chat.expand')"));
+  assert.ok(conv.includes("this.inlineExpandButton()"));
+  assert.ok(conv.includes(".onClick(() => this.expandDraftEditor()).id('chat.expand')"));
   assert.ok(conv.includes('SourceTool.Pen'));
   assert.ok(conv.includes('if (entry.item.message!.role === \'assistant\') AssistantMessage('));
   assert.ok(conv.includes('handleChatLink('));

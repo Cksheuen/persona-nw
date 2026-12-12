@@ -596,8 +596,7 @@ GO_GUARD_TESTS='^(TestHubAnswersOnlyItsOwnRoutes|TestHubDoesNotImportTheManager|
 '|TestOneBuild|TestPersonaHubDoesNotLinkTheManager|TestPersonaManagerDoesNotLinkTheHub'\
 '|TestPersonaNodeDoesNotLinkTheHubOrTheManager'\
 '|TestGolden.*|TestNoWholeListMCPToolGoldens|TestWireSamples|TestRouteScopes|TestEveryExtensionRouteIsBounded'\
-'|TestPromptSizeRatchet|TestSupervisionPolicySizeBudget|TestModelPurposesDescribeThemselves'\
-'|TestRepositoryRetrievalGuidanceContract)$'
+'|TestPromptSizeRatchet|TestSupervisionPolicySizeBudget|TestModelPurposesDescribeThemselves)$'
 
 # job_go_guards runs both guard commands, the second one also when the first failed, so one run names every failure.
 # In diff mode the first runs with CI_BASE_SHA set to the merge-base check-fast resolved, so archguard's

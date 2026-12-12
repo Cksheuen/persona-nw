@@ -341,7 +341,7 @@ computer's Engine page; iOS in #19335). The manager keeps it per computer in set
 (`docs/protocol/protocol.md`, "Engines"); the clients show the switch exactly where it is sent. Taking Orca out of the set keeps the
 switch's value but stops it applying.
 
-With it on, the manager (`server/internal/assistant/orca_chat_default.go`, in `agents.start_params`, the step every New Agent start an
+With it on, the manager (`server/internal/assistant/models/orca_chat_default.go`, in `agents.start_params`, the step every New Agent start an
 app makes goes through) sends a start to the computer's Orca chat launcher of the same provider (`orca-claude` / `orca-codex`,
 "Starting a chat" in `docs/integrations/orca.md`) when all of these hold:
 
@@ -714,9 +714,37 @@ all talk to that server. With T3 Code enabled, the node runs an in-process runti
   T3 Code rows alone. Threads started before this keep their titles until renamed (T3 Code's Regenerate title names them). Checked
   against a T3 Code 0.1.11 server: its `t3_thread_launch` takes no `generateTitle`, and `regenerate_title` and a rename of a full-access
   thread went through with a full-access session.
-- **Interrupting and closing**: Stop is `t3_thread_interrupt`, which the bridge's session's ceiling allows only for threads at approval-required; a
-  thread above it is stopped with a full-access session signed in for that stop (`Persona stop <id>`) and revoked after it, as an answer
-  is (above); measured on T3 Code 0.1.11, the bridge's own session is refused there (`runtime_mode_escalation_denied`). A stop whose
+- **Queued messages and Send now** (`node/t3codebridge_queue.go`, #30129): a message to a busy thread waits in T3 Code's own queue
+  (`queued: true`, above). Each thread's queue is listed on its row (`Session.queued`, [runtimes.md](runtimes.md)), so the apps show it
+  above the composer: read with `t3_queue` (`action: "list"`: each queued run's id, its text cut at 1,000 characters and whether it was
+  cut; a message of pictures or files only, whose text T3 Code fills in, shows as `""`), on the refreshes the bridge already makes, for at
+  most 16 threads a refresh: the live ones, those whose queue was not empty, and others only once they changed since their queue was read
+  (each once as the bridge starts). The bridge declares `caps.queue_send_now`, and Send now (`session.queue.send_now`) goes by what
+  T3 Code does with its queue:
+  - **While a turn runs** and nothing queued is held, the turn is interrupted without `stop` (`t3_thread_interrupt`, as Stop is sent
+    above the bridge's ceiling): T3 Code ends that turn only, keeps the thread's delegated tasks and starts the queue's head next.
+  - **Once the queue is held**: Stop (below) is T3 Code's `thread.stop`, which marks every queued run `queueHeld`, and a message queued
+    behind a turn started after it is held too. T3 Code offers no public call that resumes a held queue (its `queue.resume` and
+    `queued-run.start` are internal; the t3 command line has only `list`, `start`, `send` and `show`). So the bridge takes every queued
+    message out with `t3_queue` `cancel`, first and in order, then sends each again with its ordinary send (`t3 thread send`), in
+    order: the first starts a turn on the stopped thread, and the rest queue behind it, not held, as nothing held is left; a turn that
+    runs meanwhile is then interrupted without `stop`, so they go now. A message T3 Code cut in its list is read whole first
+    (`action: "read"`, up to 16,000 characters). Above the bridge's ceiling, one full-access session signed in for the request
+    (`Persona send-now <id>`) does the cancels and is revoked after; the interrupt goes as Stop's does.
+  - `t3_queue` says neither whether a run is held nor what its message carries besides its text. T3 Code's state database does (the
+    runs' `queueHeld`, the messages' `attachments` and `context`), and the bridge reads the thread's queued runs there read-only, as
+    for a thread's Claude conversation (above), only for a Send now. A held queue with a message that carries more than its text
+    (pictures, files, context references) or that T3 Code queued itself (a delegated task's result, a notification, a scheduled task)
+    is refused whole, nothing moved (`t3code_send_now_unmovable`); so is a held queue the bridge cannot check
+    (`t3code_send_now_unchecked`: no database, another schema). Each says to send them from T3 Code, where its own Send now takes
+    them. A thread with nothing queued is refused with `nothing_queued`; a thread above the ceiling for which the sign-in fails with
+    `t3code_send_now_access`. A message taken out that could not be sent again fails as not known to be delivered.
+  - T3 Code itself lets held messages a client other than its web or phone app queued (Persona's among them) go once a later turn on
+    the thread ends without being interrupted; a message the owner sends from T3 Code's app lets the whole held queue go.
+- **Interrupting and closing**: Stop is `t3_thread_interrupt` with `stop: true`, T3 Code's `thread.stop`: the turn ends, the
+  thread's delegated tasks stop and its queue is held (listed and sent with Send now, above). The bridge's session's ceiling allows
+  it only for threads at approval-required; a thread above it is stopped with a full-access session signed in for that stop
+  (`Persona stop <id>`) and revoked after it, as an answer is (above); measured on T3 Code 0.1.11, the bridge's own session is refused there (`runtime_mode_escalation_denied`). A stop whose
   sign-in fails is refused with a line saying to stop the thread in T3 Code. Closing archives the thread (`t3_thread_organize`), which
   the same ceiling holds to threads at approval-required: a thread above it, every thread Persona starts in T3 Code's default full
   access among them, is archived with a full-access session signed in for that close (`Persona close <id>`) and revoked after it, and
@@ -724,7 +752,7 @@ all talk to that server. With T3 Code enabled, the node runs an in-process runti
   refused there and the close failed.
 - **Tokens**: every token stays on this computer, in the node's memory: the bridge's own session, issued with the t3 command line and
   revoked when the bridge stops (the engine is switched away from T3 Code, the node stops), and each full-access session, signed in on
-  the loopback origin for one message with pictures, start, answer, stop, steer, rename, title or close request and revoked right after it, found by its name in
+  the loopback origin for one message with pictures, start, answer, stop, steer, send-now, rename, title or close request and revoked right after it, found by its name in
   `t3 auth session list`. None is written to disk or sent to the hub. A full-access session a node that died left behind is listed in
   T3 Code's Settings › Sharing & access under its name.
 - **Not supported**: answering approvals (T3 Code's MCP tools cannot; they show as Needs you and are answered in T3 Code), changing a

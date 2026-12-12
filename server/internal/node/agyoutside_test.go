@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -248,6 +249,120 @@ func TestAgyTerminalEnv(t *testing.T) {
 	if env := AgyTerminalEnv(kept, "abc"); len(env) != 2 || env[0] != agyServerTokenEnv+"=old" {
 		t.Fatalf("env %v", env)
 	}
+}
+
+func TestAgyTerminalEnvReplacesEmptyAndWhitespaceToken(t *testing.T) {
+	t.Run("empty_value_is_replaced", func(t *testing.T) {
+		got := AgyTerminalEnv([]string{agyServerTokenEnv + "=", "HOME=/h"}, "abc")
+		want := []string{"HOME=/h", agyServerTokenEnv + "=abc"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	})
+
+	t.Run("whitespace_value_is_replaced", func(t *testing.T) {
+		got := AgyTerminalEnv([]string{"HOME=/h", agyServerTokenEnv + "=   \t"}, "abc")
+		want := []string{"HOME=/h", agyServerTokenEnv + "=abc"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	})
+
+	t.Run("empty_prefix_before_valid_token_is_stripped", func(t *testing.T) {
+		got := AgyTerminalEnv([]string{agyServerTokenEnv + "=", agyServerTokenEnv + "=old", "HOME=/h"}, "abc")
+		want := []string{agyServerTokenEnv + "=old", "HOME=/h"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	})
+
+	t.Run("does_not_mutate_caller_backing_array", func(t *testing.T) {
+		backing := []string{"HOME=/h", "SENTINEL=keep"}
+		got := AgyTerminalEnv(backing[:1], "abc")
+		want := []string{"HOME=/h", agyServerTokenEnv + "=abc"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+		if backing[1] != "SENTINEL=keep" {
+			t.Fatalf("caller backing array mutated: backing[1] = %q", backing[1])
+		}
+	})
+}
+
+func TestAgyOutsideReachablePreservesCacheAndTTLOnProbeError(t *testing.T) {
+	t.Run("preserves_last_scan_on_listProcs_error", func(t *testing.T) {
+		n, _, _ := herdrNode(t)
+		fakeAgyTerminal(t, "tok-1", http.StatusOK)
+		withAgyBrainOpen(t, map[string][]int{agyTestID: {4242}}, true)
+		if !n.agyOutsideReachable(agyTestID) {
+			t.Fatal("not reachable after initial whole scan")
+		}
+		var calls int
+		agyListProcs = func(context.Context) (map[int]proc, error) {
+			calls++
+			return nil, errors.New("ps failed")
+		}
+		n.agyOutside.at = time.Time{} // expire TTL
+		if !n.agyOutsideReachable(agyTestID) {
+			t.Fatal("transient listProcs error wiped cached reachable holder")
+		}
+		if !n.agyOutsideReachable(agyTestID) {
+			t.Fatal("second call within TTL lost cached reachable holder")
+		}
+		if calls != 1 {
+			t.Fatalf("listProcs calls within TTL = %d, want 1", calls)
+		}
+	})
+
+	t.Run("preserves_last_scan_on_brain_probe_failure", func(t *testing.T) {
+		n, _, _ := herdrNode(t)
+		fakeAgyTerminal(t, "tok-1", http.StatusOK)
+		withAgyBrainOpen(t, map[string][]int{agyTestID: {4242}}, true)
+		if !n.agyOutsideReachable(agyTestID) {
+			t.Fatal("not reachable after initial whole scan")
+		}
+		withAgyBrainOpen(t, nil, false)
+		n.agyOutside.at = time.Time{} // expire TTL
+		if !n.agyOutsideReachable(agyTestID) {
+			t.Fatal("transient brain probe failure wiped cached reachable holder")
+		}
+	})
+
+	t.Run("honors_ttl_after_cold_probe_error", func(t *testing.T) {
+		n, _, _ := herdrNode(t)
+		oldProcs := agyListProcs
+		t.Cleanup(func() { agyListProcs = oldProcs })
+		var calls int
+		agyListProcs = func(context.Context) (map[int]proc, error) {
+			calls++
+			return nil, errors.New("ps failed")
+		}
+		if n.agyOutsideReachable(agyTestID) {
+			t.Fatal("unexpected reachable on failed cold scan")
+		}
+		if n.agyOutsideReachable(agyOtherTestID) {
+			t.Fatal("unexpected reachable on second cold-error lookup")
+		}
+		if calls != 1 {
+			t.Fatalf("cold listProcs error bypassed TTL: calls = %d, want 1", calls)
+		}
+	})
+
+	t.Run("clears_cache_when_valid_empty_scan_succeeds", func(t *testing.T) {
+		n, _, _ := herdrNode(t)
+		fakeAgyTerminal(t, "tok-1", http.StatusOK)
+		withAgyBrainOpen(t, map[string][]int{agyTestID: {4242}}, true)
+		if !n.agyOutsideReachable(agyTestID) {
+			t.Fatal("not reachable after initial whole scan")
+		}
+		agyListProcs = func(context.Context) (map[int]proc, error) {
+			return map[int]proc{}, nil
+		}
+		n.agyOutside.at = time.Time{} // expire TTL
+		if n.agyOutsideReachable(agyTestID) {
+			t.Fatal("still reachable after valid empty scan")
+		}
+	})
 }
 
 // A call that went out and got no answer may have reached agy: it is said as maybe delivered, so the echo record stays

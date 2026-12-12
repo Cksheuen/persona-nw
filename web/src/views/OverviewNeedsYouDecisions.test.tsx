@@ -8,7 +8,7 @@ import { MANAGER_HEADER } from "../lib/manager-choice";
 import { reset } from "../lib/store";
 import type { Todo } from "../lib/todos";
 import * as atoms from "../ui/atoms";
-import { OverviewNeedsYouDecisions } from "./OverviewNeedsYouDecisions";
+import { DecisionRevalidationGroup, OverviewNeedsYouDecisions } from "./OverviewNeedsYouDecisions";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -320,5 +320,38 @@ describe("OverviewNeedsYouDecisions", () => {
     expect(host.textContent).toContain(t("assistant-decisionrow.chosen", { option: "Warm now" }));
     expect(toastSpy).not.toHaveBeenCalled();
     toastSpy.mockRestore();
+  });
+
+  it("renders the revalidation group collapsed with a separate count and keeps each row link reachable", async () => {
+    const stale: Todo = {
+      id: "todo_recheck_one",
+      title: "Old disk decision",
+      created_at: at,
+      updated_at: at,
+      lifecycle_state: "expired",
+      supervision: { supervisor: "dir-ops", state: "needs_user" },
+      ask: { outcome: "decide", asked_at: at, verdict: "Delete logs?" },
+      view: { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 },
+    };
+    act(() => root.render(<DecisionRevalidationGroup todos={[stale]} />));
+
+    const group = host.querySelector("[data-overview-recheck-group]")!;
+    expect(group).not.toBeNull();
+    expect(group.querySelector("[data-overview-recheck-count]")?.textContent).toBe("1");
+    const toggle = group.querySelector<HTMLButtonElement>("[data-overview-recheck-toggle]")!;
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    // The row and its /todos?id= link stay in the DOM even while the disclosure is collapsed.
+    const row = group.querySelector('[data-overview-decision="todo_recheck_one"]')!;
+    expect(row).not.toBeNull();
+    expect(row.getAttribute("data-decision-freshness")).toBe("recheck");
+    expect(row.querySelector<HTMLAnchorElement>("a")?.getAttribute("href")).toBe("/todos?id=todo_recheck_one");
+
+    await act(async () => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("renders nothing for an empty revalidation group", () => {
+    act(() => root.render(<DecisionRevalidationGroup todos={[]} />));
+    expect(host.querySelector("[data-overview-recheck-group]")).toBeNull();
   });
 });

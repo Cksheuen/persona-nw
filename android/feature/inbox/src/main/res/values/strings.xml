@@ -26,6 +26,7 @@
     <string name="inbox_jump_to">Jump to</string>
     <string name="inbox_fold_all">Collapse all</string>
     <string name="inbox_unfold_all">Expand all</string>
+    <string name="inbox_select_items">Select items</string>
     <string name="inbox_select_all">Select all</string>
     <string name="inbox_deselect_all">Deselect all</string>
     <string name="inbox_end_selection">End selection</string>

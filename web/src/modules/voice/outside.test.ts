@@ -219,4 +219,99 @@ describe("a live call outside its tab", () => {
     showOutside(null);
     expect(w2.close).toHaveBeenCalledTimes(1);
   });
+
+  it("resizes the open PiP window when avatar mode turns on or off after opening", async () => {
+    const win = {
+      closed: false,
+      innerWidth: 340,
+      innerHeight: 96,
+      outerWidth: 348,
+      outerHeight: 124,
+      resizeTo: vi.fn(),
+      close: vi.fn(() => void (win.closed = true)),
+      document: { head: { append: () => {} }, documentElement: { setAttribute: () => {} }, title: "" },
+      addEventListener: () => {},
+    };
+    const requestWindow = vi.fn(async () => win);
+    vi.stubGlobal("documentPictureInPicture", { requestWindow });
+    vi.stubGlobal("window", globalThis);
+    vi.stubGlobal("document", { head: { querySelectorAll: () => [] }, documentElement: { attributes: [] } });
+    const { openCallPip, showOutside } = await import("./outside");
+
+    let snap = { muted: false, avatarNegotiated: false, avatarEnabled: true, avatarState: "starting" };
+    const call = { getSnapshot: () => snap, setMuted: vi.fn() };
+    const outside = { call: call as never, label: "Persona", since: Date.now(), end: () => {} };
+
+    // Opened before `ready` negotiated avatar -> compact 340x96 window.
+    showOutside(outside);
+    openCallPip();
+    expect(requestWindow).toHaveBeenCalledWith({ width: 340, height: 96 });
+    await vi.waitFor(() => expect(pip.mounted).toBe(1));
+
+    // Avatar negotiates -> asks PiP window to resize to avatar size (including chrome delta 8x28).
+    snap = { muted: false, avatarNegotiated: true, avatarEnabled: true, avatarState: "live" };
+    showOutside(outside);
+    expect(win.resizeTo).toHaveBeenLastCalledWith(296 + 8, 356 + 28);
+
+    // Avatar state transiently goes off -> keeps avatar size (no jump without user action).
+    snap = { muted: false, avatarNegotiated: true, avatarEnabled: true, avatarState: "off" };
+    showOutside(outside);
+    expect(win.resizeTo).toHaveBeenCalledTimes(1);
+
+    // User toggles Show avatar off -> asks PiP window to shrink back to compact size.
+    snap = { muted: false, avatarNegotiated: true, avatarEnabled: false, avatarState: "live" };
+    showOutside(outside);
+    expect(win.resizeTo).toHaveBeenLastCalledWith(340 + 8, 96 + 28);
+
+    showOutside(null);
+    expect(win.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("under Reduce Motion opens and resizes the PiP window for the still poster, as PipCall lays it out", async () => {
+    const makeWin = () => {
+      const w = {
+        closed: false,
+        innerWidth: 340,
+        innerHeight: 96,
+        outerWidth: 340,
+        outerHeight: 96,
+        resizeTo: vi.fn(),
+        close: vi.fn(() => void (w.closed = true)),
+        document: { head: { append: () => {} }, documentElement: { setAttribute: () => {} }, title: "" },
+        addEventListener: () => {},
+      };
+      return w;
+    };
+    const win = makeWin();
+    const requestWindow = vi.fn(async () => (requestWindow.mock.calls.length > 1 ? makeWin() : win));
+    vi.stubGlobal("documentPictureInPicture", { requestWindow });
+    vi.stubGlobal("window", globalThis);
+    vi.stubGlobal("document", { head: { querySelectorAll: () => [] }, documentElement: { attributes: [] } });
+    vi.stubGlobal("matchMedia", (q: string) => ({ matches: q.includes("prefers-reduced-motion"), media: q }));
+    const { openCallPip, showOutside } = await import("./outside");
+
+    const base = { muted: false, avatarNegotiated: true, avatarEnabled: true, avatarState: "live" };
+    // The poster still loading: no square yet (PipCall shows none under Reduce Motion without a picture).
+    let snap: Record<string, unknown> = { ...base, avatarPosterState: "loading", avatarPoster: null };
+    const call = { getSnapshot: () => snap, setMuted: vi.fn() };
+    const outside = { call: call as never, label: "Persona", since: Date.now(), end: () => {} };
+    showOutside(outside);
+    openCallPip();
+    expect(requestWindow).toHaveBeenCalledWith({ width: 340, height: 96 });
+    await vi.waitFor(() => expect(pip.mounted).toBe(1));
+
+    // The poster is in: the window grows to the avatar square's size.
+    snap = { ...base, avatarPosterState: "ready", avatarPoster: "blob:p1" };
+    showOutside(outside);
+    expect(win.resizeTo).toHaveBeenLastCalledWith(296, 356);
+    showOutside(null);
+
+    // Opened with the poster already in: at the avatar square's size from the start.
+    const again = { ...outside, call: { getSnapshot: () => snap, setMuted: vi.fn() } as never };
+    showOutside(again);
+    openCallPip();
+    expect(requestWindow).toHaveBeenLastCalledWith({ width: 296, height: 356 });
+    await vi.waitFor(() => expect(pip.mounted).toBe(2));
+    showOutside(null);
+  });
 });

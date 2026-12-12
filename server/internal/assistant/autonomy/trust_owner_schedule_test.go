@@ -18,7 +18,7 @@ func TestEvaluateCallerOwnerConversationAndTrustedScheduleMatrix(t *testing.T) {
 	}
 
 	// 1. guided, model_led, empty and unknown tiers deny both roles exactly as before.
-	for _, policy := range []string{"", settings.OrchestrationGuided, settings.OrchestrationModelLed, "future_tier"} {
+	for _, policy := range []string{"", settings.OrchestrationGuided, settings.LegacyOrchestrationModelLed, "future_tier"} {
 		for name, cc := range map[string]CallerContext{"owner": owner(policy), "schedule": sched(policy)} {
 			if d := EvaluateCaller(cc); d.Allowed() || d.Reason() != "policy_not_autonomous" || d.Role() != "" {
 				t.Fatalf("%s policy=%q: allowed=%v role=%q reason=%q, want policy_not_autonomous", name, policy, d.Allowed(), d.Role(), d.Reason())

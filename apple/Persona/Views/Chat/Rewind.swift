@@ -206,8 +206,10 @@ private struct RewindDialogs: ViewModifier {
             .accessibleConfirmationDialog("Rewind to Here", isPresented: Binding(get: { menu.rewinding != nil }, set: { if !$0 { menu.rewinding = nil } }),
                                 titleVisibility: .visible, hasCancel: true, presenting: menu.rewinding) { ask in
                 if block.isEmpty {
-                    Button(Rewind.Restore.conversation.title) { menu.rewind?(ask.id, ask.text, .conversation) }
-                    if offer.code {
+                    if ask.restore != .codeAndConversation {
+                        Button(Rewind.Restore.conversation.title) { menu.rewind?(ask.id, ask.text, .conversation) }
+                    }
+                    if offer.code, ask.restore != .conversation {
                         Button(Rewind.Restore.codeAndConversation.title, role: .destructive) {
                             // The next question waits for this dialog to go: one presented while it leaves is dropped.
                             Task {

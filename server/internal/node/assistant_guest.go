@@ -28,15 +28,32 @@ import (
 // server (strict MCP config, no user's or extensions' servers), and only its own tools. The hub lists and runs only those
 // for it and gives it no live snapshot; the tools it has are kept in its sessionState.Guest.
 
-// maxGuestTools is the hub's bound (assistant/guest.go).
+// maxGuestTools is the hub's bound for ordinary extension/group/handoff guests (assistant/guest.go).
 const maxGuestTools = 8
+
+// maxMeetingGuestTools bounds MCP tools for a meeting room guest (meeting tools + scoped work lookups).
+const maxMeetingGuestTools = 24
+
+// meetingGuestDefaultBuiltinTools is the default read-only web search built-in exposed to Claude Code meeting
+// rooms; WebFetch is added only when the hub explicitly grants guest.web_read=true.
+// Local filesystem, shell, edit, agent, and skill tools remain stripped.
+const (
+	meetingGuestDefaultBuiltinTools = "WebSearch"
+	meetingGuestWebReadBuiltinTools = "WebSearch,WebFetch"
+)
 
 var guestToolName = lazyre.New(`^[a-z][a-z0-9_]{0,63}$`)
 
-// checkGuestTools: one to maxGuestTools tool names, plain identifiers (they go into --allowedTools).
-func checkGuestTools(tools []string) error {
-	if len(tools) == 0 || len(tools) > maxGuestTools {
-		return fmt.Errorf("a guest conversation takes 1 to %d tools", maxGuestTools)
+// checkGuestToolsForKind validates tools against kind's tool-count limit (maxMeetingGuestTools for meeting
+// rooms, maxGuestTools for all other guest kinds) and checks that every entry is a plain identifier
+// (they go into --allowedTools).
+func checkGuestToolsForKind(kind string, tools []string) error {
+	limit := maxGuestTools
+	if kind == guestMeeting {
+		limit = maxMeetingGuestTools
+	}
+	if len(tools) == 0 || len(tools) > limit {
+		return fmt.Errorf("a guest conversation takes 1 to %d tools", limit)
 	}
 	for _, t := range tools {
 		if !guestToolName.MatchString(t) {
@@ -46,11 +63,12 @@ func checkGuestTools(tools []string) error {
 	return nil
 }
 
-// guestParams is assistant.send's guest: the tools of Persona's it may use, and its kind ("" an extension's,
-// guestMeeting a meeting's room).
+// guestParams is assistant.send's guest: the tools of Persona's it may use, its kind ("" an extension's,
+// guestMeeting a meeting's room), and for meeting rooms whether read-only web built-ins are enabled.
 type guestParams struct {
-	Tools []string `json:"tools"`
-	Kind  string   `json:"kind,omitempty"`
+	Tools   []string `json:"tools"`
+	Kind    string   `json:"kind,omitempty"`
+	WebRead *bool    `json:"web_read,omitempty"`
 }
 
 // guestRuntimePolicy is the engine-agnostic isolation contract forwarded to an attested runtime advertising
@@ -85,8 +103,9 @@ var guestMeetingDir = compat.StateDir + "/guest-meeting"
 type guestKey struct{}
 
 type guestStart struct {
-	tools []string
-	kind  string
+	tools   []string
+	kind    string
+	webRead *bool
 }
 
 // withGuest marks ctx's assistant.send as starting a guest conversation with tools.
@@ -96,7 +115,17 @@ func withGuest(ctx context.Context, tools []string) context.Context {
 
 // withGuestKind is withGuest for a guest of kind.
 func withGuestKind(ctx context.Context, tools []string, kind string) context.Context {
-	return context.WithValue(ctx, guestKey{}, guestStart{tools: tools, kind: kind})
+	return withGuestSpec(ctx, tools, kind, nil)
+}
+
+// withGuestSpec is withGuestKind with an explicit optional web_read setting (honored for guestMeeting only).
+func withGuestSpec(ctx context.Context, tools []string, kind string, webRead *bool) context.Context {
+	var wr *bool
+	if webRead != nil {
+		v := *webRead
+		wr = &v
+	}
+	return context.WithValue(ctx, guestKey{}, guestStart{tools: tools, kind: kind, webRead: wr})
 }
 
 func guestFrom(ctx context.Context) []string {
@@ -107,6 +136,15 @@ func guestFrom(ctx context.Context) []string {
 func guestKindFrom(ctx context.Context) string {
 	g, _ := ctx.Value(guestKey{}).(guestStart)
 	return g.kind
+}
+
+func guestWebReadFrom(ctx context.Context) *bool {
+	g, _ := ctx.Value(guestKey{}).(guestStart)
+	return g.webRead
+}
+
+func meetingWebReadAllowed(kind string, webRead *bool) bool {
+	return kind == guestMeeting && webRead != nil && *webRead
 }
 
 type newIDKey struct{}
@@ -172,7 +210,13 @@ func (n *Node) assistantGuestPrepare(params json.RawMessage) (any, error) {
 		}
 	}
 	if a.Kind == guestMeeting {
-		return map[string]any{"cwd": dir, "kind": guestMeeting, "start_ids": true}, nil
+		return map[string]any{
+			"cwd":       dir,
+			"kind":      guestMeeting,
+			"start_ids": true,
+			"max_tools": maxMeetingGuestTools,
+			"web_read":  true,
+		}, nil
 	}
 	return map[string]any{"cwd": dir}, nil
 }
@@ -587,7 +631,7 @@ func (n *Node) guestSessionInfoLookup(id, fallbackCwd string, lookDisk bool, pas
 func (n *Node) validateGuestRuntimePolicy(isRoom bool, kind string, tools []string, cwd string) error {
 	cwd = strings.TrimSpace(cwd)
 	kind = strings.TrimSpace(kind)
-	if checkGuestTools(tools) != nil || (isRoom && kind != guestMeeting) || (kind != "" && !guestToolName.MatchString(kind)) ||
+	if checkGuestToolsForKind(kind, tools) != nil || (isRoom && kind != guestMeeting) || (kind != "" && !guestToolName.MatchString(kind)) ||
 		cwd == "" || !filepath.IsAbs(cwd) || n.isOwnerAssistantOrSpacePath(cwd) {
 		if isRoom {
 			return errRoomRecord
@@ -891,7 +935,7 @@ func (n *Node) localGuestLauncherBootstrap(ctx context.Context, c net.Conn, laun
 	if p == nil || !p.guest || p.agent != "claude" || !p.attributable() || p.hasStarted() || p.guestLaunchDone.Load() {
 		return nil, false
 	}
-	if isGuest, _, _, guestTools, _ := n.guestSessionInfo(id, p.cwd); !isGuest || checkGuestTools(guestTools) != nil {
+	if isGuest, _, kind, guestTools, _ := n.guestSessionInfo(id, p.cwd); !isGuest || checkGuestToolsForKind(kind, guestTools) != nil {
 		return nil, false
 	}
 	if p.launcher == "" || p.launcher == "claude" {
@@ -1196,11 +1240,11 @@ func (n *Node) guestMCPSessionID(id string) string {
 
 // guestToolAllowed reports whether toolName is permitted for a guest session (defense-in-depth on node).
 func (n *Node) guestToolAllowed(id, toolName string) bool {
-	isGuest, _, _, tools, _ := n.guestSessionInfo(id, "")
+	isGuest, _, kind, tools, _ := n.guestSessionInfo(id, "")
 	if !isGuest {
 		return true
 	}
-	if checkGuestTools(tools) != nil {
+	if checkGuestToolsForKind(kind, tools) != nil {
 		return false
 	}
 	return slices.Contains(tools, compat.MCPToolIdentity(toolName))
@@ -1219,13 +1263,25 @@ func (n *Node) findGuestRoomSession(roomID string) string {
 }
 
 // guestMCPAndTools are a guest conversation's process flags: Persona's MCP server alone, told it is a guest's, and
-// only its tools allowed.
-func (n *Node) guestMCPAndTools(id string, tools []string, legacyMCP bool) []string {
+// only its tools allowed. Meeting rooms expose WebSearch by default and add WebFetch only when the hub
+// explicitly requests web_read=true; ordinary guests always keep --tools empty, and local shell, file, edit,
+// agent, and skill tools always remain stripped.
+func (n *Node) guestMCPAndTools(id, kind string, tools []string, webRead bool, legacyMCP bool) []string {
 	env := assistantMCPEnv(id, n.dir)
 	env["PERSONA_GUEST"] = "1"
 	mcp, _ := json.Marshal(map[string]any{"mcpServers": compat.MCPRegistrationServers(map[string]any{"persona": map[string]any{"command": n.bin, "args": []string{"mcp"}, "env": env}}, legacyMCP)})
 	allowed := compat.MCPAllowedToolNames(tools, legacyMCP)
-	return []string{"--mcp-config", string(mcp), "--strict-mcp-config", "--tools", "", "--allowedTools", strings.Join(allowed, ",")}
+	builtins := ""
+	if kind == guestMeeting {
+		if webRead {
+			builtins = meetingGuestWebReadBuiltinTools
+			allowed = append(allowed, "WebSearch", "WebFetch")
+		} else {
+			builtins = meetingGuestDefaultBuiltinTools
+			allowed = append(allowed, "WebSearch")
+		}
+	}
+	return []string{"--mcp-config", string(mcp), "--strict-mcp-config", "--tools", builtins, "--allowedTools", strings.Join(allowed, ",")}
 }
 
 // assistantDirOf is where a directory the hub names relative to HOME for the assistant (".persona/assistant",

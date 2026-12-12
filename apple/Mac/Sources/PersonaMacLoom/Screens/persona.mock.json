@@ -2,6 +2,8 @@
   "width": 900,
   "height": 640,
   "libraries": {
+    "app.savedPromptDraft": "Review the plan.",
+    "app.selectPromptConversation": null,
     "hub.clientID": "c-1",
     "hub.get": {
       "sequence": [
@@ -73,6 +75,13 @@
                 "text": "Two meetings and one task waiting for you."
               }
             ],
+            "has_more": false
+          },
+          "delayMs": 5
+        },
+        {
+          "value": {
+            "items": [],
             "has_more": false
           },
           "delayMs": 5

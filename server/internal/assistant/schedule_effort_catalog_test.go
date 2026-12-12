@@ -161,7 +161,7 @@ func TestScheduledConfigurationFailureIsNotRetried(t *testing.T) {
 					task.Repeat, task.EveryMinutes = schedule.RepeatInterval, 30
 				}
 				if kind == "workout" {
-					if err := s.acceptWorkout(t.Context(), sampleWorkout()); err != nil {
+					if err := s.workouts().AcceptForTest(t.Context(), sampleWorkout()); err != nil {
 						t.Fatal(err)
 					}
 				} else {

@@ -88,6 +88,7 @@ internal fun LazyListScope.sidebarNavGridSections(
     prefs: SidebarPrefs,
     moreExpanded: Boolean,
     iconMode: SidebarIconMode? = null,
+    sidebarOmitted: List<String> = emptyList(),
     onToggleMore: () -> Unit,
 ) {
     val arranged = arrangeSidebarSections(
@@ -96,6 +97,7 @@ internal fun LazyListScope.sidebarNavGridSections(
         keyOf = { it.navKey },
         groupOf = { it.group },
         topOf = { it.top },
+        sidebarOmitted = sidebarOmitted,
     )
     val defaultSection = arranged.sections.firstOrNull { it.id == "" }
     val defaultPages = defaultSection?.pages.orEmpty()

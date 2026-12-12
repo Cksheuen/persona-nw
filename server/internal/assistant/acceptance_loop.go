@@ -54,7 +54,7 @@ func (s *Service) acceptLoop(ctx context.Context) {
 func (s *Service) reconciler() *reconcile.Reconciler {
 	return reconcile.NewRoot(s.store(), s.reconcileSnapshot, func(ctx context.Context, id, reason string, work time.Time, guard db.TodoProtectionGuard) (bool, error) {
 		return s.autoDoneTodoWithGuard(ctx, id, reason, work, guard)
-	})
+	}, s.devs)
 }
 
 // reconcileSnapshot only copies existing state. Merge/dedup and every close/protection decision live in reconcile.

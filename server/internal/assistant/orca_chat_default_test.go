@@ -16,7 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// "Start new Agents as Orca chats" (orca_chat_default.go, #17650).
+// "Start new Agents as Orca chats" (models/orca_chat_default.go, #17650).
 
 // fakeOrcaChats is the devices' switches: the computers it is on for (Orca in their engine set).
 type fakeOrcaChats map[string]bool
@@ -153,7 +153,7 @@ func TestOrcaChatDefaultRoutesPersonStarts(t *testing.T) {
 		}
 		ctx, _ := models.WithLauncherNote(context.Background())
 		out, err := s.AgentStartParams(ctx, AgentStartParams{MachineID: "box", Params: p})
-		if err == nil && strings.HasPrefix(stringOf(out["launcher"]), orcaChatLauncherPrefix) {
+		if err == nil && strings.HasPrefix(stringOf(out["launcher"]), "orca-") {
 			t.Errorf("%s: routed to %v", why, out["launcher"])
 		}
 	}

@@ -23,7 +23,7 @@ It also rules out writing a second indexer inside Persona. This plan answers how
 | --- | --- | --- | --- |
 | `GET /api/v1/sessions?search=` (#7624) | Title, project, computer, launcher, model, state, latest text (`sessionsearch.Document` in `server/internal/sessionsearch/document.go`; operators `machine:`, `project:`, `harness:`, `since:` in `parseSearch`, `server/internal/sessionlist/search.go`) | The hub's in-memory list index (`runtimeSearchContext`, `server/internal/hub/sessions_search.go`) | Never opens a transcript (`SearchDocument` is "not a transcript"), so an earlier message is never matched |
 | Search in chat (#2977) | Every loaded item of one open chat (`web/src/lib/chat-search.ts`, Android `ChatSearchScreen.kt`) | The client | One session the user already found |
-| `GET /api/v1/assistant/search` (#6282) | The user's words and the replies in assistant chats (`server/internal/assistant/chatsearch/text.go`, `server/internal/db/assistant_search.go`) | The manager's Postgres, filled through `session.items` | Assistant chats only: its design (`docs/design/proposals/assistant-search.md`) leaves Agents' own history to #757, and it is an app endpoint, not a model tool |
+| `GET /api/v1/assistant/search` (#6282) | The user's words and the replies in assistant chats (`server/internal/chatsearch/text.go`, `server/internal/db/assistant_search.go`) | The manager's Postgres, filled through `session.items` | Assistant chats only: its design (`docs/design/proposals/assistant-search.md`) leaves Agents' own history to #757, and it is an app endpoint, not a model tool |
 | `kb_search` | Knowledge-base files | The manager (`server/internal/kb/`) | Agent transcripts are not knowledge-base files |
 | `agent_read` | The last turns of one named session (`server/internal/prompts/mcp/agents/agent_read.md`) | The manager, through the node | Needs the session id first |
 
@@ -79,7 +79,7 @@ It also rules out writing a second indexer inside Persona. This plan answers how
 - `transcript.SanitizeShareText` (`server/internal/transcript/share_sanitize.go`, session sharing): private-key blocks,
   `Bearer` values, known token shapes (`sk-…`, `ghp_…`, `xox?-…`, `AIza…` and more), `NAME=value` assignments whose
   name says secret, credentials inside URLs, `curl -u`. It runs over the whole text before any clipping.
-- `chatsearch` (`server/internal/assistant/chatsearch/text.go`): what of an item is searchable (`IndexText`), folding
+- `chatsearch` (`server/internal/chatsearch/text.go`): what of an item is searchable (`IndexText`), folding
   (`Fold`: NFKC and lower case), query words (`Words`), matching (`Holds`) and snippets (`Snippet`: about 40 characters
   before the match and 80 after, UTF-16 ranges). The node cannot link it where it is: `cmd/persona-node`'s guard
   refuses anything under `internal/assistant` (`server/cmd/persona-node/main_test.go`).
@@ -91,17 +91,19 @@ App ──GET /api/v1/sessions/content-search──► hub (relays) ──► ma
                                                                  │ parallel, one deadline each
                                      ┌───────────────────────────┼───────────────────────────┐
                                      ▼                           ▼                           ▼
-                              node A: session.search      node B: session.search      node C: offline
+                              node A: sessions.search      node B: sessions.search      node C: offline
                               mnemo, else bounded scan    bounded scan                (no call)
                               redacted snippets only      redacted snippets only
                                      └──────────────► manager merges, ranks, names C ◄─────────┘
 ```
 
-### 1. On each computer: the node method `session.search`
+### 1. On each computer: the node method `sessions.search`
 
-A new node method, announced as `session_search_v1` in `server/internal/nodeproto/nodeproto.go`.
+A new node method, announced as `sessions_search_v1` in `server/internal/nodeproto/nodeproto.go`.
 
-**Request**: `{query, filters: {project?, harness?, since?}, include_tools?, limit, budget_ms}`. The node folds the
+**Request**: `{query, project?, harness?, since?, include_tools?, limit?, budget_ms?}` (flat fields on
+`devicewire.SessionsSearchParams`, not a nested `filters` object: `server/internal/devicewire/session_search.go`).
+The node folds the
 query with `chatsearch.Words`; every word must be in the same item, as substrings after NFKC and lower case, so case,
 width and Chinese word boundaries do not matter (the rule `assistant_search` already uses).
 
@@ -195,7 +197,7 @@ persona-node for five platforms. It is also the second indexer #757 says not to 
 Read from the page cache that fits a budget of a few seconds; read cold it does not. These are estimates from
 mnemo's numbers; PR 2 measures them on a synthetic corpus.
 
-**Recommended: (c) everywhere, (a) where mnemo is installed.** Both sit behind `session.search` and give the same
+**Recommended: (c) everywhere, (a) where mnemo is installed.** Both sit behind `sessions.search` and give the same
 answer, so the App and the manager never know which one ran (`backend` is for the coverage line only).
 
 - **Scan (always there)**: sessions newest first by their newest file's modification time (a continued Codex
@@ -250,7 +252,7 @@ is listed as a decision below, not part of this plan.
   parsed by `parseSearch`), so one query means the same in both searches. The manager turns them into node filters;
   `machine:` limits which computers are asked.
 - **The fan-out** follows `usageWindowsHub.poll`: every computer of the manager that is online and announces
-  `session_search_v1` is asked in parallel, each with a 5 s deadline (the node's 2.5 s budget plus the connection),
+  `sessions_search_v1` is asked in parallel, each with a 5 s deadline (the node's 2.5 s budget plus the connection),
   the whole request at most 6 s. Unlike usage windows, the calls are cancelled when the client goes away (no
   `context.WithoutCancel`), and nothing is cached: queries are not kept.
 - **Every computer gets a row** in the answer, whether it answered or not.
@@ -267,7 +269,7 @@ is listed as a decision below, not part of this plan.
 ```
 
 A computer's `status` is `searched`, `partial` (the budget ran out), `offline` (not connected: no call is made),
-`timeout`, `outdated` (the node lacks `session_search_v1`), `busy` or `error` (with the node's code). `not_covered`
+`timeout`, `outdated` (the node lacks `sessions_search_v1`), `busy` or `error` (with the node's code). `not_covered`
 counts ride along on the computer's row.
 
 - **Decoration**: the manager already holds each computer's session list (`docs/server/machines.md`); a hit in a listed
@@ -371,7 +373,7 @@ A new route rather than a new mode of `search=`:
 
 1. **Move `chatsearch` to a package the node may link** (out of `internal/assistant`), no behavior change. Check: its
    tests and the `assistant_search` tests pass unchanged; `cmd/persona-node`'s guard passes once PR 2 imports it.
-2. **Node scan and `session.search`** with `session_search_v1` and its row in `docs/protocol/protocol.md`. Tests on a
+2. **Node scan and `sessions.search`** with `sessions_search_v1` and its row in `docs/protocol/protocol.md`. Tests on a
    temporary home with Claude, Codex and Codex App history fixtures: Chinese, width and case; words in different
    items do not match; blocked directories; assistant, health-space and meeting-room chats and an assistant-started
    Codex thread give no hits or snippets while an ordinary session beside them does; rewind and edit fixtures where an

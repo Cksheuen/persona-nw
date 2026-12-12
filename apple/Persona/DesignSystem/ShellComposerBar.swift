@@ -1,4 +1,8 @@
 import BeautifulUI
+#if os(iOS)
+import PersonaModuleAPI
+#endif
+import PersonaWire
 import SwiftUI
 import UIKit
 
@@ -21,7 +25,7 @@ enum ComposerPresentation: Equatable {
 /// shapes, so focus and the IME's marked text survive the change; so are + and the mic (voice and stop too), which move
 /// with the box between the shapes (`ComposerBoxLayout`, #7278). Only what the card alone has comes and goes.
 /// The callers keep their own state (drafts, uploads, SendSafety in `Composer`; the starter's text in StarterComposer).
-struct ShellComposerBar<Attach: View, Modes: View, Top: View>: View {
+struct ShellComposerBar<Attach: View, Modes: View & Equatable, Top: View>: View {
     var placeholder: String
     @Binding var text: String
     @Binding var selection: TextSelection?
@@ -48,6 +52,8 @@ struct ShellComposerBar<Attach: View, Modes: View, Top: View>: View {
     /// The iPhone's 「+」 opens the composer's panel (`AttachSheet`, a half-height system sheet), given where the button is
     /// in the window, and touched and held, the menu of `attach` (#3225); nil: a tap opens the menu of `attach`.
     var openAttach: ((CGRect) -> Void)? = nil
+    @Environment(\.composerPlacement) private var placement
+    @Environment(\.composerListKeys) private var listKeys
     /// Glow While Replying (`ComposerGlow`): the band around the bar while the assistant's reply is being written. Drawn
     /// inside the bar's animations so it follows the surface when the line grows into the card.
     var glows = false
@@ -61,7 +67,9 @@ struct ShellComposerBar<Attach: View, Modes: View, Top: View>: View {
     var pasteImage: ((UIImage) -> Void)? = nil
     var send: () -> Void
     @ViewBuilder var attach: () -> Attach
-    @ViewBuilder var modes: () -> Modes
+    /// The model button's menu. Equal while it draws the same: the button and its menu are drawn apart from the bar,
+    /// given a new menu only when it differs (`ComposerModesMenu`, #29052).
+    var modes: () -> Modes
     /// Composer-bound accessories fused into the top edge of the card surface (queued messages, task routing).
     @ViewBuilder var top: () -> Top
     @State private var dictation = Dictation()
@@ -100,7 +108,9 @@ struct ShellComposerBar<Attach: View, Modes: View, Top: View>: View {
     /// while the page is up. A focus binding does not reach into a sheet, so the page keeps its own.
     @State private var pageFocusRequest = 0
 
-    private var offersEnlarge: Bool {
+    private var offersEnlarge: Bool { visibility(.expand) == .pinned && canEnlarge }
+
+    private var canEnlarge: Bool {
         ComposerGrowth.showsExpandButton(text: text, focused: focused.wrappedValue, textHeight: textHeight, lineHeight: lineHeight, maximumLines: maximumLines)
     }
 
@@ -178,6 +188,9 @@ struct ShellComposerBar<Attach: View, Modes: View, Top: View>: View {
     private var expanded: Bool { presentation == .card }
 
     private var showsMic: Bool {
+        #if os(iOS)
+        guard visibility(.dictation) == .pinned else { return false }
+        #endif
         if expanded || voice == nil { return true }
         if stop != nil { return false }
         #if os(iOS)
@@ -243,13 +256,8 @@ struct ShellComposerBar<Attach: View, Modes: View, Top: View>: View {
                 #endif
             }
             HStack(spacing: Theme.Space.xs) {
-                if expanded, let modesTitle {
-                    Menu { modes() } label: { modesLabel(modesTitle) }
-                        .menuStyle(.button)
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Model and thinking effort")
-                        .accessibilityValue(modesTitle.spoken)
-                        .accessibilityIdentifier("shell-composer-modes")
+                if expanded, showsModel, let modesTitle {
+                    ComposerModesSlot(title: modesTitle, disclosure: modesDisclosure, modes: modes)
                 }
                 // While the agent works, voice and stop share the line and dictation waits in the card's row.
                 // The one voice entry (#26755, #27743): a tap opens the dictation bar, a hold dictates while held.
@@ -452,6 +460,12 @@ struct ShellComposerBar<Attach: View, Modes: View, Top: View>: View {
                 #endif
             }
             .focused(focused)
+            // A list over the box (the @ list) moves and picks with the arrows (held, they repeat), Return and Tab, and goes
+            // with Escape. When a key does not reach this, the list's own fallbacks take it: Escape as a key command, a
+            // typed Return or Tab off the draft (`MentionMenuKeys`).
+            .onKeyPress(keys: [.upArrow, .downArrow, .return, .tab, .escape], phases: [.down, .repeat]) { press in
+                listKeys?.handle(press) ?? .ignored
+            }
             #if os(iOS)
             // Return Key Sends (#8178): what send does, never from under the full-page editor (it keeps Return a new line).
             .returnSends(text: $text, canSend: canSend, gate: gate?.action, paused: enlarged || barOn) { endDictation(then: sendTyped) }
@@ -589,11 +603,56 @@ struct ShellComposerBar<Attach: View, Modes: View, Top: View>: View {
     }
     #endif
 
+    private var showsModel: Bool {
+        #if os(iOS)
+        visibility(.model) == .pinned
+        #else
+        true
+        #endif
+    }
+
+    #if os(iOS)
+    private func visibility(_ action: ComposerActionPlacement) -> UIPlacementVisibility {
+        placement?.deviceVisibility(of: action.id) ?? action.defaultVisibility
+    }
+
+    @ViewBuilder private var moreTools: some View {
+        if visibility(.openAttachments) == .more, let openAttach {
+            Button { openAttach(plusFrame.rect) } label: {
+                Label("Add photo or file", systemImage: Theme.Icon.add)
+            }
+        }
+        if visibility(.model) == .more, modesTitle != nil {
+            Menu { modes() } label: { Label("Model and thinking effort", systemImage: Theme.Icon.effort) }
+        }
+        if visibility(.dictation) == .more {
+            Button(action: micTapped) { Label("Dictate", systemImage: Theme.Icon.dictate) }
+        }
+        if visibility(.expand) == .more, canEnlarge {
+            Button(action: enlarge) { Label("Expand the message box", systemImage: Theme.Icon.expandMessage) }
+        }
+    }
+    #endif
+
     @ViewBuilder private var plus: some View {
         #if os(iOS)
-        if let openAttach {
+        if visibility(.openAttachments) != .pinned {
+            Menu {
+                moreTools
+                attach()
+            } label: {
+                plusFace(Theme.Icon.more)
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .accessibilityLabel("More Composer Tools")
+            .accessibilityIdentifier("shell-composer-more")
+        } else if let openAttach {
             // A tap opens the panel; touch and hold opens the menu (Safari's tabs button, Mail's compose button).
-            Menu { attach() } label: { plusFace } primaryAction: { openAttach(plusFrame.rect) }
+            Menu {
+                attach()
+                moreTools
+            } label: { plusFace() } primaryAction: { openAttach(plusFrame.rect) }
                 .menuStyle(.button)
                 .buttonStyle(.plain)
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { [plusFrame] in plusFrame.rect = $0 } // perf-ok: kept unobserved (`WindowFrame`), read on a tap
@@ -608,15 +667,20 @@ struct ShellComposerBar<Attach: View, Modes: View, Top: View>: View {
     }
 
     private var plusMenu: some View {
-        Menu { attach() } label: { plusFace }
+        Menu {
+            attach()
+            #if os(iOS)
+            moreTools
+            #endif
+        } label: { plusFace() }
             .menuStyle(.button)
             .buttonStyle(.plain)
             .accessibilityLabel("Add photo or file")
             .accessibilityIdentifier("shell-composer-add")
     }
 
-    private var plusFace: some View {
-        ThemedIcon(Theme.Icon.add)
+    private func plusFace(_ symbol: String = Theme.Icon.add) -> some View {
+        ThemedIcon(symbol)
             .font(Theme.Font.title)
             .fontWeight(.regular)
             .foregroundStyle(ink)
@@ -627,47 +691,6 @@ struct ShellComposerBar<Attach: View, Modes: View, Top: View>: View {
             }
             .tapTargetFrame()
             .contentShape(.circle)
-    }
-
-    /// The model button's face, ChatGPT's: the model in the text's ink, a little bold, then the effort in the quieter
-    /// ink, a space apart, on one line; a long model name is cut at its end, the effort stays. Its trailing room is the
-    /// round button's, so the gap to the mic matches the mic's to send / stop (#1117).
-    private func modesLabel(_ title: SessionModes.ComposerTitle) -> some View {
-        HStack(spacing: Theme.Space.xs) {
-            Text(title.model)
-                .font(Theme.Font.secondaryStrong)
-                .foregroundStyle(AppStyle.current.usesBeautifulUI ? theme.colors.ink : Color.primary)
-                .truncationMode(.tail)
-            if let effort = title.effort {
-                Text(effort)
-                    .font(Theme.Font.secondary)
-                    .foregroundStyle(AppStyle.current.usesBeautifulUI ? theme.colors.ink2 : Color.secondary)
-                    .fixedSize()
-            }
-            if modesDisclosure {
-                ThemedIcon(Theme.Icon.expand)
-                    .font(Theme.Font.label)
-                    .foregroundStyle(.secondary)
-                    .fixedSize()
-                    .accessibilityHidden(true)
-            }
-            if let change = title.effortChange {
-                ThemedIcon(change.symbol)
-                    .font(Theme.Font.label)
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-            }
-            // Claude Code's ultracode on, or a Codex thread at "ultra" (#1307): read out with the title (`spoken`).
-            if title.mark != nil {
-                UltracodeMark(font: Theme.Font.labelStrong, spoken: nil).transition(.opacity)
-            }
-        }
-        .animation(UltracodeMark.motion, value: title.mark)
-        .lineLimit(1)
-        .padding(.leading, Theme.Space.s)
-        .padding(.trailing, Theme.Space.xs)
-        .scaledFrame(minHeight: Theme.Size.tapTarget)
-        .contentShape(.capsule)
     }
 
     /// The box opening and closing as the keyboard comes and goes: on the iPhone with the keyboard's own spring.
@@ -699,11 +722,8 @@ struct ShellComposerBar<Attach: View, Modes: View, Top: View>: View {
     private var quoteTransition: AnyTransition { telegramMotion && !reduceMotion ? .composerAccessory : .opacity }
 
     private var swapMotion: Animation {
-        #if os(iOS)
-        reduceMotion ? Theme.Motion.state : Theme.Motion.composerSwap
-        #else
-        Theme.Motion.state
-        #endif
+        if reduceMotion { return Theme.Motion.composerSwapFade }
+        return telegramMotion ? Theme.Motion.composerSwap : Theme.Motion.state
     }
 
     /// Speech to text into the field (`ComposerMicButton`, shared with an agent's composer); on the iPhone it can also
@@ -784,13 +804,126 @@ extension ShellComposerBar where Top == EmptyView {
          pasteImage: ((UIImage) -> Void)? = nil,
          send: @escaping () -> Void,
          @ViewBuilder attach: @escaping () -> Attach,
-         @ViewBuilder modes: @escaping () -> Modes) {
+         modes: @escaping () -> Modes) {
         self.init(placeholder: placeholder, text: text, selection: selection, focused: focused, canSend: canSend,
                   hasAttachments: hasAttachments, stop: stop, voice: voice, voiceLabel: voiceLabel,
                   modesTitle: modesTitle, modesDisclosure: modesDisclosure, quotes: quotes, gate: gate,
                   openAttach: openAttach, glows: glows, dictationHints: dictationHints,
                   dictationRequest: dictationRequest, takeDictation: takeDictation, pasteImage: pasteImage, send: send,
                   attach: attach, modes: modes, top: { EmptyView() })
+    }
+}
+
+/// Where the composer's model button goes. The menu is made in this body, not the bar's: what making it reads (the
+/// session, the launcher's list, the quota, the outbox) is then followed by this view alone, not by the whole bar
+/// (#29052). On iOS the button and its menu are drawn in a view graph of their own (`MenuIsland`): the composer and its
+/// traits change on every push for its conversation, and each change put the open menu back at its first item, next to
+/// the button. visionOS keeps the menu in the page's graph, as before.
+private struct ComposerModesSlot<Modes: View & Equatable>: View {
+    let title: SessionModes.ComposerTitle
+    let disclosure: Bool
+    let modes: () -> Modes
+    #if os(iOS)
+    @Environment(\.composerPlacement) private var placement
+    #endif
+
+    var body: some View {
+        #if os(iOS)
+        let compact = ComposerModelVariant(in: placement) == .compact
+        MenuIsland(content: ComposerModesMenu(title: title, disclosure: disclosure, items: modes(), compact: compact))
+        #else
+        ComposerModesMenu(title: title, disclosure: disclosure, items: modes())
+        #endif
+    }
+}
+
+/// The composer's model button and its menu (`ShellComposerBar`). On iOS it is drawn in a view graph of its own
+/// (`MenuIsland`, #29052): the bar runs again on every push for its conversation (a working agent's last line, its time,
+/// its steps), and SwiftUI handed the open menu to UIKit again each time, even unchanged, which put it back at its first
+/// item, next to the button. Scrolled up from the models toward the effort, it jumped back to the models. Here it is
+/// given a new menu only when the button's words or what the menu draws (`items`, Equatable) change, and the traits
+/// SwiftUI sets on the island on each of those pushes stop short of it (`MenuIslandController`). `items` reads nothing a
+/// push changes in its body: what it draws is handed in, and compared.
+struct ComposerModesMenu<Items: View & Equatable>: View, Equatable {
+    let title: SessionModes.ComposerTitle
+    /// The button shows that the model itself can be changed here (`ShellComposerBar.modesDisclosure`).
+    let disclosure: Bool
+    let items: Items
+    var compact = false
+
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        guard a.title == b.title, a.disclosure == b.disclosure, a.compact == b.compact else { return false }
+        return a.items == b.items
+    }
+
+    var body: some View {
+        Menu { items } label: {
+            ComposerModelLabel(title: title, disclosure: disclosure, compact: compact)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .accessibilityLabel("Model and thinking effort")
+        .accessibilityValue(title.spoken)
+        .accessibilityIdentifier("shell-composer-modes")
+    }
+}
+
+struct ComposerModelLabel: View {
+    let title: SessionModes.ComposerTitle
+    let disclosure: Bool
+    let compact: Bool
+    @Environment(\.buiTheme) private var theme
+
+    var body: some View {
+        if compact {
+            ThemedIcon(Theme.Icon.model)
+                .font(Theme.Font.bodyStrong)
+                .scaledFrame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget)
+                .contentShape(.circle)
+        } else {
+            label
+        }
+    }
+
+    /// The model button's face, ChatGPT's: the model in the text's ink, a little bold, then the effort in the quieter
+    /// ink, a space apart, on one line; a long model name is cut at its end, the effort stays. Its trailing room is the
+    /// round button's, so the gap to the mic matches the mic's to send / stop (#1117).
+    private var label: some View {
+        HStack(spacing: Theme.Space.xs) {
+            Text(title.model)
+                .font(Theme.Font.secondaryStrong)
+                .foregroundStyle(AppStyle.current.usesBeautifulUI ? theme.colors.ink : Color.primary)
+                .truncationMode(.tail)
+            if let effort = title.effort {
+                Text(effort)
+                    .font(Theme.Font.secondary)
+                    .foregroundStyle(AppStyle.current.usesBeautifulUI ? theme.colors.ink2 : Color.secondary)
+                    .fixedSize()
+            }
+            if disclosure {
+                ThemedIcon(Theme.Icon.expand)
+                    .font(Theme.Font.label)
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+                    .accessibilityHidden(true)
+            }
+            if let change = title.effortChange {
+                ThemedIcon(change.symbol)
+                    .font(Theme.Font.label)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+            // Claude Code's ultracode on, or a Codex thread at "ultra" (#1307): read out with the title (`spoken`).
+            if title.mark != nil {
+                UltracodeMark(font: Theme.Font.labelStrong, spoken: nil).transition(.opacity)
+            }
+        }
+        .animation(UltracodeMark.motion, value: title.mark)
+        .lineLimit(1)
+        .padding(.leading, Theme.Space.s)
+        .padding(.trailing, Theme.Space.xs)
+        .scaledFrame(minHeight: Theme.Size.tapTarget)
+        .contentShape(.capsule)
     }
 }
 
@@ -1140,3 +1273,10 @@ private struct DictationBarOrder: Hashable {
     var barOn: Bool
 }
 #endif
+
+extension EnvironmentValues {
+    @Entry var composerPlacement: UIPlacementProjection? = nil
+    /// A list over the composer that takes a hardware keyboard's ↑ ↓ Return, Tab and Escape (the @ list's
+    /// `MentionMenuKeys`), set only while it is up: the field hands it those keys first, and Return Key Sends waits.
+    @Entry var composerListKeys: ComposerListKeys? = nil
+}

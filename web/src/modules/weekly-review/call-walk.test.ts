@@ -145,4 +145,21 @@ describe("the walk", () => {
     const checkingAt = said.indexOf(t("weekly-review.call_checking"));
     expect(said[checkingAt + 1]).toBe("Next week: the beta.");
   });
+
+  it("honors back and again voice commands during closing Q&A instead of hanging up", async () => {
+    // Pages 0, 1, 2 advance on silence; during closing Q&A say "back" (returns to page 1),
+    // advance through 1 -> 2, then during closing Q&A say "again" (repeats page 2), then finish.
+    const { v, said } = voice([null, null, null, "back", null, null, "again", null, null]);
+    const walk = new CallWalk(review, v, "en");
+    await walk.run();
+    const lastQ = t("weekly-review.call_last_questions");
+    const firstFinish = said.indexOf(lastQ);
+    expect(firstFinish).toBeGreaterThan(-1);
+    expect(said[firstFinish + 1]).toBe("Done. The export shipped.");
+    const secondFinish = said.indexOf(lastQ, firstFinish + 1);
+    expect(secondFinish).toBeGreaterThan(firstFinish);
+    expect(said[secondFinish + 1]).toBe("Next week: the beta.");
+    expect(said.at(-1)).toBe(t("weekly-review.call_goodbye"));
+    expect(walk.ended).toBe(true);
+  });
 });

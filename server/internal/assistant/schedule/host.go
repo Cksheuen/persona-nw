@@ -10,6 +10,7 @@ package schedule
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -45,7 +46,7 @@ type Host interface {
 	AgentOutside(c proto.Session, now time.Time) bool
 	// ArmFanoutWake is Service.armFanoutWake (1 uses).
 	ArmFanoutWake(w DelayedWait, persisted bool)
-	// ArmPageRoutine is Service.armPageRoutine (1 uses).
+	// ArmPageRoutine is the page routines' Arm (pageroutine.Component) (1 uses).
 	ArmPageRoutine(ctx context.Context, id string, routineID string, now time.Time)
 	// ArmReceiptRecheck is Service.armReceiptRecheck (1 uses).
 	ArmReceiptRecheck(w DelayedWait, persisted bool)
@@ -62,7 +63,7 @@ type Host interface {
 	// BriefSent is Service.briefSent (1 uses).
 	BriefSent(run ScheduleRun)
 	// BriefingOn is Service.briefingOn (4 uses).
-	// CleanOrphanPageRoutines is Service.cleanOrphanPageRoutines (1 uses).
+	// CleanOrphanPageRoutines is the page routines' CleanOrphans (pageroutine.Component) (1 uses).
 	CleanOrphanPageRoutines(ctx context.Context)
 	// ClearConversationOriginDevice is Service.clearConversationOriginDevice (2 uses).
 	ClearConversationOriginDevice(sid string)
@@ -100,9 +101,9 @@ type Host interface {
 	IsInboxAgent(sessionID string) bool
 	// IsInboxModelCall is Service.isInboxModelCall (1 uses).
 	IsInboxModelCall(ctx context.Context, machine string, session string, originHint string) bool
-	// IsInternalScheduleCaller is Service.isInternalScheduleCaller (2 uses).
+	// IsInternalScheduleCaller is the notify gate's IsInternalScheduleCaller (notifygate.Component) (2 uses).
 	IsInternalScheduleCaller(ctx context.Context, machine string, session string) bool
-	// IsPageRoutineSession is Service.isPageRoutineSession (1 uses).
+	// IsPageRoutineSession is the page routines' IsSession (pageroutine.Component) (1 uses).
 	IsPageRoutineSession(ctx context.Context, session string) bool
 	// IsStopping is Service.isStopping (7 uses).
 	IsStopping() bool
@@ -110,9 +111,9 @@ type Host interface {
 	KbReady(ctx context.Context) bool
 	// KeepNoticeLater is Service.keepNoticeLater (2 uses).
 	KeepNoticeLater(to string, src string, title string, text string) (int, bool)
-	// KeepTrainingChat is Service.keepTrainingChat (1 uses).
+	// KeepTrainingChat is Tell Health's KeepTrainingChat (assistant/healthtell).
 	KeepTrainingChat(ctx context.Context, day string, ref assistantwire.SessionRef, replace bool)
-	// KeepWorkoutReceipt is Service.keepWorkoutReceipt (2 uses).
+	// KeepWorkoutReceipt is the workout uploads' KeepReceipt (assistant/workouts) (2 uses).
 	KeepWorkoutReceipt(ctx context.Context, t Task) error
 	// Knowledge is the knowledge component itself, Service.knowledge (2 uses): a task's knowledge-base hint names its
 	// Dir, and the evening briefing's preflight checks that Get answers.
@@ -131,6 +132,8 @@ type Host interface {
 	ManagerOriginDecision(ctx context.Context, machine string, session string, startOrigin string, newConversation bool) (string, bool)
 	// MissingAssistantMachine is Service.missingAssistantMachine (1 uses).
 	MissingAssistantMachine(ctx context.Context) error
+	// OwnerFindingDropRequest is ownerFindingDropRequest (2 uses).
+	OwnerFindingDropRequest(r *http.Request) bool
 	// Models is the models component itself, Service.models (60 uses of 30 of its methods): a task's model record,
 	// launchers and tiers, and the models' lock (LockModels, UnlockModels) the schedule holds around a task's model
 	// edit, as it did before the move. With Knowledge, it is the one place a component reaches a sibling component.
@@ -153,13 +156,13 @@ type Host interface {
 	OwnersPresent(now time.Time) map[string]time.Time
 	// PageContentChanged is Service.pageContentChanged (3 uses).
 	PageContentChanged(id string)
-	// PageRoutineTask is Service.pageRoutineTask (1 uses).
+	// PageRoutineTask is the page routines' Task (pageroutine.Component) (1 uses).
 	PageRoutineTask(ctx context.Context, id string) (Task, bool)
-	// PageRoutineUnbound is Service.pageRoutineUnbound (2 uses).
+	// PageRoutineUnbound is the page routines' Unbound (pageroutine.Component) (2 uses).
 	PageRoutineUnbound(ctx context.Context, routineID string)
 	// PageStatusChanged is Service.pageStatusChanged (9 uses).
 	PageStatusChanged(id string)
-	// PreparePageRoutineRun is Service.preparePageRoutineRun (1 uses).
+	// PreparePageRoutineRun is the page routines' PrepareRun (pageroutine.Component) (1 uses).
 	PreparePageRoutineRun(ctx context.Context, t Task) (string, error)
 	// PrepareRoutineFacts is Service.prepareRoutineFacts (3 uses).
 	PrepareRoutineFacts(ctx context.Context, task *Task, at time.Time, skip func() bool) bool
@@ -227,7 +230,7 @@ type Host interface {
 	TitleFixed(machine string, id string, started time.Time, kind string, topic string)
 	// TodosLoaded is Service.todosLoaded (1 uses).
 	TodosLoaded() bool
-	// TrainingChat is Service.trainingChat (1 uses).
+	// TrainingChat is Tell Health's TrainingChat (assistant/healthtell).
 	TrainingChat(ctx context.Context, day string) (assistantwire.SessionRef, bool)
 	// TransientTriageOn is Service.transientTriageOn (1 uses).
 	TransientTriageOn(ctx context.Context) bool
@@ -243,7 +246,7 @@ type Host interface {
 	WaitPreparedCard(ctx context.Context, ix proto.Interaction, op approval.Operation) (approval.Outcome, error)
 	// WorkEntry is Service.workEntry (2 uses).
 	WorkEntry(k [2]string) (db.SessionWork, bool)
-	// WorkoutPromptNow is Service.workoutPromptNow (1 uses).
+	// WorkoutPromptNow is the workout uploads' PromptNow (assistant/workouts) (1 uses).
 	WorkoutPromptNow(ctx context.Context, t Task) (Task, string)
 	// WriteAgedDecisionBrief is Service.writeAgedDecisionBrief (1 uses).
 	WriteAgedDecisionBrief(run ScheduleRun, task Task)
@@ -268,7 +271,7 @@ type Host interface {
 	PageWriteError(err error) error
 	// ProviderRecoveryAt is when a provider's outage named in a turn error is over (usage_limit.go).
 	ProviderRecoveryAt(raw, decorated proto.Session, text string, anchor, now time.Time) (time.Time, bool)
-	// RunHold is how long a run waits for the owner to be away (relay_presence.go).
+	// RunHold is how long a run waits for the owner to be away (relay_drain.go).
 	RunHold(present map[string]time.Time, t Task, due, now time.Time) time.Duration
 	// SameTurn: c is still at the turn that began at turnAt (agents_work.go).
 	SameTurn(c proto.Session, turnAt time.Time) bool

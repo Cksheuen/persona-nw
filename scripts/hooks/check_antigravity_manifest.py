@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify that integrations/antigravity TypeScript sources and compiled lib/*.js match .build-manifest.json."""
+"""Verify that Antigravity sources and compiled lib/*.js match .build-manifest.json."""
 from __future__ import annotations
 
 import argparse
@@ -97,7 +97,7 @@ class WorktreeReader:
 
 def verify_manifest(reader: GitIndexReader | GitCommitReader | WorktreeReader) -> list[str]:
     all_paths = reader.list_under_antigravity()
-    ts_sources: list[str] = []
+    sources: list[str] = []
     nested_sources: list[str] = []
     type_decls: list[str] = []
     for path in all_paths:
@@ -107,24 +107,24 @@ def verify_manifest(reader: GitIndexReader | GitCommitReader | WorktreeReader) -
         if sub.endswith(".d.ts"):
             type_decls.append(sub)
             continue
-        if not sub.endswith(".ts"):
+        if not sub.endswith((".ts", ".js")):
             continue
         if "/" in sub:
             nested_sources.append(sub)
         else:
-            ts_sources.append(sub)
-    ts_sources.sort()
+            sources.append(sub)
+    sources.sort()
     type_decls.sort()
 
     manifest_raw = reader.read_bytes(MANIFEST_REL)
-    if manifest_raw is None and not ts_sources and not nested_sources and not type_decls:
+    if manifest_raw is None and not sources and not nested_sources and not type_decls:
         return []
     problems: list[str] = []
     if nested_sources:
         for sub in sorted(nested_sources):
-            problems.append(f"unsupported nested TypeScript file {SRC_PREFIX}{sub} (expected src/<name>.ts)")
+            problems.append(f"unsupported nested source {SRC_PREFIX}{sub} (expected a file directly under src/)")
     if manifest_raw is None:
-        problems.append(f"missing {MANIFEST_REL} while TypeScript sources exist under {SRC_PREFIX}")
+        problems.append(f"missing {MANIFEST_REL} while sources exist under {SRC_PREFIX}")
         return problems
 
     try:
@@ -177,11 +177,15 @@ def verify_manifest(reader: GitIndexReader | GitCommitReader | WorktreeReader) -
         problems.append(f"invalid files map in {MANIFEST_REL}")
         return problems
 
-    expected_src_keys = {f"src/{name}" for name in ts_sources}
-    for name in ts_sources:
+    expected_src_keys = {f"src/{name}" for name in sources}
+    destinations: set[str] = set()
+    for name in sources:
         src_key = f"src/{name}"
         src_repo_path = PKG_PREFIX + src_key
         expected_out = f"lib/{name[:-3]}.js"
+        if expected_out in destinations:
+            problems.append(f"multiple sources build to {expected_out}")
+        destinations.add(expected_out)
         entry = files_map.get(src_key)
         if not isinstance(entry, dict):
             problems.append(f"{src_repo_path} is missing from {MANIFEST_REL}")

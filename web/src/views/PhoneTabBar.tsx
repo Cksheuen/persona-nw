@@ -3,30 +3,50 @@
 // "Assistant | Agents" switch. Shown only on those places; any other page (a conversation, an Agent, To-dos…)
 // keeps its own header and its way back, as with the switch. Agents carries how many agents are waiting for you, as
 // the switch does. Hidden while the phone's keyboard is up (styles.css, `data-kb`), so the composer keeps its room.
-import type { MouseEvent } from "react";
+import { useMemo, type MouseEvent } from "react";
 import { t } from "../i18n";
 import { externalOrigin } from "../lib/conversation-origins";
 import { useScopedCounts } from "../lib/current-assistant";
 import { useMessagesHome } from "../lib/messages-home";
 import { href, onLinkClick, type Route } from "../lib/router";
 import { useStore } from "../lib/store";
+import { usePublicUIPlacements } from "../lib/ui-placements-client";
 import { cx } from "../ui/atoms";
 import { Icon, type IconName } from "../ui/icons";
 import { WaitingBadge } from "./ShellSwitch";
+import {
+  PHONE_EXTERNAL_CHATS_TAB,
+  PHONE_MESSAGES_TAB,
+  projectMobileTabBar,
+  type OptionalPhoneTab,
+} from "./phone-tab-bar-placements";
 
 export type PhoneTab = "assistant" | "agents" | "messages" | "external" | "settings";
 
-const BASE_TABS: { tab: PhoneTab; icon: IconName; to: Route }[] = [
-  { tab: "assistant", icon: "home", to: { name: "persona" } },
-  { tab: "agents", icon: "agent", to: { name: "agent-list" } },
-  { tab: "external", icon: "at", to: { name: "history", origin: "external" } },
-  { tab: "settings", icon: "gear", to: { name: "settings" } },
+type PhoneTabDef = {
+  tab: PhoneTab;
+  icon: IconName;
+  to: Route;
+  placementId: string;
+  hostProtected?: boolean;
+};
+
+const CORE_LEADING_TABS: readonly PhoneTabDef[] = [
+  { tab: "assistant", icon: "home", to: { name: "persona" }, placementId: "protected/phone.assistant", hostProtected: true },
+  { tab: "agents", icon: "agent", to: { name: "agent-list" }, placementId: "protected/phone.agents", hostProtected: true },
 ];
 
-const MESSAGES_TAB: { tab: PhoneTab; icon: IconName; to: Route } = {
-  tab: "messages",
-  icon: "chat",
-  to: { name: "messages", path: [] },
+const CORE_TRAILING_TAB: PhoneTabDef = {
+  tab: "settings",
+  icon: "gear",
+  to: { name: "settings" },
+  placementId: "protected/phone.settings",
+  hostProtected: true,
+};
+
+const OPTIONAL_TAB_DEFS: Record<OptionalPhoneTab, PhoneTabDef> = {
+  messages: { tab: "messages", icon: "chat", to: { name: "messages", path: [] }, placementId: PHONE_MESSAGES_TAB },
+  external: { tab: "external", icon: "at", to: { name: "history", origin: "external" }, placementId: PHONE_EXTERNAL_CHATS_TAB },
 };
 
 /** The tab a route is, or undefined on a page that is not one of the main tabs (it shows no tab bar). */
@@ -65,24 +85,46 @@ function tabLabel(tab: PhoneTab): string {
 export function PhoneTabBar({ route }: { route: Route }) {
   const main = useStore((s) => s.assistant?.main);
   const hasExternal = useStore((s) => Boolean(s.assistant?.conversations.some((c) => externalOrigin(c))));
-  const showMessages = useMessagesHome();
-  const tab = phoneTabOf(route, main, showMessages);
+  const legacyMessagesHome = useMessagesHome();
+  const publicPlacements = usePublicUIPlacements();
+  const activeOptionalTab: OptionalPhoneTab | undefined =
+    route.name === "history" && route.origin === "external"
+      ? "external"
+      : route.name === "messages" && route.path.length === 0
+        ? "messages"
+        : undefined;
+  const projected = useMemo(
+    () => projectMobileTabBar(publicPlacements, { hasExternal, legacyMessagesHome, activeOptionalTab }),
+    [publicPlacements, hasExternal, legacyMessagesHome, activeOptionalTab],
+  );
+  const tab = phoneTabOf(route, main, projected.allowMessagesRoute);
   const waiting = useScopedCounts().badge;
   if (!tab) return null;
-  return <PhoneTabBarView tab={tab} waiting={waiting} showMessages={showMessages} showExternal={hasExternal} />;
+  return <PhoneTabBarView tab={tab} waiting={waiting} optionalTabs={projected.optionalTabs} />;
 }
 
 /** The bar itself: `tab` is the current one, `waiting` the count on Agents (0: no badge). */
-export function PhoneTabBarView({ tab, waiting, showMessages = false, showExternal = false, onNavigate }: {
+export function PhoneTabBarView({ tab, waiting, showMessages = false, showExternal = false, optionalTabs, onNavigate }: {
   tab: PhoneTab;
   waiting: number;
   showMessages?: boolean;
   showExternal?: boolean;
+  /** Optional tabs in projected placement order (takes precedence over legacy showMessages/showExternal booleans). */
+  optionalTabs?: readonly OptionalPhoneTab[];
   onNavigate?: (e: MouseEvent<HTMLAnchorElement>, to: Route) => void;
 }) {
   // Keep the current destination visible even when its source has since gone; its existing route still works.
-  const tabs = BASE_TABS.filter((x) => x.tab !== "external" || showExternal || tab === "external");
-  if (showMessages) tabs.splice(2, 0, MESSAGES_TAB);
+  const middleTabs: OptionalPhoneTab[] = optionalTabs
+    ? [...optionalTabs]
+    : [
+        ...(showMessages ? (["messages"] as const) : []),
+        ...(showExternal || tab === "external" ? (["external"] as const) : []),
+      ];
+  const tabs: PhoneTabDef[] = [
+    ...CORE_LEADING_TABS,
+    ...middleTabs.map((key) => OPTIONAL_TAB_DEFS[key]),
+    CORE_TRAILING_TAB,
+  ];
   return (
     <nav
       data-phone-tabs
@@ -104,6 +146,8 @@ export function PhoneTabBarView({ tab, waiting, showMessages = false, showExtern
               "relative flex min-h-12 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 pt-1.5 pb-1 transition-colors duration-150",
               on ? "text-ink" : "text-ink-3 hover:text-ink-2",
             )}
+            data-ui-placement={x.placementId}
+            data-ui-protected={x.hostProtected ? "true" : undefined}
           >
             <span className="relative flex">
               <Icon name={x.icon} size={22} stroke={on ? 2.1 : 1.8} />

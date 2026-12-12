@@ -1,9 +1,12 @@
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useMemo, useState } from "react";
 import { api, enc, errorText } from "../../lib/api";
 import { groupDevices, type DeviceGroupKey } from "../../lib/devices";
 import { ago } from "../../lib/format";
-import { Button, cx, Loading, toast } from "../../ui/atoms";
+import { usePublicUIPlacements } from "../../lib/ui-placements-client";
+import { Button, cx, IconButton, Loading, Menu, toast, useMenu } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
+import { NARROW, useMedia } from "../../ui/media-query";
+import { DEVICES_PAIRED_DEVICES, projectDevicesActions } from "../machines/devices-actions-placements";
 import { Group, Pill, RowConfirm } from "./SettingsParts";
 import { ConnectDevice } from "./ConnectDevice";
 import { isBrowserExtensionToken } from "./browser-extension-credentials";
@@ -31,6 +34,13 @@ export function Devices() {
   const [confirm, setConfirm] = useState<string | null>(null);
   const [revokingOthers, setRevokingOthers] = useState(false);
   const [connecting, setConnecting] = useState(false);
+  const publicPlacements = usePublicUIPlacements();
+  const narrow = useMedia(NARROW);
+  const pairedVis = useMemo(
+    () => projectDevicesActions(publicPlacements, narrow ? "compact" : "regular").visibility[DEVICES_PAIRED_DEVICES],
+    [publicPlacements, narrow],
+  );
+  const connectMoreMenu = useMenu();
   const load = () => {
     setLoading(true);
     return api<{ tokens: DeviceToken[]; current?: string; online?: string[] }>("/auth/tokens")
@@ -129,6 +139,7 @@ export function Devices() {
           onCancel={() => setConfirm(null)}
           onConfirm={() => void revoke(tok.id)}
           trigger={
+            /* ui-placement-ok: revokes an individual paired device token */
             <Button tone="quiet" onClick={() => setConfirm(tok.id)} className="whitespace-nowrap text-red enabled:hover:text-red">
               {t("settings.revoke")}
             </Button>
@@ -138,11 +149,31 @@ export function Devices() {
     </div>
   );
 
-  const connectButton = (
-    <Button tone="quiet" icon="plus" onClick={() => setConnecting(true)} className="whitespace-nowrap">
-      {t("settings-connectdevice.add")}
-    </Button>
-  );
+  const connectButton = pairedVis === "pinned" ? (
+    <span data-ui-placement={DEVICES_PAIRED_DEVICES} className="inline-flex">
+      {/* ui-placement-ok: projected paired-devices connect action */}
+      <Button tone="quiet" icon="plus" onClick={() => setConnecting(true)} className="whitespace-nowrap">
+        {t("settings-connectdevice.add")}
+      </Button>
+    </span>
+  ) : pairedVis === "more" ? (
+    <span data-ui-placement={DEVICES_PAIRED_DEVICES} className="inline-flex">
+      {/* ui-placement-ok: overflow menu trigger for tucked paired-devices connect action */}
+      <IconButton icon="more" label={t("settings-connectdevice.add")} active={Boolean(connectMoreMenu.anchor)} onClick={connectMoreMenu.open} />
+      {connectMoreMenu.anchor && (
+        /* ui-placement-ok: overflow menu for projected paired-devices connect action */
+        <Menu
+          anchor={connectMoreMenu.anchor}
+          onClose={connectMoreMenu.close}
+          align="right"
+          items={[
+            // ui-placement-ok: overflow row for projected paired-devices connect action
+            { key: "connect-device", label: t("settings-connectdevice.add"), icon: "plus", onSelect: () => setConnecting(true) },
+          ]}
+        />
+      )}
+    </span>
+  ) : null;
   const revokeOthersControl = otherBrowsers.length > 0 ? (
     <RowConfirm
       open={confirm === "__other_browsers__"}
@@ -150,6 +181,7 @@ export function Devices() {
       onCancel={() => setConfirm(null)}
       onConfirm={() => void revokeOtherBrowsers()}
       trigger={
+        /* ui-placement-ok: revokes other browser sessions from the paired devices list */
         <Button
           tone="quiet"
           busy={revokingOthers}
@@ -179,9 +211,10 @@ export function Devices() {
       {!data && !error && <Loading />}
       {error && <div className="mb-4 flex items-center gap-3">
         <p role="alert" className="min-w-0 flex-1 text-[13px] break-words text-red">{error}</p>
+        {/* ui-placement-ok: retries failed paired-devices list load */}
         <Button icon="retry" onClick={() => void load()} busy={loading}>{t("settings.retry")}</Button>
       </div>}
-      {data && groups.length === 0 && (
+      {pairedVis !== "hidden" && data && groups.length === 0 && (
         <Group
           anchor="devices"
           title={t("settings.devices_title", { count: 0 })}
@@ -191,7 +224,7 @@ export function Devices() {
           <p className="px-4 py-3 text-[12.5px] text-ink-3">{t("settings.no_devices")}</p>
         </Group>
       )}
-      {data && groups.map((group, idx) => {
+      {pairedVis !== "hidden" && data && groups.map((group, idx) => {
         const isFirst = idx === 0;
         const isLast = idx === groups.length - 1;
         const right = isFirst && (group.key === "browsers" || !hasBrowsersGroup) && revokeOthersControl
@@ -213,7 +246,7 @@ export function Devices() {
           </Group>
         );
       })}
-      {data && revoked.length > 0 && <Group title={t("settings.revoked_title", { count: revoked.length })}>{revoked.map((tok) => row(tok, true))}</Group>}
+      {pairedVis !== "hidden" && data && revoked.length > 0 && <Group title={t("settings.revoked_title", { count: revoked.length })}>{revoked.map((tok) => row(tok, true))}</Group>}
       <ConnectDevice open={connecting} onClose={() => setConnecting(false)} onPaired={() => void load()} />
     </>
   );

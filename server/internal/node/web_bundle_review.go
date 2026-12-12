@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"iter"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -67,33 +68,39 @@ func (n *Node) runWebBundleReview(ctx context.Context, req extwire.WebBundleNode
 	if failure != "" {
 		return incomplete(failure)
 	}
-	output, stderr := &cappedBuffer{max: 256 << 10}, &cappedBuffer{max: 32 << 10}
-	cmd.Stdout, cmd.Stderr = output, stderr
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return incomplete(extwire.ReviewUnavailable)
+	}
+	stderr := &cappedBuffer{max: 32 << 10}
+	cmd.Stderr = stderr
 	killGroupOnCancel(cmd)
-	err = cmd.Run()
+	var result extwire.WebBundleReviewResult
+	var stoppedEarly bool
+	if err = cmd.Start(); err == nil {
+		stopReading := context.AfterFunc(ctx, func() { _ = stdout.Close() })
+		result, stoppedEarly = readWebBundleReview(stdout, agent, string(req.Run.Job.Binding.SessionID))
+		stopReading()
+		if stoppedEarly && ctx.Err() == nil {
+			_ = cmd.Cancel()
+		}
+		err = cmd.Wait()
+	}
+	diagnostic := string(stderr.buf)
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		return incomplete(extwire.ReviewTimeout)
-	case output.dropped > 0:
-		return incomplete(extwire.ReviewTruncated)
+	case agent == "codex" && codexReviewIsolationError(diagnostic):
+		return incomplete(extwire.ReviewIsolation)
 	case err != nil || ctx.Err() != nil:
-		if diagnostic := string(stderr.buf); isIsolationFlagError(diagnostic) || agent == agyAgent && isAgyMissingAgentError(diagnostic) ||
-			agent == "codex" && codexReviewIsolationError(diagnostic) {
+		if isIsolationFlagError(diagnostic) || agent == agyAgent && isAgyMissingAgentError(diagnostic) {
 			return incomplete(extwire.ReviewIsolation)
 		}
-		return incomplete(extwire.ReviewUnavailable)
-	}
-	switch agent {
-	case "claude":
-		return decodeWebBundleReview(output.buf, string(req.Run.Job.Binding.SessionID))
-	case "codex":
-		if codexReviewIsolationError(string(stderr.buf)) {
-			return incomplete(extwire.ReviewIsolation)
+		if !stoppedEarly || ctx.Err() != nil {
+			return incomplete(extwire.ReviewUnavailable)
 		}
-		return decodeCodexWebBundleReview(output.buf)
-	default:
-		return decodeAgyWebBundleReview(output.buf)
 	}
+	return result
 }
 
 // Run only verified local CLIs. A wrapper could append flags that load tools or
@@ -262,11 +269,11 @@ func (n *Node) webBundleReviewEnv(ctx context.Context, launcher string) ([]strin
 	}), true
 }
 
-func decodeWebBundleReview(raw []byte, cliID string) extwire.WebBundleReviewResult {
+func readClaudeWebBundleReview(lines iter.Seq[[]byte], cliID string) extwire.WebBundleReviewResult {
 	incomplete := extwire.IncompleteWebBundleReview
 	var result extwire.WebBundleReviewResult
 	var isolated bool
-	for _, line := range bytes.Split(bytes.TrimSpace(raw), []byte{'\n'}) {
+	for line := range lines {
 		var e struct {
 			Type       string                  `json:"type"`
 			Subtype    string                  `json:"subtype"`

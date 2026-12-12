@@ -117,5 +117,9 @@
   "device_phone": "手机",
   "device_web": "另一个浏览器",
   "device_watch": "手表",
-  "device_other": "另一台设备"
+  "device_other": "另一台设备",
+  "avatar_toggle": "显示数字人",
+  "avatar_label": "数字人",
+  "avatar_collapse": "收起数字人",
+  "avatar_expand": "展开数字人"
 }

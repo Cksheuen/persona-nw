@@ -464,42 +464,41 @@ func TestDefaultMergedDeliveryGate(t *testing.T) {
 	}
 }
 
-// Under merged (default) and live, linked repository issues must be CLOSED and repository PR links must be MERGED;
-// under off, neither blocks.
-func TestDeliveryGateChecksLinkedRepositoryIssuesAndPRs(t *testing.T) {
-	linkTodo := func(t *testing.T, st *memRepoStore, todoID string, urls ...string) {
-		t.Helper()
-		var links []repository.LinkInput
-		for _, u := range urls {
-			links = append(links, repository.LinkInput{URL: u})
-		}
-		if _, err := st.SetTodoRepositoryLinks(context.Background(), todoID, "repo_o_r", repository.LinksInput{Links: links}); err != nil {
+func newDeliveryGateTask(t *testing.T, task map[string]any, forge *fakeForge, links ...repository.LinkInput) (*Service, *memRepoStore, Todo) {
+	t.Helper()
+	st := newMemRepoStore()
+	s, _ := newQuietServiceOn(t, st)
+	base := map[string]any{"machine": "box", "cwd": "/code/app", "readonly": false, "user_requested": true, "why": "repo"}
+	for k, v := range task {
+		base[k] = v
+	}
+	raw, _ := json.Marshal(map[string]any{"tasks": []map[string]any{base}})
+	if _, err := s.toolTaskPlan(context.Background(), "conv1", raw); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "agent", func() bool { return len(onlyTodo(s).Agents) == 1 })
+	todo := onlyTodo(s)
+	if len(links) > 0 {
+		if _, err := st.SetTodoRepositoryLinks(context.Background(), todo.ID, "repo_o_r", repository.LinksInput{Links: links}); err != nil {
 			t.Fatalf("link todo repositories: %v", err)
 		}
 	}
+	s.deploy.forge = forge
+	s.deploy.hubBuild = func(context.Context) (string, string, error) { return "dev", "", nil }
+	s.deploy.listPaths = []string{}
+	return s, st, todo
+}
 
+// Under merged (default) and live, linked repository issues must be CLOSED and repository PR links must be MERGED;
+// under off, neither blocks.
+func TestDeliveryGateChecksLinkedRepositoryIssuesAndPRs(t *testing.T) {
 	t.Run("landed requires linked issue closure even with global off", func(t *testing.T) {
-		st := newMemRepoStore()
-		s, _ := newQuietServiceOn(t, st)
-		ctx := context.Background()
-		raw, _ := json.Marshal(map[string]any{"tasks": []map[string]any{{
-			"title": "Fix bug #42", "prompt": "Fix issue #42",
-			"machine": "box", "cwd": "/code/app", "readonly": false, "user_requested": true, "why": "repo",
-			"completion_mode": "landed",
-			"done_when":       []string{"PR merged and issue #42 closed"},
-		}}})
-		if _, err := s.toolTaskPlan(ctx, "conv1", raw); err != nil {
-			t.Fatal(err)
-		}
-		waitFor(t, "agent", func() bool { return len(onlyTodo(s).Agents) == 1 })
-		todo := onlyTodo(s)
-		linkTodo(t, st, todo.ID, "https://github.com/o/r/issues/42", "https://github.com/o/r/pull/9")
 		forge := &fakeForge{merged: true, sha: mergeSHA, issueStates: map[string]string{"o/r#42": "open"}}
-		s.deploy.forge = forge
-		s.deploy.hubBuild = func(context.Context) (string, string, error) { return "dev", "", nil }
-		s.deploy.listPaths = []string{}
+		s, _, todo := newDeliveryGateTask(t, map[string]any{
+			"title": "Fix bug #42", "prompt": "Fix issue #42", "completion_mode": "landed",
+			"done_when": []string{"PR merged and issue #42 closed"},
+		}, forge, repository.LinkInput{URL: "https://github.com/o/r/issues/42"}, repository.LinkInput{URL: "https://github.com/o/r/pull/9"})
 		setDeliveryGate(t, s, deliveryGateOff)
-
 		checks := []ReviewCheck{{Criterion: "PR merged and issue #42 closed", Met: true, Evidence: "PR #9 merged"}}
 		_, err := acceptReview(s, todo.ID, map[string]any{"checks": checks})
 		if err == nil || !strings.Contains(err.Error(), "https://github.com/o/r/issues/42") || !strings.Contains(err.Error(), "still open") || !strings.Contains(err.Error(), "external_event") {
@@ -508,8 +507,6 @@ func TestDeliveryGateChecksLinkedRepositoryIssuesAndPRs(t *testing.T) {
 		if got := todoNow(s, todo.ID); got.DoneAt != nil {
 			t.Fatal("task closed while linked issue remained open")
 		}
-
-		// Close the issue -> now acceptance succeeds.
 		forge.mu.Lock()
 		forge.issueStates["o/r#42"] = "closed"
 		forge.mu.Unlock()
@@ -522,24 +519,9 @@ func TestDeliveryGateChecksLinkedRepositoryIssuesAndPRs(t *testing.T) {
 	})
 
 	t.Run("unmerged repository pull_request link blocks even without t.PRURL", func(t *testing.T) {
-		st := newMemRepoStore()
-		s, _ := newQuietServiceOn(t, st)
-		ctx := context.Background()
-		raw, _ := json.Marshal(map[string]any{"tasks": []map[string]any{{
-			"title": "Ship fix", "prompt": "Ship fix",
-			"machine": "box", "cwd": "/code/app", "readonly": false, "user_requested": true, "why": "repo",
-			"done_when": []string{"Fix merged"},
-		}}})
-		if _, err := s.toolTaskPlan(ctx, "conv1", raw); err != nil {
-			t.Fatal(err)
-		}
-		waitFor(t, "agent", func() bool { return len(onlyTodo(s).Agents) == 1 })
-		todo := onlyTodo(s)
-		linkTodo(t, st, todo.ID, "https://github.com/o/r/pull/15")
-		s.deploy.forge = &fakeForge{merged: false}
-		s.deploy.hubBuild = func(context.Context) (string, string, error) { return "dev", "", nil }
-		s.deploy.listPaths = []string{}
-
+		s, _, todo := newDeliveryGateTask(t, map[string]any{
+			"title": "Ship fix", "prompt": "Ship fix", "done_when": []string{"Fix merged"},
+		}, &fakeForge{merged: false}, repository.LinkInput{URL: "https://github.com/o/r/pull/15"})
 		checks := []ReviewCheck{{Criterion: "Fix merged", Met: true, Evidence: "opened PR #15"}}
 		if _, err := acceptReview(s, todo.ID, map[string]any{"checks": checks}); err == nil || !strings.Contains(err.Error(), "not merged") {
 			t.Fatalf("unmerged repository PR link did not block: %v", err)
@@ -551,52 +533,20 @@ func TestDeliveryGateChecksLinkedRepositoryIssuesAndPRs(t *testing.T) {
 	})
 
 	t.Run("delivery link roles and explicit modes control acceptance", func(t *testing.T) {
-		st := newMemRepoStore()
-		s, _ := newQuietServiceOn(t, st)
-		ctx := context.Background()
-		// A read-only task can cite an open issue as a reference.
-		rawRO, _ := json.Marshal(map[string]any{"tasks": []map[string]any{{
-			"title": "Investigate issue #42", "prompt": "Investigate issue #42",
-			"machine": "box", "cwd": "/code/app", "readonly": true, "user_requested": true, "why": "repo",
-			"goal": "Root cause of #42",
-		}}})
-		if _, err := s.toolTaskPlan(ctx, "conv1", rawRO); err != nil {
-			t.Fatal(err)
-		}
-		waitFor(t, "ro agent", func() bool { return len(onlyTodo(s).Agents) == 1 })
-		roTodo := onlyTodo(s)
-		linkTodo(t, st, roTodo.ID, "https://github.com/o/r/issues/42")
+		s, st, roTodo := newDeliveryGateTask(t, map[string]any{
+			"title": "Investigate issue #42", "prompt": "Investigate issue #42", "readonly": true, "goal": "Root cause of #42",
+		}, &fakeForge{merged: false, issueStates: map[string]string{"o/r#42": "open"}}, repository.LinkInput{URL: "https://github.com/o/r/issues/42"})
 		st.mu.Lock()
 		st.sets[roTodo.ID].Repositories[0].Links[0].Role = repository.LinkRoleReference
 		st.mu.Unlock()
-		s.deploy.forge = &fakeForge{merged: false, issueStates: map[string]string{"o/r#42": "open"}}
-		s.deploy.hubBuild = func(context.Context) (string, string, error) { return "dev", "", nil }
-		s.deploy.listPaths = []string{}
-		// The owner asked for this investigation, so its result goes to the owner (user_check, #15566); the delivery
-		// gate still checks the review.
 		if _, err := acceptReview(s, roTodo.ID, map[string]any{"checks": []ReviewCheck{}, "user_check": true}); err != nil {
 			t.Fatalf("read-only task was blocked under default merged: %v", err)
 		}
-
-		// The same PR-only scope needs an explicitly chosen completion mode.
-		s2, _ := newQuietServiceOn(t, newMemRepoStore())
-		rawPROnly, _ := json.Marshal(map[string]any{"tasks": []map[string]any{{
-			"title": "Open draft PR", "prompt": "Prepare a draft PR",
-			"machine": "box", "cwd": "/code/app", "readonly": false, "user_requested": true, "why": "repo",
-			"done_when": []string{"仅提交草稿 PR 并附测试日志"},
-		}}})
-		if _, err := s2.toolTaskPlan(ctx, "conv1", rawPROnly); err != nil {
-			t.Fatal(err)
-		}
-		waitFor(t, "pr-only agent", func() bool { return len(onlyTodo(s2).Agents) == 1 })
-		prOnlyTodo := onlyTodo(s2)
-		s2.setTaskStage(ctx, prOnlyTodo.ID, "review", "https://github.com/o/r/pull/21")
-		s2.deploy.forge = &fakeForge{merged: false}
-		s2.deploy.hubBuild = func(context.Context) (string, string, error) { return "dev", "", nil }
-		s2.deploy.listPaths = []string{}
-
+		s2, _, prOnlyTodo := newDeliveryGateTask(t, map[string]any{
+			"title": "Open draft PR", "prompt": "Prepare a draft PR", "done_when": []string{"仅提交草稿 PR 并附测试日志"},
+		}, &fakeForge{merged: false})
+		s2.setTaskStage(context.Background(), prOnlyTodo.ID, "review", "https://github.com/o/r/pull/21")
 		checks := []ReviewCheck{{Criterion: "仅提交草稿 PR 并附测试日志", Met: true, Evidence: "draft PR #21"}}
-		// Under live, PR-only criteria must NOT override live (#6428).
 		setDeliveryGate(t, s2, deliveryGateLive)
 		if _, err := acceptReview(s2, prOnlyTodo.ID, map[string]any{"checks": checks}); err == nil || !strings.Contains(err.Error(), "not merged") {
 			t.Fatalf("PR-only task bypassed live gate: %v", err)
@@ -616,26 +566,10 @@ func TestDeliveryGateChecksLinkedRepositoryIssuesAndPRs(t *testing.T) {
 	})
 
 	t.Run("unconfigured GitHub linked issue is non-blocking under merged but fails closed under live", func(t *testing.T) {
-		st := newMemRepoStore()
-		s, _ := newQuietServiceOn(t, st)
-		ctx := context.Background()
-		raw, _ := json.Marshal(map[string]any{"tasks": []map[string]any{{
-			"title": "Fix bug #42", "prompt": "Fix issue #42",
-			"machine": "box", "cwd": "/code/app", "readonly": false, "user_requested": true, "why": "repo",
-			"done_when": []string{"Issue #42 closed"},
-		}}})
-		if _, err := s.toolTaskPlan(ctx, "conv1", raw); err != nil {
-			t.Fatal(err)
-		}
-		waitFor(t, "agent", func() bool { return len(onlyTodo(s).Agents) == 1 })
-		todo := onlyTodo(s)
-		linkTodo(t, st, todo.ID, "https://github.com/o/r/issues/42")
-		s.deploy.forge = &fakeForge{merged: true, sha: mergeSHA, issueStateErr: fmt.Errorf("%w: no gh auth", errGitHubUnconfigured)}
-		s.deploy.hubBuild = func(context.Context) (string, string, error) { return "dev", "", nil }
-		s.deploy.listPaths = []string{}
-
+		s, _, todo := newDeliveryGateTask(t, map[string]any{
+			"title": "Fix bug #42", "prompt": "Fix issue #42", "done_when": []string{"Issue #42 closed"},
+		}, &fakeForge{merged: true, sha: mergeSHA, issueStateErr: fmt.Errorf("%w: no gh auth", errGitHubUnconfigured)}, repository.LinkInput{URL: "https://github.com/o/r/issues/42"})
 		checks := []ReviewCheck{{Criterion: "Issue #42 closed", Met: true, Evidence: "verified"}}
-		// Under live, unconfigured GitHub issue check must fail closed with delivery_verification_unavailable.
 		setDeliveryGate(t, s, deliveryGateLive)
 		if res, err := acceptReview(s, todo.ID, map[string]any{"checks": checks}); err == nil ||
 			(!strings.Contains(err.Error(), "暂时无法验证") && !strings.Contains(err.Error(), "temporarily cannot be verified")) {
@@ -644,8 +578,6 @@ func TestDeliveryGateChecksLinkedRepositoryIssuesAndPRs(t *testing.T) {
 		if got := todoNow(s, todo.ID); got.DoneAt != nil {
 			t.Fatal("task closed under live gate despite unconfigured GitHub issue check")
 		}
-
-		// Under merged, unconfigured GitHub issue check degrades to a non-blocking reply note.
 		setDeliveryGate(t, s, deliveryGateMerged)
 		res, err := acceptReview(s, todo.ID, map[string]any{"checks": checks})
 		if err != nil {
@@ -660,27 +592,12 @@ func TestDeliveryGateChecksLinkedRepositoryIssuesAndPRs(t *testing.T) {
 	})
 
 	t.Run("repository link store failure fails closed as temporary verification error", func(t *testing.T) {
-		st := newMemRepoStore()
-		s, _ := newQuietServiceOn(t, st)
-		ctx := context.Background()
-		raw, _ := json.Marshal(map[string]any{"tasks": []map[string]any{{
-			"title": "Fix bug #42", "prompt": "Fix issue #42",
-			"machine": "box", "cwd": "/code/app", "readonly": false, "user_requested": true, "why": "repo",
-			"done_when": []string{"Fix merged"},
-		}}})
-		if _, err := s.toolTaskPlan(ctx, "conv1", raw); err != nil {
-			t.Fatal(err)
-		}
-		waitFor(t, "agent", func() bool { return len(onlyTodo(s).Agents) == 1 })
-		todo := onlyTodo(s)
-		s.deploy.forge = &fakeForge{merged: true, sha: mergeSHA}
-		s.deploy.hubBuild = func(context.Context) (string, string, error) { return "dev", "", nil }
-		s.deploy.listPaths = []string{}
-
+		s, st, todo := newDeliveryGateTask(t, map[string]any{
+			"title": "Fix bug #42", "prompt": "Fix issue #42", "done_when": []string{"Fix merged"},
+		}, &fakeForge{merged: true, sha: mergeSHA})
 		st.mu.Lock()
 		st.todoReposErr = errors.New("db connection reset")
 		st.mu.Unlock()
-
 		checks := []ReviewCheck{{Criterion: "Fix merged", Met: true, Evidence: "merged"}}
 		res, err := acceptReview(s, todo.ID, map[string]any{"checks": checks})
 		if err == nil || !strings.Contains(err.Error(), "db connection reset") ||
@@ -690,8 +607,6 @@ func TestDeliveryGateChecksLinkedRepositoryIssuesAndPRs(t *testing.T) {
 		if got := todoNow(s, todo.ID); got.DoneAt != nil {
 			t.Fatal("task closed despite repository link store failure")
 		}
-
-		// Once store recovers, acceptance succeeds.
 		st.mu.Lock()
 		st.todoReposErr = nil
 		st.mu.Unlock()
@@ -705,32 +620,13 @@ func TestDeliveryGateChecksLinkedRepositoryIssuesAndPRs(t *testing.T) {
 }
 
 func TestReferenceIssueDoesNotBlockAcceptance(t *testing.T) {
-	st := newMemRepoStore()
-	s, _ := newQuietServiceOn(t, st)
-	ctx := context.Background()
-	raw, _ := json.Marshal(map[string]any{"tasks": []map[string]any{{
-		"title": "Fix bug #42", "prompt": "Fix issue #42",
-		"machine": "box", "cwd": "/code/app", "readonly": false, "user_requested": true, "why": "repo",
-		"done_when": []string{"Issue #42 closed"},
-	}}})
-	if _, err := s.toolTaskPlan(ctx, "conv1", raw); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, "agent", func() bool { return len(onlyTodo(s).Agents) == 1 })
-	todo := onlyTodo(s)
 	issueURL := "https://github.com/o/r/issues/42"
-	if _, err := st.SetTodoRepositoryLinks(ctx, todo.ID, "repo_o_r", repository.LinksInput{Links: []repository.LinkInput{
-		{URL: issueURL, Role: repository.LinkRoleReference},
-	}}); err != nil {
-		t.Fatalf("link reference issue: %v", err)
-	}
+	s, _, todo := newDeliveryGateTask(t, map[string]any{
+		"title": "Fix bug #42", "prompt": "Fix issue #42", "done_when": []string{"Issue #42 closed"},
+	}, &fakeForge{issueStates: map[string]string{"o/r#42": "open"}}, repository.LinkInput{URL: issueURL, Role: repository.LinkRoleReference})
 	if got := linkRoles(t, s, todo.ID)[issueURL]; got != repository.LinkRoleReference {
 		t.Fatalf("issue stored as %q, want reference", got)
 	}
-	s.deploy.forge = &fakeForge{issueStates: map[string]string{"o/r#42": "open"}}
-	s.deploy.hubBuild = func(context.Context) (string, string, error) { return "dev", "", nil }
-	s.deploy.listPaths = []string{}
-
 	checks := []ReviewCheck{{Criterion: "Issue #42 closed", Met: true, Evidence: "reference only"}}
 	if _, err := acceptReview(s, todo.ID, map[string]any{"checks": checks}); err != nil {
 		t.Fatalf("open reference issue blocked acceptance: %v", err)

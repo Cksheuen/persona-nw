@@ -72,9 +72,8 @@ final class KeepTappedRowTests: XCTestCase {
         "persona://pair?url=" + hub.addingPercentEncoding(withAllowedCharacters: .alphanumerics)! + "&token=mock"
     }
 
-    /// Persona's main conversation. `detailed`: with Minimal Replies off (`AssistantReplyPresentation`, on by default
-    /// on a compact iPhone since #28165), so each turn's work line has its full header, where these cases tap it.
-    /// `minimal`: with it on whatever the default, so a settled turn shows its reply and a folded steps row under it.
+    /// Persona's main conversation defaults to full work headers. `detailed` pins Minimal Replies off even with a saved
+    /// preference. `minimal` pins it on, so a settled turn shows its reply and a folded steps row under it.
     private func launchPersona(detailed: Bool = false, minimal: Bool = false) throws {
         let env = ProcessInfo.processInfo.environment
         let hub = try env["PERSONA_FOLDS_HUB"] ?? env["PERSONA_MOCK_HUB"]
@@ -256,9 +255,8 @@ final class KeepTappedRowTests: XCTestCase {
         followsBack("persona newest", risen)
     }
 
-    /// Minimal Replies, what a compact iPhone shows by default (#28165): the newest turn's folded steps row, under its
-    /// reply, opened and folded again. Opened at the newest end it goes up with what opens and stops under the top bar;
-    /// folded, the list comes back to the newest end, smoothly.
+    /// With Minimal Replies enabled, open and fold the newest turn's steps row below its reply. The row rises no
+    /// further than the top bar when opened. Folding it smoothly returns the list to the newest end.
     @MainActor func testPersonaMinimalRepliesAtTheNewestEnd() throws {
         try launchPersona(minimal: true)
         guard let steps = lowestHeaderAboveTheFooter() else {

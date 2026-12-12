@@ -41,7 +41,7 @@ const ownerMsg = (id: string, seq: number, ts: string, text: string): Item => ({
 });
 
 function buildFoldLines(items: Item[], opts: { live?: boolean } = {}): BackgroundFoldLine[] {
-  return chatLines(items, { background: true, main: true, pushGrading: true, live: opts.live })
+  return chatLines(items, { background: true, main: true, pushGrading: true, foldRoutineRelayReplies: true, live: opts.live })
     .filter((l): l is BackgroundFoldLine => l.kind === "supervision" && l.foldCategory !== undefined);
 }
 
@@ -295,7 +295,7 @@ describe("groupAssistantLines background coalescing across empty day dividers", 
       ownerMsg("u2#0", 7, at("2026-11-03T10:00:00Z"), "Day 3 request"),
       answer("a2#0", 8, at("2026-11-03T10:00:10Z"), "Day 3 reply"),
     ];
-    const lines = chatLines(items, { background: true, main: true, pushGrading: true });
+    const lines = chatLines(items, { background: true, main: true, pushGrading: true, foldRoutineRelayReplies: true });
     const disp = displayLines(lines, []);
     const grouped = groupAssistantLines(disp);
     expect(grouped.map((g) => (g.kind === "day" ? g.id : g.kind === "background_group" ? `bg:${g.lines.length}` : g.kind))).toEqual([
@@ -318,7 +318,7 @@ describe("groupAssistantLines background coalescing across empty day dividers", 
       ownerMsg("u2#0", 7, at("2026-11-02T10:00:00Z"), "Day 2 request"),
       answer("a2#0", 8, at("2026-11-02T10:00:10Z"), "Day 2 reply"),
     ];
-    const lines = chatLines(items, { background: true, main: true, pushGrading: true });
+    const lines = chatLines(items, { background: true, main: true, pushGrading: true, foldRoutineRelayReplies: true });
     const grouped = groupAssistantLines(displayLines(lines, []));
     expect(grouped.map((g) => (g.kind === "day" ? g.id : g.kind === "background_group" ? `bg:${g.lines.length}` : g.kind))).toEqual([
       "day-2026-11-01",
@@ -336,7 +336,7 @@ describe("groupAssistantLines background coalescing across empty day dividers", 
       relayInput("bg2#0", 3, at("2026-11-02T09:00:00Z")),
       answer("bg2-a#0", 4, at("2026-11-02T09:00:10Z"), "Bg 2"),
     ];
-    const lines = chatLines(items, { background: true, main: true, pushGrading: true });
+    const lines = chatLines(items, { background: true, main: true, pushGrading: true, foldRoutineRelayReplies: true });
     const grouped = groupAssistantLines(displayLines(lines, []));
     expect(grouped.map((g) => (g.kind === "day" ? g.id : g.kind === "background_group" ? `bg:${g.lines.length}` : g.kind))).toEqual([
       "day-2026-11-01",

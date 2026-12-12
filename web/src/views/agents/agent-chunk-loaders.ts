@@ -2,7 +2,7 @@
 // share the same state without forcing Sidebar to import LocalAgentsTab eagerly on the first screen.
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { onCredentialChange } from "../../lib/api";
-import { reportBoundary } from "../../lib/error-reports";
+import { reportBoundary } from "../../lib/error-hook";
 import { useStore } from "../../lib/store";
 import { isChunkError, reloadForStaleChunk } from "../PageBoundary";
 

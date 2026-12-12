@@ -1,4 +1,4 @@
-Record agreed work/reminders; run via task_plan. Open title/due duplicates reuse existing to-do; edit bindings via todo_repositories_get/set. Leaders record work in their direction and close unassigned work via todo_complete. Bindings are atomic (repositories_list IDs+revision). No file/progress changes. Active related Agent result means reuse it.{{template "shared/mcp_language" .}}
+Record work/reminders; run via task_plan. Reuse the original to-do for the same delivery. Set part_of to the matter root for separate acceptance and after only for start prerequisites. Open title/due duplicates reuse the existing to-do. Repository bindings need IDs and revision.{{template "shared/mcp_language" .}}
 
 ```json
 {

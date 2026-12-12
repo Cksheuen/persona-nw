@@ -14,6 +14,7 @@ export interface SectionAddViewProps {
   href?: string;
   onClick?: (event: MouseEvent<HTMLElement>) => void;
   disabled?: boolean;
+  placementId?: string;
 }
 
 export interface SectionAddDeps {
@@ -44,6 +45,7 @@ export interface SectionAddProps {
   active?: boolean;
   className?: string;
   deps?: SectionAddDeps;
+  placementId?: string;
 }
 
 const noopSubscribe = () => () => {};
@@ -118,25 +120,26 @@ export function SectionAddView({
   href: linkHref,
   onClick,
   disabled,
+  placementId,
 }: SectionAddViewProps) {
   const cls = cx("touch-hit relative z-10 flex size-5 shrink-0 items-center justify-center rounded-[5px] hover:bg-hover hover:text-ink-2", className, active ? "bg-hover text-ink" : "text-ink-3");
   const icon = <Icon name={name} size={12} stroke={2} />;
   if (linkHref !== undefined) {
     return (
-      <a href={linkHref} onClick={onClick} title={label} aria-label={label} aria-current={active ? "page" : undefined} aria-disabled={disabled || undefined} className={cls}>
+      <a href={linkHref} data-ui-placement={placementId} onClick={onClick} title={label} aria-label={label} aria-current={active ? "page" : undefined} aria-disabled={disabled || undefined} className={cls}>
         {icon}
       </a>
     );
   }
   return (
-    <button type="button" disabled={disabled} onClick={onClick} title={label} aria-label={label} className={cls}>
+    <button type="button" data-ui-placement={placementId} disabled={disabled} onClick={onClick} title={label} aria-label={label} className={cls}>
       {icon}
     </button>
   );
 }
 
 /** `className`: added to its own (a row packing it beside other icons gives it a touch screen's 44 px box). */
-export function SectionAdd({ label, to, go, onClick, icon = "plus", active, className, deps }: SectionAddProps) {
+export function SectionAdd({ label, to, go, onClick, icon = "plus", active, className, deps, placementId }: SectionAddProps) {
   const trackedScope = useTrackedScope(deps?.scopeKey, deps?.subscribeScopeKey);
 
   const hrefDep = deps?.href;
@@ -262,6 +265,7 @@ export function SectionAdd({ label, to, go, onClick, icon = "plus", active, clas
     href: linkHref,
     onClick: hasHandler ? handleClick : undefined,
     disabled: busy || undefined,
+    placementId,
   };
   if (deps?.renderView) return <>{deps.renderView(viewProps)}</>;
   return <SectionAddView {...viewProps} />;

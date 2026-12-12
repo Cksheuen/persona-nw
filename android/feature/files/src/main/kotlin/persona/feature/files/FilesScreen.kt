@@ -20,6 +20,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.StateFlow
+import persona.core.moduleapi.SecondaryAction.*
+import persona.core.moduleapi.SecondaryAction.FileDownload as DownloadPlacement
+import persona.core.moduleapi.SecondaryAction.FileMove as MovePlacement
+import persona.core.moduleapi.SecondaryPlacement
+import persona.core.moduleapi.SecondaryPlacementRegion
+import persona.core.moduleapi.rememberSecondaryPlacement
 import persona.core.contracts.api.*
 import persona.core.designsystem.*
 import persona.core.designsystem.icons.PersonaIcons
@@ -109,10 +115,45 @@ private fun FilesBrowser(
     val report = rememberFileEditReport(controller)
     val edits = controller.editsFiles
     val here = state.here
+    val placement = rememberSecondaryPlacement(SecondaryPlacementRegion.FileBrowser)
+    val workspace = rememberSecondaryPlacement(SecondaryPlacementRegion.FileWorkspace)
+    val canShowGit = state.git?.isRepo != false
+    val showingGit = pane == FilesPane.Git && canShowGit
+    val filesLabel = stringResource(R.string.files_pane_files)
+    val gitLabel = "Git"
+    val refreshLabel = stringResource(R.string.files_refresh)
+    val historyLabel = stringResource(R.string.files_git_history)
+    val refreshEnabled = !state.directoryLoading && !state.gitLoading
+    val refresh = { controller.directory(); controller.refreshGit(); Unit }
+    var showHistory by remember { mutableStateOf(false) }
+    var workspaceMenu by remember { mutableStateOf(false) }
+    val workspaceActions = workspace.order(listOf(WorkspaceBrowser, WorkspaceGit, GitRefresh, GitHistory))
+    val overflow = workspaceActions.filter(workspace::more).mapNotNull { action ->
+        when (action) {
+            WorkspaceBrowser -> JAction(filesLabel, PersonaIcons.folder, checked = !showingGit) { onPane(FilesPane.Files) }
+            WorkspaceGit -> if (canShowGit) JAction(gitLabel, PersonaIcons.gitBranch, checked = showingGit) { onPane(FilesPane.Git) } else null
+            GitRefresh -> if (showingGit) JAction(refreshLabel, PersonaIcons.retry, enabled = refreshEnabled, onClick = refresh) else null
+            GitHistory -> if (showingGit && state.git?.isRepo == true) JAction(historyLabel, PersonaIcons.time, checked = showHistory) {
+                showHistory = !showHistory
+            } else null
+            else -> null
+        }
+    }
+    val folderActions = placement.menu(buildList {
+        add(FileHidden to JAction(stringResource(R.string.files_show_hidden), PhIcons.Eye, checked = hidden) { hidden = !hidden })
+        state.parent?.let { add(null to JAction(stringResource(R.string.files_parent_folder), PhIcons.ArrowUp) { controller.up() }) }
+        add(FileCopyPath to JAction(stringResource(R.string.files_copy_folder), PhIcons.Copy) { copy(here, pathCopied) })
+        add(null to JAction(stringResource(R.string.files_insert_folder), PhIcons.CursorText) { onInsertPath(here) })
+    })
     JListPage(
         title = FilesPaths.name(here), subtitle = here, onBack = onBackToChat, largeTitle = true,
-        actions = { JIconButton(PhIcons.ArrowClockwise, stringResource(R.string.files_refresh), { controller.directory(); controller.refreshGit() },
-            enabled = !state.directoryLoading && !state.gitLoading) },
+        actions = {
+            if (!showingGit || workspace.pinned(GitRefresh)) JIconButton(PersonaIcons.retry, refreshLabel, refresh, enabled = refreshEnabled)
+            if (overflow.isNotEmpty()) Box {
+                JIconButton(PersonaIcons.moreMenu, stringResource(R.string.files_options), { workspaceMenu = true })
+                JMenu(workspaceMenu, { workspaceMenu = false }, overflow)
+            }
+        },
         bottomBar = when {
             activeDownload != null -> ({ FileDownloadBar(activeDownload, downloads.coordinator::cancel) })
             moveStatus == FileMove.Pending -> ({
@@ -123,36 +164,35 @@ private fun FilesBrowser(
     ) {
         item("panes") {
             val changes = state.git?.files?.size?.takeIf { it > 0 }
-            // Git stays offered while its status loads (the chat menu only opens it for repositories); it goes when there is none.
+            val tabs = workspaceActions.filter(workspace::pinned).mapNotNull {
+                when (it) {
+                    WorkspaceBrowser -> FilesPane.Files to JSegment(filesLabel)
+                    WorkspaceGit -> if (canShowGit) FilesPane.Git to JSegment(gitLabel, count = changes) else null
+                    else -> null
+                }
+            }
             val chat = JSegment(stringResource(R.string.files_pane_chat))
-            val files = JSegment(stringResource(R.string.files_pane_files))
-            val options = if (state.git?.isRepo == false) listOf(chat, files)
-                else listOf(chat, files, JSegment("Git", count = changes))
-            JSegmented(options, if (pane == FilesPane.Files || options.size < 3) 1 else 2,
-                { when (it) { 0 -> onBackToChat(); 1 -> onPane(FilesPane.Files); else -> onPane(FilesPane.Git) } },
+            val active = if (showingGit) FilesPane.Git else FilesPane.Files
+            JSegmented(listOf(chat) + tabs.map { it.second }, tabs.indexOfFirst { it.first == active }.let { if (it < 0) -1 else it + 1 },
+                { if (it == 0) onBackToChat() else onPane(tabs[it - 1].first) },
                 Modifier.padding(vertical = Tokens.Space.s))
         }
-        if (pane == FilesPane.Files || state.git?.isRepo == false) {
+        if (!showingGit) {
             item("crumbs") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (state.belowRoot) JIconButton(PhIcons.ArrowUp, stringResource(R.string.files_up), controller::up)
                     Crumbs(state.crumbs, onPick = { controller.directory(it) }, modifier = Modifier.weight(1f))
-                    JIconButton(PhIcons.DotsThree, stringResource(R.string.files_options), { menu = true })
+                    if (folderActions.isNotEmpty()) JIconButton(PhIcons.DotsThree, stringResource(R.string.files_options), { menu = true })
                 }
             }
             val canEdit = edits && moveStatus == null
-            filesBrowser(state, controller, hidden, onInsertPath, downloads = downloads, downloadBusy = activeDownload != null,
+            filesBrowser(state, controller, hidden, onInsertPath, placement, downloads = downloads, downloadBusy = activeDownload != null,
                 rename = if (canEdit) ({ renaming = it }) else null,
                 move = if (canEdit) ({ moving = it }) else null,
                 trash = if (canEdit) ({ trashing = it }) else null)
-        } else gitBrowser(state, controller)
+        } else gitBrowser(state, controller, includeHistory = workspace.pinned(GitHistory) || workspace.more(GitHistory) && showHistory)
     }
-    if (menu) JActionSheet(buildList {
-        add(JAction(stringResource(R.string.files_show_hidden), PhIcons.Eye, checked = hidden) { hidden = !hidden })
-        state.parent?.let { add(JAction(stringResource(R.string.files_parent_folder), PhIcons.ArrowUp) { controller.up() }) }
-        add(JAction(stringResource(R.string.files_copy_folder), PhIcons.Copy) { copy(here, pathCopied) })
-        add(JAction(stringResource(R.string.files_insert_folder), PhIcons.CursorText) { onInsertPath(here) })
-    }, { menu = false }, title = stringResource(R.string.files_folder_actions))
+    if (menu && folderActions.isNotEmpty()) JActionSheet(folderActions, { menu = false }, title = stringResource(R.string.files_folder_actions))
     renaming?.let { path -> RenameFileDialog(FilesPaths.name(path), { controller.rename(path, it, report) }, { renaming = null }) }
     trashing?.let { path -> TrashFileDialog(FilesPaths.name(path), { controller.trash(listOf(path), report) }, { trashing = null }) }
     moving?.let { source ->
@@ -184,7 +224,7 @@ private fun Crumbs(levels: List<Pair<String, String>>, onPick: (String) -> Unit,
 
 /** File changes and single-file downloads are offered through each row's menu. */
 private fun LazyListScope.filesBrowser(state: FilesState, controller: FilesController, hidden: Boolean, insert: (String) -> Unit,
-    downloads: FileDownloadHandle? = null, downloadBusy: Boolean = false,
+    placement: SecondaryPlacement, downloads: FileDownloadHandle? = null, downloadBusy: Boolean = false,
     rename: ((String) -> Unit)? = null, move: ((MoveSource) -> Unit)? = null, trash: ((String) -> Unit)? = null) {
     val listing = state.directory
     when {
@@ -209,7 +249,7 @@ private fun LazyListScope.filesBrowser(state: FilesState, controller: FilesContr
                     val target: (() -> FileDownloadTarget)? = if (!entry.dir && downloads != null) ({
                         FileDownloadTarget.from(path, entry, controller.cachedContent(path))
                     }) else null
-                    FileRow(entry, gitChange(state.git, path, entry.dir), now, thumbnail = thumbnail,
+                    FileRow(entry, gitChange(state.git, path, entry.dir), now, placement, thumbnail = thumbnail,
                         open = { if (entry.dir) controller.directory(path) else controller.push(FileSelection.File(path)) },
                         copy = { copyText(path, pathCopied) }, insert = { insert(path) },
                         download = target?.let { t -> { downloads!!.saveDefault(t()) } },
@@ -230,7 +270,7 @@ private fun LazyListScope.filesBrowser(state: FilesState, controller: FilesContr
  * press) inserts or copies the path, downloads or shares a file, and offers the available file changes (iOS `FilesPane.entryRow`).
  */
 @Composable
-private fun FileRow(entry: SessionFileEntry, change: SessionGitFile?, now: Instant, open: () -> Unit, copy: () -> Unit, insert: () -> Unit,
+private fun FileRow(entry: SessionFileEntry, change: SessionGitFile?, now: Instant, placement: SecondaryPlacement, open: () -> Unit, copy: () -> Unit, insert: () -> Unit,
     thumbnail: Pair<String, suspend (Int) -> ByteArray?>? = null,
     download: (() -> Unit)? = null, saveAs: (() -> Unit)? = null, share: (() -> Unit)? = null, downloadBusy: Boolean = false,
     rename: (() -> Unit)? = null, move: (() -> Unit)? = null,
@@ -240,12 +280,22 @@ private fun FileRow(entry: SessionFileEntry, change: SessionGitFile?, now: Insta
     val resources = LocalResources.current
     val meta = listOfNotNull(if (entry.dir) stringResource(R.string.files_folder) else fileSize(entry.size, currentLocale),
         fileDate(resources, entry.mtime, now), if (entry.symlink) stringResource(R.string.files_symlink) else null)
-    JRow(onClick = open, onLongClick = { menu = true }, trailing = {
+    val actions = placement.menu(buildList {
+        add(null to JAction(stringResource(R.string.files_insert_path), PhIcons.CursorText, onClick = insert))
+        add(FileCopyPath to JAction(stringResource(R.string.files_copy_path), PhIcons.Copy, onClick = copy))
+        download?.let { add(DownloadPlacement to JAction(stringResource(R.string.files_download), PersonaIcons.down, enabled = !downloadBusy, separatorBefore = true, onClick = it)) }
+        saveAs?.let { add(null to JAction(stringResource(R.string.files_save_as), PersonaIcons.folder, enabled = !downloadBusy, separatorBefore = download == null, onClick = it)) }
+        share?.let { add(null to JAction(stringResource(R.string.files_share), PersonaIcons.share, enabled = !downloadBusy, separatorBefore = download == null && saveAs == null, onClick = it)) }
+        rename?.let { add(FileRename to JAction(stringResource(R.string.files_rename), PersonaIcons.edit, separatorBefore = true, onClick = it)) }
+        move?.let { add(MovePlacement to JAction(stringResource(R.string.files_move), PersonaIcons.folder, separatorBefore = rename == null, onClick = it)) }
+        trash?.let { add(FileDelete to JAction(stringResource(R.string.files_trash), PersonaIcons.delete, destructive = true, separatorBefore = rename == null && move == null, onClick = it)) }
+    })
+    JRow(onClick = open, onLongClick = if (actions.isEmpty()) null else ({ menu = true }), trailing = {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (change != null) {
                 if (entry.dir) JTag(stringResource(R.string.files_changed), status = if (change.conflicted) Status.NeedsYou else Status.Unknown) else GitLetter(change)
             }
-            JIconButton(PhIcons.DotsThree, stringResource(R.string.files_entry_actions, entry.name), { menu = true })
+            if (actions.isNotEmpty()) JIconButton(PhIcons.DotsThree, stringResource(R.string.files_entry_actions, entry.name), { menu = true })
         }
     }) {
         if (thumbnail != null) FileThumbnailIcon(thumbnail.first, fileIcon(entry.name), thumbnail.second)
@@ -258,16 +308,7 @@ private fun FileRow(entry: SessionFileEntry, change: SessionGitFile?, now: Insta
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
-    if (menu) JActionSheet(buildList {
-        add(JAction(stringResource(R.string.files_insert_path), PhIcons.CursorText, onClick = insert))
-        add(JAction(stringResource(R.string.files_copy_path), PhIcons.Copy, onClick = copy))
-        download?.let { add(JAction(stringResource(R.string.files_download), PersonaIcons.down, enabled = !downloadBusy, separatorBefore = true, onClick = it)) }
-        saveAs?.let { add(JAction(stringResource(R.string.files_save_as), PersonaIcons.folder, enabled = !downloadBusy, separatorBefore = download == null, onClick = it)) }
-        share?.let { add(JAction(stringResource(R.string.files_share), PersonaIcons.share, enabled = !downloadBusy, separatorBefore = download == null && saveAs == null, onClick = it)) }
-        rename?.let { add(JAction(stringResource(R.string.files_rename), PersonaIcons.edit, separatorBefore = true, onClick = it)) }
-        move?.let { add(JAction(stringResource(R.string.files_move), PersonaIcons.folder, separatorBefore = rename == null, onClick = it)) }
-        trash?.let { add(JAction(stringResource(R.string.files_trash), PersonaIcons.delete, destructive = true, separatorBefore = rename == null && move == null, onClick = it)) }
-    }, { menu = false }, entry.name)
+    if (menu && actions.isNotEmpty()) JActionSheet(actions, { menu = false }, entry.name)
 }
 
 /** The icon of a file by its kind: documents, images, code and config, anything else. */

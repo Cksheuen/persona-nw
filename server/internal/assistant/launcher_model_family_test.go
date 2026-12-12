@@ -5,9 +5,14 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -43,7 +48,7 @@ func agentStartOnce(t *testing.T, s *Service, f *fakeHub, args string) (proto.To
 	return out.result, starts[0]
 }
 
-// The live failure: agent_start(launcher agy, model gemini) on a computer whose agy lists its models. The fit named
+// The failure case: agent_start(launcher agy, model gemini) on a computer whose agy lists its models. The fit named
 // the concrete model, but the launcher was not swapped and the bare name went out anyway.
 func TestAgentStartSendsTheFittedModelWithoutASwap(t *testing.T) {
 	s, f := familyModelFixture(t, agyFamilyList)
@@ -180,5 +185,84 @@ func TestDispatchStartHoldsAFamilyNameFromModelConfiguration(t *testing.T) {
 	starts := startsOf(h.fakeHub)
 	if len(starts) != 1 || starts[0]["model"] != "gemini-test-neon-xhigh" {
 		t.Fatalf("starts = %v; want one start with gemini-test-neon-xhigh", starts)
+	}
+}
+
+func TestAgentNotesDispatchPaths(t *testing.T) {
+	for _, path := range []string{"task_plan", "agent_start"} {
+		t.Run(path, func(t *testing.T) {
+			start := func(t *testing.T, enabled *bool, lang string) string {
+				t.Helper()
+				var s *Service
+				var f *fakeHub
+				if path == "task_plan" {
+					s, f = newQuietService(t)
+				} else {
+					s, f = newSpeedAgentService11141(t)
+				}
+				f.hello.KB = &assistantwire.KBSettings{}
+				f.hello.Locale = lang
+				archive := t.TempDir()
+				s.knowledge = newKnowledge(s, &knowledge.Options{Dir: archive})
+				t.Cleanup(s.knowledge.End)
+				setSettings(t, s, func(v *Settings) { v.AgentNotesDispatch = enabled })
+				for name, text := range map[string]string{
+					"projects/shared": "---\nagent_notes: {always: true}\n---\n# Shared\nUse synthetic fixtures.",
+					"projects/widget": "---\nagent_notes: {repos: [example/widget]}\n---\n# Widget\nCheck the repository.",
+					"topics/named":    "# Named\nRead the acceptance criteria.",
+					"topics/other":    "# Other\nIndex-only content.",
+					"topics/large":    "# Large\n" + strings.Repeat("x", 8192),
+				} {
+					dir := filepath.Join(archive, name)
+					if err := os.MkdirAll(dir, 0700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(dir, "agent-notes.md"), []byte(text), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				f.answerNode(proto.MethodGitStatus, func(_ string, raw json.RawMessage) (any, error) {
+					var in proto.GitIdentityParams
+					if json.Unmarshal(raw, &in) != nil || !in.IdentityOnly || in.Cwd == "" || enabled == nil || !*enabled {
+						t.Errorf("unexpected Git identity probe: %s", raw)
+					}
+					return proto.RepositoryIdentity{IsRepo: true, Origin: "github.com/example/widget"}, nil
+				})
+				const params = `"launcher":"codex","agent_notes":["named","large"]`
+				var prompt string
+				if path == "task_plan" {
+					startPlanTask(t, s, json.RawMessage(`{"tasks":[{"title":"Check synthetic fixture","prompt":"Check the build","machine":"box","cwd":"/code/widget",`+params+`}]}`))
+					starts := startsOf(f)
+					if len(starts) != 1 {
+						t.Fatalf("session starts: %v", starts)
+					}
+					prompt = starts[0]["prompt"].(string)
+				} else {
+					out, args := agentStartOnce(t, s, f, params)
+					if out.IsError {
+						t.Fatalf("agent_start failed: %s", resultText(out))
+					}
+					prompt = args["prompt"].(string)
+				}
+				return prompt
+			}
+			baseline := start(t, nil, "en")
+			if explicit := start(t, new(false), "en"); explicit != baseline || strings.Contains(explicit, "<persona-agent-notes>") {
+				t.Fatalf("explicitly disabled prompt changed:\n%s\ndefault:\n%s", explicit, baseline)
+			}
+			for _, lang := range []string{"en", "zh-Hans", "ja"} {
+				t.Run(lang, func(t *testing.T) {
+					prompt := start(t, new(true), lang)
+					_, block, ok := strings.Cut(prompt, "<persona-agent-notes>")
+					block, _, closed := strings.Cut(block, "</persona-agent-notes>")
+					if !ok || !closed || strings.Count(prompt, "<persona-agent-notes>") != 1 ||
+						!strings.Contains(block, "Read the acceptance criteria.") || !strings.Contains(block, "Check the repository.") ||
+						strings.Contains(block, "Index-only content.") || strings.Contains(block, strings.Repeat("x", 100)) {
+						t.Fatalf("unexpected notes block: %q", block)
+					}
+					golden(t, "agent_notes_dispatch_"+lang, "<persona-agent-notes>"+block+"</persona-agent-notes>")
+				})
+			}
+		})
 	}
 }

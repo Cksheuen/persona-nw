@@ -1,4 +1,4 @@
-Write settled facts to the KB. Projects: fields below (dirs: `<machine>:<path>` links Agents); merge_into folds a duplicate, unmerge reverses it, each alone. Other kinds take annotations (chats/people: communication_style); recordings (phone-owned) only tags, pinned, projects; topics only name, note, aliases, tags. Explicit tags beat automatic ones. remove_* (ids) permanently unlinks that link. At user's word only: parent ("" = top level); milestone adds (no id), edits or removes (id, remove); result has undo. project_mode/source_urls: reference-only keeps pointers/aliases, details stay at source; full alone restores detail writes.{{template "shared/mcp_language" .}}
+Write KB facts. dirs: `machine:path`. Merge/unmerge alone. Explicit tags win. remove_* unlinks IDs. User only: parent ("" = root), milestones, sources, mode. Omit milestone id to add. Reference-only keeps pointers; full restores details.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -11,15 +11,41 @@ Write settled facts to the KB. Projects: fields below (dirs: `<machine>:<path>` 
     },
     "id": {
       "type": "string",
-      "description": "id or project name (creates if new)"
+      "description": "ID or project name"
+    },
+    "create": {
+      "type": "boolean",
+      "description": "people/topics by canonical ID"
+    },
+    "stable_identity": {
+      "type": "array",
+      "description": "required to initialize people",
+      "items": {
+        "type": "object",
+        "required": ["kind", "value"],
+        "properties": {
+          "kind": { "type": "string", "enum": ["email", "phone", "github", "telegram", "lark"] },
+          "value": { "type": "string" }
+        }
+      }
+    },
+    "op_id": {
+      "type": "string",
+      "description": "same payload; omit for merges/acks"
+    },
+    "ack_timeline_through": {
+      "type": "integer",
+      "description": "reviewed project timeline_end; alone with ack_timeline_hash"
+    },
+    "ack_timeline_hash": {
+      "type": "string",
+      "description": "matching freshness.timeline_hash"
     },
     "merge_into": {
-      "type": "string",
-      "description": "projects: fold into slug or name"
+      "type": "string"
     },
     "unmerge": {
-      "type": "boolean",
-      "description": "projects: undo merge"
+      "type": "boolean"
     },
     "parent": {
       "type": "string"
@@ -43,13 +69,12 @@ Write settled facts to the KB. Projects: fields below (dirs: `<machine>:<path>` 
     },
     "project_mode": {
       "type": "string",
-      "enum": ["full", "reference-only"],
-      "description": "user-directed"
+      "enum": ["full", "reference-only"]
     },
     "source_urls": {
       "type": "array",
       "items": { "type": "string" },
-      "description": "user-directed; replace; [] clears"
+      "description": "replace; [] clears"
     },
     "status": {
       "type": "string",
@@ -66,7 +91,7 @@ Write settled facts to the KB. Projects: fields below (dirs: `<machine>:<path>` 
     },
     "communication_style": {
       "type": "string",
-      "description": "chats/people: owner tone; \"\" clears"
+      "description": "chats/people; \"\" clears"
     },
     "importance": {
       "type": "string",
@@ -77,66 +102,50 @@ Write settled facts to the KB. Projects: fields below (dirs: `<machine>:<path>` 
     },
     "tags": {
       "type": "array",
-      "items": {
-        "type": "string"
-      }
+      "items": { "type": "string" }
     },
     "summary": {
       "type": "string",
-      "description": "replaces summary.md"
+      "description": "replace summary.md"
     },
     "log": {
       "type": "string",
-      "description": "one line appended to project timeline"
+      "description": "append a project timeline entry"
     },
     "aliases": {
       "type": "array",
-      "items": {
-        "type": "string"
-      }
+      "items": { "type": "string" }
     },
     "remove_aliases": {
       "type": "array",
       "items": {
         "type": "string"
       },
-      "description": "projects: drop wrong or generic aliases"
+      "description": "projects only"
     },
     "chats": {
       "type": "array",
-      "items": {
-        "type": "string"
-      }
+      "items": { "type": "string" }
     },
     "remove_chats": {
       "type": "array",
-      "items": {
-        "type": "string"
-      }
+      "items": { "type": "string" }
     },
     "people": {
       "type": "array",
-      "items": {
-        "type": "string"
-      }
+      "items": { "type": "string" }
     },
     "remove_people": {
       "type": "array",
-      "items": {
-        "type": "string"
-      }
+      "items": { "type": "string" }
     },
     "dirs": {
       "type": "array",
-      "items": {
-        "type": "string"
-      }
+      "items": { "type": "string" }
     },
     "projects": {
       "type": "array",
-      "items": {
-        "type": "string"
-      }
+      "items": { "type": "string" }
     }
   }
 }

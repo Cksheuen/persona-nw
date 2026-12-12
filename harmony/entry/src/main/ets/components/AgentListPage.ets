@@ -1,3 +1,7 @@
+import { secondaryAction, secondaryActionKey, secondaryActions, secondaryPlacementLayout } from '../core/SecondaryPlacements';
+import type { SecondaryAction } from '../core/SecondaryPlacements';
+import type { NativePlacementActions, UIPlacementFormFactor } from '../core/UIPlacementProjection';
+import { SecondaryMenuItems, SecondaryPinned } from './SecondaryPlacementActions';
 import { LengthMetrics, SegmentButtonV2ItemOptions } from '@kit.ArkUI';
 import { unifiedDataChannel, uniformTypeDescriptor } from '@kit.ArkData';
 import { KeyCode } from '@kit.InputKit';
@@ -24,6 +28,7 @@ import { util } from '@kit.ArkTS';
 import { ClientModel } from '../models/ClientModel';
 import { PhoneChatForward } from '../models/PhoneChatForward';
 import { AgentDecisionCard, AgentDecisionQueue } from '../models/AgentDecisionQueue';
+import { AgentSessionControls } from './SessionTools';
 import { AgentWorkspace, AgentWorkspaceGroup, agentGroupingLabels, NEEDS_GROUP } from '../models/AgentWorkspace';
 import { ProjectAgent, ProjectCatalog, ProjectWorktree } from '../models/ProjectCatalog';
 import { AgentFamilyLine, FamilyDisclosureButton } from './AgentFamilyLine';
@@ -243,6 +248,10 @@ struct AgentStateMark {
 @ComponentV2
 export struct AgentListPage {
   @Require @Param model: ClientModel;
+  @Param placementFormFactor: UIPlacementFormFactor = 'compact';
+  @Event onNewAgent: () => void = () => {};
+  @Param showsNewAgent: boolean = false;
+  @Local private agentFiltersRevealed: boolean = false;
   @Param rail: boolean = false;
   @Param compactRoot: boolean = false;
   @Param readingDetail: boolean = false;
@@ -348,6 +357,8 @@ export struct AgentListPage {
   private rowBindingScope: string = '';
   private groupBindingSequence: number = 0;
   @Local editorOpen: boolean = false;
+  @Local private accessOpen: boolean = false;
+  @Local private accessRow: ResourceRow | undefined = undefined;
   @Local editingRow: ResourceRow | undefined;
   @Local renameTitle: string = '';
   @Local renameTab: string = '';
@@ -410,7 +421,7 @@ export struct AgentListPage {
     else this.environment.leaveTextInput();
   }
 
-  aboutToDisappear(): void { this.pinnedReordering = false; this.setAgentInputFocus('search', false); this.setAgentInputFocus('rename_title', false); this.setAgentInputFocus('rename_tab', false); this.shiftHeld = false; if (this.needsTickTimer !== -1) { clearInterval(this.needsTickTimer); this.needsTickTimer = -1; } this.listMoving = false; this.directoryPending = false; this.bindingsPending = false; this.stopClock(); if (!this.externalSearchControls) this.taskGrouping.clear(); this.stopDecisionEvents?.(); this.retireDecisions(); this.resetSearchReveal(); this.editorOpen = false; this.filterSheetOpen = false; this.personalAgentsSheetOpen = false; this.closeSpaceOpen = false; this.closeSpaceTarget = null; this.closeSpacePreview = null; this.closeSpaceEpoch++; this.startDefaultsLoadSeq++; this.startDefaultsPendingScope = ''; this.startDefaultsPolicy = undefined; this.startDefaultsScope = ''; this.editingAdmission = undefined; this.workspace.revokeRowActions(); if (!this.retainWorkspace) this.workspace.hide(); }
+  aboutToDisappear(): void { this.pinnedReordering = false; this.setAgentInputFocus('search', false); this.setAgentInputFocus('rename_title', false); this.setAgentInputFocus('rename_tab', false); this.shiftHeld = false; if (this.needsTickTimer !== -1) { clearInterval(this.needsTickTimer); this.needsTickTimer = -1; } this.listMoving = false; this.directoryPending = false; this.bindingsPending = false; this.stopClock(); if (!this.externalSearchControls) this.taskGrouping.clear(); this.stopDecisionEvents?.(); this.retireDecisions(); this.resetSearchReveal(); this.editorOpen = false; this.filterSheetOpen = false; this.personalAgentsSheetOpen = false; this.accessOpen = false; this.accessRow = undefined; this.closeSpaceOpen = false; this.closeSpaceTarget = null; this.closeSpacePreview = null; this.closeSpaceEpoch++; this.startDefaultsLoadSeq++; this.startDefaultsPendingScope = ''; this.startDefaultsPolicy = undefined; this.startDefaultsScope = ''; this.editingAdmission = undefined; this.workspace.revokeRowActions(); if (!this.retainWorkspace) this.workspace.hide(); }
 
   private startClock(): void {
     this.clock = Date.now();
@@ -418,9 +429,9 @@ export struct AgentListPage {
   }
   private stopClock(): void { if (this.clockTimer !== -1) { clearInterval(this.clockTimer); this.clockTimer = -1; } }
 
-  @Monitor('active') visibleChanged(): void { if (!this.active) { this.pinnedReordering = false; this.listMoving=false; this.directoryPending=false; this.bindingsPending=false; } if (this.active) this.startClock(); else this.stopClock(); if (this.active) { this.reloadDecisions(); this.refreshPersonalAgents().catch(() => undefined); } else this.retireDecisions(); if (!this.active) { this.resetSearchReveal(); this.editorOpen = false; this.filterSheetOpen = false; this.personalAgentsSheetOpen = false; this.editingRow = undefined; this.editingAdmission = undefined; this.workspace.revokeRowActions(); if (!this.retainWorkspace) this.workspace.hide(); } else this.activateWorkspace(); }
+  @Monitor('active') visibleChanged(): void { if (!this.active) { this.pinnedReordering = false; this.listMoving=false; this.directoryPending=false; this.bindingsPending=false; } if (this.active) this.startClock(); else this.stopClock(); if (this.active) { this.reloadDecisions(); this.refreshPersonalAgents().catch(() => undefined); } else this.retireDecisions(); if (!this.active) { this.resetSearchReveal(); this.editorOpen = false; this.filterSheetOpen = false; this.personalAgentsSheetOpen = false; this.accessOpen = false; this.accessRow = undefined; this.editingRow = undefined; this.editingAdmission = undefined; this.workspace.revokeRowActions(); if (!this.retainWorkspace) this.workspace.hide(); } else this.activateWorkspace(); }
   @Monitor('model.forgottenEpoch') forgottenChanged(): void { this.retireDecisions(); this.reloadDecisions(); this.workspace.forgetHub(this.model.forgottenProfile); if (this.editingRow?.group === this.model.forgottenProfile) { this.editorOpen = false; this.editingRow = undefined; this.editingAdmission = undefined; } }
-  @Monitor('model.profile') profileChanged(): void { this.pinnedReordering = false; this.taskGrouping.clear(); this.retireDecisions(); this.reloadDecisions(); this.resetSearchReveal(); this.editorOpen = false; this.personalAgentsSheetOpen = false; this.personalAgentCount = 0; this.editingAdmission = undefined; this.syncRowBindings(); if (!this.active) return; this.activateWorkspace(); this.refreshPersonalAgents().catch(() => undefined); }
+  @Monitor('model.profile') profileChanged(): void { this.pinnedReordering = false; this.taskGrouping.clear(); this.retireDecisions(); this.reloadDecisions(); this.resetSearchReveal(); this.editorOpen = false; this.personalAgentsSheetOpen = false; this.accessOpen = false; this.accessRow = undefined; this.personalAgentCount = 0; this.editingAdmission = undefined; this.syncRowBindings(); if (!this.active) return; this.activateWorkspace(); this.refreshPersonalAgents().catch(() => undefined); }
   @Monitor('selectedRow') externalSelectionChanged(): void { this.workspace.selectExternal(this.selectedRow); }
   @Monitor('model.directorySessions', 'model.directoryReady') directoryChanged(): void { if (this.active && !this.listMoving) this.reloadDecisions(); }
   @Computed get machineRosterKey(): string {
@@ -1718,9 +1729,67 @@ export struct AgentListPage {
     }
   }
 
+  @Computed get directoryPlacement(): NativePlacementActions {
+    return secondaryPlacementLayout(this.model.publicPlacementRead, this.placementFormFactor, 'agentDirectory');
+  }
+
+  @Computed get rowPlacement(): NativePlacementActions {
+    const layout = secondaryPlacementLayout(this.model.publicPlacementRead, this.placementFormFactor, 'agentRow');
+    const worktree = secondaryPlacementLayout(this.model.publicPlacementRead, this.placementFormFactor, 'worktree');
+    layout.visibility.set('core/agents.worktree-close-space', worktree.visibility.get('core/agents.worktree-close-space') ?? 'hidden');
+    return layout;
+  }
+
+  private rowPlacementIdentity(row: ResourceRow): string {
+    const owner = this.model.directoryOwnerFor(row) ?? this.model;
+    return owner.scope() + ':' + String(owner.connectionGeneration()) + ':' + row.key();
+  }
+
+  private agentRowActions(row: ResourceRow, position: 'pinned' | 'more'): SecondaryAction[] {
+    const identity = this.rowPlacementIdentity(row);
+    const enabled = !this.workspace.busy, online = this.workspace.rowOnline(row);
+    const items: SecondaryAction[] = [
+      secondaryAction('core/agents.row-pin', tr(this.workspace.isPinned(row) ? 'agent_unpin' : 'agent_pin'), online && enabled, identity),
+      secondaryAction('core/agents.row-mute', tr(this.workspace.isMuted(row) ? 'unmute' : 'mute'), online && enabled, identity),
+    ];
+    if (this.workspace.canMarkSeen(row)) items.push(secondaryAction('core/agents.row-seen', tr('agent_mark_seen'), enabled, identity));
+    if (this.workspace.canRename(row)) items.push(secondaryAction('core/agents.row-rename', tr('rename'), enabled, identity));
+    if (this.workspace.canClose(row)) items.push(secondaryAction('core/agents.row-close', tr('close'), enabled, identity));
+    if (this.workspace.closeSpaceTargetForRow(row) !== null) items.push(
+      secondaryAction('core/agents.worktree-close-space', tr('close_space_menu'), enabled, identity));
+    if (this.workspace.canDelete(row)) items.push(secondaryAction('core/agents.row-delete', tr('delete'), enabled, identity));
+    const actions = secondaryActions(this.rowPlacement, position, items);
+    return this.rail && position === 'more' ? actions.concat(secondaryActions(this.rowPlacement, 'pinned', items)) : actions;
+  }
+
+  private runAgentRowAction(row: ResourceRow, item: SecondaryAction, position: 'pinned' | 'more'): void {
+    if (!this.active || !this.agentRowActions(row, position).some((entry: SecondaryAction) =>
+      entry.enabled && secondaryActionKey(entry) === secondaryActionKey(item)) || !this.workspace.actionTicket(row)()) return;
+    switch (item.id) {
+      case 'core/agents.row-pin': this.workspace.togglePin(row).catch(() => undefined); break;
+      case 'core/agents.row-mute': this.workspace.toggleMute(row).catch(() => undefined); break;
+      case 'core/agents.row-seen': this.workspace.markSeen(row).catch(() => undefined); break;
+      case 'core/agents.row-rename': this.openRename(row); break;
+      case 'core/agents.row-close': this.confirmClose(row); break;
+      case 'core/agents.worktree-close-space': this.openCloseSpace(row); break;
+      case 'core/agents.row-delete': this.confirmDelete(row); break;
+    }
+  }
+
+  @Builder pinnedAgentRowActions(row: ResourceRow) {
+    if (!this.rail && !this.batchSelection.active) {
+      SecondaryPinned({ items: this.agentRowActions(row, 'pinned'), run: (item: SecondaryAction) => this.runAgentRowAction(row, item, 'pinned') })
+    }
+  }
+
   @Builder rowMenu(binding:BoundAgentRow) { this.sessionMenu(binding.bound.value,binding.presentation.spaceName) }
   @Builder sessionMenu(row:ResourceRow,spaceName:string) {
     Menu() {
+      if (row.kind === 'session' && row.machine && (row.session || row.id) && this.model.directoryOwnerFor(row)) {
+        MenuItem({ content: tr('wave44b_session_controls') })
+          .constraintSize({ minHeight: Tokens.touch }).accessibilityText(tr('wave44b_session_controls'))
+          .onClick(() => { this.accessRow = row; this.accessOpen = true; })
+      }
       MenuItem({ content: tr('batch_select_row') })
         .onClick(() => {
           Haptics.selection();
@@ -1728,25 +1797,19 @@ export struct AgentListPage {
           else this.toggleAgentSelected(row);
         })
         .id('agents.menu.select')
-      MenuItem({ content: tr(this.workspace.isPinned(row) ? 'agent_unpin' : 'agent_pin') })
-        .enabled(this.workspace.rowOnline(row) && !this.workspace.busy)
-        .onClick(() => this.workspace.togglePin(row).catch(() => undefined))
-      if (this.workspace.isPinned(row)) {
-        MenuItem({ content: tr('pin_move_up') })
-          .enabled(this.workspace.canMovePin(row, 'up'))
-          .onClick(() => this.workspace.movePin(row, 'up').catch(() => undefined))
-          .id('agents.menu.pin_up')
-        MenuItem({ content: tr('pin_move_down') })
-          .enabled(this.workspace.canMovePin(row, 'down'))
-          .onClick(() => this.workspace.movePin(row, 'down').catch(() => undefined))
-          .id('agents.menu.pin_down')
+      SecondaryMenuItems(this.agentRowActions(row, 'more').slice(0, 1),
+        (item: SecondaryAction) => this.runAgentRowAction(row, item, 'more'))
+      if (this.rowPlacement.visibility.get('core/agents.row-pin') === 'more' && this.workspace.isPinned(row)) {
+        MenuItem({ content: tr('pin_move_up') }).enabled(this.workspace.canMovePin(row, 'up'))
+          .onClick(() => this.workspace.movePin(row, 'up').catch(() => undefined)).id('agents.menu.pin_up')
+        MenuItem({ content: tr('pin_move_down') }).enabled(this.workspace.canMovePin(row, 'down'))
+          .onClick(() => this.workspace.movePin(row, 'down').catch(() => undefined)).id('agents.menu.pin_down')
       }
       if (this.workspace.canInterrupt(row)) {
         MenuItem({ content: tr('agent_interrupt') }).enabled(!this.workspace.busy).onClick(() => this.interruptRow(row))
       }
-      MenuItem({ content: tr(this.workspace.isMuted(row) ? 'unmute' : 'mute') })
-        .enabled(this.workspace.rowOnline(row) && !this.workspace.busy)
-        .onClick(() => this.workspace.toggleMute(row).catch(() => undefined))
+      SecondaryMenuItems(this.agentRowActions(row, 'more').slice(1, 2),
+        (item: SecondaryAction) => this.runAgentRowAction(row, item, 'more'))
       if (this.workspace.isSpacePinned(row) || spaceName) {
         MenuItem({ content: tr(this.workspace.isSpacePinned(row) ? 'agent_unpin_space' : 'agent_pin_space') })
           .enabled(this.workspace.rowOnline(row) && !this.workspace.busy)
@@ -1755,22 +1818,16 @@ export struct AgentListPage {
           .enabled(this.workspace.rowOnline(row) && !this.workspace.busy)
           .onClick(() => this.workspace.toggleMute(row, true).catch(() => undefined))
       }
-      if (this.workspace.canMarkSeen(row)) MenuItem({ content: tr('agent_mark_seen') })
-        .enabled(!this.workspace.busy).onClick(() => this.workspace.markSeen(row).catch(() => undefined))
-      if (this.workspace.canRename(row)) MenuItem({ content: tr('rename') }).enabled(!this.workspace.busy)
-        .onClick(() => this.openRename(row))
+      SecondaryMenuItems(this.agentRowActions(row, 'more').slice(2, 2 + Number(this.workspace.canMarkSeen(row)) + Number(this.workspace.canRename(row))),
+        (item: SecondaryAction) => this.runAgentRowAction(row, item, 'more'))
       if (this.model.canAutoRenameAgent(row)) {
         MenuItem({ content: tr('agent_auto_rename') })
           .enabled(!this.workspace.busy && !this.model.isAutoRenamingRow(row))
           .onClick(() => { void this.triggerAutoRename(row); })
           .id('agents.menu.autoname')
       }
-      if (this.workspace.canClose(row)) MenuItem({ content: tr('close') }).enabled(!this.workspace.busy)
-        .onClick(() => this.confirmClose(row))
-      if (this.workspace.closeSpaceTargetForRow(row) !== null) MenuItem({ content: tr('close_space_menu') }).enabled(!this.workspace.busy)
-        .onClick(() => this.openCloseSpace(row)).id('agents.menu.close_space')
-      if (this.workspace.canDelete(row)) MenuItem({ content: tr('delete') }).enabled(!this.workspace.busy)
-        .onClick(() => this.confirmDelete(row))
+      SecondaryMenuItems(this.agentRowActions(row, 'more').slice(2 + Number(this.workspace.canMarkSeen(row)) + Number(this.workspace.canRename(row))),
+        (item: SecondaryAction) => this.runAgentRowAction(row, item, 'more'))
     }
   }
 
@@ -1992,7 +2049,7 @@ export struct AgentListPage {
         }.width('100%').alignItems(VerticalAlign.Center).constraintSize({ minHeight: Tokens.header })
         Divider().strokeWidth(Tokens.hairline).color(Colors.divider)
       }
-      Row({ space: Tokens.page }) {
+      if (this.directoryPlacement.visibility.get('core/agents.directory-grouping') !== 'hidden') Row({ space: Tokens.page }) {
         Text(tr('grouping')).fontSize(Tokens.typeSize('bodyUi', this.isCompact)).minFontScale(Tokens.typeMinScale('bodyUi')).maxFontScale(Tokens.typeMaxScale('bodyUi')).fontColor(Colors.ink).layoutWeight(1)
         Select(this.availableGroupings.map((key:string) => ({ value: tr(agentGroupingLabels[key]) } as SelectOption)))
           .selected(this.groupingIndex()).value(tr(agentGroupingLabels[this.workspace.groupingMode]))
@@ -2104,6 +2161,7 @@ export struct AgentListPage {
       Column() {
         AgentFamilyLine({workspace:this.workspace,row:binding.bound.value,preferTab:this.model.directoryOwnerFor(binding.bound.value)?.useHerdrTabName ?? this.model.useHerdrTabName,inset:20,expandable:this.workspace.groupingMode==='state',
           open:() => this.openRow(binding.bound.value),content:() => { this.decisionContent(binding) }})
+        this.pinnedAgentRowActions(binding.bound.value)
         if (!this.detachedDecisionRows && !this.endsSurface(binding,'state/needs')) {
           Divider().strokeWidth(1).color(Colors.systemControls && Colors.styleID==='glass' ?
             $r('app.color.phone_agent_session_separator') : Colors.divider).margin({left:20,right:20})
@@ -2314,6 +2372,7 @@ export struct AgentListPage {
         } else {
           this.activitySession(binding,groupId,depth,false)
         }
+        this.pinnedAgentRowActions(binding.bound.value)
       }.width('100%').backgroundColor(
         this.dropTargetAgentKey === binding.bound.value.key() || isBatchItemSelected(this.batchSelection, binding.bound.value.key()) || this.isRowSelected(binding)
           ? Colors.selection
@@ -2513,6 +2572,7 @@ export struct AgentListPage {
           .padding({ left: this.rail ? 5 : binding.presentation.indented ? 13 + Tokens.section : 13, right: this.rail ? 5 : 11,
             top: this.look.density === 'compact' ? 7 : 10, bottom: this.look.density === 'compact' ? 7 : 10 })
 
+        this.pinnedAgentRowActions(binding.bound.value)
         if (!this.endsSurface(binding,groupId) && !this.rail) Divider().strokeWidth(0.5).color(Colors.divider).margin({ left: 57 })
       }.width('100%')
     }.accessibilityGroup(!(groupId === 'pinned' && !this.rail && this.pinnedReordering)).accessibilityText(this.rowSpoken(binding))
@@ -2627,13 +2687,25 @@ export struct AgentListPage {
     return parts.join(' · ');
   }
 
-  private searchVisible(): boolean { return !this.compactRoot || this.searchOpen || !!this.workspace.search; }
+  private searchVisible(): boolean {
+    const position = this.directoryPlacement.visibility.get('core/agents.directory-search');
+    return position === 'pinned' || position === 'more' && (this.searchOpen || !!this.workspace.search);
+  }
+  @Monitor('directoryPlacement')
+  directoryPlacementChanged(): void {
+    if (this.externalSearchControls || (!this.searchOpen && !this.workspace.search) ||
+      this.directoryPlacement.visibility.get('core/agents.directory-search') !== 'hidden') return;
+    this.searchField.stopEditing();
+    this.resetSearchReveal();
+    if (this.workspace.search) this.workspace.setSearch('');
+  }
   private resetSearchReveal(): void {
     clearTimeout(this.focusTimer); this.searchOpen = false; this.setSearchEditing(false); this.focusSearch = false; this.pullY = -1; this.revealedDuringPull = false;
   }
   private trackPull(event: TouchEvent): void {
     if (event.type === TouchType.Down) this.revealedDuringPull = false;
-    if (this.externalSearchControls || !this.compactRoot || !this.active || this.searchEditing || this.workspace.search) return;
+    if (this.externalSearchControls || !this.compactRoot || !this.active || this.searchEditing || this.workspace.search ||
+      this.directoryPlacement.visibility.get('core/agents.directory-search') !== 'more') return;
     if (event.type === TouchType.Down) {
       let top = false;
       try { top = this.agentScroller.currentOffset().yOffset <= 1; } catch (_) { }
@@ -2751,6 +2823,12 @@ export struct AgentListPage {
     .margin({ left: this.floatingStatusCards ? 16 : 4, right: this.floatingStatusCards ? 16 : 4, top: Tokens.spaceS, bottom: Tokens.spaceXs })
   }
 
+  @Builder sessionAccessSheet() {
+    if (this.accessOpen && this.accessRow && this.model.directoryOwnerFor(this.accessRow)) {
+      AgentSessionControls({ model: this.model.directoryOwnerFor(this.accessRow)!, row: this.accessRow })
+    }
+  }
+
   @Builder personalAgentsSheetBuilder() {
     PersonalAgentsSheet({
       model: this.model,
@@ -2776,6 +2854,7 @@ export struct AgentListPage {
     this.searchEditing = editing; this.onSearchMode(editing);
   }
   private activateSearch(): void {
+    if (this.directoryPlacement.visibility.get('core/agents.directory-search') === 'hidden') return;
     this.focusSearch = true;
     Motion.run(this.getUIContext(), Motion.layout(this.environment.reduceMotion), () => {
       this.searchOpen = true;
@@ -2823,43 +2902,95 @@ export struct AgentListPage {
       ForEach(['avatar','compact','cards','list'],(style:string)=>{
         MenuItem({content:tr('phone_agent_display_'+style)}).selected(this.look.agentDisplay===style).selectIcon(true)
           .onClick(()=>{this.look.setAgentDisplay(style);}).id('agents.display.'+style)
-      },(style:string)=>style)
+      },(style:string)=>style + ':' + String(this.look.agentDisplay === style) + ':' + tr('phone_agent_display_'+style))
     }
   }
+  private directoryExtras(groupingInMenu: boolean): SecondaryAction[] {
+    const items: SecondaryAction[] = [
+      secondaryAction('core/agents.directory-search', tr('search_sessions')),
+      secondaryAction('core/agents.directory-filters', tr('agent_filters_title')),
+      secondaryAction('core/agents.directory-style', tr('phone_agent_display_title')),
+    ];
+    if (groupingInMenu && (this.compactRoot || this.directoryPlacement.visibility.get('core/agents.directory-filters') === 'hidden')) {
+      items.push(secondaryAction('core/agents.directory-grouping', tr('grouping')));
+    }
+    if (this.showsNewAgent) items.push(secondaryAction('core/agents.directory-new-agent', tr('new_agent')));
+    return secondaryActions(this.directoryPlacement, 'more', items);
+  }
+
+  @Builder groupingChoices() {
+    Menu() {
+      ForEach(this.availableGroupings,(key:string) => {
+        MenuItem({content:tr(agentGroupingLabels[key])}).selected(key===this.workspace.groupingMode).selectIcon(true)
+          .onClick(() => this.selectGrouping(this.availableGroupings.indexOf(key))).id('agents.grouping.'+key)
+      },(key:string)=>key + ':' + String(key === this.workspace.groupingMode) + ':' + tr(agentGroupingLabels[key]))
+    }
+  }
+
   @Builder groupingMenu() {
     Menu() {
-      ForEach(this.availableGroupings,(key:string,index:number) => {
-        MenuItem({content:tr(agentGroupingLabels[key])}).selected(key===this.workspace.groupingMode).selectIcon(true)
-          .onClick(() => this.selectGrouping(index)).id('agents.grouping.'+key)
-      },(key:string)=>key)
-      MenuItem({content:tr('phone_agent_display_title'),builder:()=>{this.displayChoices();}}).id('agents.display')
-      MenuItem({content:tr('search_sessions')}).onClick(()=>this.activateSearch()).id('agents.search_reveal')
-      if (this.model.features.includes('terminal_panes')) {
+      if (this.directoryPlacement.visibility.get('core/agents.directory-grouping') === 'pinned') {
+        ForEach(this.availableGroupings,(key:string) => {
+          MenuItem({content:tr(agentGroupingLabels[key])}).selected(key===this.workspace.groupingMode).selectIcon(true)
+            .onClick(() => this.selectGrouping(this.availableGroupings.indexOf(key))).id('agents.grouping.'+key)
+        },(key:string)=>key + ':' + String(key === this.workspace.groupingMode) + ':' + tr(agentGroupingLabels[key]))
+      }
+      ForEach(this.directoryExtras(true).filter((item: SecondaryAction) => item.id !== 'core/agents.directory-filters'),(item:SecondaryAction) => {
+        if (item.id === 'core/agents.directory-style') {
+          MenuItem({content:item.label,builder:()=>{this.displayChoices();}}).id('agents.display')
+        } else if (item.id === 'core/agents.directory-grouping') {
+          MenuItem({content:item.label,builder:()=>{this.groupingChoices();}})
+        } else if (item.id === 'core/agents.directory-search') {
+          MenuItem({content:item.label}).onClick(()=>this.activateSearch()).id('agents.search_reveal')
+        } else {
+          MenuItem({content:item.label}).onClick(()=>{
+            if (this.active && this.directoryPlacement.visibility.get(item.id) === 'more') this.onNewAgent();
+          })
+        }
+      },(item:SecondaryAction)=>secondaryActionKey(item))
+      if (this.compactRoot && this.model.features.includes('terminal_panes')) {
         MenuItem({content:tr('terminals_title')}).onClick(()=>{ Haptics.tap(); this.onOpenTerminals(); }).id('agents.grouping.terminals')
       }
-      MenuItem({content:tr('agent_filters_title')}).onClick(()=>this.filterSheetOpen=true).id('agents.grouping.filters')
+      if (this.compactRoot ? this.directoryPlacement.visibility.get('core/agents.directory-filters') !== 'hidden' :
+        this.directoryPlacement.visibility.get('core/agents.directory-filters') === 'more') {
+        MenuItem({content:tr('agent_filters_title')}).onClick(()=>{
+          this.agentFiltersRevealed = true;
+          this.filterSheetOpen = true;
+        }).id('agents.grouping.filters')
+      }
     }
   }
+
   @Builder filterControl() {
-    if (this.compactRoot) {
-      Button({type:ButtonType.Circle}) {
-        PhoneGroupingGlyph({controlHeight:this.quickHeight()})
+    Row({ space: this.compactRoot ? 0 : Tokens.spaceXs }) {
+      if (!this.compactRoot && this.model.features.includes('terminal_panes')) {
+        Button({ type: ButtonType.Circle }) { SymbolGlyph($r('sys.symbol.code')).fontSize(Tokens.symbolFont).fontColor([Colors.link]) }.attributeModifier(ButtonStyles.chrome).accessibilityText(tr('terminals_title')).bindTips(tr('terminals_title'))
+          .onClick(() => { Haptics.tap(); this.onOpenTerminals(); }).id('agents.terminals')
       }
-        .width(this.quickHeight()).height(this.quickHeight()).padding(0).backgroundColor(Color.Transparent)
-        .accessibilityText(tr('agent_grouping_current').replace('{group}',tr(agentGroupingLabels[this.workspace.groupingMode])) + ' · ' + tr(agentSortLabelKey('priority')))
-        .accessibilityCustomActions([{name:tr('search_sessions'),onAction:()=>this.activateSearch()}])
-        .bindMenu(this.groupingMenu).id('agents.grouping.quick')
-    } else {
-      Row({ space: Tokens.spaceXs }) {
-        if (this.model.features.includes('terminal_panes')) {
-          Button({ type: ButtonType.Circle }) { SymbolGlyph($r('sys.symbol.code')).fontSize(Tokens.symbolFont).fontColor([Colors.link]) }.attributeModifier(ButtonStyles.chrome).accessibilityText(tr('terminals_title')).bindTips(tr('terminals_title'))
-            .onClick(() => { Haptics.tap(); this.onOpenTerminals(); }).id('agents.terminals')
-        }
+      if (!this.compactRoot && this.directoryPlacement.visibility.get('core/agents.directory-filters') === 'pinned') {
         Button({ type: ButtonType.Circle }) { SymbolGlyph(Symbols.filter).fontSize(Tokens.symbolFont).fontColor([Colors.link]) }.attributeModifier(ButtonStyles.chrome).accessibilityText(tr('agent_filter_button'))
           .onClick(() => this.filterSheetOpen = true).id('agents.filter')
       }
+      if (this.directoryPlacement.visibility.get('core/agents.directory-grouping') === 'pinned') {
+        Button({type:ButtonType.Circle}) { PhoneGroupingGlyph({controlHeight:this.quickHeight()}) }
+          .width(this.quickHeight()).height(this.quickHeight()).padding(0).backgroundColor(Color.Transparent)
+          .accessibilityText(tr('agent_grouping_current').replace('{group}',tr(agentGroupingLabels[this.workspace.groupingMode])) + ' · ' + tr(agentSortLabelKey('priority')))
+          .accessibilityCustomActions(this.directoryPlacement.visibility.get('core/agents.directory-search') === 'hidden' ?
+            [] : [{name:tr('search_sessions'),onAction:()=>this.activateSearch()}])
+          .bindMenu(this.groupingMenu).id('agents.grouping.quick')
+      } else if (this.directoryExtras(true).length > 0 || this.compactRoot &&
+        (this.model.features.includes('terminal_panes') || this.directoryPlacement.visibility.get('core/agents.directory-filters') !== 'hidden')) {
+        Button({ type: ButtonType.Circle }) {
+          Image(Symbols.more).width(Tokens.symbol).height(Tokens.symbol).fillColor(Colors.link)
+        }.attributeModifier(ButtonStyles.chrome).accessibilityText(tr('more')).bindMenu(this.groupingMenu)
+      }
+      if (this.directoryPlacement.visibility.get('core/agents.directory-style') === 'pinned') {
+        Button({ type: ButtonType.Circle }) { SymbolGlyph(Symbols.appearance).fontSize(Tokens.symbolFont).fontColor([Colors.link]) }
+          .attributeModifier(ButtonStyles.chrome).accessibilityText(tr('phone_agent_display_title')).bindMenu(this.displayChoices)
+      }
     }
   }
+
   private revealQuickFilter(key: string): void {
     const index = this.shownQuickFilters.indexOf(key);
     if (index < 0) return;
@@ -3127,7 +3258,8 @@ export struct AgentListPage {
         else this.searchControl()
       }
       Row({ space: this.compactRoot ? 0 : 6 }) {
-        List({ scroller: this.quickScroller, space: this.isCompact ? 2 : Tokens.spaceXs }) {
+        if (this.directoryPlacement.visibility.get('core/agents.directory-filters') === 'pinned' ||
+          this.directoryPlacement.visibility.get('core/agents.directory-filters') === 'more' && this.agentFiltersRevealed) List({ scroller: this.quickScroller, space: this.isCompact ? 2 : Tokens.spaceXs }) {
           ForEach(this.shownQuickFilters, (key: string) => {
             ListItem() {
               Button({ type: ButtonType.Capsule, stateEffect: false }) {
@@ -3172,7 +3304,10 @@ export struct AgentListPage {
         .layoutWeight(1).height(this.quickHeight())
         .onSizeChange((_:SizeOptions,size:SizeOptions) => { this.quickViewportWidth = Number(size.width); })
         .id('agents.quick')
-        if (this.compactRoot) Divider().vertical(true).strokeWidth(0.5).height(22*this.quickHeight()/44).color(Colors.divider)
+        if (this.compactRoot && (this.directoryPlacement.visibility.get('core/agents.directory-filters') === 'pinned' ||
+          this.directoryPlacement.visibility.get('core/agents.directory-filters') === 'more' && this.agentFiltersRevealed)) {
+          Divider().vertical(true).strokeWidth(0.5).height(22*this.quickHeight()/44).color(Colors.divider)
+        }
         if (!this.rail) {
           Button({ type: ButtonType.Capsule }) {
             Text(tr(this.batchSelection.active ? 'done' : 'batch_select_toggle'))
@@ -3470,8 +3605,8 @@ export struct AgentListPage {
                 .id('agents.start_defaults.repo_summary')
             }
           }
-          AgentRepositoryRows({model:this.model,workspace:this.workspace,catalog:this.projectCatalog,rows:this.workspace.unpinnedRows,
-            rowActions:(row:ResourceRow,spaceName:string)=>{this.sessionMenu(row,spaceName);},
+          AgentRepositoryRows({model:this.model,placementFormFactor:this.placementFormFactor,workspace:this.workspace,catalog:this.projectCatalog,rows:this.workspace.unpinnedRows,
+            pinnedRowActions:(row:ResourceRow)=>{this.pinnedAgentRowActions(row);}, rowActions:(row:ResourceRow,spaceName:string)=>{this.sessionMenu(row,spaceName);},
             onOpen:(row:ResourceRow)=>this.openRow(row),onRoute:(kind:string,key:string)=>this.onRepositoryOpen(kind,key),
             onChanged:(tree:ProjectWorktree,change:WorktreeChange)=>this.onRepositoryChanged(tree,change)})
         } else if (this.workspace.groupingMode === 'todo' || this.workspace.groupingMode === 'direction') {
@@ -3599,6 +3734,12 @@ export struct AgentListPage {
         title: { title: tr('agent_filters_title') }, height: SheetSize.FIT_CONTENT, showClose: true,
         onAppear: () => { this.filterReady = true; this.measureFilters(); }, onDisappear: () => this.filterReady = false
       })
+      Column() {}
+        .width(0).height(0)
+        .bindSheet($$this.accessOpen, this.sessionAccessSheet(), {
+          title: { title: tr('wave44b_session_controls') }, height: SheetSize.LARGE, showClose: true,
+          onDisappear: () => { this.accessRow = undefined; }
+        })
       Column() {}
         .width(0).height(0)
         .bindSheet($$this.editorOpen, this.renameForm(), { title: { title: tr('rename') }, height: SheetSize.MEDIUM, showClose: true })

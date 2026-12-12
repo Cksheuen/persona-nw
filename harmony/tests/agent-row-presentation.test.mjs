@@ -335,6 +335,7 @@ test('phone search starts folded, reveals only from a downward top pull, and a s
  const page=new Search(); page.refreshGroupingSupport=()=>{};page.reloadDecisions=()=>{};page.refreshPersonalAgents=()=>Promise.resolve();
  let top=0,refreshes=0;
  page.workspace={search:'',setReadingDetail(){},refresh(){refreshes++;return Promise.resolve();},isBoundTo(){return true;}};
+ page.directoryPlacement={visibility:new Map([['core/agents.directory-search','more']])};
  page.agentScroller={currentOffset:()=>({yOffset:top})};page.compactRoot=true;page.active=true;page.onSearchMode=()=>{};page.resetSearchReveal();
  const gesture=(x,y)=>{page.trackPull({type:0,touches:[{windowX:0,windowY:10}]});page.trackPull({type:1,touches:[{windowX:x,windowY:10+y}]});};
  assert.equal(page.searchVisible(),false);
@@ -347,15 +348,18 @@ test('phone search starts folded, reveals only from a downward top pull, and a s
  page.searchOpen=true;page.searchEditing=true;gesture(0,-60);assert.equal(page.searchVisible(),true,'the active editor stays available');
  page.workspace.search='login';page.resetSearchReveal();assert.equal(page.searchVisible(),true);
  gesture(0,-100);assert.equal(page.searchVisible(),true,'an unfocused query remains visible while scrolling');
- page.workspace.search='';page.compactRoot=false;assert.equal(page.searchVisible(),true);
- assert.match(source,/accessibilityCustomActions\(\[\{name:tr\('search_sessions'\),onAction:\(\)=>this.activateSearch\(\)\}\]\)/);
- assert.match(source,/MenuItem\(\{content:tr\('search_sessions'\)\}\).*id\('agents.search_reveal'\)/);
+ page.workspace.search='';page.compactRoot=false;
+ page.directoryPlacement.visibility.set('core/agents.directory-search','pinned');
+ assert.equal(page.searchVisible(),true);
+ assert.match(source,/accessibilityCustomActions\(this\.directoryPlacement[\s\S]*?\[\{name:tr\('search_sessions'\),onAction:\(\)=>this.activateSearch\(\)\}\]\)/);
+ assert.match(source,/item\.id === 'core\/agents\.directory-search'\) \{\s*MenuItem\(\{content:item\.label\}\).*id\('agents.search_reveal'\)/);
 });
 
 test('choosing an Agents group keeps the resting header, active query, and list position', () => {
-  const groupRows = source.slice(source.indexOf('@Builder groupingMenu()'), source.indexOf(".id('agents.grouping.'+key)"));
-  const action = groupRows.slice(groupRows.indexOf('.onClick(') + '.onClick('.length).trim().slice(0, -1);
-  const pick = new Function('index', 'return (' + action + ')');
+  const start = source.indexOf('@Builder groupingMenu()');
+  const groupRows = source.slice(start, source.indexOf(".id('agents.grouping.'+key)", start));
+  const action = groupRows.match(/\.onClick\(([^\n]+)\)/)[1];
+  const pick = new Function('key', 'return (' + action + ')');
   const Menu = new Function('return (' + stripTypeScriptTypes('class Menu {' + methodCode('selectGrouping') + '}') + ')')();
   for (const [revealed, editing, query] of [[false,false,''], [true,false,''], [true,true,'weather']]) {
     const page = new Menu();
@@ -367,7 +371,7 @@ test('choosing an Agents group keeps the resting header, active query, and list 
     page.agentScroller = { scrollToIndex(index) { scrollRequests.push(index); } };
     page.resetSearchReveal = () => { page.searchOpen = false; page.searchEditing = false; };
     for (const index of [0,1,1]) {
-      pick.call(page,index)();
+      pick.call(page,page.availableGroupings[index])();
       assert.equal(page.workspace.groupingMode,page.availableGroupings[index]);
       assert.deepEqual([page.searchOpen,page.searchEditing,page.workspace.search],[revealed,editing,query]);
       assert.deepEqual(scrollRequests,[]);
@@ -557,7 +561,7 @@ test('list actions tap on folds and filters, Interrupt taps once it is sent, and
 test('Interrupt, Mark all as read and Collapse / Expand all sit where iOS puts them, and haptics are touch vibration', () => {
   const source = readFileSync(new URL('../entry/src/main/ets/components/AgentListPage.ets', import.meta.url), 'utf8');
   const menu = source.slice(source.indexOf('  @Builder sessionMenu('), source.indexOf('  @Builder groupHeader('));
-  assert.ok(menu.indexOf("tr('agent_interrupt')") > menu.indexOf("'agent_unpin' : 'agent_pin'"), 'after Pin, as iOS');
+  assert.ok(menu.indexOf("tr('agent_interrupt')") > menu.indexOf(".slice(0, 1)"), 'after the first optional action, as iOS');
   assert.match(menu,/if \(this\.workspace\.canInterrupt\(row\)\) \{\s*MenuItem\(\{ content: tr\('agent_interrupt'\)/);
   const list = source.slice(source.indexOf('  build() {'));
   assert.ok(list.indexOf('this.markAllSeenRow()') < list.indexOf('ForEach(this.groupBindings'), 'Mark all as read heads the list');

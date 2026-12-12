@@ -22,12 +22,12 @@ func (c *Component) Routes(handle func(string, http.HandlerFunc), catalog func(c
 	handle(assistantwire.RouteCapabilityUsage, ownerOnly(func(w http.ResponseWriter, r *http.Request) {
 		now := time.Now()
 		query, ctx := r.URL.Query(), r.Context()
-		reply, scene, err := usageWindow(query.Get("window"), query.Get("scene"), now)
+		reply, scope, err := usageWindow(query.Get("window"), query.Get("scene"), now)
 		if err != nil {
 			apierr.Write(w, http.StatusBadRequest, err)
 			return
 		}
-		reply, err = c.usageReport(ctx, reply, scene, func() Catalog { return catalog(ctx) }, sensitivity, now)
+		reply, err = c.usageReport(ctx, reply, scope, func() Catalog { return catalog(ctx) }, sensitivity, now)
 		if err != nil {
 			c.unavailable(w, err)
 			return
@@ -116,10 +116,22 @@ func validateEagerTools(changes []assistantwire.CapabilityPin, sensitivity func(
 			continue
 		}
 		name := change.Name
-		if toolfold.SensitivityOf(name, declared()) == toolfold.SensitivityHigh {
+		authority := toolfold.SOTAAuthority(name)
+		isAdapter := authority != name
+		scene, _ := toolfold.ParseScene(change.Scene)
+		compact := isAdapter && (current().compactSurface(scene) || (change.Scene == "*" && current().sotaMain))
+		classified := toolfold.SensitivityOf(name, declared())
+		if compact {
+			classified = toolfold.SOTASensitivityOf(name, declared())
+		}
+		if classified == toolfold.SensitivityHigh {
 			return "sensitive_tool_locked", i18n.Err("assistant-capabilities.sensitive_tool", i18n.Args{"name": name})
 		}
-		if !builtinNames()[name] && !current().hasTool(name) {
+		available := !isAdapter && builtinNames()[name]
+		if compact {
+			available = current().hasTool(authority)
+		}
+		if !available && !current().hasTool(name) {
 			return "capability_tool_unknown", i18n.Err("assistant-capabilities.unknown_tool", i18n.Args{"name": name})
 		}
 	}

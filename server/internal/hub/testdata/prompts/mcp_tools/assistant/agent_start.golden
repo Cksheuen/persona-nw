@@ -1,6 +1,6 @@
 {
   "name": "agent_start",
-  "description": "Start a development Agent with a directory and first prompt. Check machines_list. Returns the session ID. A failed launcher check may move the Agent and its home-relative path. The receipt names the machine. Claude-family launchers and Paseo Auto Accept use bypassPermissions. TRAE CLI takes model and effort overrides. Omp takes no effort.\n\nSend to the existing Agent, or replace it using task_plan with continues. Separate work needs distinct_from (todo_id and reason).\n\nPick `runtime`/`channel` (or legacy `launcher`) with optional `model`, `effort`, `speed`, `capability`, or `tier` shortcut; Persona resolves against that computer's catalog and refuses mismatches with alternatives.\n\nFor parallel work, worktree.branch uses the machine engine to create a visible checkout. Never ask the Agent to run git worktree add. Existing branches are checked out, new ones start at the workspace HEAD, and a branch checked out elsewhere is refused.\n\nClaude Code only: `secret_env` maps variable names to secret references (e.g. `op://vault/item/field`), never values. The owner approves before launch; values reach only this Agent on a connected computer. The receipt lists the grant status. Tell the Agent the names, never ask it to print values.\n\nGive `ultracode: true` for a large task: one that spans many files or needs checking from several angles (design, tests, review). Claude Code then runs every substantial step as a multi-agent workflow: slower and costlier: off for small work. Do not write the word \"ultracode\" into the prompt instead. Claude Code 2.1.284+ on a current node only; otherwise it starts without it and the answer says so. Once Claude Code confirms it, agents_list shows `ultracode=on`. In a conversation an organization policy keeps read-only, the call is refused with its reason: do not retry.\n\n`wait_seconds` observes up to 50 seconds after dispatch, appending `Inline observation` JSON: `completed`(this input's `reply`), `question`(pending `interaction_id`), `timeout`/`cancelled`/`unavailable`/`interrupted`/`failed`, with known input/session ids. Observation never answers questions, accepts tasks, resends or cancels work; normal supervision/`task_review` applies. Older nodes may time out rather than return an unrelated reply.",
+  "description": "Start a development Agent with a directory and first prompt. Check machines_list. Returns the session ID. A failed launcher check may move the Agent and its home-relative path. The receipt names the machine. Claude-family launchers and Paseo Auto Accept use bypassPermissions. TRAE CLI takes model and effort overrides. Omp takes no effort.\n\nSend to the existing Agent, or replace it via task_plan `continues`. Separate work needs distinct_from. `todo_id` links a supervised task. A unique accessible `todo_…` in the prompt does the same.\n\nPick `runtime`/`channel` with optional model, effort, speed, capability or `tier` shortcut; Persona resolves against that computer's catalog and refuses mismatches with alternatives.\n\nFor parallel work, worktree.branch has the machine engine create a visible checkout; never ask the Agent to run git worktree add. Existing branches are checked out, new ones start at the workspace HEAD, one checked out elsewhere is refused.\n\nClaude Code only: `secret_env` maps variable names to secret references (`op://vault/item/field`), never values. Values under 16 bytes are refused: put non-secrets (account names) in the prompt. The owner approves first. Only this Agent gets them, and the receipt lists grant status. Tell it the names, never ask it to print values.\n\nGive `ultracode: true` for a large task spanning many files or needing several review angles. Claude Code runs substantial steps as a multi-agent workflow: slower and costlier; off for small work. Never write \"ultracode\" into the prompt instead. Requires Claude Code 2.1.284+ on a current node; otherwise it starts without it and says so. After confirmation, agents_list shows `ultracode=on`. If organization policy keeps the conversation read-only, the call is refused: do not retry.\n\n`wait_seconds` observes up to 50 seconds after dispatch and appends `Inline observation` JSON: `completed` (this input's `reply`), `question` (pending `interaction_id`), or `timeout`/`cancelled`/`unavailable`/`interrupted`/`failed`, with known input/session ids. It never answers questions, accepts tasks, resends or cancels work; normal supervision/`task_review` applies. Older nodes may time out instead of returning an unrelated reply.",
   "input_schema": {
     "type": "object",
     "required": [
@@ -34,18 +34,29 @@
       },
       "pool": {
         "type": "string",
-        "description": "pool id or alias; it picks the computer, and a named machine must be in it"
+        "description": "id or alias; picks the computer; a named machine must be in it"
       },
       "machine": {
         "type": "string",
-        "description": "required unless pool is given"
+        "description": "required without pool"
       },
       "cwd": {
         "type": "string",
-        "description": "absolute path or ~/…; with worktree, a directory of the repository to branch from"
+        "description": "abs path or ~/…; with worktree, a directory of the repo to branch from"
       },
       "prompt": {
         "type": "string"
+      },
+      "todo_id": {
+        "type": "string",
+        "description": "existing supervised todo"
+      },
+      "agent_notes": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Rule slugs to include in full"
       },
       "skip_project_memory": {
         "type": "boolean",
@@ -61,7 +72,7 @@
       },
       "runtime": {
         "type": "string",
-        "description": "runtime (claude, codex, agy, etc.)"
+        "description": "claude, codex, agy, etc."
       },
       "channel": {
         "type": "string"
@@ -100,7 +111,7 @@
       },
       "worktree": {
         "type": "object",
-        "description": "engine-made worktree of cwd's repository",
+        "description": "engine-made worktree of cwd's repo",
         "required": [
           "branch"
         ],
@@ -113,7 +124,7 @@
       },
       "tier": {
         "type": "string",
-        "description": "optional preset shortcut; explicit launcher/model/effort/speed override"
+        "description": "preset shortcut; explicit launcher/model/effort/speed override"
       },
       "host": {
         "type": "string",

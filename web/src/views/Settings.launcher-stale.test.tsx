@@ -10,12 +10,12 @@ vi.hoisted(() => {
   g.matchMedia = (q: string) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
 });
 
-type Pending = { path: string; method: string; resolve: (v: unknown) => void };
+type Pending = { path: string; method: string; json?: unknown; resolve: (v: unknown) => void };
 const pending: Pending[] = [];
 
 vi.mock("../lib/api", async (orig) => ({
   ...(await orig<typeof import("../lib/api")>()),
-  api: vi.fn((path: string, init?: { method?: string }) => new Promise((resolve) => pending.push({ path, method: init?.method ?? "GET", resolve }))),
+  api: vi.fn((path: string, init?: { method?: string; json?: unknown }) => new Promise((resolve) => pending.push({ path, method: init?.method ?? "GET", json: init?.json, resolve }))),
 }));
 
 const { LauncherDetailDialog } = await import("./settings/ModelProviders");
@@ -128,5 +128,28 @@ describe("the provider detail dialog", () => {
     await answer("/launchers/wrap/uses", "GET", { uses: ["主对话", "档位 review"] });
     expect(document.body.textContent).toContain("当前仍被 主对话, 档位 review 使用");
     expect(button("确认隐藏")).toBeTruthy();
+  });
+
+  it("edits Cursor launcher default permission mode and saves via PUT", async () => {
+    const changed = vi.fn();
+    act(() => root.render(<LauncherDetailDialog name="cursor" onClose={() => {}} onChanged={changed} onEdit={() => {}} />));
+    await answer("/launchers/cursor", "GET", {
+      launcher: { name: "cursor", agent: "cursor", source: "zshrc", model: "", default_permission_mode: "bypassPermissions" },
+    });
+    const select = document.querySelector<HTMLSelectElement>("#cursor-default-permission-mode")!;
+    expect(select).toBeTruthy();
+    expect(select.value).toBe("bypassPermissions");
+
+    act(() => {
+      select.value = "acceptEdits";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const putReq = pending.find((p) => p.path === "/launchers/cursor" && p.method === "PUT");
+    expect(putReq?.json).toEqual({ default_permission_mode: "acceptEdits" });
+    await answer("/launchers/cursor", "PUT", {
+      launcher: { name: "cursor", agent: "cursor", source: "zshrc", model: "", default_permission_mode: "acceptEdits" },
+    });
+    expect(select.value).toBe("acceptEdits");
+    expect(changed).toHaveBeenCalledTimes(1);
   });
 });

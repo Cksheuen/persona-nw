@@ -984,8 +984,7 @@ private fun ChatPage(inputs: ChatPageInputs) {
     val restoreItem = restoreLine?.replyItem()?.takeIf {
         !(decodedBotmux && isBotmuxNothingToSend(it)) && !(messageActions.turnFix != null && restoreLine == pageLines.lines.firstOrNull())
     }
-    val replyReady = restoreItem == null || !restoreItem.isLongReply(inputs.textUpdates[restoreItem.id]?.text) ||
-        virtualReplies.hasPlan(restoreLine?.contentKey.orEmpty(), restoreItem)
+    val replyReady = restoreItem == null || virtualReplies.hasPlan(restoreLine?.contentKey.orEmpty(), restoreItem)
     val navigationKey: suspend (String) -> String = { lineKey ->
         val line = pageLines.lines.firstOrNull { it.contentKey == lineKey }
         val reply = line?.replyItem()
@@ -1082,6 +1081,7 @@ private fun ChatPageBodyHost(ctx: ChatPageContext) {
         LocalChatJumpToCall provides jumpToCall,
         LocalToolNames provides pageLinks.toolNames,
         LocalReplyUsage provides ctx.replyUsage,
+        LocalMessageFooterPlacement provides rememberChatActionPlacement(MessageFooterAction.region),
         LocalLiveAnswerId provides ctx.liveAnswerId,
         LocalChatChildren provides ctx.childCards,
         LocalCanonicalItemIds provides ctx.viewSnapshot.canonicalItemIds,
@@ -1405,6 +1405,22 @@ private fun ChatPageBottomBar(
             terminal = ctx.pageFolds.terminal,
             draftSaveError = inputs.statusBindings.draftSaveError,
             activityInHeader = ctx.activityInHeader,
+        )
+        ChatRunningSpeedRow(
+            key = ctx.key,
+            session = session,
+            renderStyle = renderStyle,
+            historyOnly = ctx.historyOnly,
+            readOnly = ctx.readOnly,
+            agentChat = ctx.agentChat,
+            machineOnline = ctx.pageRequests.machine?.online,
+            streaming = ctx.snapshot.streamingItemIds.isNotEmpty(),
+            connectionState = ctx.connection,
+            hubConnection = chrome.connection,
+            lastUserId = ctx.lastUserId,
+            items = ctx.viewSnapshot.items,
+            recordedTurnDurations = ctx.viewSnapshot.recordedTurnDurations,
+            turnDurationSeconds = ctx.viewSnapshot.turnDurationSeconds,
         )
         val interactionFeedback = ctx.pageRequests.interactionFeedback.value
         AnimatedVisibility(interactionFeedback != null, exit = fadeOut()) {

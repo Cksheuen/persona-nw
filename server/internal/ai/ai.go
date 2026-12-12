@@ -985,14 +985,14 @@ func ApplyReasoningEffort(body map[string]any, api, model, effort string) bool {
 	switch api {
 	case "chat":
 		if normalized == "off" || normalized == "none" || normalized == "disabled" {
-			trimmed = "none"
+			normalized = "none"
 		}
-		body["reasoning_effort"] = trimmed
+		body["reasoning_effort"] = normalized
 	case "responses":
 		if normalized == "off" || normalized == "none" || normalized == "disabled" {
-			trimmed = "none"
+			normalized = "none"
 		}
-		body["reasoning"] = map[string]any{"effort": trimmed}
+		body["reasoning"] = map[string]any{"effort": normalized}
 	default:
 		switch normalized {
 		case "off", "none", "disabled":
@@ -1225,6 +1225,13 @@ func (c *Client) JSONMaxNoThinking(ctx context.Context, system, user string, max
 // Request options such as DisableThinking and BoundOutput are preserved across the single doubled-budget retry when a
 // reply stops at MaxTokens before closing its object; cut off again, the error wraps ErrTruncated.
 func (c *Client) JSONRequest(ctx context.Context, req Request, out any) error {
+	// A typed answer can carry its own schema through model decorators that
+	// only forward the output destination. An explicit request takes precedence.
+	if req.Schema == nil {
+		if answer, ok := out.(interface{ JSONOutputSchema() *Schema }); ok {
+			req.Schema = answer.JSONOutputSchema()
+		}
+	}
 	req.System = prompts.RenderJSONOnly(req.System)
 	if req.MaxTokens <= 0 {
 		req.MaxTokens = 1024

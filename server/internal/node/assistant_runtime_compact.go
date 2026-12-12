@@ -74,6 +74,7 @@ func (n *Node) assistantCompactRuntime(ctx context.Context, id string, onlyRunni
 }
 
 func (n *Node) startRuntimeCompactionLocked(ctx context.Context, host *runtimeConn, id string, isAssistant, silent, onlyRunning bool) (*runtimeCompaction, error) {
+	n.forgetCacheWarm(id)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -116,6 +117,11 @@ func (n *Node) startRuntimeCompactionLocked(ctx context.Context, host *runtimeCo
 			return nil, err
 		}
 	}
+	main := isAssistant && st.IsMain && !isGuest && !isInbox
+	writeProfile, err := n.runtimeWriteBoundary(ctx, host, cwd, main)
+	if err != nil {
+		return nil, err
+	}
 	callCtx, cancel := context.WithTimeout(ctx, runtimeSendCallTimeout(host))
 	defer cancel()
 	compaction, err := n.runtimes.beginCompaction(ctx, host, id, silent, onlyRunning)
@@ -133,6 +139,9 @@ func (n *Node) startRuntimeCompactionLocked(ctx context.Context, host *runtimeCo
 		compactText = n.assistantCompactCommand(id)
 	}
 	params := map[string]any{"session_id": id, "text": compactText}
+	if main && host != nil && host.agent() == agyAgent {
+		writeProfile.apply(params, host)
+	}
 	if isGuest {
 		params["assistant"] = true
 		params["mode"] = proto.ModeDefault

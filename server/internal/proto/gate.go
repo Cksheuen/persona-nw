@@ -73,10 +73,16 @@ type AssistantLark struct {
 	// MCPServers are the extensions' MCP servers for the assistant (mcp_servers, docs/extensions/extensions.md "MCP servers").
 	MCPServers []AssistantMCPServer `json:"mcp_servers,omitempty"`
 	// Policy holds opt-in, file-only operator overrides from manager.json. Omitted on the wire when all flags are false.
-	Policy CommandGatePolicy `json:"policy,omitzero"`
+	Policy        CommandGatePolicy      `json:"policy,omitzero"`
+	WriteBoundary AssistantWriteBoundary `json:"write_boundary,omitzero"`
 	// OutboundVoiceGate propagates the active outbound voice gate mode ("advisory" or "strict") to nodes.
 	// Omitted on the wire when "off" or unset so default behavior stays unchanged.
 	OutboundVoiceGate OutboundVoiceGateMode `json:"outbound_voice_gate,omitempty"`
+	// ApprovalInlinePreview controls whether outward message approval cards render an inline target and body
+	// preview on the first screen. Unset (omitted) shows it; only "off" hides it.
+	ApprovalInlinePreview ApprovalInlinePreview `json:"approval_inline_preview,omitempty"`
+	// ApprovalInlinePreviewMaxChars caps the inline preview body length in runes. Zero uses the node default (8000).
+	ApprovalInlinePreviewMaxChars int `json:"approval_inline_preview_max_chars,omitempty"`
 }
 
 // AssistantMCPServer is one extension's MCP server for the Claude assistant: a command line on its machine, its tools
@@ -152,4 +158,64 @@ type GateTool struct {
 type LarkCLI struct {
 	Bin     string `json:"bin,omitempty"`
 	Profile string `json:"profile,omitempty"`
+}
+
+// ApprovalInlinePreview is AssistantLark.ApprovalInlinePreview, a closed set: the owner's switch for the inline
+// target and body preview on outward message approval cards. The zero value is unset, the default: the preview is
+// shown. A node reads a value it does not know as unset too, so only an explicit off ever hides the preview.
+type ApprovalInlinePreview string
+
+const (
+	ApprovalInlinePreviewOn  ApprovalInlinePreview = "on"
+	ApprovalInlinePreviewOff ApprovalInlinePreview = "off"
+)
+
+// Valid: one of the set (unset is not).
+func (p ApprovalInlinePreview) Valid() bool {
+	return p == ApprovalInlinePreviewOn || p == ApprovalInlinePreviewOff
+}
+
+// Shown reports whether approval cards render the inline preview: every value but off, unset included.
+func (p ApprovalInlinePreview) Shown() bool { return p != ApprovalInlinePreviewOff }
+
+// ApprovalInlinePreviewOf is the wire value of the owner's saved switch; nil (never set) stays unset.
+func ApprovalInlinePreviewOf(on *bool) ApprovalInlinePreview {
+	switch {
+	case on == nil:
+		return ""
+	case *on:
+		return ApprovalInlinePreviewOn
+	default:
+		return ApprovalInlinePreviewOff
+	}
+}
+
+// ApprovalInlinePreviewMaxChars returns the effective preview body cap; unset or invalid settings use 8000 runes.
+func ApprovalInlinePreviewMaxChars(value *int) int {
+	if value != nil && *value >= 200 && *value <= 16000 {
+		return *value
+	}
+	return 8000
+}
+
+// ValidApprovalInlinePreviewMaxChars accepts an omitted value, a default reset, or a supported body cap.
+func ValidApprovalInlinePreviewMaxChars(value *int) bool {
+	return value == nil || *value == 0 || (*value >= 200 && *value <= 16000)
+}
+
+// NormalizeApprovalInlinePreviewMaxChars copies a supplied cap, representing a default reset as nil.
+func NormalizeApprovalInlinePreviewMaxChars(value *int) *int {
+	if value == nil || *value == 0 {
+		return nil
+	}
+	n := *value
+	return &n
+}
+
+// WithApprovalSettings applies the manager's authoritative gate and preview settings to a node configuration.
+func (cfg AssistantLark) WithApprovalSettings(policy CommandGatePolicy, voice OutboundVoiceGateMode, preview *bool, maxChars *int) AssistantLark {
+	cfg.Policy, cfg.OutboundVoiceGate = policy, voice
+	cfg.ApprovalInlinePreview = ApprovalInlinePreviewOf(preview)
+	cfg.ApprovalInlinePreviewMaxChars = ApprovalInlinePreviewMaxChars(maxChars)
+	return cfg
 }

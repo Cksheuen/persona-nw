@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/externalbinding/externalbindingadapt"
 	"github.com/nwverse/persona/server/internal/assistant/freshness"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -114,13 +115,14 @@ func (s *Service) putTodoExternalRun(ctx context.Context, id string, run assista
 	s.todos.mu.RUnlock()
 	now := time.Now().UTC()
 	if normalized.Status == assistantwire.TodoExternalRunStatusDone {
-		reviewed, err := s.finishExternalRunForReview(ctx, id, before, normalized, now)
+		reviewed, progressEv, err := s.finishExternalRunForReview(ctx, id, before, normalized, now)
 		if err != nil {
 			return s.externalRunWriteFailed(ctx, id, err)
 		}
 		if reviewed {
 			out, _ := s.todoNow(id)
 			s.todos.writing.Unlock()
+			s.notifyInboxTaskProgress(progressEv)
 			s.refreshTodoFreshness(ctx, id)
 			s.externalRunTerminalNotice(out, before, normalized)
 			return formatTodo(out), true, nil
@@ -240,10 +242,10 @@ func (s *Service) externalRunWriteFailed(ctx context.Context, id string, err err
 }
 
 // finishExternalRunForReview commits the changed run and review together. The caller holds todos.writing.
-func (s *Service) finishExternalRunForReview(ctx context.Context, id string, before *assistantwire.TodoExternalRun, next assistantwire.TodoExternalRun, now time.Time) (bool, error) {
+func (s *Service) finishExternalRunForReview(ctx context.Context, id string, before *assistantwire.TodoExternalRun, next assistantwire.TodoExternalRun, now time.Time) (bool, taskapp.TerminalEvent, error) {
 	s.supervise.writeMu.Lock()
 	defer s.supervise.writeMu.Unlock()
-	_, changed, err := s.updateSupervisionGuardedLockedAt(ctx, id, now, func(t Todo) bool {
+	_, changed, ev, err := s.updateSupervisionGuardedLockedAtEvent(ctx, id, now, func(t Todo) bool {
 		if t.DoneAt != nil || t.Supervision == nil || t.Supervision.Supervisor == "" {
 			return false
 		}
@@ -256,7 +258,7 @@ func (s *Service) finishExternalRunForReview(ctx context.Context, id string, bef
 		v.State, v.Waits = reviewPending, nil
 		return true
 	}, nil, db.TodoSupervisionGuard{ExternalRun: &db.TodoExternalRunReview{Prior: before, Next: next}})
-	return changed, err
+	return changed, ev, err
 }
 
 func (s *Service) clearTodoExternalRun(ctx context.Context, id string) (Todo, bool, error) {

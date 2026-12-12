@@ -220,11 +220,11 @@ nonisolated struct HubUpdateRecord: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
-/// One of the assistant's skills (GET /api/v1/skills): the user's own in ~/.persona/skills, or built in.
+/// One of the assistant's skills (GET /api/v1/skills): the user's own in ~/.persona/skills, built in, or from a plugin.
 nonisolated struct AgentSkill: Codable, Equatable, Sendable, Identifiable {
     var name: String
     var description: String?
-    var source: String // user | builtin
+    var source: String // user | builtin | plugin
     var id: String { name }
 }
 

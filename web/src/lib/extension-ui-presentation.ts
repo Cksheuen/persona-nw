@@ -115,6 +115,33 @@ export function niceTicks(min: number, max: number, count = 4, zero = true): { l
   return { lo, hi, ticks };
 }
 
+/**
+ * The value axis of a chart of `kind`. Bars and areas grow from zero, so zero is always in (niceTicks). A line only
+ * compares its points with each other: when they all sit on one side of zero and further from it than they spread (a
+ * weight between 67 and 69 kg, a resting heart rate between 56 and 62), zero would squash them into a flat line at the
+ * top, so the axis hugs them instead, with a little room above and below (never past zero). A line near zero or crossing
+ * it keeps zero in.
+ */
+export function valueAxis(min: number, max: number, kind: string, count = 4): { lo: number; hi: number; ticks: number[] } {
+  if (kind !== "line" || !Number.isFinite(min) || !Number.isFinite(max) || (min <= 0 && max >= 0)) return niceTicks(min, max, count);
+  const span = max - min;
+  const gap = min > 0 ? min : -max;
+  if (gap <= span) return niceTicks(min, max, count);
+  // a flat line: a few percent of its value above and below, so it sits in the middle
+  const pad = span > 0 ? span * 0.15 : Math.abs(max) * 0.05;
+  const lo = min > 0 ? Math.max(0, min - pad) : min - pad;
+  const hi = max < 0 ? Math.min(0, max + pad) : max + pad;
+  // Rounding the ends out to a coarse step can carry them back to zero (1.1–2.1 in steps of 1 is 0–3): take finer
+  // steps until the axis stays on the values' side of zero.
+  const away = (a: { lo: number; hi: number }) => (min > 0 ? a.lo > 0 : a.hi < 0);
+  for (let c = count; c <= count + 8; c++) {
+    const a = niceTicks(lo, hi, c, false);
+    if (away(a)) return a;
+  }
+  // no round step keeps it there (values a hair from zero next to a wide spread): the padded ends as they are
+  return { lo, hi, ticks: niceTicks(lo, hi, count, false).ticks.filter((v) => v >= lo && v <= hi) };
+}
+
 /** Each label's span of the bar (or point) at a label; stacked: positives on positives, negatives under negatives. */
 export interface BarSpan {
   series: number;

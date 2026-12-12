@@ -80,6 +80,7 @@
     <string name="agents_tasks_kernel_add_action">添加</string>
     <string name="agents_tasks_kernel_complete">标记完成</string>
     <string name="agents_tasks_kernel_reopen">重新打开</string>
+    <string name="agents_tasks_kernel_open_detail">打开任务</string>
     <string name="agents_tasks_kernel_task_actions">更多操作</string>
 
     <string name="agents_tasks_kernel_mark_seen">标为已查看</string>

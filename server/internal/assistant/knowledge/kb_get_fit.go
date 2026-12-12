@@ -222,6 +222,9 @@ func FitKBGetBounded(out, path string, maxBytes, offset int) string {
 
 	if offset > 0 {
 		if offset >= len(out) {
+			if path == "" {
+				return fmt.Sprintf("[kb_get offset=%d is past end of %d total bytes]\n", offset, len(out))
+			}
 			return fmt.Sprintf("[kb_get offset=%d is past end of %d total bytes; full entry at %s]\n", offset, len(out), path)
 		}
 		start := offset
@@ -229,6 +232,9 @@ func FitKBGetBounded(out, path string, maxBytes, offset int) string {
 			start++
 		}
 		header := fmt.Sprintf("[kb_get page offset=%d/%d bytes (%s)]\n", start, len(out), path)
+		if path == "" {
+			header = fmt.Sprintf("[kb_get page offset=%d/%d bytes]\n", start, len(out))
+		}
 		const footerReserve = 120
 		bodyBudget := max(limit-len(header)-footerReserve, 128)
 		end := start + kbGetSnapHead(out[start:], bodyBudget)
@@ -240,7 +246,11 @@ func FitKBGetBounded(out, path string, maxBytes, offset int) string {
 		b.WriteString(header)
 		b.WriteString(chunk)
 		if end < len(out) {
-			fmt.Fprintf(&b, "[kb_get more: %d bytes remain; pass offset=%d or read %s]\n", len(out)-end, end, path)
+			if path == "" {
+				fmt.Fprintf(&b, "[kb_get more: %d bytes remain; pass offset=%d]\n", len(out)-end, end)
+			} else {
+				fmt.Fprintf(&b, "[kb_get more: %d bytes remain; pass offset=%d or read %s]\n", len(out)-end, end, path)
+			}
 		}
 		res := b.String()
 		if len(res) > limit {
@@ -255,8 +265,12 @@ func FitKBGetBounded(out, path string, maxBytes, offset int) string {
 
 	totalBytes := len(out)
 	totalLines := kbGetCountLines(out)
-	probeMarker := fmt.Sprintf("\n[kb_get omitted %d bytes (%d lines) of %d total bytes; pass offset=%d or read %s]\n",
-		totalBytes, totalLines, totalBytes, totalBytes, path)
+	readSuffix := ""
+	if path != "" {
+		readSuffix = " or read " + path
+	}
+	probeMarker := fmt.Sprintf("\n[kb_get omitted %d bytes (%d lines) of %d total bytes; pass offset=%d%s]\n",
+		totalBytes, totalLines, totalBytes, totalBytes, readSuffix)
 	if limit <= len(probeMarker)+64 {
 		return FitKBGet(textfmt.ClipBytes(out, limit), path)
 	}
@@ -273,8 +287,8 @@ func FitKBGetBounded(out, path string, maxBytes, offset int) string {
 	middle := out[headEnd:tailStart]
 	tail := out[tailStart:]
 
-	marker := fmt.Sprintf("[kb_get omitted %d bytes (%d lines) of %d total bytes; pass offset=%d or read %s]\n",
-		len(middle), kbGetCountLines(middle), totalBytes, headEnd, path)
+	marker := fmt.Sprintf("[kb_get omitted %d bytes (%d lines) of %d total bytes; pass offset=%d%s]\n",
+		len(middle), kbGetCountLines(middle), totalBytes, headEnd, readSuffix)
 	if head != "" && !strings.HasSuffix(head, "\n") {
 		marker = "\n" + marker
 	}

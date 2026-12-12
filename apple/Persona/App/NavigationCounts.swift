@@ -192,7 +192,14 @@ extension AppModel {
         guard isPaired else { return 0 }
         let scopes = Dictionary(uniqueKeysWithValues: groupIDs.map { ($0, CountsViewStore.Scope.allManagers) })
         return resolveNavigationCounts([.agentsNeedsYou, .personaCards, .inboxUnread], in: scopes)
-            .number { AppIconBadge.count(badges, inboxUnread: inboxUnread(), paired: true) } ?? 0
+            .number {
+                #if os(iOS)
+                let unread = hiddenNavigationPages.contains(.inbox) ? 0 : inboxUnread()
+                #else
+                let unread = inboxUnread()
+                #endif
+                return AppIconBadge.count(badges, inboxUnread: unread, paired: true)
+            } ?? 0
     }
 
     func usesLegacySwitcherCounts(in group: String) -> Bool {

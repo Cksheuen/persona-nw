@@ -17,12 +17,17 @@ import { ResourceRow, Wire, ChatMessage, Decision, DecisionField, SessionLaunche
 import { LocalStore } from '../platform/LocalStore';
 import { MutationStore, MutationRecord } from './MutationStore';
 import type { PersonalTodoRequest } from '../core/PersonalTodos';
+import type { UIPlacementPatch } from './UIPlacementsWire';
 
 const REPO_FEED_FULL_FEATURE: string = 'feed_full';
 const HUB_SWITCH_SEND_WAIT_MS: number = 510000;
 const SECOND_OPINION_TIMEOUT_MS: number = 120000;
 
 export function segment(value: string): string { return encodeURIComponent(value); }
+
+function publicPlacementPath(view: string): string {
+  return '/api/v1/navigation/placements' + (view ? '?view=' + segment(view) : '');
+}
 
 function completeSessionRow(row: Record<string, Object>): boolean {
   if (!Wire.text(row, 'id') && !Wire.text(row, 'session_id')) return false;
@@ -57,6 +62,23 @@ export class HubRepository {
     this.activeTransport = transport;
     previous.close();
   }
+  publicUIPlacements(view: string): Promise<Record<string, Object>> {
+    return this.call(publicPlacementPath(view));
+  }
+  async patchPublicUIPlacements(patch: UIPlacementPatch, view: string): Promise<Record<string, Object>> {
+    return this.patchUIPlacements(publicPlacementPath(view), patch);
+  }
+  privateUIPlacements(manager: string): Promise<Record<string, Object>> {
+    return this.call('/api/v1/managers/' + segment(manager) + '/navigation/placements');
+  }
+  async patchPrivateUIPlacements(manager: string, patch: UIPlacementPatch): Promise<Record<string, Object>> {
+    return this.patchUIPlacements('/api/v1/managers/' + segment(manager) + '/navigation/placements', patch);
+  }
+  private async patchUIPlacements(path: string, patch: UIPlacementPatch): Promise<Record<string, Object>> {
+    // The layout revision is the write precondition. An uncertain reply is resolved by reading the layout.
+    return Wire.parse(await this.transport.request(path, 'PATCH', JSON.stringify(patch)));
+  }
+
   private propagateCallFailure(error: Object): Error {
     if (error instanceof HttpFailure) {
       if (error.status !== 409) return error;

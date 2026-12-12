@@ -12,6 +12,7 @@ browser-extension/package.json
 !integrations/antigravity/
 !integrations/claude-code-plugin/
 !integrations/dsh/
+!integrations/kiro/
 !integrations/opencode/
 !integrations/paseo/
 !integrations/pi/

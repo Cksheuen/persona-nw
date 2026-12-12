@@ -1,6 +1,7 @@
 import BeautifulUI
 import MarkdownUI
 import PersonaWire
+import PersonaModuleAPI
 import SwiftUI
 
 // Inbox phase 1 (docs/assistant/inbox.md): what an event adds to the inbox's screens — the row's mark and the detail's
@@ -1127,6 +1128,7 @@ struct InboxSourcePage: View {
             switch selection {
             case .chat(let conversation):
                 LarkChatView(conversation: conversation, manager: model.linkManager(item.manager))
+                    .environment(\.inboxQuotePlacement, SecondaryLayout<InboxDetailPlacement>(model.hub).choice(.replyQuote))
             case .slot(let plain):
                 InboxItemSlotContent(item: item, slot: slot) { content(plain) }
             }
@@ -1173,14 +1175,19 @@ struct InboxEventPage: View {
     var item: InboxItem
     var accounts: [MailAccount]
     var draft: () -> Void
+    var showsSource: Bool
+    var showsHandOff: Bool
     @State private var suggestion: InboxSuggestionModel
     @State private var editing = false
     @State private var line: InboxTree?
 
-    init(item: InboxItem, accounts: [MailAccount], draft: @escaping () -> Void) {
+    init(item: InboxItem, accounts: [MailAccount], draft: @escaping () -> Void,
+         showsSource: Bool = true, showsHandOff: Bool = true) {
         self.item = item
         self.accounts = accounts
         self.draft = draft
+        self.showsSource = showsSource
+        self.showsHandOff = showsHandOff
         _suggestion = State(initialValue: InboxSuggestionModel.live(item.id, manager: item.manager))
     }
 
@@ -1200,7 +1207,8 @@ struct InboxEventPage: View {
         .textLookupSurface("inbox") // its words look up on a tap (#10977)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             InboxHandOffBar(item: item, draft: canDraft ? draft : nil,
-                            draftTitle: item.agentDraft == nil ? nil : String(localized: "View Draft"))
+                            draftTitle: item.agentDraft == nil ? nil : String(localized: "View Draft"),
+                            showsHandOff: showsHandOff)
         }
         .themedPage()
         .inboxLine(item, tree: $line)
@@ -1227,11 +1235,13 @@ struct InboxEventPage: View {
                 Chip(text: threadChip.text, look: threadChip.look, compact: true)
             }
             Spacer(minLength: 0)
-            NavigationLink(value: InboxSourceRoute(item: item, position: nil, uid: nil)) {
-                Label("View original", systemImage: Theme.Icon.openDocument).font(Theme.Font.captionMedium).lineLimit(1).fixedSize()
+            if showsSource {
+                NavigationLink(value: InboxSourceRoute(item: item, position: nil, uid: nil)) {
+                    Label("View original", systemImage: Theme.Icon.openDocument).font(Theme.Font.captionMedium).lineLimit(1).fixedSize()
+                }
+                .buttonStyle(.borderless)
+                .accessibilityIdentifier("inbox.viewSource")
             }
-            .buttonStyle(.borderless)
-            .accessibilityIdentifier("inbox.viewSource")
         }
     }
 

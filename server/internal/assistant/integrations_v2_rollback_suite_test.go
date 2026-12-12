@@ -60,7 +60,7 @@ func TestChannelStorageAcrossLegacyWrite(t *testing.T) {
 		t.Fatalf("legacy settings = %+v, want only the two settled alias rows", legacy)
 	}
 	for _, key := range []string{testTopicThreadKey, testLegacyThreadKey} {
-		if row := legacy.Threads[key]; row == nil || row.SessionID != session || row.MachineID != "server" {
+		if row := legacy.Threads[key]; row == nil || string(row.SessionID) != session || row.MachineID != "server" {
 			t.Fatalf("legacy alias %q = %+v, want server/%s", key, row, session)
 		}
 	}
@@ -127,7 +127,7 @@ func getChannelListByID(t *testing.T, s *Service) map[string]channel.View {
 
 func boundThreadFor(s *Service, channelID, key string) string {
 	if t := s.lookupThreadBinding(s.storedThreadBindingForTest(channelID, key)); t != nil {
-		return t.SessionID
+		return string(t.SessionID)
 	}
 	return ""
 }

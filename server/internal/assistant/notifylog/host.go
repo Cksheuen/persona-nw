@@ -53,6 +53,8 @@ type Component struct {
 	loaded       bool
 	ackedRuns    map[string]time.Time
 	reopenedRuns map[string]time.Time
+	// claims are deterministic side-effect receipt IDs already attempted in this process; durable records cover restarts.
+	claims map[string]bool
 	// pendingFailures are push.delivery_failed events that came before their record (pendingDeliveryFailureMaxAge).
 	pendingFailures map[string]pendingDeliveryFailure
 	// view is the log as of its last change, for readers that must not wait on mu while a Postgres write holds it

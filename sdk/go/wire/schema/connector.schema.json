@@ -433,6 +433,7 @@
         "poll_seconds": {"type": "integer", "minimum": 0},
         "kinds": {"type": "array", "items": {"type": "string"}},
         "archive_sources": {"type": "array", "maxItems": 4, "items": {"type": "string"}},
+        "history_fill": {"type": "string", "description": "Optional current history read mode, for example local or ephemeral; runtime information, not a capability."},
         "meta_description": {"type": "string", "maxLength": 4000},
         "cli": {"type": "string"}
       },
@@ -1362,7 +1363,7 @@
       "required": ["contribution", "chat"]
     },
     "ConnectorHistoryPage": {
-      "description": "archive.history's answer, messages oldest first. older is the cursor to go further back and more says there is older history. Read in this order, since a paced or unreadable page is empty with more false too: pace asks the hub to wait or stop and never means the start; unreadable: the account can no longer read the conversation (left, dissolved, not found), permanent, with no messages, not an error; otherwise more false (or no messages) is the start of the conversation.",
+      "description": "archive.history returns messages oldest first. Pace takes precedence. A deferral suppresses unreadable search recovery. A deferred range waits for a mode change or manual requeue unless retry requests bounded repeats at the same cursor. Positive remaining estimates unresolved positions. Fill reports the read mode. For an empty history_around_incomplete response, proven_lo and proven_hi certify one continuous, fully deleted inclusive interval containing the requested anchor. An empty page with more and an advancing older cursor crosses deleted positions, including a history_cursor_unknown deferral without retry. An empty backward page without a cursor retains the legacy start signal.",
       "type": "object",
       "properties": {
         "messages": {"type": "array", "items": {"$ref": "#/$defs/ConnectorArchiveMessage"}},
@@ -1370,6 +1371,13 @@
         "newer": {"type": "string"},
         "more": {"type": "boolean"},
         "unreadable": {"type": "boolean"},
+        "deferred": {"type": "boolean", "description": "The range cannot be read in the current history mode; the caller keeps its cursor and does not mark the conversation done."},
+        "deferred_reason": {"type": "string", "description": "Stable machine code for a deferred page, for example local_gap."},
+        "fill": {"type": "string", "description": "The history read mode that produced this page, when reported."},
+        "retry": {"type": "boolean"},
+        "remaining": {"type": "integer", "minimum": 0, "x-go-type": "int64"},
+        "proven_lo": {"type": "integer", "minimum": 0, "x-go-type": "int64", "x-go-pointer": true},
+        "proven_hi": {"type": "integer", "minimum": 0, "x-go-type": "int64", "x-go-pointer": true},
         "pace": {"$ref": "#/$defs/ConnectorPace"}
       }
     },
@@ -1701,7 +1709,10 @@
         "session_id": {"type": "string", "description": "The Persona conversation that asked for the send, when one did. The extension's own word, which the hub cannot check; cut to 200 characters."},
         "machine_id": {"type": "string", "description": "The computer that conversation ran on, when it names one. The extension's own word, which the hub cannot check; cut to 200 characters."},
         "message_ref": {"type": "string", "description": "The sent message's id on the other side, when the service gave one. The hub trims it; one longer than 200 characters is dropped (the row has none), not cut."},
-        "setting": {"type": "string", "description": "The extension's setting (config key) that let it send without asking, when there is one; cut to 200 characters."}
+        "setting": {"type": "string", "description": "The extension's setting (config key) that let it send without asking, when there is one; cut to 200 characters."},
+        "authored": {"type": "string", "enum": ["model", "model_edited", "owner"], "description": "Who wrote the text (#28305): model (a model wrote it and it went out as written), model_edited (the owner changed the model's text before it went out) or owner (the owner typed it). Without it the hub records model. The extension's own word, which the hub cannot check; a value outside the list is invalid_params."},
+        "tone_card": {"type": "string", "minLength": 1, "maxLength": 64, "description": "The id of the tone (style) card the text was composed with, when one was (#28305): a tone card's id as style.current gives it (StyleCardID), or the extension's own, as long at most. Opaque to the hub; one it cannot keep (empty, longer than 64 characters, space at either end, control, format or line-separator characters such as a bidi override) is invalid_params."},
+        "tone_card_version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991, "x-go-type": "int64", "description": "The version of that tone card, when the extension knows it (#28305), as style.current numbers a card's versions: tone cards change, so the id alone does not say which wording was used. Only with tone_card; one below 1, above 9007199254740991 or without tone_card is invalid_params. A hub from before the field ignores it."}
       },
       "required": ["contribution", "target", "text"]
     },

@@ -282,7 +282,11 @@ func TestOrcaCodexLaunchPreferencesBypassConfiguredLaunchersAndExplicitModes(t *
 			if err := f.start(t, extra); err != nil {
 				t.Fatalf("session.start: %v", err)
 			}
-			f.requireArgv(t, tc.want)
+			want := tc.want
+			if tc.mode == "plan" {
+				want = wantReadonlyReports(slices.Clone(want), f.n.bin)
+			}
+			f.requireArgv(t, want)
 			if got := f.o.Count("settings.getAgentLaunch"); got != 0 {
 				t.Errorf("settings.getAgentLaunch calls = %d, want zero", got)
 			}

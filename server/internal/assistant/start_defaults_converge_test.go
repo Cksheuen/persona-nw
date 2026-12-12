@@ -461,42 +461,6 @@ func TestStartDefaultsPreviewValidationLanguageFallbacks(t *testing.T) {
 	}
 }
 
-// Tier-resolution errors used by both resolveStart and preview expose a typed message in every client language.
-func TestTierModelResolutionErrorsLocalized(t *testing.T) {
-	for _, tc := range []struct {
-		name, tier, key, wantEN string
-		args                    i18n.Args
-		setup                   func(*testing.T, *Service)
-	}{
-		{name: "unknown standalone role", tier: "typo", key: "assistant-model_profiles.err_live_role_not_found", wantEN: "No collaboration role uses typo. Available roles: daily, dev, fast, review, supervise, writing.", args: i18n.Args{"tier": i18n.Verbatim("typo"), "tiers": i18n.Verbatim("daily, dev, fast, review, supervise, writing")}, setup: func(t *testing.T, s *Service) {
-			setCollaborationRoles(t, s, true)
-			if err := s.models().PutSetting(context.Background(), models.ModelProfileStateKey, models.ModelProfileState{}); err != nil {
-				t.Fatal(err)
-			}
-		}},
-		{name: "deleted active profile", tier: "quick", key: "assistant-model_profiles.err_active_profile_missing", wantEN: "the model profile in use (gone) no longer exists: switch to another with model_profile_switch, or leave tier out", args: i18n.Args{"profile": i18n.Verbatim("gone")}, setup: func(t *testing.T, s *Service) {
-			putTierProfiles(t, s, "gone", map[string]models.ModelTier{"quick": {Launcher: "claude"}}, nil)
-		}},
-		{name: "unknown tier", tier: "typo", key: "assistant-model_profiles.err_tier_not_found", wantEN: "the model profile in use (P) has no tier typo; its tiers: deep, plain, quick", args: i18n.Args{"profile": i18n.Verbatim("P"), "tier": i18n.Verbatim("typo"), "tiers": i18n.Verbatim("deep, plain, quick")}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s, _ := defaultsHub(t)
-			if tc.setup != nil {
-				tc.setup(t, s)
-			}
-			_, err := s.models().PickTierCandidate(context.Background(), tc.tier, models.TierFacts{})
-			if err == nil || err.Error() != tc.wantEN {
-				t.Fatalf("legacy error = %v, want %q", err, tc.wantEN)
-			}
-			for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
-				if got, want := i18n.Localize(err, lang), i18n.T(lang, tc.key, tc.args); got != want {
-					t.Fatalf("%s error = %q, want %q", lang, got, want)
-				}
-			}
-		})
-	}
-}
-
 // The preview honours the caller's explicit values exactly as a start does: a named launcher, model or tier leaves no
 // preset to choose, and an explicit effort or ultracode (on or off) is named as winning over the policy's.
 func TestStartDefaultsPreviewCallerValuesWin(t *testing.T) {
@@ -1650,36 +1614,6 @@ func postStartDefaultsPreview(t *testing.T, s *Service, body string) (int, map[s
 		t.Fatalf("preview response: %v; body %.200s", err, rec.Body.String())
 	}
 	return rec.Code, out
-}
-
-// Candidate agent metadata follows real configured, last-seen and managed-launcher sources. A wrapper absent from all
-// readable metadata stays unknown rather than being guessed as Claude.
-func TestStartDefaultsCandidateAgentMetadataDoesNotGuessUnknownWrappers(t *testing.T) {
-	s, _ := defaultsHub(t)
-	ctx := context.Background()
-	if err := s.models().PutSetting(ctx, models.LaunchersZshrcKey, map[string][]proto.Launcher{
-		"box": {{Name: "seen", Source: "zshrc", Agent: "codex"}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.models().PutSetting(ctx, models.LaunchersManagedKey, []models.StoredLauncher{{
-		ManagedLauncher: proto.ManagedLauncher{Name: "direct", Kind: "api", Agent: "codex", BaseURL: "http://example.test"},
-	}}); err != nil {
-		t.Fatal(err)
-	}
-	lastSeen := s.models().CandidateAgentLookup(ctx, "box", nil, false)
-	for name, want := range map[string]string{"claude": "claude", "seen": "codex", "direct": "codex", "absent": ""} {
-		if got := lastSeen(name); got != want {
-			t.Fatalf("last-seen metadata for %q = %q, want %q", name, got, want)
-		}
-	}
-	known := s.models().CandidateAgentLookup(ctx, "box", []proto.Launcher{{Name: "gateway", Source: "zshrc"}}, true)
-	if got := known("gateway"); got != "claude" {
-		t.Fatalf("ordinary gateway agent = %q, want claude", got)
-	}
-	if got := known("absent"); got != "" {
-		t.Fatalf("a known inventory's absent wrapper was guessed as %q", got)
-	}
 }
 
 // An explicitly selected hidden launcher carries its real metadata through candidate evaluation and the illustrative

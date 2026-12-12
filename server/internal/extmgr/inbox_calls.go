@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -162,20 +163,27 @@ func (h *Manager) inboxAppCall(ctx context.Context, p assistantwire.AppCall) (js
 	case assistantwire.AppInbox + " " + assistantwire.InboxReplyMail:
 		var a struct {
 			assistantwire.InboxMailRef
-			Text   string `json:"text"`
-			SendID string `json:"send_id"`
+			Text   string                        `json:"text"`
+			SendID string                        `json:"send_id"`
+			Draft  *assistantwire.InboxDraftSent `json:"draft"`
 		}
 		if err = json.Unmarshal(p.Params, &a); err == nil {
 			var sent assistantwire.InboxSent
-			sent.Already, err = h.sendInboxOnce(ctx, a.SendID, "mail", func(ctx context.Context) error { return h.replyMail(ctx, a.InboxMailRef, a.Text) })
+			sent.Already, err = h.sendInboxOnce(ctx, a.SendID, "mail", func(ctx context.Context) error {
+				err := h.replyMail(ctx, a.InboxMailRef, a.Text)
+				h.recordInboxDraft(ctx, a.Draft, "mail", "", "", map[string]string{"account_id": a.AccountID, "mailbox": a.Mailbox,
+					"uid": strconv.FormatUint(uint64(a.UID), 10)}, a.Text, "", err)
+				return err
+			})
 			out = sent
 		}
 	case assistantwire.AppInbox + " " + assistantwire.InboxReply:
 		var a struct {
-			Source         string               `json:"source"`
-			Reply          connector.InboxReply `json:"reply"`
-			SendID         string               `json:"send_id"`
-			SenderIdentity string               `json:"sender_identity"`
+			Source         string                        `json:"source"`
+			Reply          connector.InboxReply          `json:"reply"`
+			SendID         string                        `json:"send_id"`
+			SenderIdentity string                        `json:"sender_identity"`
+			Draft          *assistantwire.InboxDraftSent `json:"draft"`
 		}
 		if err = json.Unmarshal(p.Params, &a); err == nil {
 			in, ok := connector.As[connector.Inbox](h.connectorOf(a.Source))
@@ -201,12 +209,14 @@ func (h *Manager) inboxAppCall(ctx context.Context, p assistantwire.AppCall) (js
 			var messageRef string
 			sent.Already, err = h.sendInboxOnce(ctx, a.SendID, a.Source, func(ctx context.Context) error {
 				rctx := connectorwire.WithSendIdentity(ctx, a.SenderIdentity)
+				var sendErr error
 				if ri, ok := in.(connector.RefInbox); ok {
-					var refErr error
-					messageRef, refErr = ri.ReplyRef(rctx, a.Reply)
-					return refErr
+					messageRef, sendErr = ri.ReplyRef(rctx, a.Reply)
+				} else {
+					sendErr = in.Reply(rctx, a.Reply)
 				}
-				return in.Reply(rctx, a.Reply)
+				h.recordInboxDraft(ctx, a.Draft, a.Source, a.SenderIdentity, a.Reply.Thread, nil, a.Reply.Text, messageRef, sendErr)
+				return sendErr
 			})
 			if err == nil && !sent.Already {
 				sent.MessageRef = proto.CleanMessageRef(messageRef)
@@ -391,6 +401,25 @@ func (h *Manager) inboxConfigView(ctx context.Context) (assistantwire.InboxConfi
 		out.Visibility = h.cfg.Inbox.Visibility
 	}
 	out.Agent.Enabled = twin.Enabled
+	out.Agent.AutoStartAgent = twin.AutoStartAgent
+	delay := twin.AutoStartDelayMinutes
+	out.Agent.AutoStartDelayMinutes = &delay
+	delaySec := twin.AutoStartDelaySeconds
+	out.Agent.AutoStartDelaySeconds = &delaySec
+	out.Agent.AutoStartOffHoursOnly = twin.AutoStartOffHoursOnly
+	if twin.AutoStartOffHoursDelayMinutes != nil {
+		offDelay := *twin.AutoStartOffHoursDelayMinutes
+		out.Agent.AutoStartOffHoursDelayMinutes = &offDelay
+	} else {
+		out.Agent.AutoStartOffHoursDelayMinutes = nil
+	}
+	out.Agent.Concurrency = twin.Concurrency
+	out.Agent.GroupDebounceSeconds = twin.GroupDebounceSeconds
+	out.Agent.DMDebounceSeconds = twin.DMDebounceSeconds
+	cooldown := twin.ActiveChatCooldownSeconds
+	out.Agent.ActiveChatCooldownSeconds = &cooldown
+	reuseMins := twin.SessionReuseWindowMinutes
+	out.Agent.SessionReuseWindowMinutes = &reuseMins
 	out.LarkAccount = h.inboxLarkAccount(ctx)
 	out.AgentPrefixes, out.AgentPrefixesUnreadable = h.inboxAgentPrefixes()
 	if h.mail != nil {

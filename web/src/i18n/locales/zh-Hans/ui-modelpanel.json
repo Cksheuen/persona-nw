@@ -99,5 +99,9 @@
   "effort_not_kept": "{model} 没有「{effort}」这一档思考强度，改用它自己的默认",
   "desc_efforts": "思考强度：{from}到{to}",
   "desc_effort": "思考强度：{level}",
-  "desc_no_efforts": "没有思考强度设置"
+  "desc_no_efforts": "没有思考强度设置",
+  "hide_launcher": "在选择器中隐藏 {provider}",
+  "hidden_launchers": "已隐藏（{count}）",
+  "restore_launcher": "恢复显示",
+  "restore_all_launchers": "恢复全部隐藏项"
 }

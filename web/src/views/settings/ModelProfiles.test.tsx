@@ -1447,3 +1447,82 @@ it("warns about separately pinned child overrides inside the apply confirmation 
   await act(async () => root.unmount()); host.remove();
  }
 });
+
+it("excludes child purposes written by the target profile (including empty {} reset entries) from the unchanged-on-switch notice", async () => {
+ await initI18n("en");
+ vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+  const path = String(input).split("?")[0];
+  if (path.endsWith("/model-profiles")) {
+   return Response.json({
+    revision: 1,
+    active: "economy",
+    profiles: [
+     { id: "economy", name: "Economy", active: true, changes: [], purposes: { assistant: { provider: "launcher.claude" } }, tiers: {} },
+     {
+      id: "perf",
+      name: "Performance",
+      active: false,
+      changes: ["assistant", "translate"],
+      purposes: {
+       assistant: { provider: "launcher.codex" },
+       translate: {},
+      },
+      purposes_resolved: {
+       translate: { provider: "launcher.screening", provider_name: "screening", model: "claude-haiku-custom", effort: "off" },
+      },
+      tiers: {},
+     },
+    ],
+   });
+  }
+  return Response.json({ error: "not found" }, { status: 404 });
+ }));
+ const purposes: ModelPurpose[] = [
+  {
+   id: "assistant.main",
+   category_id: "assistant",
+   parent: "assistant",
+   name: "Main chat",
+   group: "Persona",
+   kind: "launcher",
+   revision: 1,
+   fields: ["provider", "model", "effort"],
+   override: { model: "sonnet-4" },
+   effective: { provider: "launcher.claude", model: "sonnet-4" },
+   inheritance: { kind: "child", root_id: "assistant", parent_id: "assistant" as never, model_state: "overridden", overridden_fields: ["model"] },
+  },
+  {
+   id: "translate",
+   category_id: "translate",
+   name: "Text and mail translation",
+   group: "Background",
+   kind: "api",
+   revision: 2,
+   fields: ["provider", "model", "effort"],
+   override: { model: "claude-sonnet-5-5" },
+   effective: { provider: "launcher.screening", model: "claude-sonnet-5-5" },
+   inheritance: { kind: "child", root_id: "kb", parent_id: "inbox.triage" as never, model_state: "overridden", overridden_fields: ["model"] },
+  },
+ ];
+ const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
+ const flush = async () => { for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); }); };
+ const btn = (text: string, scope: ParentNode = document) => [...scope.querySelectorAll("button")].find((b) => b.textContent?.trim() === text)!;
+ try {
+  await act(async () => { root.render(<ModelProfiles providers={[]} purposes={purposes} onChanged={() => {}} />); });
+  await flush();
+  act(() => [...host.querySelectorAll("button")].find((b) => b.textContent?.includes("Performance"))!.click());
+  await flush();
+  const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!;
+  await act(async () => btn(t("settings-modelprofiles.apply"), dialog()).click());
+  await flush();
+  // Translate is written by Performance (as {}), so it appears in the drift list with its resolved default and NOT in the unchanged-on-switch notice.
+  const driftList = dialog().querySelector('[data-testid="profile-apply-drift-list"]');
+  expect(driftList?.textContent).toContain("Text and mail translation");
+  expect(driftList?.textContent).toContain("claude-haiku-custom");
+  const notice = dialog().querySelector('[data-testid="profile-apply-pinned-notice"]');
+  expect(notice?.textContent).toContain("Main chat");
+  expect(notice?.textContent).not.toContain("Text and mail translation");
+ } finally {
+  await act(async () => root.unmount()); host.remove();
+ }
+});

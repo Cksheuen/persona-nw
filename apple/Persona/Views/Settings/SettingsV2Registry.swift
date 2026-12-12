@@ -93,7 +93,7 @@ enum SettingsV2Registry {
             switch page {
             case .language, .messages, .translation, .storage, .meetings, .health, .alarms, .module,
                  .assistantProfile(.replySpeech): self = .general
-            case .appearance, .themeColor, .style, .colorScheme, .layout, .sidebarPages: self = .appearance
+            case .appearance, .themeColor, .style, .colorScheme, .layout, .conversationLayout, .sidebarPages: self = .appearance
             case .notifications: self = .notifications
             case .assistant, .persona, .managers, .knowledgeSelection, .skills,
                  .assistantProfile(.memory), .assistantProfile(.notes), .assistantProfile(.prompts),
@@ -210,7 +210,7 @@ enum SettingsV2Registry {
 
     private static func navigationParent(of page: SettingsPage) -> SettingsPage? {
         switch page {
-        case .themeColor, .style, .colorScheme, .layout, .sidebarPages: .appearance
+        case .themeColor, .style, .colorScheme, .layout, .conversationLayout, .sidebarPages: .appearance
         case .persona, .managers, .knowledgeSelection, .skills, .assistantProfile(.places),
              .assistantProfile(.notes), .assistantProfile(.memory), .assistantProfile(.prompts): .assistant
         case .claude, .codex, .agy, .templates, .repositories: .agents
@@ -241,7 +241,7 @@ enum SettingsV2Registry {
         }
         if state.notes?.isEmpty == false || state.memoryDreaming == true || state.kbTopics == false { modified.insert(.assistant) }
         if state.startRequestedTasks == false || state.mainSupervisesOwnTasks == true || state.agentTasks == true ||
-            state.orchestrationPolicy == "model_led" || state.orchestrationPolicy == "autonomous" {
+            state.orchestrationPolicy == "autonomous" {
             modified.insert(.automation)
         }
         if let mode = state.defaultPermissionMode, !mode.isEmpty, mode != "default" { modified.insert(.automation) }

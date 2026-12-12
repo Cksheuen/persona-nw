@@ -51,6 +51,11 @@ describe("review snapshot assets & owner dialog", () => {
     ].join("\n");
 
     expect(defaultReviewTitle(md)).toBe("Architecture Spec");
+    // The title is words: inline Markdown is taken off, identifiers keep their underscores.
+    expect(defaultReviewTitle("Today: **3 things** need you\n\n1. x")).toBe("Today: 3 things need you");
+    expect(defaultReviewTitle("# Architecture `v2` [spec](https://example.com)")).toBe("Architecture v2 spec");
+    expect(defaultReviewTitle("- *first* item")).toBe("first item");
+    expect(defaultReviewTitle("> snake_case_name stays")).toBe("snake_case_name stays");
     expect(extractLocalReviewAssets(md, "/repo")).toEqual([
       { originalRef: "./docs/arch.svg", resolvedPath: "/repo/docs/arch.svg", filename: "arch.svg", mimeType: "image/svg+xml" },
       { originalRef: "assets/chart.png", resolvedPath: "/repo/assets/chart.png", filename: "chart.png", mimeType: "image/png" },
@@ -74,7 +79,7 @@ describe("review snapshot assets & owner dialog", () => {
     ).rejects.toMatchObject({ code: "confirmation_required" });
   });
 
-  it("requires explicit checkbox confirmation before publishing and renders untrusted framing for comments", async () => {
+  it("publishes with Publish as the go-ahead (no checkbox) and renders untrusted framing for comments", async () => {
     const fetchMock = vi.fn<typeof fetch>(async (url, init) => {
       const u = String(url);
       if (u.includes("/file/download")) {
@@ -173,14 +178,10 @@ describe("review snapshot assets & owner dialog", () => {
     for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); });
 
     const allButtons = () => Array.from(document.body.querySelectorAll("button"));
-    const submitBtn = () => allButtons().find((b) => b.textContent === "Publish review snapshot") as HTMLButtonElement;
+    const submitBtn = () => document.body.querySelector('[data-testid="review-publish"]') as HTMLButtonElement;
     expect(submitBtn()).toBeTruthy();
-    expect(submitBtn().disabled).toBe(true);
-
-    const checkbox = document.body.querySelector('input[type="checkbox"]') as HTMLInputElement;
-    await act(async () => {
-      checkbox.click();
-    });
+    expect(submitBtn().textContent).toBe("Publish");
+    expect(document.body.querySelector('input[type="checkbox"]')).toBeNull();
     expect(submitBtn().disabled).toBe(false);
 
     await act(async () => {
@@ -190,15 +191,10 @@ describe("review snapshot assets & owner dialog", () => {
 
     expect(document.body.querySelector("[data-review-share-link]")?.textContent).toContain("/r/tok12345678901234567890123");
 
-    // Navigate to Manage list -> Detail -> verify untrusted warning note
-    const manageBtn = allButtons().find((b) => b.textContent === "Snapshots")!;
+    // From the new link to the snapshot's details -> verify untrusted warning note
+    const manageBtn = allButtons().find((b) => b.textContent === "Manage invites & comments")!;
     await act(async () => {
       manageBtn.click();
-    });
-    for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); });
-    const viewBtn = Array.from(document.body.querySelectorAll("button")).find((b) => b.textContent === "Manage")!;
-    await act(async () => {
-      viewBtn.click();
     });
     for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); });
     expect(document.body.querySelector('[role="note"]')?.textContent).toContain("Untrusted external review input");
@@ -439,11 +435,9 @@ describe("review snapshot assets & owner dialog", () => {
       r1.render(createElement(ReviewShareDialog, { draft: { markdown: "# Fresh Doc" }, onClose: () => {} }));
     });
     for (let i = 0; i < 4; i++) await act(async () => { await Promise.resolve(); });
+    expect(document.body.querySelector('input[type="checkbox"]')).toBeNull();
     await act(async () => {
-      (document.body.querySelector('input[type="checkbox"]') as HTMLInputElement).click();
-    });
-    await act(async () => {
-      Array.from(document.body.querySelectorAll("button")).find((b) => b.textContent === "Publish review snapshot")!.click();
+      (document.body.querySelector('[data-testid="review-publish"]') as HTMLButtonElement).click();
     });
     for (let i = 0; i < 4; i++) await act(async () => { await Promise.resolve(); });
     const manageInvitesBtn = Array.from(document.body.querySelectorAll("button")).find(
@@ -468,7 +462,7 @@ describe("review snapshot assets & owner dialog", () => {
     for (let i = 0; i < 4; i++) await act(async () => { await Promise.resolve(); });
 
     await act(async () => {
-      Array.from(document.body.querySelectorAll("button")).find((b) => b.textContent === "Manage")!.click();
+      (document.body.querySelector("[data-review-snapshot]") as HTMLButtonElement).click();
     });
     for (let i = 0; i < 4; i++) await act(async () => { await Promise.resolve(); });
 
@@ -689,7 +683,7 @@ describe("review snapshot assets & owner dialog", () => {
     expect(document.body.querySelector("[data-review-unread-badge]")?.textContent).toContain("1 unread");
 
     await act(async () => {
-      Array.from(document.body.querySelectorAll("button")).find((b) => b.textContent === "Manage")!.click();
+      (document.body.querySelector("[data-review-snapshot]") as HTMLButtonElement).click();
     });
     for (let i = 0; i < 4; i++) await act(async () => { await Promise.resolve(); });
 

@@ -19,11 +19,13 @@ import (
 // Preview is the complete non-sensitive before and after text for the approval card.
 type Preview struct {
 	before, after, note string
+	hasText             bool
+	diff                *CardDiff
 }
 
 // NewPreview creates the before and after content shown for a setting change.
 func NewPreview(before, after, note string) *Preview {
-	return &Preview{before: before, after: after, note: note}
+	return &Preview{before: before, after: after, note: note, hasText: true}
 }
 
 const maxSettingPreviewBytes = 64 * 1024
@@ -151,7 +153,7 @@ func cardToolInputPayload(key, title, action string, value json.RawMessage, prev
 		return map[string]any{"setting": title, "key": key, "action": action, "redacted": true}
 	}
 	payload := map[string]any{"setting": title, "key": key, "action": action}
-	if preview != nil {
+	if preview != nil && preview.hasText {
 		before, cutBefore := clipPreviewBytes(preview.before, maxSettingPreviewBytes)
 		after, cutAfter := clipPreviewBytes(preview.after, maxSettingPreviewBytes)
 		payload["before"] = before
@@ -165,6 +167,11 @@ func cardToolInputPayload(key, title, action string, value json.RawMessage, prev
 	} else if len(bytes.TrimSpace(value)) > 0 {
 		if redacted := proto.RedactArgs(value); redacted != "" {
 			payload["value"] = json.RawMessage(redacted)
+		}
+	}
+	if preview != nil {
+		if diff := cardDiffJSON(preview.diff); diff != nil {
+			payload["settings_diff"] = diff
 		}
 	}
 	return payload

@@ -293,6 +293,47 @@ func (c capturePort) RegisterMinutesHandler(kind recordingwire.CaptureKind, fn f
 	c.s.minutesHandlersMu.Unlock()
 }
 
+func (c capturePort) RegisterDocReader(kind recordingwire.CaptureKind, fn recordingwire.CaptureDocReader) {
+	if c.s == nil || kind == "" {
+		return
+	}
+	c.s.docReadersMu.Lock()
+	if c.s.docReaders == nil {
+		c.s.docReaders = map[recordingwire.CaptureKind]recordingwire.CaptureDocReader{}
+	}
+	if fn == nil {
+		delete(c.s.docReaders, kind)
+	} else {
+		c.s.docReaders[kind] = fn
+	}
+	c.s.docReadersMu.Unlock()
+}
+
+// readCaptureDoc invokes registered read-only document readers (preferring rec's capture kind first) to read rawURL.
+func (s *Recordings) readCaptureDoc(ctx context.Context, rec recordingwire.Recording, rawURL string, allowOwnerFallback bool) (recordingwire.CaptureDoc, bool, error) {
+	preferred := captureKindForRecording(rec)
+	s.docReadersMu.RLock()
+	var readers []recordingwire.CaptureDocReader
+	if preferred != "" {
+		if fn := s.docReaders[preferred]; fn != nil {
+			readers = append(readers, fn)
+		}
+	}
+	for k, fn := range s.docReaders {
+		if k != preferred && fn != nil {
+			readers = append(readers, fn)
+		}
+	}
+	s.docReadersMu.RUnlock()
+	for _, fn := range readers {
+		doc, ok, err := fn(ctx, rawURL, allowOwnerFallback)
+		if ok || err != nil {
+			return doc, ok, err
+		}
+	}
+	return recordingwire.CaptureDoc{}, false, nil
+}
+
 func (s *Recordings) deliverCaptureMinutes(ctx context.Context, r recordingwire.Recording, m recordingwire.Minutes) bool {
 	kind := captureKindForRecording(r)
 	if kind == "" {
@@ -325,11 +366,20 @@ func (c capturePort) UpsertArtifact(ctx context.Context, id string, in recording
 	if !c.s.meetingWritable(ctx, e) {
 		return recordingwire.Artifact{}, false, kbwire.ErrReadOnly
 	}
+	if in.UsedOwnerToken {
+		if docSensitiveInKB(e, in.URL) {
+			in.Content = ""
+			in.UnreadableReason = sensitiveMeetingDocReason
+		} else if in.Content != "" {
+			in.Content = kb.WithoutPrivateProfile(in.Content)
+		}
+	}
 	art, material, err := writersOf(e).ArtifactUpsert(id, in)
 	if err != nil {
 		return recordingwire.Artifact{}, false, err
 	}
 	if material {
+		c.s.meetingKick(id) // deliver new or updated shared artifact into the live meeting room
 		c.s.kbWake()
 	}
 	return art, material, nil

@@ -11,6 +11,7 @@ import { defaultManager, useChosenManager, useShownManager } from "../../lib/man
 import { multiManager, useRoster } from "../../lib/managers";
 import { navigate } from "../../lib/router";
 import { composing } from "../../lib/send-history";
+import { usePublicUIPlacements } from "../../lib/ui-placements-client";
 import { ONE_PANE, useMedia } from "../../lib/viewport";
 import { Button, cx, IconButton, Loading, Spinner, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
@@ -46,7 +47,10 @@ import {
 import { TaskDetailView } from "./TaskDetailView";
 import { TasksRailToggle } from "./TasksRailToggle";
 import { useTasksRailCollapsed, useTasksSplitWidth } from "./tasks-split-layout";
+import { clearShownTaskAgents, useTaskPaneLayout } from "./tasks-session-layout";
+import { taskRowHover, TaskRowHoverHost } from "./TaskRowHover";
 import { TasksViewSwitcher, type TasksViewMode } from "./TasksViewSwitcher";
+import { projectTasksBoardToolbar, TASKS_BOARD_FIND } from "./tasks-board-toolbar-placements";
 import "./tasks-core.css";
 
 export interface TasksBasicPageProps {
@@ -88,6 +92,11 @@ export function TasksBasicPage({ selectedId, manager: routeManager, onToggleSide
   const chosenManager = useChosenManager();
   const shownManager = useShownManager();
   const narrow = useMedia(ONE_PANE);
+  const publicPlacements = usePublicUIPlacements();
+  const boardPlacement = useMemo(
+    () => projectTasksBoardToolbar(publicPlacements, narrow ? "compact" : "regular"),
+    [publicPlacements, narrow],
+  );
   const isMultiManager = multiManager(roster);
 
   // In a multi-manager hub, omitting the target would read an aggregate even on the default assistant's page.
@@ -101,6 +110,11 @@ export function TasksBasicPage({ selectedId, manager: routeManager, onToggleSide
   // The search (#25604): the managers search every task's title and notes where the roster says they can, once typing
   // pauses; otherwise (an older hub, or one that refused it) the page searches the titles of the rows it has loaded.
   const [query, setQuery] = useState("");
+  useEffect(() => {
+    if (!boardPlacement.showBoardFind && query) {
+      setQuery("");
+    }
+  }, [boardPlacement.showBoardFind, query]);
   const words = query.trim();
   const searchOnHub = useMemo(() => tasksSearchOnHub({ roster, targetManager: listManager }), [roster, listManager]);
   const [searchRefused, setSearchRefused] = useState(false);
@@ -156,6 +170,7 @@ export function TasksBasicPage({ selectedId, manager: routeManager, onToggleSide
   const quickInputRef = useRef<HTMLInputElement>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const detailHostRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const loadingMoreRef = useRef(false);
@@ -172,6 +187,11 @@ export function TasksBasicPage({ selectedId, manager: routeManager, onToggleSide
     containerRef: bodyRef,
     observeKey: !narrow && !workspaceMounted && !isRailCollapsed,
   });
+
+  // the detail and the session pane right of the tree (#30043), from the room the detail's host has
+  const panes = useTaskPaneLayout(detailHostRef, narrow, `${Boolean(selectedId)}:${narrow}`);
+  // an Agent picked with Show here is kept while the Tasks page is open
+  useEffect(() => clearShownTaskAgents, []);
 
   const chooseViewMode = useCallback((next: TasksViewMode) => {
     setViewMode(next);
@@ -571,6 +591,7 @@ export function TasksBasicPage({ selectedId, manager: routeManager, onToggleSide
       onToggleSidebar={onToggleSidebar}
       railCollapsed={isRailCollapsed}
       onToggleRail={!narrow ? rail.toggle : undefined}
+      panes={panes}
     />
   ) : (
     detailPlaceholderElement
@@ -592,6 +613,7 @@ export function TasksBasicPage({ selectedId, manager: routeManager, onToggleSide
         <header className="tasks-core-header">
           <div className="flex min-w-0 items-center gap-1.5">
             {onToggleSidebar && (
+              // ui-placement-ok: keeps the sidebar reachable on narrow Tasks screens
               <IconButton icon="sidebar" label={t("app.sidebar")} onClick={onToggleSidebar} className="lg:hidden" />
             )}
             <h1 className="truncate text-card-title font-semibold tracking-[-0.01em] text-ink">
@@ -602,8 +624,10 @@ export function TasksBasicPage({ selectedId, manager: routeManager, onToggleSide
             {hasWorkspaceSlot && !kernelUnavailable && (
               <TasksViewSwitcher mode="basic" onChange={chooseViewMode} />
             )}
+            {/* ui-placement-ok: refreshes the Core tasks list */}
             <IconButton icon="retry" size={26} iconSize={14} label={t("tasks-core.refresh")} onClick={refreshList} />
             {!kernelUnavailable && canWriteList && (
+              // ui-placement-ok: opens the Core new-task creation composer
               <Button
                 tone="primary"
                 size="sm"
@@ -634,6 +658,7 @@ export function TasksBasicPage({ selectedId, manager: routeManager, onToggleSide
                   {filters.map((item, i) => {
                     const selected = filter === item.id;
                     return (
+                      // ui-placement-ok: switches between Active, Needs you, and Done task list filters
                       <button
                         key={item.id}
                         type="button"
@@ -666,13 +691,17 @@ export function TasksBasicPage({ selectedId, manager: routeManager, onToggleSide
                   })}
                 </SegmentedTrack>
 
-                <SearchField
-                  value={query}
-                  onChange={setQuery}
-                  placeholder={t("tasks-core.search_placeholder")}
-                  tone="inset"
-                  size="sm"
-                />
+                {boardPlacement.showBoardFind && (
+                  <div data-ui-placement={TASKS_BOARD_FIND}>
+                    <SearchField
+                      value={query}
+                      onChange={setQuery}
+                      placeholder={t("tasks-core.search_placeholder")}
+                      tone="inset"
+                      size="sm"
+                    />
+                  </div>
+                )}
 
                 {canWriteList && (
                   <div className="tasks-core-quick-add" data-testid="tasks-quick-add">
@@ -702,6 +731,7 @@ export function TasksBasicPage({ selectedId, manager: routeManager, onToggleSide
                     {quickCreating ? (
                       <Spinner size={12} />
                     ) : quickTitle.trim() ? (
+                      // ui-placement-ok: submits the inline quick-add task title
                       <IconButton
                         icon="enter"
                         size={24}
@@ -726,9 +756,11 @@ export function TasksBasicPage({ selectedId, manager: routeManager, onToggleSide
                   <h2 className="text-card-title font-semibold text-ink">{t("tasks-core.kernel_off_title")}</h2>
                   <p className="max-w-xs text-meta text-ink-2">{t("tasks-core.kernel_off_body")}</p>
                   <div className="flex flex-wrap items-center justify-center gap-2">
+                    {/* ui-placement-ok: opens settings when the tasks kernel is off */}
                     <Button tone="primary" size="sm" onClick={() => navigate("/settings?tab=hub")}>
                       {t("tasks-core.open_labs")}
                     </Button>
+                    {/* ui-placement-ok: retries reading tasks when the kernel check fails */}
                     <Button tone="secondary" size="sm" icon="retry" onClick={refreshList}>
                       {t("tasks-core.retry")}
                     </Button>
@@ -743,6 +775,7 @@ export function TasksBasicPage({ selectedId, manager: routeManager, onToggleSide
                   <p className="max-w-xs text-meta text-ink-2">
                     {managerOffline ? t("tasks-core.offline_body") : errorText(listError)}
                   </p>
+                  {/* ui-placement-ok: retries loading the task list after an error */}
                   <Button tone="secondary" size="sm" icon="retry" onClick={refreshList}>
                     {t("tasks-core.retry")}
                   </Button>
@@ -755,10 +788,12 @@ export function TasksBasicPage({ selectedId, manager: routeManager, onToggleSide
                   {words && (
                     <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
                       {searchLoadedOnly && canLoadMore && (
+                        // ui-placement-ok: loads additional task pages while searching loaded rows
                         <Button tone="primary" size="sm" busy={loadingMore} testId="tasks-search-load-more" onClick={() => void loadMore()}>
                           {t("tasks-core.load_more")}
                         </Button>
                       )}
+                      {/* ui-placement-ok: clears the active task search from the empty state */}
                       <Button
                         tone={searchLoadedOnly && canLoadMore ? "secondary" : "primary"}
                         size="sm"
@@ -790,6 +825,7 @@ export function TasksBasicPage({ selectedId, manager: routeManager, onToggleSide
 
                         return (
                           <li key={key} className="tasks-core-list-item">
+                            {/* ui-placement-ok: selects a task row to open it in the split detail pane */}
                             <button
                               type="button"
                               className="tasks-core-row"
@@ -798,6 +834,7 @@ export function TasksBasicPage({ selectedId, manager: routeManager, onToggleSide
                               data-terminal={isTerminal ? "true" : "false"}
                               data-task-row={task.id}
                               onClick={() => selectTask(task)}
+                              {...taskRowHover({ id: task.id, manager: task.manager, title: task.title })}
                             >
                               <div className="tasks-core-row-head">
                                 <span
@@ -868,6 +905,7 @@ export function TasksBasicPage({ selectedId, manager: routeManager, onToggleSide
                       <span className="min-w-0 truncate text-submeta text-ink-2">
                         {t("tasks-core.load_more_failed")}
                       </span>
+                      {/* ui-placement-ok: retries cursor pagination after a load-more failure */}
                       <Button
                         tone="secondary"
                         size="sm"
@@ -948,10 +986,11 @@ export function TasksBasicPage({ selectedId, manager: routeManager, onToggleSide
         />
 
         {showDetailPane && selectedId && (
-          <div key="tasks-shared-detail" className="tasks-core-detail-host">
+          <div key="tasks-shared-detail" ref={detailHostRef} className="tasks-core-detail-host">
             {detailPaneElement}
           </div>
         )}
+        <TaskRowHoverHost />
       </div>
     </div>
   );

@@ -5,9 +5,9 @@ import { fileDownloadURL, imageURL } from "../../lib/api";
 import { fetchWithAuth } from "../../lib/url-sign";
 import { imagePayload, MAX_IMAGE, quotePath } from "../../lib/attachments";
 import { restoreFiles } from "../../lib/composer-files";
-import { sendDraft, type DraftImage } from "../../lib/drafts";
+import { getQuotes, sendDraft, setQuotes, withQuoteBlock, type DraftImage } from "../../lib/drafts";
 import { addContext, newContext, type ContextRef } from "../../lib/links";
-import { parseQueued, queuedDraft, type QueuedParts } from "../../lib/queue";
+import { parseQueued, queuedDraft, queuedQuotes, type QueuedParts } from "../../lib/queue";
 import { joinInline, writeInlineDraft } from "../../lib/inline-mentions";
 import { readInlineBody } from "../../lib/inline-message";
 import type { Withdrawn } from "../../lib/own-sends";
@@ -36,7 +36,9 @@ export interface QueuedImage {
 
 /** Puts a pulled-back message in the composer of `draftKey`, read apart. Photos the machine no longer gives back go in
  *  as their paths, so nothing that was sent is lost; `images` are photos that came back with it (a Persona chat's). */
-export async function restoreQueued(draftKey: string, session: Session, p: QueuedParts, images: QueuedImage[] = []) {
+export async function restoreQueued(draftKey: string, session: Session, queued: QueuedParts, images: QueuedImage[] = []) {
+  // its leading quote and comments back above the box as they were composed (#29430), not as `> ` lines in the words
+  const p = { ...queued, text: restoreLeadingQuotes(draftKey, queued.text) };
   // its files back to their tiles over the box (#8361); only ones past the limit go in as paths
   const overflow = restoreFiles(draftKey, p.files);
   const inline = p.inlineTrailer && readInlineBody(p.text + p.inlineTrailer, p.contexts);
@@ -59,6 +61,24 @@ export async function restoreQueued(draftKey: string, session: Session, p: Queue
     sendDraft(draftKey, { type: "append", text: lost.map(quotePath).join(" ") });
     toast(t("chat-queuestrip.photos_as_paths", { count: lost.length }), "error");
   }
+}
+
+/** Takes a pulled-back message's leading quote and comment blocks (lib/queue.ts queuedQuotes) back to the box's quote
+ *  list, after the comments already there, and returns the words left. A box holds one message quote: when it has its
+ *  own, the pulled-back one stays in the words as its `> ` block, so nothing is lost. */
+function restoreLeadingQuotes(draftKey: string, text: string): string {
+  const { quotes, rest } = queuedQuotes(text);
+  if (!quotes.length) return text;
+  const now = getQuotes(draftKey).list;
+  const own = now.find((q) => !q.comment);
+  const quote = quotes.find((q) => !q.comment);
+  const kept = own && quote ? [quote] : [];
+  setQuotes(draftKey, [
+    ...(own ? [own] : quote ? [quote] : []),
+    ...now.filter((q) => q.comment),
+    ...quotes.filter((q) => q.comment),
+  ]);
+  return kept.length ? withQuoteBlock(kept, rest) : rest;
 }
 
 /**

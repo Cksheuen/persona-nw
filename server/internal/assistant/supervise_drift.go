@@ -29,12 +29,12 @@ import (
 // Long-running research, operations, coordination, multi-round rework, or no-diff phases
 // can silently drift away from the original task goal or spin in a same-class failure loop.
 //
-// In model_led mode, this hook runs a strictly read-only, zero-tool single-shot API
+// Under autonomous (which took over the retired model_led tier's behaviour), this hook runs a strictly read-only, zero-tool single-shot API
 // audit over an isolated, rune-bounded task summary (original goal, done_when, and recent
 // progress/failure summary — never raw transcripts) when objective thresholds hold.
 //
 // Key invariants:
-//   - Active ONLY when assistant.orchestration_policy is "model_led" or "autonomous".
+//   - Active ONLY when assistant.orchestration_policy is "autonomous".
 //   - Complete privacy & policy isolation: blocks sensitive/Health/isolated tasks, recipients,
 //     workers (Cwd, live session, noted space), and payload exitPolicy before any model call.
 //   - Strictly read-only: direct API single-shot Chat completion only (MaxTokens=512,

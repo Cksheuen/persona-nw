@@ -19,7 +19,13 @@ import (
 // UsageReadingSource describes how a node obtained a usage reading, when known.
 type UsageReadingSource string
 
-const UsageReadingRollout UsageReadingSource = "rollout"
+const (
+	UsageReadingRollout   UsageReadingSource = "rollout"
+	UsageReadingLocalFile UsageReadingSource = "local_file"
+)
+
+// LocalFileUsageSourcePrefix precedes the digest of a registration's filename in its node-scoped SourceKey.
+const LocalFileUsageSourcePrefix = "local-file:"
 
 // UsageWindow is one rate-limit window of one account.
 type UsageWindow struct {
@@ -61,6 +67,8 @@ type UsageAccount struct {
 	Provider string `json:"provider"`       // codex | claude
 	Name     string `json:"name"`           // "Codex Pro", "Claude"
 	Plan     string `json:"plan,omitempty"` // as the source calls it ("pro")
+	// AccountLabel is optional readable metadata, separate from the product title and opaque account key.
+	AccountLabel string `json:"account_label,omitempty"`
 	// Headline and Notice are set by a usage extension: a line of its own under the account's name (what the pool is
 	// doing) and a line of explanation when it has no numbers to draw. Plain text in the language the hub asked in.
 	Headline string `json:"headline,omitempty"`
@@ -71,7 +79,7 @@ type UsageAccount struct {
 	// account's SampledAt, Stale, StaleAt and Problem apply to it as they do to windows. A genuine zero is a Balance
 	// with amount "0.00"; a failed read is Problem with the previous Balance kept, or no Balance at all.
 	Balance *UsageBalance `json:"balance,omitempty"`
-	// ReadingSource is "rollout" when the node read a Codex rollout file. Omitted for other readings and by older nodes.
+	// ReadingSource distinguishes a rollout fallback and a user-registered local file. Older nodes may omit it.
 	ReadingSource UsageReadingSource `json:"reading_source,omitempty"`
 	// HasAccountDetails: a local collector reported this account's email or plan (Details). The ordinary answer says
 	// only that much; a paired device's GET /api/v1/usage/windows/details answers the values themselves.

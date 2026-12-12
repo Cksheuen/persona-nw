@@ -216,6 +216,8 @@ export class CallWalk {
       if (!heard || this.ended) break;
       this.heard(heard);
       const c = commandOf(heard);
+      if (c.kind === "back") return Math.max(0, this.index - 1);
+      if (c.kind === "again") return this.index;
       if (c.kind !== "question") break;
       await this.ask(c.text);
       const turnedAfterAsk = this.take();

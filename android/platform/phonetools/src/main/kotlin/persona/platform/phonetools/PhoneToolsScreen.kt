@@ -25,6 +25,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation3.runtime.NavKey
 import persona.core.designsystem.dense
 import persona.core.navigation.Navigator
+import persona.platform.phonetools.control.PhoneControlSection
 import kotlinx.coroutines.launch
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -63,6 +64,10 @@ fun PhoneToolsScreen(runtime: PhoneToolsRuntime, navigator: Navigator) {
             Text(stringResource(R.string.phonetools_intro),
                 Modifier.padding(bottom = 16.dp.dense), style = PersonaTheme.type.callout, color = PersonaTheme.palette.ink2)
         }
+        item(key = "remote_control") {
+            PhoneControlSection(runtime.settings, runtime.control::currentSnapshot, revision, onError = { error = it })
+        }
+        item(key = "data_section") { JSectionHeader(stringResource(R.string.phonetools_data_section), sub = true) }
         items(PhoneSource.entries, key = { it.name }) { source ->
             val status = remember(revision, source, healthGranted) {
                 if (source == PhoneSource.Health) runtime.permissions.status(source, healthGranted)

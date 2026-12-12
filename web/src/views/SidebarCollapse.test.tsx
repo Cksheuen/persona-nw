@@ -13,6 +13,9 @@ vi.hoisted(() => {
 });
 import { COLLAPSED_KEY, getLayout, setSidebarCollapsed, useLayout } from "../lib/layout";
 import { setAgentGrouping, setAgentsFolded, setAllFolded } from "../lib/sidebar-api";
+import { getHiddenNavPages, setNavPageHidden } from "../lib/sidebar-display";
+import { addPageGroup, adoptSidebarOmitted, getSidebarPrefs, setPageGroup, setPageShown } from "../lib/sidebar-pages";
+import { startRoute } from "../lib/start-page";
 import { refresh, reset } from "../lib/store";
 import type { AssistantInfo, Session } from "../lib/types";
 import { eventChord, getBindings, matchShortcut } from "../lib/shortcuts";
@@ -72,6 +75,7 @@ afterEach(() => {
   act(() => root.unmount());
   host.remove();
   reset();
+  adoptSidebarOmitted([]);
   vi.unstubAllGlobals();
 });
 
@@ -194,6 +198,44 @@ describe("localized page names in the drawer and desktop sidebar (#3579)", { tim
 
   afterEach(() => initI18n("zh-Hans"), 30_000);
 
+  it("masks entries in the list, groups and More without changing routes, modules or saved destinations", async () => {
+    const group = addPageGroup([""], "Work");
+    setPageGroup("kb", group);
+    setPageShown("routines", false);
+    setNavPageHidden("home", true);
+    const original = getSidebarPrefs();
+    const moduleRoute = startRoute("health");
+    if (HEALTH) expect(moduleRoute).not.toBeNull();
+    history.replaceState(null, "", "/inbox");
+    act(() => root.render(<Sidebar route={{ name: "inbox" }} onSearch={() => {}} onNewAgent={() => {}} />));
+    await flush();
+    const more = host.querySelector<HTMLButtonElement>('[data-page-group="more"] button')!;
+    act(() => more.click());
+    await flush();
+    expect(pageLink("/inbox").getAttribute("aria-current")).toBe("page");
+    expect(pageLink("/kb").closest("[data-page-group]")?.getAttribute("data-page-group")).toBe(group);
+    expect(pageLink("/routines").closest("[data-page-group]")?.getAttribute("data-page-group")).toBe("more");
+    act(() => adoptSidebarOmitted(["inbox", "knowledge", "schedules", "token_usage", "health", "settings"]));
+    await flush();
+    for (const path of paths) expect(pageLink(path)).toBeNull();
+    expect(pageLink("/settings")).not.toBeNull();
+    expect(location.pathname).toBe("/inbox");
+    expect(startRoute("inbox")).toEqual({ name: "inbox" });
+    expect(startRoute("health")).toEqual(moduleRoute);
+    expect(getSidebarPrefs()).toBe(original);
+    expect([...getHiddenNavPages()]).toEqual(["home"]);
+    act(() => root.render(<DrawerPages />));
+    await flush();
+    for (const path of paths) expect(pageLink(path)).not.toBeNull();
+    act(() => root.render(<Sidebar route={{ name: "inbox" }} onSearch={() => {}} onNewAgent={() => {}} />));
+    act(() => adoptSidebarOmitted([]));
+    await flush();
+    expect(pageLink("/overview")).toBeNull();
+    expect(pageLink("/inbox").getAttribute("aria-current")).toBe("page");
+    expect(pageLink("/kb").closest("[data-page-group]")?.getAttribute("data-page-group")).toBe(group);
+    expect(pageLink("/routines").closest("[data-page-group]")?.getAttribute("data-page-group")).toBe("more");
+  });
+
   it.each(locales)("uses short visible names and full accessible names in $lang", async ({ lang, full, short }) => {
     await initI18n(lang);
     act(() => root.render(<DrawerPages />));
@@ -275,43 +317,72 @@ describe("the shortcut", () => {
 });
 
 describe("folding a block of the sidebar", () => {
-  it("keeps the Hub notice under the page list while Settings is in the head's menu, and no fold hides it", async () => {
+  it("keeps the Hub notice in the sidebar footer outside the page list and every fold", async () => {
     vi.stubGlobal("fetch", vi.fn(async (url: string) => Response.json(
       String(url).endsWith("/hub/update") ? { state: "building" } : {},
     )));
-    act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
+    const onNavigate = vi.fn();
+    act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} onNavigate={onNavigate} />));
     await flush();
     await act(() => vi.dynamicImportSettled());
+    const sidebar = host.querySelector("[data-sidebar-root]")!;
+    const scroller = host.querySelector("[data-sidebar-scroller]")!;
     const notice = host.querySelector('[data-testid="hub-notice"]')!;
     expect(host.querySelector('a[href="/settings"]')).toBeNull();
-    // in the page list, outside its groups (folding More leaves it), not pinned to a Settings row
+    // anchored in the sidebar footer, outside the scroller, page list, groups, and agents
     expect(notice).not.toBeNull();
-    expect(notice.closest("[data-page-list]")).toBe(host.querySelector("[data-page-list]"));
+    expect(notice.closest("[data-sidebar-root]")).toBe(sidebar);
+    expect(notice.closest("[data-sidebar-scroller]")).toBeNull();
+    expect(notice.closest("[data-page-list]")).toBeNull();
     expect(notice.closest("[data-page-group]")).toBeNull();
     expect(notice.closest("[data-sidebar-agents]")).toBeNull();
+    expect(scroller.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(host.querySelectorAll('[data-testid="hub-notice"]')).toHaveLength(1);
     const fold = button("Agents")!;
     act(() => fold.click());
     expect(notice.closest("[inert]")).toBeNull();
     act(() => fold.click());
     expect(notice.closest("[inert]")).toBeNull();
-  });
-
-  it("places the drawer notice beneath the grid row containing Settings", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ state: "building" })));
-    const onNavigate = vi.fn();
-    const pages = (["home", "settings", "inbox", "machines"] as const).map((name) => ({
-      k: name, label: name, icon: "gear" as const, to: { name },
-    }));
-    act(() => root.render(<NavGrid showHubNotice pages={pages} activeKey="home" go={() => () => {}} onNavigate={onNavigate} />));
-    await flush();
-    await act(() => vi.dynamicImportSettled());
-    const notice = host.querySelector('[data-testid="hub-notice"]')!;
-    expect(notice.closest("nav")).toBe(host.querySelector('a[href="/settings"]')!.closest("nav"));
-    expect(notice.parentElement!.style.gridRowStart).toBe("2");
     act(() => notice.querySelector("button")!.click());
     expect(location.pathname + location.search).toBe("/settings?tab=hub");
     expect(onNavigate).toHaveBeenCalledOnce();
+  });
+
+  it("places the narrow drawer Hub notice in the sidebar footer instead of inside NavGrid", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => Response.json(
+      String(url).endsWith("/hub/update") ? { state: "building" } : {},
+    )));
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query === "(max-width: 1023px)",
+      media: query,
+      onchange: null,
+      addEventListener() {},
+      removeEventListener() {},
+      addListener() {},
+      removeListener() {},
+      dispatchEvent: () => false,
+    })) as typeof window.matchMedia;
+    try {
+      const onNavigate = vi.fn();
+      act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} onNavigate={onNavigate} />));
+      await flush();
+      await act(() => vi.dynamicImportSettled());
+      const sidebar = host.querySelector("[data-sidebar-root]")!;
+      const scroller = host.querySelector("[data-sidebar-scroller]")!;
+      const notice = host.querySelector('[data-testid="hub-notice"]')!;
+      expect(notice).not.toBeNull();
+      expect(notice.closest("[data-sidebar-root]")).toBe(sidebar);
+      expect(notice.closest("[data-sidebar-scroller]")).toBeNull();
+      expect(notice.closest("nav")).toBeNull();
+      expect(scroller.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(host.querySelectorAll('[data-testid="hub-notice"]')).toHaveLength(1);
+      act(() => notice.querySelector("button")!.click());
+      expect(location.pathname + location.search).toBe("/settings?tab=hub");
+      expect(onNavigate).toHaveBeenCalledOnce();
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
   });
 
   it("folds「Persona 对话」under its title but keeps the main chat outside the fold (ui-fix1)", async () => {

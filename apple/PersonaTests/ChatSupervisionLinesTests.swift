@@ -92,6 +92,149 @@ import Testing
         #expect(SupervisionActivity.parse(incomplete) == nil)
     }
 
+    /// #29360 puts the task's audience between the signal and the links. It is routing metadata for the model, not shown.
+    @Test func readsTaskLinesThatCarryAnAudience() throws {
+        // As server/internal/assistant/testdata/prompts/estimate_due.en.golden renders it.
+        let estimate = """
+        📋 督办：你派出去的任务有 1 个要你处理
+        （这是 Persona 的督办消息，不是用户发的。）
+        <persona-supervision level="triage" />
+
+        1. 任务「Example task」（todo_example，signal=estimate_due，audience=autonomous）：（The automatic estimate reached its review point: expected 30 minutes; 30 minutes have elapsed since dispatch or the last estimate change. This is a review cue, not an overdue judgment.
+        ）
+           验收标准用 todo_get 取原文
+           最初的要求（2026-11-03 用户原话）：please fix the login crash before Friday
+        """ // i18n-ignore: synthetic hub envelope
+        let task = try #require(SupervisionActivity.parse(estimate)?.first)
+        #expect(task.id == "todo_example" && task.title == "Example task" && task.signal == "estimate_due")
+        #expect(task.estimatedMinutes == 30)
+        #expect(task.sections.isEmpty)
+
+        let withAudience = review.replacingOccurrences(of: "signal=review+report，", with: "signal=review+report，audience=human，")
+        #expect(withAudience != review)
+        let plain = try #require(SupervisionActivity.parse(review))
+        #expect(SupervisionActivity.parse(withAudience) == plain)
+    }
+
+    // A digest the hub stored (#29530): what server/internal/assistant/event_payload_relay.go budgetSupervisionEvent
+    // delivers in its place: a provenance block with the relay id, the header, and a summary whose excerpt is the start
+    // of the rest, cut at `bytes` on a character boundary.
+    private func stored(_ count: Int, _ rest: String, bytes: Int = 512, source: String = "supervision") -> String {
+        let header = """
+        📋 督办：你派出去的任务有 \(count) 个要你处理
+        （这是 Persona 的督办消息，不是用户发的。你督办自己派出的任务。）
+        <persona-supervision level="triage" />
+        """ // i18n-ignore: synthetic hub envelope
+        var cut = Array(rest.trimmingCharacters(in: .whitespacesAndNewlines).utf8)
+        if cut.count > bytes {
+            var end = bytes
+            while end > 0, cut[end] & 0xC0 == 0x80 { end -= 1 }
+            cut = Array(cut[..<end])
+        }
+        let id = "event_0123456789abcdef0123456789abcdef"
+        let summary: [String: Any] = ["title": header.components(separatedBy: "\n")[0], "source": source, "status": "update",
+                                      "excerpt": String(decoding: cut, as: UTF8.self), "event_id": id, "expand_event": ["id": id]]
+        let json = String(decoding: try! JSONSerialization.data(withJSONObject: summary, options: [.sortedKeys]), as: UTF8.self)
+        return "<persona-context kind=\"message-source\" title=\"\">\n{\"kind\":\"supervision\",\"relay_id\":\"relay-example\"}\n</persona-context>\n"
+            + header + "\n\n" + json
+    }
+
+    private let idleLine = "1. 任务「Example backend upgrade」（todo_0123456789abcdef，signal=idle+report，链接 https://example.com/todos/todo_0123456789abcdef，来源对话：「Release planning」（agy-11111111-2222-3333-4444-555555555555），链接 https://example.com/persona/agy-11111111-2222-3333-4444-555555555555）：Agent 停下了，但没做完；停下前它主动向你汇报说做完了（同一轮，合成这一条）；在 Demo box session_id=beefbeef" // i18n-ignore: synthetic hub envelope
+    private var longReport: String {
+        "   它说：\n" + (1...200).map { "   Finished step \($0) of the upgrade." }.joined(separator: "\n") // i18n-ignore
+    }
+    private func bytes(_ text: String, upTo marker: String) -> Int {
+        let start = text.range(of: "1. 任务")!.lowerBound // i18n-ignore
+        return text[start..<text.range(of: marker)!.lowerBound].utf8.count
+    }
+
+    @Test func readsAStoredDigestsTasksWithoutGuessingFromItsCutLine() throws {
+        let rest = idleLine + "\n   验收标准用 todo_get 取原文\n" + longReport // i18n-ignore
+        let whole = try #require(SupervisionActivity.read(stored(1, rest)))
+        #expect(whole.count == 1 && whole.stored)
+        let task = try #require(whole.tasks.first)
+        #expect(task.id == "todo_0123456789abcdef" && task.title == "Example backend upgrade" && task.signal == "idle")
+        #expect(task.url?.absoluteString == "https://example.com/todos/todo_0123456789abcdef")
+        #expect(task.originID == "agy-11111111-2222-3333-4444-555555555555" && task.originTitle == "Release planning")
+        #expect(task.machine == "Demo box" && task.session == "beefbeef")
+
+        // Cut inside the reason: the computer and session written at its end are not guessed from what is left.
+        let cut = try #require(SupervisionActivity.read(stored(1, rest, bytes: bytes(rest, upTo: "ox session_id")))?.tasks.first)
+        #expect(cut.title == task.title && cut.signal == "idle")
+        #expect(cut.machine == nil && cut.session == nil && cut.sections.isEmpty)
+    }
+
+    @Test func countsEveryTaskOfAStoredDigestAndNeverShowsAHalfEntryOrLink() throws {
+        let second = "2. 任务「Second task」（todo_two，signal=stalled，链接 https://example.com/todos/todo_two）：40 分钟没有进展" // i18n-ignore
+        let rest = idleLine + "\n   验收标准用 todo_get 取原文\n" + second + "\n" + longReport // i18n-ignore
+        let prompt = try #require(SupervisionActivity.read(stored(2, rest, bytes: bytes(rest, upTo: "todo_two）"))))
+        #expect(prompt.count == 2 && prompt.stored && prompt.tasks.count == 1)
+        #expect(prompt.tasks[0].machine == "Demo box")
+
+        let report = idleLine + "\n   它说：\n   See https://example.com/checks/12345 for the run\n" + longReport // i18n-ignore
+        let halfLink = try #require(SupervisionActivity.read(stored(1, report, bytes: bytes(report, upTo: "345 for"))))
+        #expect(halfLink.tasks[0].sections.isEmpty)
+
+        #expect(SupervisionActivity.read(stored(1, rest, source: "conv-release")) == nil)
+        #expect(SupervisionActivity.read(stored(1, rest, bytes: 40)) == nil)
+        let activity = SupervisionActivity(item: item(1, role: "user", text: stored(2, rest)), status: .handled, modelName: nil, sourceConversation: nil)
+        #expect(activity.title == String(localized: "Check \(2) tasks"))
+    }
+
+    @Test func readsGroupedSignalsOfOneTask() throws {
+        let grouped = """
+        📋 督办：你派出去的任务有 2 个要你处理
+        （这是 Persona 的督办消息，不是用户发的。你督办自己派出的任务。）
+        <persona-supervision level="triage" />
+
+        1. 任务「Example task」（todo_demo，链接 https://example.com/todos/todo_demo，来源对话：「Release planning」（dir-42），链接 https://example.com/persona/dir-42）：
+           - signal=idle+report：Agent 停下了，但没做完；停下前它主动向你汇报说做完了（同一轮，合成这一条）；在 Demo box session_id=beefbeef
+           验收标准用 todo_get 取原文
+           它说：
+           Finished the first part.
+
+           - signal=report：Agent 主动向你汇报：进度
+
+           它说：
+           Second update.
+
+        2. 任务「Second task」（todo_two，signal=stalled，链接 https://example.com/todos/todo_two）：40 分钟没有进展
+           验收标准：未记录
+        """ // i18n-ignore: assistant/supervise.md with PromptContextDedup, as RenderSupervise writes it
+        let tasks = try #require(SupervisionActivity.parse(grouped))
+        #expect(tasks.count == 2)
+        #expect(tasks[0].id == "todo_demo" && tasks[0].signal == "idle" && tasks[0].machine == "Demo box" && tasks[0].session == "beefbeef")
+        #expect(tasks[0].originID == "dir-42" && tasks[0].originTitle == "Release planning")
+        #expect(tasks[0].sections == [.init(kind: .report, text: "Finished the first part."), .init(kind: .report, text: "Second update.")])
+        #expect(tasks[1].id == "todo_two" && tasks[1].signal == "stalled")
+        let noSignal = grouped.replacingOccurrences(of: "   - signal=idle+report：", with: "   ") // i18n-ignore
+        #expect(SupervisionActivity.parse(noSignal) == nil)
+    }
+
+    @Test func showsADigestNoReaderUnderstandsWithoutMarkupOrJSON() {
+        let unreadable = "1. 任务「Example」（todo_demo，signal=report，priority=high）：see https://example.com/runs/2026/12/run-42 for details\n" + longReport // i18n-ignore
+        let words = SupervisionActivity.words(stored(1, unreadable))
+        #expect(words.title == "📋 督办：你派出去的任务有 1 个要你处理") // i18n-ignore
+        #expect(words.stored)
+        #expect(words.text.hasPrefix("1. 任务「Example」")) // i18n-ignore
+        for leak in ["<persona-", "event_id", "expand_event", "这是 Persona 的督办消息"] { #expect(!words.text.contains(leak)) } // i18n-ignore
+        #expect(SupervisionActivity.read(stored(1, unreadable)) == nil)
+
+        let inline = SupervisionActivity.words(review.replacingOccurrences(of: "signal=review+report，", with: "signal=review+report，priority=high，"))
+        #expect(inline.title?.hasPrefix("📋 督办") == true && !inline.stored) // i18n-ignore
+        #expect(inline.text.hasPrefix("1. 任务「Review the garden guide」")) // i18n-ignore
+        #expect(!inline.text.contains("<persona-"))
+        #expect(SupervisionActivity.words("Words\n<persona-supervision level=\"info\" />\nmore") == .init(title: nil, text: "Words\nmore", stored: false))
+    }
+
+    @Test func shortensBareLinksAndLeavesWrittenLinksAndCode() {
+        #expect(SupervisionActivity.shortLinks("See https://www.example.com/a/b/run-42. And [named](https://example.com/x)\n`https://example.com/code`")
+                == "See [example.com/…/run-42](<https://www.example.com/a/b/run-42>). And [named](https://example.com/x)\n`https://example.com/code`")
+        #expect(SupervisionActivity.shortLinks("https://example.com/runs/agy-11111111-2222-3333-4444-555555555555")
+                == "[example.com/…/agy-11111111-2222-3333-…](<https://example.com/runs/agy-11111111-2222-3333-4444-555555555555>)")
+        #expect(SupervisionActivity.shortLinks("（https://example.com/report）") == "（[example.com/report](<https://example.com/report>)）") // i18n-ignore
+    }
+
     @Test func quietRoundIsOneLineAndExpansionRestoresOriginalInputAndAnswer() {
         var call = item(2, kind: .toolUse)
         call.toolName = "supervision_finish"

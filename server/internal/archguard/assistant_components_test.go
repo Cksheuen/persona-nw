@@ -29,7 +29,7 @@ var componentHooks = []struct {
 }{
 	{"internal/assistant/knowledge/hooks.go", 3},      // the root's iMessage, recording- and knowledge-history-module tests (#22547, #22701)
 	{"internal/assistant/models/hooks.go", 8},         // the root's integration tests that seed the models' state, and TestMain's rediscovery waits (#23574)
-	{"internal/assistant/views/hooks.go", 7},          // the root's integration tests on the views' state and retry waits (#23800)
+	{"internal/assistant/views/hooks.go", 10},         // the root's integration tests on the views' state and retry waits (#23800), and the view errors' bounds (#7891)
 	{"internal/assistant/schedule/hooks.go", 7},       // the root's integration tests that seed the schedule's state, set its two clocks and its turn poll (#23799)
 	{"internal/assistant/availability/hooks.go", 2},   // the root's integration tests that read the owner's waits through the Service (#24055)
 	{"internal/assistant/inboxtranslate/hooks.go", 2}, // the root's mail translation test that empties the translation cache, and the stream tests' two waits (#7891)
@@ -37,7 +37,7 @@ var componentHooks = []struct {
 	{"internal/assistant/urgentcall/hooks.go", 3},     // the root's urgent-call and review-call tests: the loop's due steps, the default settings and the day's count (#7891)
 	{"internal/assistant/agentnaming/hooks.go", 10},   // the root's naming tests that seed and read the ledger and wait on the passes (#7891)
 	{"internal/assistant/ownerstyle/hooks.go", 11},    // the root's tone and style sample tests: the tone model they fake, the lookup's timeout, two lookups, the samples' six bounds and the tone's purpose (#7891)
-	{"internal/assistant/topics/hooks.go", 19},        // the root's topic integration tests: the worker book, the model, the organization's steps, backoffs and limits (#7891)
+	{"internal/assistant/topics/hooks.go", 15},        // the root's topic integration tests: the worker book, the model, the organization's steps, backoffs and limits (#7891)
 	{"internal/assistant/logicalhistory/hooks.go", 4}, // the root's branch tests: the rewind switch, a branch's snapshot and commit, a send's edit group (#7891)
 	{"internal/assistant/rulebooks/hooks.go", 9},      // the root's view tests: a push, a change, the pending views, the push, the debounce and the reasons; the factbooks settings test's read (#7891)
 	{"internal/assistant/convswitch/hooks.go", 6},     // the root's switch tests that run a batch or an item and seed or read the saved state (#7891)
@@ -47,6 +47,36 @@ var componentHooks = []struct {
 	{"internal/assistant/undelivered/hooks.go", 11},   // the root's kept-message tests: a pass, a send, a change under the held lock and one that takes it, the count, a drop, a delivery, the signed-out error, the compaction wait, a revocation and a look's outcome (#7891)
 	{"internal/assistant/notifylog/hooks.go", 2},      // the root's notification tests: the log's setting key and a restart's forgetting (#7891)
 	{"internal/assistant/fleetlive/hooks.go", 12},     // the root's fleet tests: the snapshot, the inputs a round reads, the telling, the Live Activity's and the summary's builds, and a round of their own and its type (#7891)
+	{"internal/assistant/memorydream/hooks.go", 7},    // the root's memory dreaming tests: the two passes, a tick, the recovery, a change's preparation, the style's checkpoint key and its entity cap (#7891)
+	{"internal/assistant/convattention/hooks.go", 2},  // the root's attention tests that run the scan through the session lists: a revision's cached verdict and its type (#7891)
+	{"internal/assistant/autofresh/hooks.go", 1},      // the root's idle rotation test: the cooldown a restarted manager reads from the saved batches (#7891)
+	{"internal/assistant/sessionreview/hooks.go", 16}, // the root's session review tests: the book's key and stored form, a review's id prefix, the send answer, the delivery mark, two answered states, a lost write's error, a restart's forgetting, the runs a turn end holds, a review written, failed, finished or answered, and two lookups (#7891)
+	{"internal/assistant/healthtell/hooks.go", 6},     // the root's Tell Health tests: a round and a delivery on their own store, the store's interface, the training chat's setting and pointer, and the retry interval (#7891)
+	{"internal/assistant/task/recovery/hooks.go", 1},  // the root's restart recovery test: the delivery's session check (#7891)
+	{"internal/assistant/notifygate/hooks.go", 1},     // the root's live-round test: the owner-subscribed task the gate finds for a conversation (#7891)
+	{"internal/assistant/infotag/hooks.go", 2},        // the root's tagging tests: the turn's budget, and a conversation tagged by the model, an agent or the user (#7891)
+	{"internal/assistant/suggestnext/hooks.go", 2},    // the root's suggestion tests: the call-end knob and the reported step (#7891)
+	// the root's category tests: the model's pick they fake, the idle queue they wait for and a model call of their
+	// own (#7891)
+	{"internal/assistant/todo/categories/hooks.go", 3},
+	{"internal/assistant/exttranscribe/hooks.go", 4}, // the root's transcription tests: a job's times and most audio, the jobs held, and an end to them all (#7891)
+	{"internal/assistant/workouts/hooks.go", 1},      // the root's workout tests: an upload's write without the route (#7891)
+	// the root's password card and 1Password store tests: the outcome's shape and its five statuses, the output's
+	// bound and the store's arguments (#7891)
+	{"internal/assistant/secrets/hooks.go", 8},
+	{"internal/assistant/owndb/hooks.go", 1}, // the root's second database name test, kept in its registered path (#7891)
+	// the root's review call test: how long a review call is listed at the longest, when the next call is over, and
+	// the sweep's stop (#7891)
+	{"internal/assistant/livecalls/hooks.go", 3},
+	// the root's place tests: the bound on the places the limit test fills up to, and the book a use takes (#7891)
+	{"internal/assistant/savedplaces/hooks.go", 2},
+	// the root's busy Lark /agent conversation test: the one switch it queues (#7891)
+	{"internal/assistant/larkagentmodel/hooks.go", 1},
+	// the root's scheduled work queue test: the settings of the shared resources' definitions and of a resource's
+	// mirror it seeds (#7891)
+	{"internal/assistant/sharedresources/hooks.go", 2},
+	// the root's BotMux owner suggestions test: the suggestion it decodes and the fan-out's bound (#7891)
+	{"internal/assistant/botmuxowner/hooks.go", 2},
 }
 
 const componentHooksHint = "move the test that needs it into the component's own package and delete the hook " +
@@ -71,21 +101,98 @@ func TestComponentTestHooksOnlyShrink(t *testing.T) {
 
 // TestComponentTestHooksAreNotCalledInProduction fails when a non-test file outside the component's own package
 // names one of its test hooks: a hook production code calls can never be deleted.
+//
+// Every production file is parsed once for all the rows (productionHookSelectors), not once per row: a walk per row
+// parsed the tree 37 times, about two minutes (#30098). The reports, their number and their order are the ones a walk
+// per row gave: row by row, then file by file in walk order, then selector by selector, and the test still stops at
+// the first row whose hooks.go cannot be read and at the first file a row would read that does not parse.
 func TestComponentTestHooksAreNotCalledInProduction(t *testing.T) {
+	// The hook names of the rows up to the first whose hooks.go cannot be read; componentHookNames stops the test there
+	// below, after the rows before it have reported, as a walk per row did.
+	var hooks []string
+	for _, c := range componentHooks {
+		names, ok := readableHookNames(c.file)
+		if !ok {
+			break
+		}
+		hooks = append(hooks, names...)
+	}
+	files := productionHookSelectors(hooks)
 	for _, c := range componentHooks {
 		names := componentHookNames(t, c.file)
-		productionFilesOutside(t, filepath.Dir(c.file), func(rel string, f *ast.File) {
-			ast.Inspect(f, func(n ast.Node) bool {
-				sel, ok := n.(*ast.SelectorExpr)
-				if !ok || !slices.Contains(names, sel.Sel.Name) {
-					return true
+		pkgDir := filepath.Join(serverDir, filepath.Dir(c.file))
+		for _, f := range files {
+			if !f.walkErr && f.dir == pkgDir {
+				continue
+			}
+			if f.err != nil {
+				t.Fatal(f.err)
+			}
+			for _, name := range f.names {
+				if slices.Contains(names, name) {
+					t.Errorf("RULE component-test-hooks %s names %s, a test hook of %s WHY production code that calls a "+
+						"hook keeps it alive forever FIX %s", f.rel, name, c.file, componentHooksHint)
 				}
-				t.Errorf("RULE component-test-hooks %s names %s, a test hook of %s WHY production code that calls a "+
-					"hook keeps it alive forever FIX %s", rel, sel.Sel.Name, c.file, componentHooksHint)
-				return true
-			})
-		})
+			}
+		}
 	}
+}
+
+// hookSelectors is what productionHookSelectors keeps of one production file: its path relative to the server
+// module, its directory, and the names of its selectors that name a hook, in the order ast.Inspect meets them; or the
+// error that reading it gave. A walk error (walkErr) stops every row, a parse error every row but the file's own.
+type hookSelectors struct {
+	rel, dir string
+	names    []string
+	err      error
+	walkErr  bool
+}
+
+// productionHookSelectors walks the non-test Go files under internal/ once, testdata skipped, as
+// productionFilesOutside does, and keeps of each the selectors that name one of hooks. A file that names none is
+// dropped, so only one file's syntax tree is held at a time. The walk stops at its first walk error, which every row
+// would meet; it goes on past a file that does not parse, which the rows of that file's own package skip.
+func productionHookSelectors(hooks []string) []hookSelectors {
+	want := map[string]bool{}
+	for _, h := range hooks {
+		want[h] = true
+	}
+	var out []hookSelectors
+	err := filepath.WalkDir(filepath.Join(serverDir, "internal"), func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if d.Name() == "testdata" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			out = append(out, hookSelectors{dir: filepath.Dir(path), err: err})
+			return nil
+		}
+		var names []string
+		ast.Inspect(f, func(n ast.Node) bool {
+			if sel, ok := n.(*ast.SelectorExpr); ok && want[sel.Sel.Name] {
+				names = append(names, sel.Sel.Name)
+			}
+			return true
+		})
+		if len(names) > 0 {
+			rel, _ := filepath.Rel(serverDir, path)
+			out = append(out, hookSelectors{rel: rel, dir: filepath.Dir(path), names: names})
+		}
+		return nil
+	})
+	if err != nil {
+		out = append(out, hookSelectors{err: err, walkErr: true})
+	}
+	return out
 }
 
 // productionFilesOutside hands fn each non-test Go file under internal/ outside pkg (relative to the server module),
@@ -131,6 +238,26 @@ func componentHookNames(t *testing.T, file string) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return hookFileNames(f)
+}
+
+// readableHookNames is componentHookNames without a test: ok is false where componentHookNames would stop the test.
+func readableHookNames(file string) (names []string, ok bool) {
+	path := filepath.Join(serverDir, file)
+	src, err := os.ReadFile(path)
+	if err != nil {
+		return nil, false
+	}
+	f, err := parser.ParseFile(token.NewFileSet(), path, src, parser.SkipObjectResolution)
+	if err != nil {
+		return nil, false
+	}
+	return hookFileNames(f), true
+}
+
+// hookFileNames are the names f declares at top level (functions and methods but init, types, variables and
+// constants), sorted, each once.
+func hookFileNames(f *ast.File) []string {
 	var out []string
 	for _, d := range f.Decls {
 		switch d := d.(type) {

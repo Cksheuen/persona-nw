@@ -153,6 +153,7 @@ func testNodeBeforePrepareHome(t testing.TB) (*Node, string) {
 		// observation with watchShell (shellsettle_test.go).
 		shellSettled: true, readyPoll: 20 * time.Millisecond}
 	t.Cleanup(n.resumeWait.Wait)
+	t.Cleanup(n.cursor.hooksWait.Wait)
 	t.Cleanup(n.starts.close)
 	// A runner outlives the node that started it (that is how a conversation survives the node's restart), so a
 	// conversation a test leaves running would keep its runner going after the test, writing into home while it is

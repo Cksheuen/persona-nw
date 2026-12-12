@@ -239,6 +239,61 @@ func TestChatSaveTierAliasUsesProfileLauncherOverlay(t *testing.T) {
 	}
 }
 
+func TestChatSaveMigratesTranslationAliasOnScreeningProvider(t *testing.T) {
+	s, _, st := chatAliasFixtureM8(t)
+	ctx := context.Background()
+	chat := s.StoredLaunchers(ctx)[0]
+	other := chat
+	other.Name, other.SonnetModel = "default-api", "other/sonnet"
+	putLaunchers(t, s, other, chat)
+
+	alias := assistantwire.ModelBinding{Model: "sonnet"}
+	putAliasRecordM8(t, st, ModelRecordKey("kb"), 2, alias)
+	putAliasRecordM8(t, st, ModelRecordKey("inbox.triage"), 3, assistantwire.ModelBinding{Provider: "launcher.chat"})
+	putAliasRecordM8(t, st, ModelRecordKey("translate"), 4, alias)
+	storeProfiles(t, st.MemStore, ModelProfile{ID: "one", Name: "One", Purposes: map[string]assistantwire.ModelBinding{"translate": alias}})
+	state := ModelProfileState{Active: "one"}
+	state.SetRollbacks([]ModelProfileImage{{Purposes: map[string]assistantwire.ModelBinding{"translate": alias}}})
+	if err := st.PutSetting(ctx, ModelProfileStateKey, state); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{"translate": "gw/sonnet", "kb": "other/sonnet"} {
+		b, err := s.ResolveModel(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		config, err := s.ApiConfig(ctx, b)
+		if err != nil || config.Model != want {
+			t.Fatalf("live %s calls %q, %v; want %s", id, config.Model, err, want)
+		}
+	}
+
+	if code, body := clearChatAliasTiersM8(t, s); code != 200 {
+		t.Fatalf("save: %d %s", code, body)
+	}
+	want := assistantwire.ModelBinding{Model: "gw/sonnet"}
+	if got := aliasRecord(t, st, ModelRecordKey("translate")); got.Binding != want || got.Revision != 5 {
+		t.Errorf("live translation = %+v, want %+v at revision 5", got, want)
+	}
+	ps, _, err := s.ReadModelProfiles(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ps.Profiles[0].Purposes["translate"]; got != want {
+		t.Errorf("saved translation = %+v, want %+v", got, want)
+	}
+	state, err = s.ReadModelProfileState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := state.RollbackStack()[0].Purposes["translate"]; got != want {
+		t.Errorf("rollback translation = %+v, want %+v", got, want)
+	}
+	if got := aliasRecord(t, st, ModelRecordKey("kb")); got.Binding != alias || got.Revision != 2 {
+		t.Errorf("record on the default API changed: %+v", got)
+	}
+}
+
 func TestChatSaveMigratesBlankProviderRootsWithoutFixingTheirProvider(t *testing.T) {
 	s, _, st := chatAliasFixtureM8(t)
 	setSettings(t, s, func(settings *rootSettings) { settings.Launcher = "chat" })
@@ -432,5 +487,28 @@ func TestChatSaveMigratesTierAliasesAcrossMultiPointRollbacks(t *testing.T) {
 	}
 	if gotState.Previous == nil || gotState.Previous.Purposes["kb"].Model != "gw/fast" || *gotState.Previous.Launchers["chat"].Model != "gw/sonnet" {
 		t.Fatalf("Previous not synced with migrated top rollback: %+v", gotState.Previous)
+	}
+}
+
+func TestChatSaveMigratesTranslationAliasWithComposedRollbackParent(t *testing.T) {
+	s, _, st := chatAliasFixtureM8(t)
+	ctx := context.Background()
+	state := ModelProfileState{Active: "live"}
+	state.SetRollbacks([]ModelProfileImage{
+		{ID: "1", Purposes: map[string]assistantwire.ModelBinding{PurposeTranslate: {Model: "sonnet"}}},
+		{ID: "2", Purposes: map[string]assistantwire.ModelBinding{"inbox.triage": {Provider: "launcher.chat"}}},
+	})
+	putAliasRecordM8(t, st, ModelRecordKey("inbox.triage"), 1, assistantwire.ModelBinding{Provider: "legacy.triage"})
+	if err := st.PutSetting(ctx, ModelProfileStateKey, state); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := clearChatAliasTiersM8(t, s); code != 200 {
+		t.Fatalf("save: %d %s", code, body)
+	}
+	if _, err := s.rollbackModelProfileTo(ctx, "1", ProfileActor{}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.ResolveModel(ctx, PurposeTranslate); err != nil || got.Provider != "launcher.chat" || got.Model != "gw/sonnet" {
+		t.Fatalf("restored translation = %+v, %v, want Chat's concrete Sonnet model", got, err)
 	}
 }

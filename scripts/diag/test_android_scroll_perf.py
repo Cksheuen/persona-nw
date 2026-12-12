@@ -31,7 +31,22 @@ class AndroidScrollPerfTest(unittest.TestCase):
                     adb.assert_not_called()
                     self.assertEqual(output.read_text(), 'previous report\n')
 
-    def run_scroll(self, output, *, failed_command=None, command_exception=None, launch_status='', sample=SAMPLE):
+    def test_invalid_style_is_rejected_before_any_adb_calls(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'out.json'
+            output.write_text('previous report')
+            argv = [str(SCRIPT), 'fixture', 'test.app', str(output), 'glass', 'glas']
+            sample = subprocess.CompletedProcess([], 0, 'Physical size: 1080x2400\n' + SAMPLE)
+            with (patch('sys.argv', argv), patch.dict(os.environ, {'ONLY': 'agents', 'RUNS': '1'}),
+                  patch('time.sleep'), patch('subprocess.run', return_value=sample) as adb,
+                  redirect_stdout(io.StringIO())):
+                with self.assertRaisesRegex(SystemExit, 'allowed styles: glass, brief, board'):
+                    runpy.run_path(str(SCRIPT), run_name='__main__')
+            adb.assert_not_called()
+            self.assertEqual(output.read_text(), 'previous report')
+
+    def run_scroll(self, output, *, styles=('glass',), failed_command=None, command_exception=None,
+                   launch_status='', sample=SAMPLE):
         def adb(command, **kwargs):
             args = command[4:]
             stdout = ''
@@ -52,7 +67,7 @@ class AndroidScrollPerfTest(unittest.TestCase):
                 return subprocess.CompletedProcess(command, 1, '')
             return subprocess.CompletedProcess(command, 0, stdout if kwargs.get('stdout') == subprocess.PIPE else None)
 
-        argv = [str(SCRIPT), 'fixture', 'test.app', str(output), 'glass']
+        argv = [str(SCRIPT), 'fixture', 'test.app', str(output), *styles]
         with patch('sys.argv', argv), patch.dict(os.environ, {'ONLY': 'agents', 'RUNS': '1'}), \
                 patch('time.sleep'), patch('subprocess.run', side_effect=adb), redirect_stdout(io.StringIO()):
             runpy.run_path(str(SCRIPT), run_name='__main__')
@@ -64,6 +79,12 @@ class AndroidScrollPerfTest(unittest.TestCase):
             row = json.loads(output.read_text())['glass/agents']
             self.assertEqual((row['frames_total'], row['janky_percent_total']), (10, 20.0))
             self.assertEqual(row['gfx_p90_ms_per_run']['p90'], 19)
+
+    def test_selected_styles_keep_caller_order(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'out.json'
+            self.run_scroll(output, styles=('board', 'brief'))
+            self.assertEqual(list(json.loads(output.read_text())), ['board/agents', 'brief/agents'])
 
     def test_report_output_symlink_keeps_pointing_to_the_report(self):
         with tempfile.TemporaryDirectory() as directory:

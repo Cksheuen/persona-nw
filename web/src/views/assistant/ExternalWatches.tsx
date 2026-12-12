@@ -1,12 +1,13 @@
 // Everyday plain-language watch list inside /routines (docs/design/DESIGN_SYSTEM.md "Watching for you", #21594).
 // Stays inside the lazy Routines chunk so FIRST_SCREEN_BUDGET adds zero bytes.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { api, ApiError, enc, errorText } from "../../lib/api";
 import { listViewCache } from "../../lib/list-view-cache";
 import { defaultKnown, messageManager, sameManager } from "../../lib/manager-choice";
 import { isResumed } from "../../lib/reconnect";
 import { onHubEvent } from "../../lib/store";
+import { usePublicUIPlacements } from "../../lib/ui-placements-client";
 import {
   computeWatchCounts,
   watchActionLabel,
@@ -19,10 +20,12 @@ import {
   type ExternalWatchStatus,
   type ExternalWatchView,
 } from "../../lib/watches";
-import { Button, cx, Dialog, IconButton, toast } from "../../ui/atoms";
+import { Button, cx, Dialog, IconButton, Menu, toast } from "../../ui/atoms";
 import type { IconName } from "../../ui/icons";
+import { NARROW, useMedia } from "../../ui/media-query";
 import { Pill } from "../settings/SettingsParts";
 import { IconTile, SectionTitle } from "./parts";
+import { projectSchedulesAutomationToolbar, SCHEDULES_REMOVE_WATCH } from "./schedules-automation-placements";
 
 interface WatchesSnapshot {
   watches: ExternalWatchView[];
@@ -78,6 +81,13 @@ export function ExternalWatchesSection({
   const [error, setError] = useState("");
   const [busyIds, setBusyIds] = useState<Record<string, boolean>>({});
   const [deleting, setDeleting] = useState<{ watch: ExternalWatchView; busy: boolean; error: string } | null>(null);
+  const [watchMenu, setWatchMenu] = useState<{ watch: ExternalWatchView; anchor: HTMLElement } | null>(null);
+  const publicPlacements = usePublicUIPlacements();
+  const narrow = useMedia(NARROW);
+  const removeWatchVis = useMemo(
+    () => projectSchedulesAutomationToolbar(publicPlacements, narrow ? "compact" : "regular").visibility[SCHEDULES_REMOVE_WATCH],
+    [publicPlacements, narrow],
+  );
   const seq = useRef(0);
 
   const load = useCallback(() => {
@@ -241,6 +251,7 @@ export function ExternalWatchesSection({
           <p role="alert" className="min-w-0 flex-1 break-words text-label text-red">
             {t("assistant-watches.load_failed", { error })}
           </p>
+          {/* ui-placement-ok: retries failed external watches load */}
           <Button tone="secondary" icon="retry" onClick={() => void load()}>
             {t("assistant-watches.retry")}
           </Button>
@@ -296,6 +307,7 @@ export function ExternalWatchesSection({
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
+                    {/* ui-placement-ok: host-owned watch pause/resume status control */}
                     <Button
                       size="sm"
                       tone="secondary"
@@ -308,12 +320,27 @@ export function ExternalWatchesSection({
                     >
                       {toggleText}
                     </Button>
-                    <IconButton
-                      icon="trash"
-                      label={t("assistant-watches.delete_label", { title: watch.title })}
-                      disabled={busy || !!deleting}
-                      onClick={() => setDeleting({ watch, busy: false, error: "" })}
-                    />
+                    {removeWatchVis === "pinned" && (
+                      <span data-ui-placement={SCHEDULES_REMOVE_WATCH} className="inline-flex">
+                        {/* ui-placement-ok: projected remove-watch action */}
+                        <IconButton
+                          icon="trash"
+                          label={t("assistant-watches.delete_label", { title: watch.title })}
+                          disabled={busy || !!deleting}
+                          onClick={() => setDeleting({ watch, busy: false, error: "" })}
+                        />
+                      </span>
+                    )}
+                    {removeWatchVis === "more" && (
+                      /* ui-placement-ok: overflow menu trigger for tucked remove-watch action */
+                      <IconButton
+                        icon="more"
+                        label={t("assistant-watches.delete_label", { title: watch.title })}
+                        disabled={busy || !!deleting}
+                        active={watchMenu?.watch.id === watch.id}
+                        onClick={(event) => setWatchMenu((cur) => (cur?.watch.id === watch.id ? null : { watch, anchor: event.currentTarget }))}
+                      />
+                    )}
                   </div>
                 </article>
               );
@@ -323,12 +350,32 @@ export function ExternalWatchesSection({
         </>
       )}
 
+      {removeWatchVis === "more" && watchMenu && (
+        /* ui-placement-ok: overflow menu for projected remove-watch action */
+        <Menu
+          anchor={watchMenu.anchor}
+          onClose={() => setWatchMenu(null)}
+          align="right"
+          items={[
+            // ui-placement-ok: overflow row for projected remove-watch action
+            {
+              key: "remove-watch",
+              label: t("assistant-watches.delete_confirm"),
+              icon: "trash",
+              danger: true,
+              onSelect: () => setDeleting({ watch: watchMenu.watch, busy: false, error: "" }),
+            },
+          ]}
+        />
+      )}
+
       <Dialog
         open={!!deleting}
         onClose={() => { if (!deleting?.busy) setDeleting(null); }}
         title={t("assistant-watches.delete_title")}
         footer={
           <>
+            {/* ui-placement-ok: cancels the watch deletion confirmation dialog */}
             <Button
               className="min-h-11 whitespace-nowrap"
               disabled={deleting?.busy}
@@ -336,6 +383,7 @@ export function ExternalWatchesSection({
             >
               {t("common.cancel")}
             </Button>
+            {/* ui-placement-ok: confirms watch deletion inside the confirmation dialog */}
             <Button
               className="min-h-11 whitespace-nowrap"
               tone="danger"

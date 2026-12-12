@@ -58,7 +58,7 @@ func TestRemoteKnowledgeTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.hello = cfg.over(f.hello)
+	f.hello = cfg.Over(f.hello)
 	h := &knowledgeFolderTestHub{fakeHub: f}
 	st := &memStore{}
 	s := withSettings(t, f, New(Options{Hub: h, Devices: newFleetDevs(), Store: func() Store { return st }, Logf: testLogf(t), KB: &knowledge.Options{Dir: t.TempDir()}}))

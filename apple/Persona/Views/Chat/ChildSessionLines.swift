@@ -155,6 +155,7 @@ private extension ChatLine {
         copy.hidesPrompt = original.hidesPrompt
         copy.backgroundSummary = original.backgroundSummary
         copy.startsExchange = original.startsExchange
+        copy.processExchange = original.processExchange
         copy.inFoldedRound = original.inFoldedRound
         copy.modelNames = original.modelNames
         copy.refusalReason = original.refusalReason

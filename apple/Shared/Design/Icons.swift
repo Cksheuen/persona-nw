@@ -703,6 +703,9 @@ extension Theme {
         static let callAudioRoute = "airplay.audio"
         /// The call screen's Minimize: down to the bar that returns to the call (the call goes on).
         static let callMinimise = expand
+        /// The call screen's Show Avatar (#29298): the extension's talking-head video in the assistant's place, a toggle
+        /// (its round button fills when on).
+        static let callAvatarVideo = "person.crop.square.badge.video"
         /// The voice bar's way back to a system call's full screen (the call screen).
         static let callExpand = enlarge
         /// Pairing a device or a bot with a one-time code.

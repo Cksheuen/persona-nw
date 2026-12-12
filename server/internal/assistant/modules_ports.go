@@ -21,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/reviews"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/secondopinionadapt"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/webpublishadapt"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
@@ -45,7 +46,7 @@ func (s *Service) modulePorts() modapi.Ports {
 		Delivery: briefDeliveryPort{s: s},
 		DayRecap: s.knowledge, Prompts: briefPromptPort{},
 		WeeklyReview:    weeklyReviewPort{s: s},
-		OwnerUtterances: ownerwords.NewPort(ownerWordsHost{s, s}), // with its triage, which the Task Workspace runs
+		OwnerUtterances: ownerwords.NewPort(ownerWordsHost{s, s}, ownerWordsHost{s, s}), // with its triage, which the Task Workspace runs
 		SecondOpinion:   secondopinionadapt.NewPort(secondOpinionHost{s: s}),
 		WebPublish:      webpublishadapt.NewPort(webPublishHost{viewsHost: viewsHost{s, s, s, s}}),
 		ReviewShares:    reviews.NewPort(s.appCall),
@@ -357,6 +358,20 @@ func (h secondOpinionHost) ResolveReviewPlan(ctx context.Context) (assistantwire
 	return b, cfg, h.s.models().ModelBindingFingerprint(ctx, b), err
 }
 func (h secondOpinionHost) AIClient(cfg ai.Config) *ai.Client { return h.s.models().AiClient(cfg) }
+
+// The space-local review's host (spacereview): the setting, an isolated space's own conversation, the owner's turn.
+func (h secondOpinionHost) SpaceReviewOn(ctx context.Context) bool {
+	return settings.BoolOn(h.s.settings(ctx).SpaceLocalReview)
+}
+func (h secondOpinionHost) IsolatedSpace(ctx context.Context, machine, session string) bool {
+	space, ok := h.s.selfSpace(ctx, session)
+	_, guest, err := h.s.guestOf(ctx, machine, session)
+	p := h.s.trackPolicy(ctx, space)
+	return ok && space != "" && err == nil && !guest && h.s.sameMachine(machine, h.s.settings(ctx).MachineID) && p.NoKBWrite && p.ConfirmOutbound
+}
+func (h secondOpinionHost) OwnerTurn(ctx context.Context, machine, session string) bool {
+	return h.s.verifiedOwnerRequestTurn(ctx, machine, session)
+}
 
 type secondOpinionFleet struct {
 	Devices

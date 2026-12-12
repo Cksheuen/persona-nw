@@ -12,6 +12,7 @@ import { isDispatchRole, modelRoleSummary } from '../core/CollaborationRoles.ts'
 import type { CollaborationRole } from '../core/CollaborationRoles.ts';
 import type {
   MentionBuildLabels,
+  MentionGroupKind,
   MentionContextLabels,
   MentionEmptyState,
   MentionFsEntry,
@@ -128,6 +129,7 @@ export class MentionMenuModel {
   private activeDirKey: string = '';
   private usedPathsSnapshot: string[] = [];
   private requestedRoles: boolean = false;
+  private groups?: readonly MentionGroupKind[];
 
   private dirCache: Map<string, MentionFsEntry[] | null> = new Map();
   private workspacesCache: Map<string, MentionWorkspaceItem[]> = new Map();
@@ -168,7 +170,7 @@ export class MentionMenuModel {
     }
   }
 
-  onDraftChange(model: ClientModel, text: string, caret: number): void {
+  onDraftChange(model: ClientModel, text: string, caret: number, groups?: readonly MentionGroupKind[]): void {
     if (!model.connected || !model.isChat()) {
       this.close();
       return;
@@ -208,6 +210,7 @@ export class MentionMenuModel {
       }
     }
 
+    if (groups || !sameSession || this.activeToken?.start !== token.start) this.groups = groups;
     this.activeToken = token;
     this.query = token.query;
 
@@ -262,6 +265,7 @@ export class MentionMenuModel {
     this.hasBrowseTarget = false;
     this.usedPathsSnapshot = [];
     this.requestedRoles = false;
+    this.groups = undefined;
   }
 
   resetAllCaches(): void {
@@ -498,7 +502,7 @@ export class MentionMenuModel {
       sessions: this.candidateSessions(model),
       machineName: (mid: string): string => model.machineName(mid),
       labels: this.labelsProvider(),
-    });
+    }).filter((row: MentionRowItem) => !this.groups || this.groups.includes(row.group));
     this.rows = rows;
     const isDirLoading = this.loading && !(this.activeDirKey && this.dirCache.has(this.activeDirKey));
     const isWsLoading = this.isAssistant && this.workspacesLoadingKeys.has(wsKey);

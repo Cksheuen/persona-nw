@@ -57,6 +57,19 @@ func resolveAPITierAlias(l StoredLauncher, model string) (string, error) {
 	return "", i18n.Err("assistant-models.err_tier_alias_unresolved", i18n.Args{"model": model, "provider": l.Name})
 }
 
+func apiTierAliasTargets(l StoredLauncher) map[string]string {
+	var targets map[string]string
+	for alias := range apiTierAliases {
+		if model, err := resolveAPITierAlias(l, alias); err == nil {
+			if targets == nil {
+				targets = map[string]string{}
+			}
+			targets[alias] = model
+		}
+	}
+	return targets
+}
+
 var errModelRecordEnumeration = errors.New("the store cannot enumerate model configuration")
 
 type migratedTierAliases struct {
@@ -66,13 +79,10 @@ type migratedTierAliases struct {
 }
 
 type tierAliasMigration struct {
-	service  *Component
-	ctx      context.Context
-	provider string
-	moved    map[string]string
-	current  map[string]ModelRecord
-	hidden   []string
-	hiddenOK bool
+	eval         modelEvaluator
+	stored       []StoredLauncher
+	before, next StoredLauncher
+	moved        map[string]string
 }
 
 func modelRecordKeyID(key string) (string, bool) {
@@ -84,19 +94,17 @@ func modelRecordKeyID(key string) (string, bool) {
 	return "", false
 }
 
-// tierAliasPurpose is the static inheritance rule for a persisted purpose. Disabled and deleted extensions and tasks
-// keep their records, so migration cannot depend on their current catalogs.
-func tierAliasPurpose(id string) (ModelPurpose, bool) {
-	for _, p := range ModelPurposes {
-		if p.ID == id {
-			return p, true
-		}
+// persistedModelPurpose uses the same inheritance definitions for dormant records. A disabled extension or a
+// deleted task still has a record, even though it no longer appears in the live catalog.
+func persistedModelPurpose(id string) (ModelPurpose, bool) {
+	if p, ok := builtinModelPurpose(id); ok {
+		return p, true
 	}
-	if IsTaskPurpose(id) {
-		return ModelPurpose{ID: id, Kind: "launcher", Parent: "assistant"}, true
+	if taskID, ok := strings.CutPrefix(id, "task."); ok {
+		return TaskModelPurpose(taskID, ""), true
 	}
 	if isExtensionPurpose(id) {
-		return ModelPurpose{ID: id, Kind: "api", Parent: "kb"}, true
+		return extensionModelPurpose(id), true
 	}
 	if strings.HasPrefix(id, "plugin.") {
 		return ModelPurpose{ID: id, Kind: "plugin"}, true
@@ -104,84 +112,21 @@ func tierAliasPurpose(id string) (ModelPurpose, bool) {
 	return ModelPurpose{}, false
 }
 
-// providerFor resolves only the provider, using a profile's bindings before the current records where the profile has
-// one. Model and effort defaults do not affect whether an alias belongs to the Chat provider being changed.
-func (m *tierAliasMigration) providerFor(id string, overlay map[string]assistantwire.ModelBinding, visiting map[string]bool) (string, error) {
-	if visiting[id] {
-		return "", fmt.Errorf("model purpose %s has an inheritance cycle", id)
-	}
-	visiting[id] = true
-	defer delete(visiting, id)
-
-	var binding assistantwire.ModelBinding
-	if b, ok := overlay[id]; ok {
-		binding = b
-	} else if r, ok := m.current[id]; ok {
-		binding = r.Binding
-	}
-	if binding.Provider != "" {
-		return binding.Provider, nil
-	}
-	p, ok := tierAliasPurpose(id)
-	if !ok {
-		return "", fmt.Errorf("model purpose %s has no persisted inheritance rule", id)
-	}
-	if p.Parent != "" {
-		return m.providerFor(p.Parent, overlay, visiting)
-	}
-	if p.ID == "agent.delegate" {
-		return m.providerFor("inbox.triage", overlay, visiting)
-	}
-	if p.Kind == "api" {
-		legacy := "legacy.ai"
-		if p.ID == "inbox.triage" {
-			legacy = "legacy.triage"
-		} else if p.ID == "kb" {
-			legacy = "legacy.kb"
-		}
-		if m.service.legacyModelConfig(m.ctx, legacy).BaseURL != "" {
-			return legacy, nil
-		}
-		if !m.hiddenOK {
-			hidden, err := m.service.readHiddenLaunchers(m.ctx)
-			if err != nil {
-				return "", err
-			}
-			m.hidden, m.hiddenOK = hidden, true
-		}
-		stored, known := m.service.StoredLaunchersKnown(m.ctx)
-		if !known {
-			return "", errManagedLaunchersRead
-		}
-		return LauncherProvider(FallbackAPIProviderFrom(stored, m.hidden)), nil
-	}
-	if p.ID == "assistant" {
-		launcher, ok := m.service.host.SavedEffectiveLauncher(m.ctx)
-		if !ok {
-			return "", errors.New("the assistant's settings could not be read")
-		}
-		return LauncherProvider(launcher), nil
-	}
-	if p.Kind == "launcher" {
-		return "launcher.claude", nil
-	}
-	return p.ID, nil
-}
-
-func (m *tierAliasMigration) binding(id string, binding assistantwire.ModelBinding, overlay map[string]assistantwire.ModelBinding, moved map[string]string) (assistantwire.ModelBinding, bool, error) {
+func (m *tierAliasMigration) binding(eval modelEvaluator, id string, binding assistantwire.ModelBinding, moved map[string]string) (assistantwire.ModelBinding, bool, error) {
 	alias, ok := apiTierAliasKey(binding.Model)
 	if !ok || moved[alias] == "" {
 		return binding, false, nil
 	}
-	if binding.Provider != m.provider {
+	target := LauncherProvider(m.before.Name)
+	if binding.Provider != target {
 		if binding.Provider != "" {
 			return binding, false, nil
 		}
-		provider, err := m.providerFor(id, overlay, map[string]bool{})
+		provider, err := eval.inheritedProvider(id)
 		if err != nil {
 			return binding, false, err
 		}
-		if provider != m.provider {
+		if provider != target {
 			return binding, false, nil
 		}
 	}
@@ -189,15 +134,29 @@ func (m *tierAliasMigration) binding(id string, binding assistantwire.ModelBindi
 	return binding, true, nil
 }
 
-func (m *tierAliasMigration) purposes(purposes map[string]assistantwire.ModelBinding, moved map[string]string) (bool, error) {
+// profile migrates a saved profile or rollback delta against the full configuration it would restore.
+func (m *tierAliasMigration) profile(image, target ModelProfileImage) (bool, error) {
+	name := m.before.Name
+	models, hasModels := target.Launchers[name]
+	moved := m.moved
+	if hasModels {
+		moved = movedTierAliases(launcherWithModels(m.before, models), launcherWithModels(m.next, models), moved)
+	}
+	eval := m.eval.prospective(target.Purposes, profileLauncherSnapshot(m.stored, target.Launchers))
 	changed := false
-	for id, binding := range purposes {
-		next, ok, err := m.binding(id, binding, purposes, moved)
+	for id, b := range image.Purposes {
+		next, ok, err := m.binding(eval, id, b, moved)
 		if err != nil {
 			return false, err
 		}
 		if ok {
-			purposes[id] = next
+			image.Purposes[id] = next
+			changed = true
+		}
+	}
+	if models, ok := image.Launchers[name]; ok {
+		if next, ok := m.launcherModels(models, moved); ok {
+			image.Launchers[name] = next
 			changed = true
 		}
 	}
@@ -219,15 +178,6 @@ func (m *tierAliasMigration) launcherModels(models LauncherModels, moved map[str
 		changed = true
 	}
 	return out, changed
-}
-
-func launcherWithModels(l StoredLauncher, models LauncherModels) StoredLauncher {
-	for _, field := range LauncherModelFields(&models, &l.ManagedLauncher) {
-		if *field.Set != nil {
-			*field.Launcher = **field.Set
-		}
-	}
-	return l
 }
 
 func sameTierAliasTargets(a, b StoredLauncher) bool {
@@ -257,8 +207,8 @@ func movedTierAliases(old, next StoredLauncher, fallback map[string]string) map[
 
 // migrateTierAliases keeps every persisted binding callable when a Chat save removes the tier fields it uses. Raw
 // records, saved profiles and the rollback image are read completely; any failure aborts before the caller's single
-// transaction. The caller holds models.mu and supplies the candidate post-save managed-launcher snapshot in ctx.
-func (c *Component) migrateTierAliases(ctx context.Context, old StoredLauncher, next *StoredLauncher) (migratedTierAliases, error) {
+// transaction. The caller holds models.mu and supplies the candidate post-save managed-launcher snapshot.
+func (c *Component) migrateTierAliases(ctx context.Context, stored []StoredLauncher, old StoredLauncher, next *StoredLauncher) (migratedTierAliases, error) {
 	moved := movedTierAliases(old, *next, nil)
 	if sameTierAliasTargets(old, *next) {
 		// No raw binding or overlaid image can resolve differently when every alias target field stayed unchanged.
@@ -281,7 +231,7 @@ func (c *Component) migrateTierAliases(ctx context.Context, old StoredLauncher, 
 		value   ModelRecord
 	}
 	records := make([]record, 0, len(raw))
-	migration := tierAliasMigration{service: c, ctx: ctx, provider: LauncherProvider(old.Name), moved: moved, current: map[string]ModelRecord{}}
+	current := map[string]ModelRecord{}
 	for _, key := range slices.Sorted(maps.Keys(raw)) {
 		var value ModelRecord
 		if err := json.Unmarshal(raw[key], &value); err != nil {
@@ -293,7 +243,7 @@ func (c *Component) migrateTierAliases(ctx context.Context, old StoredLauncher, 
 		}
 		records = append(records, record{key: key, id: id, value: value})
 		if key == ModelRecordKey(id) {
-			migration.current[id] = value
+			current[id] = value
 		}
 	}
 
@@ -306,9 +256,12 @@ func (c *Component) migrateTierAliases(ctx context.Context, old StoredLauncher, 
 		return migratedTierAliases{}, err
 	}
 
+	eval := c.modelEvaluator(WithManagedSnapshot(ctx, stored))
+	eval.persisted = &persistedModelInputs{records: current}
+	migration := tierAliasMigration{eval: eval, stored: stored, before: old, next: *next, moved: moved}
 	writes := map[string]any{}
 	for _, record := range records {
-		binding, changed, err := migration.binding(record.id, record.value.Binding, map[string]assistantwire.ModelBinding{record.id: record.value.Binding}, migration.moved)
+		binding, changed, err := migration.binding(eval, record.id, record.value.Binding, moved)
 		if err != nil {
 			return migratedTierAliases{}, err
 		}
@@ -322,21 +275,10 @@ func (c *Component) migrateTierAliases(ctx context.Context, old StoredLauncher, 
 	profilesChanged := false
 	for i := range profiles.Profiles {
 		profile := &profiles.Profiles[i]
-		models, hasModels := profile.Launchers[old.Name]
-		moved := migration.moved
-		if hasModels {
-			moved = movedTierAliases(launcherWithModels(old, models), launcherWithModels(*next, models), moved)
-		}
-		changed, err := migration.purposes(profile.Purposes, moved)
+		image := ModelProfileImage{Purposes: profile.Purposes, Launchers: profile.Launchers}
+		changed, err := migration.profile(image, image)
 		if err != nil {
 			return migratedTierAliases{}, err
-		}
-		if hasModels {
-			nextModels, ok := migration.launcherModels(models, moved)
-			if ok {
-				profile.Launchers[old.Name] = nextModels
-				changed = true
-			}
 		}
 		profilesChanged = profilesChanged || changed
 	}
@@ -345,29 +287,10 @@ func (c *Component) migrateTierAliases(ctx context.Context, old StoredLauncher, 
 		profiles.Revision++
 		writes[ModelProfilesKey] = profiles
 	}
-	migrateImage := func(img *ModelProfileImage) (bool, error) {
-		models, hasModels := img.Launchers[old.Name]
-		moved := migration.moved
-		if hasModels {
-			moved = movedTierAliases(launcherWithModels(old, models), launcherWithModels(*next, models), moved)
-		}
-		changed, err := migration.purposes(img.Purposes, moved)
-		if err != nil {
-			return false, err
-		}
-		if hasModels {
-			nextModels, ok := migration.launcherModels(models, moved)
-			if ok {
-				img.Launchers[old.Name] = nextModels
-				changed = true
-			}
-		}
-		return changed, nil
-	}
 	stateChanged := false
 	if len(state.Rollbacks) > 0 {
 		for i := range state.Rollbacks {
-			changed, err := migrateImage(&state.Rollbacks[i])
+			changed, err := migration.profile(state.Rollbacks[i], composeRollbackImage(state.Rollbacks, i))
 			if err != nil {
 				return migratedTierAliases{}, err
 			}
@@ -378,7 +301,7 @@ func (c *Component) migrateTierAliases(ctx context.Context, old StoredLauncher, 
 			state.Previous = &top
 		}
 	} else if previous := state.Previous; previous != nil {
-		changed, err := migrateImage(previous)
+		changed, err := migration.profile(*previous, *previous)
 		if err != nil {
 			return migratedTierAliases{}, err
 		}

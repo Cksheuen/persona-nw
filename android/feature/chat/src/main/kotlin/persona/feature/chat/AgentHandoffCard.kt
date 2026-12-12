@@ -12,7 +12,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,6 +50,7 @@ import persona.core.domain.tasks.AgentHandoff
 import persona.core.domain.tasks.AssistantLines
 import persona.core.domain.tasks.DispatchHint
 import persona.core.domain.tasks.HandoffWake
+import persona.core.domain.tasks.HandoffTodoSync
 import persona.core.domain.tasks.PlannedHandoff
 import persona.core.domain.tasks.StartCause
 import persona.core.domain.tasks.StartFailurePlain
@@ -65,23 +68,41 @@ internal fun DispatchHandoffCards(hint: DispatchHint, host: AssistantTaskHost) {
     val plans by host.tasks.plans.collectAsStateWithLifecycle()
     val ready by host.tasks.todosReady.collectAsStateWithLifecycle()
     val history by host.tasks.todoHistory.collectAsStateWithLifecycle()
-    val handoffs = hint.tasks.flatMap { task ->
-        val todo = task.todoId?.let { id -> todos.firstOrNull { it.id == id } }
-        taskHandoffs(
-            todo,
-            PlannedHandoff(
-                key = task.key ?: task.todoId ?: task.title,
-                title = task.title,
-                error = task.error,
-                todoId = task.todoId,
-                placementWait = task.placementWait,
-                binding = task.binding,
-            ),
-            feedWake(task.wake),
-            plans,
-            ready,
-            hasOlderTodos = history.managers.isNotEmpty(),
-        )
+    val writeSeq by host.tasks.todoWriteSeq.collectAsStateWithLifecycle()
+    val refreshing by host.tasks.todoRefreshing.collectAsStateWithLifecycle()
+    val legacyConfirmed by host.tasks.todoLegacyConfirmed.collectAsStateWithLifecycle()
+    val legacyVersion by host.tasks.todoLegacyVersion.collectAsStateWithLifecycle()
+    val missingKey = hint.tasks.mapNotNull { it.todoId }.distinct().joinToString("|")
+    LaunchedEffect(missingKey) {
+        for (task in hint.tasks) host.tasks.ensureTodo(task.todoId, task.todoWriteSeq)
+    }
+    val handoffs = key(legacyVersion) {
+        hint.tasks.flatMap { task ->
+            val todo = task.todoId?.let { id -> todos.firstOrNull { it.id == id } }
+            taskHandoffs(
+                todo,
+                PlannedHandoff(
+                    key = task.key ?: task.todoId ?: task.title,
+                    title = task.title,
+                    error = task.error,
+                    todoId = task.todoId,
+                    todoWriteSeq = task.todoWriteSeq,
+                    placementWait = task.placementWait,
+                    binding = task.binding,
+                ),
+                feedWake(task.wake),
+                plans,
+                ready,
+                hasOlderTodos = history.managers.isNotEmpty(),
+                sync = HandoffTodoSync(
+                    loaded = ready,
+                    syncedWriteSeq = writeSeq,
+                    refreshPending = refreshing,
+                    legacyRefetchDone = task.todoId != null && task.todoId in legacyConfirmed,
+                    legacyElapsedMs = task.todoId?.let { host.tasks.missingElapsedMs(it) } ?: 0L,
+                ),
+            )
+        }
     }
     AgentHandoffCards(handoffs, host, Modifier.testTag("assistant-dispatch-hint"))
 }

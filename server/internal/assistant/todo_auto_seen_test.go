@@ -124,22 +124,17 @@ func TestTodosV2AutoSeenOnReviewAccept(t *testing.T) {
 			wantWorkerSeen: false,
 		},
 		{
-			name:           "todos_v2 on human never auto-sees",
-			todosV2:        true,
-			audience:       db.AudienceHuman,
-			workerStatus:   proto.StatusDone,
-			workerState:    proto.StateUnread,
-			wantTodoSeen:   false,
-			wantWorkerSeen: false,
+			name:         "todos_v2 on human never auto-sees",
+			todosV2:      true,
+			audience:     db.AudienceHuman,
+			workerStatus: proto.StatusDone,
+			workerState:  proto.StateUnread,
 		},
 		{
-			name:           "todos_v2 on unset audience never auto-sees",
-			todosV2:        true,
-			audience:       "",
-			workerStatus:   proto.StatusDone,
-			workerState:    proto.StateUnread,
-			wantTodoSeen:   false,
-			wantWorkerSeen: false,
+			name:         "todos_v2 on unset audience never auto-sees",
+			todosV2:      true,
+			workerStatus: proto.StatusDone,
+			workerState:  proto.StateUnread,
 		},
 	}
 
@@ -159,6 +154,10 @@ func TestTodosV2AutoSeenOnReviewAccept(t *testing.T) {
 				State:     tc.workerState,
 				UpdatedAt: time.Now().UTC(),
 			})
+			if tc.audience == db.AudienceHuman {
+				input := ownerDeliveryInput(ownerDeliveryAgentTurn(t, s, f, todo.ID).Add(time.Second), false)
+				ownerDeliveryHistory(f, todo.Origin, ownerDeliveryReply(input, input.TS.Add(time.Second))...)
+			}
 
 			extra := map[string]any{}
 			if tc.userCheck {

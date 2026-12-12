@@ -13,12 +13,29 @@ state sessions = []
 state filterBy = 0
 state query = ""
 state error = ""
+state layout = ["search": "pinned", "filters": "pinned"]
+state showMore = false
 
 func agents() = filter(sessions, s => s.assistant != true && s.deleted != true)
 func stateTone(s) = s.state == "needs_you" ? "orange" : s.state == "working" ? "accent" : s.state == "unread" ? "green" : "secondary"
 func stateTitle(s) = s.state == "needs_you" ? l10n("State.NeedsYou") : s.state == "working" ? l10n("State.Working") : s.state == "unread" ? l10n("State.Unread") : s.state == "offline" ? l10n("State.Offline") : l10n("State.Idle")
-func matches(s) = query == "" || contains(lower(s.title ?? ""), lower(query)) || contains(lower(s.cwd ?? ""), lower(query))
-func shown() = filter(agents(), s => matches(s) && (filterBy == 0 || (filterBy == 1 && s.state == "needs_you") || (filterBy == 2 && s.state == "working") || (filterBy == 3 && s.state == "unread")))
+func matches(s) = layout.search == "hidden" || query == "" || contains(lower(s.title ?? ""), lower(query)) || contains(lower(s.cwd ?? ""), lower(query))
+func shown() = filter(agents(), s => matches(s) && (layout.filters == "hidden" || filterBy == 0 || (filterBy == 1 && s.state == "needs_you") || (filterBy == 2 && s.state == "working") || (filterBy == 3 && s.state == "unread")))
+func hasMore() = layout.search == "more" || layout.filters == "more"
+
+component DirectoryControls(placement) {
+    if layout.search == placement || layout.filters == placement {
+        HStack(spacing: 10) {
+            if layout.filters == placement {
+                Segments(titles: [l10n("Filter.All"), l10n("State.NeedsYou"), l10n("State.Working"), l10n("State.Unread")], binding: $filterBy).id("filter")
+            }
+            if layout.search == placement {
+                SearchField(l10n("Agents.Search"), text: $query).frame(width: 220).id("search")
+            }
+            Spacer()
+        }.padding(h: 16, v: 10)
+    }
+}
 
 on appear() {
     try {
@@ -37,15 +54,13 @@ on hubEvent(type, event) {
 Page(title: l10n("Nav.Agents"), subtitle: l10n("Agents.Count", count(agents()))) {
     slot actions {
         HStack(spacing: 8) {
+            if hasMore() { Button(l10n("Settings.More")) { showMore = !showMore }.id("agents-more") }
             Button(l10n("Agents.Archived")) { app.open("/agents/archived") }.id("archived")
             Button(l10n("Action.Refresh")) { emit("appear") }.id("refresh")
         }
     }
-    HStack(spacing: 10) {
-        Segments(titles: [l10n("Filter.All"), l10n("State.NeedsYou"), l10n("State.Working"), l10n("State.Unread")], binding: $filterBy).id("filter")
-        SearchField(l10n("Agents.Search"), text: $query).frame(width: 220).id("search")
-        Spacer()
-    }.padding(h: 16, v: 10)
+    DirectoryControls(placement: "pinned")
+    if showMore { DirectoryControls(placement: "more") }
     if error != "" { ErrorBanner(text: l10n("Error.\(error)")).id("error") }
     if count(shown()) == 0 && error == "" {
         EmptyState(text: l10n("Agents.Empty")).id("empty")

@@ -18,7 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The card ledger: rule 4 of the decision-rights design (2026-11-23, "who decides what"). The owner decides only six
+// The card ledger records the decision rights behind each card or push. The owner decides only six
 // kinds of things; every card or push the manager sends to the owner's phone is recorded with which of the six it is
 // (or none), its source and its owner, counted per day of the owner's time zone. Once a day, after the morning
 // briefing's time, the main conversation (it supervises everything) is told the day before's count: how many, how many
@@ -106,7 +106,7 @@ const (
 	cardScheduleLimitRetry = "schedule_limit_retry" // schedule_limit_retry.go
 	cardStaleTodoOwner     = "stale_todo_owner"     // stale_todo_owner.go: the configurable stale-to-do owner escalation (#25944)
 	cardOwnerAccepted      = "owner_accepted"       // supervise_review.go pushOwnerAccepted: work the owner asked for is accepted (#27015)
-	cardMemoryMerge        = "memory_merge"         // memory_merge.go
+	cardMemoryMerge        = "memory_merge"         // memorymerge_wire.go TellMerged (memorymerge/memory_merge.go)
 	cardCaptureSorted      = "capture_sorted"       // capture_sort.go
 	cardKBHistory          = "kb_history"           // kbhistory_service.go
 	cardUntagged           = "untagged"             // a push no source was named for
@@ -122,7 +122,7 @@ const (
 	cardAskEscalatedIrreversible = "ask_escalated_irreversible" // ask_route.go: ask_escalate with why_owner irreversible
 
 	// Producer-stamped decision-class sources (untagged legacy sources above stay category 0).
-	cardHealthTellFailed     = "health_tell_failed"    // health_tell.go: isolated Health track unconfirmed failure; owner must inspect in person
+	cardHealthTellFailed     = "health_tell_failed"    // healthtell_wire.go: isolated Health track unconfirmed failure; owner must inspect in person
 	cardSettingsDirection    = "settings_direction"    // persona_settings: goals, direction, delivery bar or autonomy rules
 	cardSettingsOwnerKnows   = "settings_owner_knows"  // persona_settings: personal facts, triage rules, notification or privacy preferences
 	cardSettingsOutward      = "settings_outward"      // persona_settings: outward identity or reply-relay settings

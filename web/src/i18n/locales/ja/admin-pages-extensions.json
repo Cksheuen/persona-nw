@@ -99,5 +99,6 @@
   "host_field_label": "{name}に許可するアドレス",
   "host_allowed": "{host}を許可しました",
   "host_revoked": "{host}の許可を取り消しました",
-  "signature_key": "鍵 {key} で検証"
+  "signature_key": "鍵 {key} で検証",
+  "non_default_scope_note": "拡張機能のインストール、オン/オフ、サンドボックスおよび外部通信の許可設定はこのアシスタントにのみ反映されます。"
 }

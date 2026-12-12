@@ -25,10 +25,17 @@ Lines left out:
   send`), which cannot prove who wrote them (#22055);
 - the health space: the search index never reads it, and an app send to a health-space session is skipped;
 - Agent sessions' lines that are not the owner's typing: an Agent's, a relay, the system's, the send route's, and one
-  whose sender the node could not look for everywhere (`unverified`). What Persona's conversations send Agents
+  whose sender the node could not look for everywhere (`unverified`). A program's prompt to Claude Code's command line
+  (`claude -p`: the line's own entrypoint is `sdk-cli`) is another sender's (#29255): the node marks it `program` unless
+  the session is one where that entrypoint is the owner's (a runtime's such as Paseo, the desktop app's, one Persona
+  started), the exceptions the offline list makes. A person typing `claude -p "…"` at a shell is counted as a program
+  too, as the offline list counts it. On one hub, 46 of 686 terminal lines in four days were programs' prompts (45 a
+  replay script's judge calls, one a test's), and no line the owner typed was written through `sdk-cli`. What Persona's conversations send Agents
   themselves carries its source, so the node marks it (#26538): `agent_send` and `agent_interrupt`'s next instruction
   a message-source block (`prompts.SentSource`: another conversation's, or a side conversation's), as do the words a
-  task card routes to its Agent (the owner said them in the app, where they are kept once); a task's first prompt and
+  task card routes to its Agent (the owner said them in the app, where they are kept once) and what the manager sends
+  on a task's own route (a rework round, an auto-review's rework, an event or a topic follow-up:
+  `prompts.TaskInputSource`, #28883; a text that already says who it is from keeps its own); a task's first prompt and
   an `agent_send` resume go with a client message id and a `message_source`, as an A2A start does, their text
   unchanged. A slash command goes bare. A script outside Persona that types into Agents can put the same block in
   front of its words, naming itself (kind `scheduled_task`);
@@ -51,6 +58,7 @@ send the hub's `route` (`app`) and `principal` (`full_device`), the `client_msg_
 | `machine_id`, `session_id`, `item_id` | where it is; unique together, so each line is kept once however often it is read. A chat search line with a client message id that a chat search line of the same conversation already holds moves that row to its new item id instead of adding one (a runtime that shows a message first as a live projection and then as its exported line, under another item id); the index also skips items past a page's `committed_to_seq`, the live projection, until they are exported |
 | `tab_title`, `directory`, `conversation_title` | context the triage reads (an Agent's tab, working directory and title; a conversation's name) |
 | `text` | the words, likely secrets masked, at most 8,000 characters |
+| `reply` | a terminal line's: the end of the Agent's reply before it, as the node reported it (#29254), masked as the words are, its last 2,048 characters; empty for a Persona conversation's line, a line from before the column and one an older node reported |
 | `source`, `evidence` | `owner_app` or `owner_typed`, and what the rule saw |
 | `triage_state` | `pending`, `sorted` or `not_owner` |
 | `triage`, `triage_reason`, `triage_model`, `triage_prompt_version`, `triaged_at` | the latest triage: `task:<id>`, `new:<id>`, `suggest:<title>` (a new task suggested, #25296), `joins:<line>` (a line about a suggested task), `not_task` or `unsure` |
@@ -138,8 +146,14 @@ input, never a rule.
   triage off, scheduled and progress-triggered rounds skip the lease, model and task creation. The queue keeps its
   pending lines under the existing retention rules.
 - When enabled, the loop checks the queue every minute. A round starts when 20 lines are pending, or when any line is
-  pending and the last round was 5 minutes ago. A round holds the manager's background lease `owner-words-triage`
-  (`manager_background_leases`), so no two rounds sort the same lines.
+  pending and the last round was the owner's interval ago: the module setting
+  `assistant.owner_words_triage_every_minutes`, whole minutes from 5 to 240, 15 by default (#28876; it was a fixed 5
+  minutes), changed through `persona_settings` with the owner's approval, `null` restoring the default. Each round is a
+  model call that carries the open tasks whatever the number of lines, so a longer wait sorts more lines a call: on one
+  owner's real arrival times (576 and 429 lines a day), 5 minutes made about 139 calls a day at 3.4 lines each, 15
+  minutes about 62 with a line waiting 7 minutes typically (13 at the 90th percentile), 30 minutes about 44. A round
+  holds the manager's background lease `owner-words-triage` (`manager_background_leases`), so no two rounds sort the
+  same lines.
 - **What a round takes**: the newest pending lines that arrived in the last 48 hours and that the owner has not sorted
   themselves, in at most 3 batches of 20, one model call each. Older lines stay pending. Turning automatic triage on
   sorts the last two days' backlog, newest first, 60 lines a round.
@@ -151,7 +165,9 @@ input, never a rule.
   `server/internal/prompts/assistant/owner_words_triage.md` (English, its reasons and titles in the owner's language);
   the user message is JSON data (`prompts.OwnerWordsTriageInput`): the lines oldest first with their time, channel,
   tab, directory, conversation and words (cut to 1,500 characters), for a Persona conversation's line the turn before
-  it and its reply from the chat search index (`db.SearchTurnReply`, #24292: the assistant's last two items before the
+  it and its reply from the chat search index (and for a terminal line, as its turn before, the end of the Agent's reply
+  the node reported with it, up to 800 characters: what a short answer such as "merge" answers, #29254; the prompt
+  reads a short reply by that matter) (`db.SearchTurnReply`, #24292: the assistant's last two items before the
   owner's next message, each up to 800 characters, then that message; and how the conversation went on after it, `later` (`db.SearchLaterTurns`, #25154: the reply to that message, then up to two more of the owner's messages each with the assistant's last reply), so a matter the same conversation settled a few messages on is not a task; a board (a to-do that only collects a project's requests) takes a line only when no other task fits and the line is a new request for it (#25155); a line about an open task is attached even when
   its reply finished it, work the reply handed to an Agent or wrote down is attached to that task, and only a line no
   task fits is `not_task` when its reply finished it, a new task when work no task holds is left), for a line sent to
@@ -164,8 +180,19 @@ input, never a rule.
   included, and a round the ones done since its lines; each by a short id of the batch's,
   `t1`…, which the model copies back reliably where it miscopied a task's own hex id, #24292) with their notes, project,
   when each was made and, if finished, when (#25154: a line about a to-do's matter belongs to it however long it has been open, and a line about a task's matter is attached even when its conversation settled it), latest three lines and Agents' sessions; their projects; the lanes; and the owner's ten latest corrections.
-- **The answer** (prompt version 7, #25964): `{"lines": {<line id>: {"decision": "attach" | "new" | "not_task" |
-  "unsure", "reason", …}}}`, each line under its own id with exactly the fields its outcome takes: an attach's
+- **Directions** (#29256): a line from a session the owner filed under a direction (`personad file-session`, the book
+  `assistant.direction_sessions`; not a session a direction's leader conversation opened) is shown that direction's
+  name, and the batch offers that direction's open tasks besides the 80 (`todos.direction_id`, at most 20 each, the
+  most recently updated, none twice), so one no one touched for weeks is still in view. Every task offered shows the
+  direction it belongs to. A direction that ended, a filing taken back and an unfiled session give none. The prompt
+  says a line most likely belongs to its direction's tasks and to look there first, but that it is only a hint: a
+  line about another task's matter goes to that task. The directions are read from the settings each batch, as the
+  dry run reads them (`triage/directions.go`); when they cannot be read, the batch is sorted without them.
+- **The answer** (prompt version 10 since #29466, which adds the standing instructions; 9 since #29256, which shows
+  the directions; 8 since #29254, which shows a terminal line the reply before it; the lines' shape is
+  version 7's, #25964): `{"lines": {<line id>: {"decision": "attach" | "new" | "not_task" |
+  "unsure", "reason", …}}, "standing": [{"direction", "line", "reason"}]}` ("standing" only when the batch offers
+  directions: "Standing instructions for a direction" below), each line under its own id with exactly the fields its outcome takes: an attach's
   `task` (an open task, or `new:<line>` to join the new task another line of the batch opens), a new task's `title`,
   `project` and `lane`. The batch's own JSON Schema (`triage/schema.go`) goes with the call as the model's strict
   structured output (`ai.Request.Schema`: the Responses API's `text.format`, Chat Completions' `response_format`), so
@@ -217,6 +244,58 @@ input, never a rule.
   its notes the line's words, its project only one the open tasks have; its id comes from the line, so a round that
   stopped after creating it finds it instead of making another. A line whose task could not be created stays pending,
   with the lines that join it. A line the owner corrected is never overwritten.
+- **Telling the supervisor of a task waiting on the owner** (#29394): a line attached to an open task whose
+  `waiting_kind` is `owner_decision` or `owner_action` is often the answer the task waits for, written in another
+  conversation (the main chat, another chat, a terminal), and the task went on waiting. When a round attaches one,
+  the task's supervisor is told: a supervision message of kind `owner_words`, through the supervision outbox as every
+  other (`Host.WakeSupervisor`, the root's `ownerWordsHost`), to the conversation the task's supervision messages go to
+  (`digestTarget`). A task nobody supervises tells nobody. The text (`prompts/assistant/owner_words_wake.md`, in the
+  owner's language) quotes the newest five lines, each with the owner's time, where it was written (the conversation's
+  title, else the terminal tab's or its directory) and its words cut to 300 characters, and says the task is unchanged
+  and the triage can be wrong: the supervisor decides whether they answer the wait and, if so, acts on them and clears
+  `waiting_kind`. The triage changes nothing on the task, and the message is no push to the owner: it is not a
+  user-level signal, so a supervision round about it is push-held in the main chat and a leader's conversation and not
+  pushed from a side conversation ([unified-entry.md](unified-entry.md), "No push by default"). It is a decision for
+  the supervisor (delivered at once, its own entry for each message, kept inline in a long message). Code:
+  `triage/wake.go`.
+  - Only a round's attaches tell: a window run ("Sorting a past window") and the dry runs tell nobody.
+  - Only new lines: not one written before the loop saw the triage turned on (the backlog that sorts then), not one
+    the backfill wrote (`evidence.backfill`), not one written over an hour (or twice the owner's interval, when that is
+    longer) before its round began. Lines reach the queue within minutes (on one hub over two days, Persona
+    conversations' 90th percentile 6 minutes and 99th 35, terminals' 99th 5) and then wait at most the interval.
+  - A line written in the supervising conversation itself is not told: it was read there.
+  - At most one message per task in 15 minutes: lines attached meanwhile are held and go together in one message once
+    the 15 minutes have passed (the loop looks every minute), when the task still waits on the owner then. What is held
+    is in memory; a manager restart drops it.
+- **Standing instructions for a direction** (#29466): the owner often sets how a direction works from now on outside
+  that direction's own conversation (in another leader's conversation, the main chat, a terminal): something it must
+  not do or take up, a pause, a freeze or its end, a changed rule. Sorted as a task's line alone, such a line was `not_task`
+  (the flow of the conversation it was typed in) or joined to an unrelated suggestion, and the direction's leader, and
+  an Agent taking the direction over later, never heard of it. Now each batch offers the directions a leader leads (the
+  ids in `assistant.leaders` other than the main conversation, each with a direction record that has not ended and has
+  a name: `triage/directions.go`), as `d1`…, with their names and projects (`prompts.OwnerWordsTriageDirection`), and
+  the answer lists under `standing` each line that is such an instruction, once for each direction whose work it
+  governs (the service, project, ticket, MRs or task it names, the turns around it, the direction of the task it belongs
+  to; not merely the conversation it was typed in, and a direction that carries other directions' matters to the owner,
+  such as an approval desk, only for an instruction about its own way of working), with a reason. A question, an answer
+  for the matter in hand, a step in the conversation's own flow ("next one", "the two most urgent first", "what needs me
+  today") or a one-off request is not one, and a line no direction plainly fits is not one. It is apart from the line's outcome: the line is still
+  attached, suggested, `not_task` or unsure, and a line attached to a task waiting on the owner still wakes its
+  supervisor; both happen. An entry naming a direction the batch did not offer is left out; nothing is written for it
+  (the line's row is unchanged), and the hub's log says which line was taken for which direction.
+  - When a round finds one, the direction's leader conversation is told (`Waker.TellLeader`, the root's
+    `ownerWordsHost`): the same supervision message, kind `owner_words`, with no task, addressed to the leader (a
+    direction's id is its leader conversation's), when it is still a leader with a conversation of its own (not an
+    outside direction); none for a direction that has no such conversation. The text
+    (`prompts/assistant/owner_words_standing.md`, in the owner's language) quotes the newest five lines with the
+    owner's time, where each was written and its words (each cut to 300 characters), with why the triage took it for one,
+    says the triage can be wrong, and asks the leader, when it is one, to write it where it keeps the direction's
+    standing rules (its red lines or current page) and fit its work to it, without asking the owner. Like a task's wake it
+    is no push to the owner.
+  - The same rules as a task's wake: only a round's (a window run and the dry runs tell nobody; the dry runs show the
+    direction and reason in each row and count them), only new lines, not a line written in the leader's own
+    conversation (it was read there), at most one message per direction in 15 minutes, what comes meanwhile held and
+    sent together (in memory).
 
 ### Measuring it
 
@@ -229,8 +308,9 @@ It reads the window's lines as the backfill's dry run keeps them (so it needs no
 would, oldest first in batches of 20, with the tasks and links earlier batches would make kept in memory for the later
 ones, and writes nothing (the database opened read-only). It prints the counts per outcome (attached, opened, not a
 task, not sure and how many of those because the answer did not hold, left unsorted), the model calls and their tokens,
-how many calls had the answer's schema refused by the upstream (their answers followed the prompt alone), and with
-`--rows` one JSON line per line for a hand check (its words, masked, cut to 300 characters). Without
+how many calls had the answer's schema refused by the upstream (their answers followed the prompt alone), how many lines
+are a standing instruction for a direction, and with `--rows` one JSON line per line for a hand check (its words,
+masked, cut to 300 characters; `standing` and `standing_reason` for a standing instruction). Without
 `--dry-run` the same command asks the running manager to sort the window for real ("Sorting a past window"). The dry
 run is offered each batch's tasks as a window run is; what it cannot see is a task's notes and sessions as they were
 then.

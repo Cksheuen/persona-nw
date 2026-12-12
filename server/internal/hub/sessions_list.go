@@ -736,6 +736,7 @@ func runtimeSummary(s proto.Session) runtimeRowSummary {
 	}
 	if s.Work != nil {
 		out.Work = &proto.WorkState{Phase: s.Work.Phase, On: s.Work.On, Line: rowText(s.Work.Line, 180),
+			Running: s.Work.Running, NeedsYou: s.Work.NeedsYou, Failed: s.Work.Failed, DoneRecent: s.Work.DoneRecent,
 			Wait: rowText(s.Work.Wait, 180), Then: rowText(s.Work.Then, 180), WakeAt: s.Work.WakeAt, ResetsAt: s.Work.ResetsAt,
 			Attempts: s.Work.Attempts, Max: s.Work.Max, Deferred: s.Work.Deferred, JustFinished: s.Work.JustFinished, Agent: s.Work.Agent}
 		if c := s.Work.Closeout; c != nil { // the row's part of it: where it stands, not the account of what it did

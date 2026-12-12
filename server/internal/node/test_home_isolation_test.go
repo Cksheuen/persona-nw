@@ -7,14 +7,15 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/nodeclient"
 )
 
-// TestNodeTestsRunUnderThrowawayHome is the anti-pollution guard for the incident where a plain
+// TestNodeTestsRunUnderThrowawayHome is the anti-pollution guard for the incidents where a plain
 // `go test ./internal/node/` rewrote the developer's live ~/.claude / ~/.persona hook and MCP settings to the
-// deleted go-build test binary (exit 127 for every new Persona session). TestMain redirects HOME (and the former
-// state locator PERSONA_HOME) at a throw-away directory for the whole binary, and the marker is inherited by the
-// partition children. This test fails if that isolation is removed, so the global hook/config installers can never
-// reach the real user configuration from a bare package run.
+// deleted go-build test binary (exit 127 for every new Persona session) or bound the live node's Unix sockets in
+// ~/.persona. TestMain redirects HOME (and clears PERSONA_HOME plus its legacy alias) to a throw-away directory for
+// the whole binary, and the marker is inherited by the partition children. This test fails if that isolation is
+// removed, so neither config installers nor socket listeners can reach the real user state from a bare package run.
 func TestNodeTestsRunUnderThrowawayHome(t *testing.T) {
 	marker := os.Getenv(nodeTestHomeMarker)
 	if marker == "" {
@@ -51,6 +52,12 @@ func TestNodeTestsRunUnderThrowawayHome(t *testing.T) {
 	}
 	if !strings.HasPrefix(filepath.Clean(identity.DataDir(home)), filepath.Clean(resolvedHome)+string(filepath.Separator)) {
 		t.Fatalf("state directory %q escapes the isolated HOME %q", identity.DataDir(home), resolvedHome)
+	}
+	wantPrefix := filepath.Clean(resolvedHome) + string(filepath.Separator)
+	for _, p := range []string{identity.HomeDir(), AttachSocketPath(), nodeclient.SocketPath(), RuntimeSocketPath()} {
+		if !strings.HasPrefix(filepath.Clean(p), wantPrefix) {
+			t.Fatalf("node state/socket path %q escapes the isolated HOME %q", p, resolvedHome)
+		}
 	}
 }
 

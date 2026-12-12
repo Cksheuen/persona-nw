@@ -1,5 +1,6 @@
 import SwiftUI
 import PersonaWire
+import PersonaModuleAPI
 
 // Agents › ⋯ › Terminals (#4754, docs/integrations/engines.md「Agents run in a terminal」): every pane of each computer's
 // terminal engine, the Agents' and plain terminals alike, to open in the terminal (watch and type) and close. A plain pane
@@ -146,20 +147,29 @@ struct TerminalsView: View {
                     .lineLimit(1)
                 Spacer(minLength: Theme.Space.xs)
                 if canHome {
-                    Button {
-                        Haptics.tap()
-                        newHomeTerminal(on: ref, listing: list, reuse: false)
-                    } label: {
-                        ThemedIcon(Theme.Icon.add)
-                            .font(Theme.Font.secondaryStrong)
-                            .foregroundStyle(Theme.accent)
-                            .scaledFrame(width: Theme.Size.wellS, height: Theme.Size.wellS)
-                            .contentShape(.rect)
+                    let tabLayout = SecondaryLayout<TerminalPlacement>(model.link(ref.group))
+                    if tabLayout.shows(.new) {
+                        Button {
+                            Haptics.tap()
+                            newHomeTerminal(on: ref, listing: list, reuse: false)
+                        } label: {
+                            ThemedIcon(Theme.Icon.add)
+                                .font(Theme.Font.secondaryStrong)
+                                .foregroundStyle(Theme.accent)
+                                .scaledFrame(width: Theme.Size.wellS, height: Theme.Size.wellS)
+                                .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(String(localized: "homeTerminal.new", defaultValue: "New terminal",
+                                                   comment: "Button to open a new shell tab in My terminals"))
+                        .accessibilityIdentifier("terminals.myTerminals.new")
+                    } else if tabLayout.choice(.new) == .more {
+                        LayoutMore {
+                            Button { newHomeTerminal(on: ref, listing: list, reuse: false) } label: {
+                                Label("New Terminal", systemImage: Theme.Icon.add)
+                            }
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(String(localized: "homeTerminal.new", defaultValue: "New terminal",
-                                               comment: "Button to open a new shell tab in My terminals"))
-                    .accessibilityIdentifier("terminals.myTerminals.new")
                     NavigationLink(value: HomeTerminalRoute(machine: ref)) {
                         Text(String(localized: "Open"))
                             .font(Theme.Font.labelStrong)
@@ -188,7 +198,8 @@ struct TerminalsView: View {
                         if let pane = sections.homeRows.first(where: { $0.pane.terminal == shell.id })?.pane {
                             closing = CloseTarget(machine: ref, pane: pane, title: HomeTerminal.shellDisplayLabel(shell))
                         }
-                    }
+                    },
+                    tabLayout: SecondaryLayout<TerminalPlacement>(model.link(ref.group))
                 )
             } else if canHome {
                 HStack(spacing: Theme.Space.m) {
@@ -243,6 +254,7 @@ struct TerminalsView: View {
 
     private func row(_ r: TerminalsList.Row, on ref: MachineRef, in list: TerminalPanes) -> some View {
         let name = rowTitle(r, on: ref, in: list)
+        let layout = SecondaryLayout<TerminalPlacement>(model.link(ref.group))
         return Button { show(r, on: ref, in: list) } label: {
             HStack(spacing: Theme.Space.m) {
                 ThemedIcon(r.kind == .agent ? Theme.Icon.agents : Theme.Icon.terminal)
@@ -262,7 +274,7 @@ struct TerminalsView: View {
         .buttonStyle(.plain)
         .accessibilityIdentifier("terminals.row")
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            if r.kind != .agent {
+            if r.kind != .agent, layout.choice(.closeTab) != .hidden {
                 Button(role: .destructive) { closing = CloseTarget(machine: ref, pane: r.pane, title: name) } label: {
                     Label("Close Terminal", systemImage: Theme.Icon.end)
                 }
@@ -270,14 +282,14 @@ struct TerminalsView: View {
         }
         .contextMenu {
             Button { show(r, on: ref, in: list) } label: { Label("Open Terminal", systemImage: Theme.Icon.terminal) }
-            if let tab = TabRename.target(r, in: list, on: ref) {
+            if layout.choice(.renameTab) != .hidden, let tab = TabRename.target(r, in: list, on: ref) {
                 Button { renaming = tab } label: { Label("Rename… [Assistant Sidebar ec4cd0]", systemImage: Theme.Icon.edit) }
             } else if r.kind == .agent, let s = agentSession(r, on: ref), s.canRename {
                 Button { renamingSession = s } label: {
                     Label(String(localized: "agent.rename", defaultValue: "Rename Agent…"), systemImage: Theme.Icon.edit)
                 }
             }
-            if r.kind != .agent {
+            if r.kind != .agent, layout.choice(.closeTab) != .hidden {
                 Button(role: .destructive) { closing = CloseTarget(machine: ref, pane: r.pane, title: name) } label: {
                     Label("Close Terminal…", systemImage: Theme.Icon.end)
                 }
@@ -292,9 +304,11 @@ struct TerminalsView: View {
             Spacer(minLength: 0)
             if let list = loads[ref.path]?.list {
                 Menu {
-                    ForEach(TerminalsList.spaces(list, newSpace: hubHasNewSpace(ref)), id: \.id) { s in
-                        Button { newTerminal(on: ref, space: s) } label: {
-                            Label(String(localized: "New Terminal in \(s.label)"), systemImage: Theme.Icon.add)
+                    if SecondaryLayout<TerminalPlacement>(model.link(ref.group)).choice(.new) != .hidden {
+                        ForEach(TerminalsList.spaces(list, newSpace: hubHasNewSpace(ref)), id: \.id) { s in
+                            Button { newTerminal(on: ref, space: s) } label: {
+                                Label(String(localized: "New Terminal in \(s.label)"), systemImage: Theme.Icon.add)
+                            }
                         }
                     }
                     if TerminalsList.hasFinished(list) {

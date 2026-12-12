@@ -19,6 +19,9 @@ import (
 // Record is the manager storage shape shared with the database.
 type Record = db.TodoStateRecord
 
+// UndispatchedWaitReviewBy identifies the automatic supervisor recheck of an agentless to-do.
+const UndispatchedWaitReviewBy = "todo_wait"
+
 // Observation is the canonical state read alongside the database's version guard.
 type Observation struct{ snapshot state.Snapshot }
 
@@ -165,7 +168,13 @@ func (Machine) SupervisionChange(row db.TodoStateRow, ledger db.TodoSupervisionR
 	record := Record(stateadapt.Store(next))
 	record.Lifecycle = ""
 	if record.ExecutionState == "idle" {
-		record.ExecutionState = "running"
+		var previous struct {
+			By string `json:"by"`
+		}
+		_ = json.Unmarshal(row.SupervisionReview, &previous)
+		if previous.By != UndispatchedWaitReviewBy || row.State.ExecutionState != "waiting_external" {
+			record.ExecutionState = "running"
+		}
 	}
 	return record, nil
 }

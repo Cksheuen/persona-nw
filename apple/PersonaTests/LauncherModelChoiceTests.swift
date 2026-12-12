@@ -429,4 +429,53 @@ import PersonaWire
         let placeholderChoice = LauncherModelChoice(list: placeholderOnly)
         #expect(placeholderChoice.defaultDetail == nil && !placeholderChoice.hasCatalogModels && placeholderChoice.choices.isEmpty)
     }
+
+    @Test func serverSuppliedEffortRuleAndOptionsRenderDirectlyWithoutAgentDerivation() throws {
+        let cursorList = try list("""
+        {"agent":"cursor","effort_rule":"listed","models":[
+          {"id":"auto","name":"Auto","default":true},
+          {
+            "id":"gpt-5.3-codex",
+            "name":"Codex 5.3",
+            "default_effort":"high",
+            "effort_options":[
+              {"id":"minimal","model":"gpt-5.3-codex-minimal"},
+              {"id":"low","model":"gpt-5.3-codex-low"},
+              {"id":"medium","model":"gpt-5.3-codex"},
+              {"id":"high","model":"gpt-5.3-codex-high"},
+              {"id":"xhigh","model":"gpt-5.3-codex-xhigh"}
+            ],
+            "efforts":["minimal","low","medium","high","xhigh"],
+            "effort_models":{
+              "minimal":"gpt-5.3-codex-minimal",
+              "low":"gpt-5.3-codex-low",
+              "medium":"gpt-5.3-codex",
+              "high":"gpt-5.3-codex-high",
+              "xhigh":"gpt-5.3-codex-xhigh"
+            },
+            "aliases":["gpt-5.3-codex-minimal","gpt-5.3-codex-low","gpt-5.3-codex-high","gpt-5.3-codex-xhigh"]
+          }
+        ]}
+        """)
+        let launcher = Launcher(name: "cursor", agent: "cursor")
+        var choice = LauncherModelChoice(list: cursorList, startLauncher: launcher)
+        #expect(choice.effortRule == "listed")
+        // Default model "auto" has no effort_options and effort_rule is "listed": no effort levels offered.
+        #expect(StartModes.efforts(known: choice.efforts, for: launcher, rule: choice.effortRule, serverSupplied: choice.hasServerEffortOptions).isEmpty)
+
+        // Picking a model with effort_options renders every server-supplied level verbatim (including "minimal").
+        choice.picked = "gpt-5.3-codex"
+        #expect(choice.hasServerEffortOptions)
+        #expect(StartModes.efforts(known: choice.efforts, for: launcher, rule: choice.effortRule, serverSupplied: choice.hasServerEffortOptions).map(\.id) == ["minimal", "low", "medium", "high", "xhigh"])
+        #expect(choice.selected?.modelID(forEffort: "medium") == "gpt-5.3-codex")
+        #expect(choice.selected?.modelID(forEffort: "xhigh") == "gpt-5.3-codex-xhigh")
+
+        // Unlisted typed model under effort_rule == "listed" offers no efforts rather than falling back to Claude's 5 levels.
+        choice.picked = "typed-unlisted"
+        #expect(StartModes.efforts(known: choice.efforts, for: launcher, rule: choice.effortRule, serverSupplied: choice.hasServerEffortOptions).isEmpty)
+
+        // ModelConfigurationModel also honors effort_options and effort_rule == "listed".
+        #expect(ModelConfigurationModel.filteredEffortLevels(for: "gpt-5.3-codex", in: cursorList, resolved: nil, currentEffort: nil) == ["minimal", "low", "medium", "high", "xhigh"])
+        #expect(ModelConfigurationModel.filteredEffortLevels(for: "auto", in: cursorList, resolved: nil, currentEffort: nil) == [])
+    }
 }

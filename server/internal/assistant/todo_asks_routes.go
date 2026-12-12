@@ -88,7 +88,7 @@ func (s *Service) postTodoAskAnswer(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	if ownerFindingDropRequest(r) {
-		ctx = withOwnerFindingDrop(ctx)
+		ctx = context.WithValue(withOwnerFindingDrop(ctx), ownerDecisionCardKey{}, true)
 	}
 	if strings.TrimSpace(r.Header.Get(ExtensionHeader)) != "" {
 		ctx = withoutCompositeOneShot(ctx)

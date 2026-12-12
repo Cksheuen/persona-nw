@@ -9,7 +9,7 @@
 // same way, from the next message, so "Recommended" is the provider the chat runs on now and the others keep their own
 // groups. Loaded with the panel, not with the composer.
 import { t } from "../i18n";
-import { quotaReset } from "./quota";
+import { modelQuotaReason } from "./quota";
 import { agentId, agentName, providerAgent } from "./agent-kind";
 import { assistantEngineId } from "./assistant-execution";
 import { explicitLauncherModel } from "./compatibility";
@@ -28,12 +28,14 @@ import type { ModelPick } from "./types";
 /** A model of a launcher's list as the panel shows it: an ID typed before takes any of Claude Code's efforts (nobody
  *  knows which it has). */
 function panelModel(m: AgentModel, engine: string, starting: boolean): PanelModel {
-  const out: PanelModel = { id: m.id, name: modelName(m), efforts: m.efforts ?? (m.custom && engine === "claude" ? ALL_EFFORTS : []) };
+  const efforts = m.effort_options !== undefined ? m.effort_options.map((o) => o.id) : m.efforts;
+  const out: PanelModel = { id: m.id, name: modelName(m), efforts: efforts ?? (m.custom && engine === "claude" ? ALL_EFFORTS : []) };
   const description = modelRowDescription(m);
   if (description) out.description = description;
   if (m.resolved) out.resolved = m.resolved;
   if (m.aliases?.length) out.aliases = m.aliases;
   if (m.default_effort) out.defaultEffort = m.default_effort;
+  if (m.context_window) out.context = m.context_window;
   if (starting && engine === "codex") out.speeds = startSpeedOptions(m);
   if (m.custom) out.custom = true;
   if (m.edge_tier) out.edgeTier = m.edge_tier;
@@ -98,10 +100,8 @@ export function assistantPanel(setup: AssistantSetup, info: AssistantLaunchers |
       // no list to read (a direct API the computer can't ask, an older hub): the model it is configured with
       if (!models.length && configured && validModelId(configured)) models = [{ id: configured, name: modelLabel(configured), efforts: kind === "claude" ? ALL_EFFORTS : [] }];
       p.models = models.map((m) => {
-        const limits = e.list?.unavailable_models;
-        if (!limits || !Object.prototype.hasOwnProperty.call(limits, m.id)) return m;
-        const reset = limits[m.id];
-        return { ...m, unavailable: [t("ui-modelpanel.quota_exhausted"), reset && t("ui-modelpanel.quota_reset_estimate", { reset: quotaReset(reset) })].filter(Boolean).join(" · ") };
+        const unavailable = modelQuotaReason(e.list?.unavailable_models, m.id);
+        return unavailable ? { ...m, unavailable } : m;
       });
     }
     // the provider it runs on stays as it is, whatever its kind: it is what the panel says the chat runs

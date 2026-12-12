@@ -33,13 +33,16 @@ type hubLineSample struct {
 // captionClock converts Feishu caption timestamps (either Unix epoch ms or relative ms) into
 // recording seconds anchored on the local time of the first audio frame (falling back to join time
 // before audio starts), with optional median offset refinement against Persona's own hub lines.
+// Offsets learned from timestamped captions (offsetSec) and from arrival-time fallback captions
+// (arrivalOffsetSec) are tracked separately so delivery lag never shifts epoch-timestamped events.
 type captionClock struct {
-	joinedAt       time.Time
-	audioAnchor    time.Time
-	hasAudioAnchor bool
-	offsetSec      float64
-	hubLines       []hubLineSample
-	lastCalibrated time.Time
+	joinedAt         time.Time
+	audioAnchor      time.Time
+	hasAudioAnchor   bool
+	offsetSec        float64
+	arrivalOffsetSec float64
+	hubLines         []hubLineSample
+	lastCalibrated   time.Time
 }
 
 func newCaptionClock(joinedAt time.Time) *captionClock {
@@ -90,12 +93,14 @@ func (c *captionClock) RawSeconds(ms int64) (float64, bool) {
 // Negative values (captions produced before the anchor) are clamped to 0.
 func (c *captionClock) CaptionSpan(startMs, endMs int64, seenAt time.Time) (start, end float64) {
 	rawStart, okStart := c.RawSeconds(startMs)
-	if !okStart {
+	if okStart {
+		start = rawStart + c.offsetSec
+	} else {
 		if anchor := c.anchor(); !anchor.IsZero() && !seenAt.IsZero() {
 			rawStart = seenAt.Sub(anchor).Seconds()
 		}
+		start = rawStart + c.arrivalOffsetSec
 	}
-	start = rawStart + c.offsetSec
 	if start < 0 {
 		start = 0
 	}
@@ -148,6 +153,16 @@ func (c *captionClock) MaybeCalibrate(now time.Time, captions []captionEntry) bo
 	return c.calibrateNow(captions)
 }
 
+// CalibrateFinal unconditionally runs calibration at meeting wrap-up (even for short meetings or
+// after an earlier periodic pass), so final caption uploads align with Persona's hub lines.
+func (c *captionClock) CalibrateFinal(now time.Time, captions []captionEntry) bool {
+	if len(c.hubLines) < minCalibrationMatches || len(captions) < minCalibrationMatches {
+		return false
+	}
+	c.lastCalibrated = now
+	return c.calibrateNow(captions)
+}
+
 func (c *captionClock) calibrateNow(captions []captionEntry) bool {
 	if len(c.hubLines) < minCalibrationMatches || len(captions) < minCalibrationMatches {
 		return false
@@ -157,63 +172,75 @@ func (c *captionClock) calibrateNow(captions []captionEntry) bool {
 		norm     string
 		used     bool
 	}
-	cands := make([]cand, 0, len(captions))
+	anchor := c.anchor()
+	var timedCands, arrivalCands []cand
 	for _, cap := range captions {
 		norm := normalizeAlignmentText(cap.text)
 		if norm == "" {
 			continue
 		}
-		raw, ok := c.RawSeconds(cap.startTimeMs)
-		if !ok {
-			continue
-		}
-		cands = append(cands, cand{rawStart: raw, norm: norm})
-	}
-	if len(cands) < minCalibrationMatches {
-		return false
-	}
-	var deltas []float64
-	for _, hl := range c.hubLines {
-		bestIdx := -1
-		bestScore := 0.0
-		bestDelta := 0.0
-		for i := range cands {
-			if cands[i].used {
-				continue
-			}
-			delta := hl.start - cands[i].rawStart
-			if math.Abs(delta) > maxOffsetCorrectionSec {
-				continue
-			}
-			score := alignmentSimilarity(hl.norm, cands[i].norm)
-			if score >= 0.6 && score > bestScore {
-				bestScore = score
-				bestIdx = i
-				bestDelta = delta
-			}
-		}
-		if bestIdx >= 0 {
-			cands[bestIdx].used = true
-			deltas = append(deltas, bestDelta)
+		if raw, ok := c.RawSeconds(cap.startTimeMs); ok {
+			timedCands = append(timedCands, cand{rawStart: raw, norm: norm})
+		} else if !anchor.IsZero() && !cap.seenAt.IsZero() {
+			arrivalCands = append(arrivalCands, cand{rawStart: cap.seenAt.Sub(anchor).Seconds(), norm: norm})
 		}
 	}
-	if len(deltas) < minCalibrationMatches {
-		return false
+	fit := func(cands []cand, current float64) (float64, bool) {
+		if len(cands) < minCalibrationMatches {
+			return current, false
+		}
+		var deltas []float64
+		for _, hl := range c.hubLines {
+			bestIdx := -1
+			bestScore := 0.0
+			bestDelta := 0.0
+			for i := range cands {
+				if cands[i].used {
+					continue
+				}
+				delta := hl.start - cands[i].rawStart
+				if math.Abs(delta) > maxOffsetCorrectionSec {
+					continue
+				}
+				score := alignmentSimilarity(hl.norm, cands[i].norm)
+				if score >= 0.6 && score > bestScore {
+					bestScore = score
+					bestIdx = i
+					bestDelta = delta
+				}
+			}
+			if bestIdx >= 0 {
+				cands[bestIdx].used = true
+				deltas = append(deltas, bestDelta)
+			}
+		}
+		if len(deltas) < minCalibrationMatches {
+			return current, false
+		}
+		slices.Sort(deltas)
+		mid := len(deltas) / 2
+		var med float64
+		if len(deltas)%2 == 1 {
+			med = deltas[mid]
+		} else {
+			med = (deltas[mid-1] + deltas[mid]) / 2.0
+		}
+		med = math.Max(-maxOffsetCorrectionSec, math.Min(maxOffsetCorrectionSec, roundMillis(med)))
+		if math.Abs(med-current) < 0.05 {
+			return current, false
+		}
+		return med, true
 	}
-	slices.Sort(deltas)
-	mid := len(deltas) / 2
-	var med float64
-	if len(deltas)%2 == 1 {
-		med = deltas[mid]
-	} else {
-		med = (deltas[mid-1] + deltas[mid]) / 2.0
+	changed := false
+	if next, ok := fit(timedCands, c.offsetSec); ok {
+		c.offsetSec = next
+		changed = true
 	}
-	med = math.Max(-maxOffsetCorrectionSec, math.Min(maxOffsetCorrectionSec, roundMillis(med)))
-	if math.Abs(med-c.offsetSec) < 0.05 {
-		return false
+	if next, ok := fit(arrivalCands, c.arrivalOffsetSec); ok {
+		c.arrivalOffsetSec = next
+		changed = true
 	}
-	c.offsetSec = med
-	return true
+	return changed
 }
 
 func normalizeAlignmentText(s string) string {

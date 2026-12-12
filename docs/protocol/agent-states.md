@@ -46,8 +46,8 @@ marks.
   `delegating` one: the assistant is still deciding whether it may answer it, or it waits with its task's supervisor,
   until it is first handed to the owner. A card its task's supervisor holds (a permission, a plan, or a parsed terminal
   question routed to it, kind `screen`) is not even listed, and the clients offer no way to answer it; a session whose
-  pending cards are all so held is no row, the terminal dialog behind a held screen card included (the owner confirmed
-  this case of D11 on 2026-11-23).
+  pending cards are all so held is no row, the terminal dialog behind a held screen card included.
+
 - **The state does not change**: a session whose only cards are held stays `needs_you` (`agentState` in
   `server/internal/assistant/fleet.go` marks a session with any pending card so). The counts leave it out; the state
   does not.
@@ -162,6 +162,12 @@ Deciding "Needs you" / "done" and pushing are the hub's existing logic (based on
 - **opencode** (`docs/integrations/opencode.md`): herdr's opencode plugin reports `working` (turn start, tool execution, after a permission answer), `blocked` (`permission.asked`, `question.asked`, errors) and `idle` (turn end).
   With Persona's plugin installed, the plugin also reports `blocked` while it's waiting on a permission card (or a question that can only be answered in the terminal); node combines both: herdr's word stands, and the plugin saying `blocked` counts as "Needs you".
 - **pi** (`docs/integrations/pi.md`): same; the extension having a card waiting on the phone counts as "Needs you".
+- **Cursor CLI** (`server/internal/node/cursor_pane.go`, `cursorStatus`): herdr's word, corrected by the turn Persona's
+  Cursor hooks report. Between beforeSubmitPrompt and stop the row is `working` even when herdr reads the screen as
+  idle, unless the transcript has since written `turn_ended`; a `blocked` while the hooks say no turn runs (after a stop,
+  or before the first prompt) is an answered approval's words still on screen and reads `idle`. Without hooks, a linked
+  transcript written in the last 20 seconds that has not ended its turn reads `working`. A real approval box becomes a
+  permission card (`cursorask.go`).
 - **Unrecognized agents** (`gemini`, `amp`…): used to be dropped entirely; now listed as a terminal-only row (`docs/integrations/opencode.md` ("Terminal rows for other agents")). The state is herdr's, so when it's stuck in a confirm box the phone shows "Needs you",
   but there's no card to answer (the hub doesn't parse screens of TUIs it doesn't know); answer it on the terminal page.
 
@@ -257,7 +263,7 @@ State computation takes it into account: **done**, or **blocked on something the
 for a decision you need to make, the hub opens a question card, so it's `needs_you`. Anything not triaged (just stopped, model failure, can't tell) stays `unread`.
 There is only one set of colors: `apple/Shared/StatusPalette.swift`, shared by the App, the watch and Live Activities (`docs/apple/ios.md` ("Design language")).
 The Agents list also has "Waiting": the state is Seen, but a `/loop` hasn't fired yet (`Session.isWaiting`), so a new message will come. Sessions whose background commands / sub-Agents are still running are counted as Working directly by the hub (#2228, `backgroundState`) and no longer go into Waiting; the assistant chat's background tasks and Monitor are always running and don't count.
-A long-running process started in the background (such as a dev server) keeps the Agent Working until it exits (node stops listing background tasks older than 24 hours). Stop on such a session, once its turn is over, interrupts nothing: the node presses the Escape as always and answers `turn_over_background`, so the app says the turn had ended and the background work still runs instead of "Interrupted" (#10828); ending the background work itself is done in the terminal. Turn-end decisions such as the "done" push and hub self-update look at the host state and aren't affected by this.
+A long-running process started in the background (such as a dev server) keeps the Agent Working until it exits (node stops listing background tasks older than 24 hours). Stop on such a session, once its turn is positively over, presses no Escape into the idle box (#10827) and answers `turn_over_background`, so the app says the turn had ended and the background work still runs instead of "Interrupted" (#10828); ending the background work itself is done in the terminal. Turn-end decisions such as the "done" push and hub self-update look at the host state and aren't affected by this.
 
 ### Background workflows and Monitor (#2935)
 

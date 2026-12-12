@@ -1,6 +1,6 @@
 {
   "name": "task_plan",
-  "description": "Plan work. Main/lead, readonly, user_requested, preapproved start now. Other tasks and owner steps wait for 开始. Queued≠started. Edits require write mode and readonly=false. Honor org readonly. Explicit repo URL/path wins; skip lookup for non-repo work; not a required preflight. Rules: persona-work references/task-plan.md.\n\n`wait_seconds` observes up to 50s after dispatch, inline: `completed` (this input's `reply`), `question` (pending `interaction_id`), `timeout`/`cancelled`/`unavailable`/`interrupted`/`failed`, known input/session ids. Never answers questions, accepts tasks, resends or cancels. `task_review` supervision applies. Older nodes time out, never an unrelated reply. Only immediately dispatchable one-task plans wait.",
+  "description": "Main/lead, readonly, user_requested, preapproved start now. Others/owner steps need 开始. Queued≠started. Edits: readonly=false. Honor org readonly. Explicit repo URL/path wins. Optional lookup only for repo work. See persona-work references/task-plan.md.\n\nwait_seconds only observes one immediate task dispatch inline ≤50s: completed(this input's reply), question(pending interaction_id), timeout/cancelled/unavailable/interrupted/failed, known input/session IDs. Never answers questions, accepts tasks, resends, cancels. task_review supervision applies. Older nodes time out (no wrong reply).",
   "input_schema": {
     "type": "object",
     "required": [
@@ -15,6 +15,10 @@
       "supervisor": {
         "type": "string",
         "description": "leader id; omit: planner"
+      },
+      "preview_parents": {
+        "type": "boolean",
+        "description": "Read-only parent candidates + evidence"
       },
       "tasks": {
         "type": "array",
@@ -43,6 +47,13 @@
               "type": "string",
               "description": "goal, bounds, facts"
             },
+            "agent_notes": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Rule slugs to include in full"
+            },
             "skip_project_memory": {
               "type": "boolean",
               "description": "default false; true: no project/direction memory in prompt"
@@ -52,8 +63,7 @@
               "description": "id/alias"
             },
             "machine": {
-              "type": "string",
-              "description": "machine id"
+              "type": "string"
             },
             "machine_policy": {
               "type": "string",
@@ -105,7 +115,7 @@
             },
             "cwd": {
               "type": "string",
-              "description": "abs or ~/ dir"
+              "description": "绝对路径或 ~/；空间可省略"
             },
             "workspace": {
               "type": [
@@ -258,8 +268,7 @@
               "description": "legacy alias"
             },
             "host": {
-              "type": "string",
-              "description": "agy or engine"
+              "type": "string"
             },
             "model": {
               "type": "string",
@@ -308,8 +317,7 @@
               "description": "needs findings"
             },
             "readonly": {
-              "type": "boolean",
-              "description": "true: no writes"
+              "type": "boolean"
             },
             "work_mode": {
               "type": "string",
@@ -333,7 +341,7 @@
             },
             "user_requested": {
               "type": "boolean",
-              "description": "only if the user's last message asked"
+              "description": "only if user's last message asked"
             },
             "owner_step": {
               "type": "string",
@@ -373,7 +381,7 @@
             },
             "continues": {
               "type": "string",
-              "description": "original todo id; needs continues_why"
+              "description": "same delivery; original todo id + continues_why"
             },
             "scope_revision": {
               "type": "string",
@@ -427,6 +435,7 @@
             },
             "audience": {
               "type": "string",
+              "description": "autonomous: caller; human: owner review",
               "enum": [
                 "human",
                 "autonomous"
@@ -437,14 +446,14 @@
             },
             "part_of": {
               "type": "string",
-              "description": "parent request todo"
+              "description": "matter root for separately accepted work"
             },
             "after": {
               "type": "array",
               "items": {
                 "type": "string"
               },
-              "description": "prerequisite pieces"
+              "description": "start prerequisites only"
             },
             "todo_id": {
               "type": "string",
@@ -464,12 +473,10 @@
                 "standard",
                 "fast",
                 "ultrafast"
-              ],
-              "description": "speed: standard/fast/ultrafast"
+              ]
             },
             "effort": {
-              "type": "string",
-              "description": "omit: default"
+              "type": "string"
             }
           }
         }

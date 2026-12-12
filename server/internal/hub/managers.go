@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
@@ -88,9 +89,9 @@ type managerInfo struct {
 	Version        string `json:"version,omitempty"`
 	PendingRestart bool   `json:"pending_restart,omitempty"`
 	// Switch is the manager's switch object (manager-handover.md §11), redacted: codes and counts only.
-	Switch   *updatelayers.RedactedSwitch `json:"switch,omitempty"`
-	Since    *time.Time                   `json:"since,omitempty"`     // connected since (online only)
-	LastSeen *time.Time                   `json:"last_seen,omitempty"` // last connected (offline: "last synced")
+	Switch   *assistantwire.RedactedSwitchStatus `json:"switch,omitempty"`
+	Since    *time.Time                          `json:"since,omitempty"`     // connected since (online only)
+	LastSeen *time.Time                          `json:"last_seen,omitempty"` // last connected (offline: "last synced")
 	// Installing: made with POST /api/v1/managers, its code not traded yet; until when the code is good (a time past:
 	// it expired, and POST …/code gives a new one). Dropped db.ManagerInstallKept after it expired.
 	Installing *time.Time `json:"installing,omitempty"`
@@ -114,6 +115,11 @@ type managerInfo struct {
 	IntegrationsProjectionV1 bool `json:"integrations_projection_v1,omitempty"`
 	CapabilitiesCatalogV1    bool `json:"capabilities_catalog_v1,omitempty"`
 	FeedTail                 bool `json:"feed_tail,omitempty"`
+	// Report false explicitly so reconnects can withdraw a feature and clients can distinguish older hubs.
+	AssistantSegments       bool `json:"assistant_segments"`
+	AssistantDirectionClear bool `json:"assistant_direction_clear"`
+	// UIPlacementsV1 is this manager's private placement read/write support on its current connection.
+	UIPlacementsV1 bool `json:"ui_placements_v1,omitempty"`
 	// TasksContractsV1 is this manager's active Core Task contract.
 	TasksContractsV1 bool `json:"tasks_contracts_v1,omitempty"`
 	// TasksWriteRoutesV1 is this manager's active Core Task command surface.
@@ -126,6 +132,10 @@ type managerInfo struct {
 	ExtensionInfoAccessScoped bool `json:"extension_info_access_scoped,omitempty"`
 	// ModuleFeatures lists the connected assistant's "modules" marker and active "module.<id>" flags.
 	ModuleFeatures []string `json:"module_features,omitempty"`
+	// SessionsContentSearch: it is online and named devicewire.ContentSearchCapability in its hello, so
+	// GET /api/v1/sessions/content-search sent to this manager (named, or as the default) fans sessions.search out
+	// to its own computers (#757 step 2 PR D). Absent while it is offline or from before this PR.
+	SessionsContentSearch bool `json:"sessions_content_search,omitempty"`
 }
 
 // defaultManager is the manager the entries that belong to none go to (Siri, the shortcuts, the assistant page as
@@ -209,7 +219,11 @@ func (h *Hub) managerList(ctx context.Context) ([]managerInfo, error) {
 			m.TasksDecisionLaterV1 = p.offersTaskDecisionLater()
 			m.TasksSearchV1 = p.offersTaskSearch()
 			m.ExtensionInfoAccessScoped = slices.Contains(p.Capabilities, assistantwire.CapabilityExtensionInfoAccessScoped)
+			m.AssistantSegments = slices.Contains(p.Capabilities, assistantwire.CapabilityAssistantSegments)
+			m.AssistantDirectionClear = slices.Contains(p.Capabilities, assistantwire.CapabilityAssistantDirectionClear)
+			m.UIPlacementsV1 = slices.Contains(p.Capabilities, assistantwire.CapabilityUIPlacementsV1)
 			m.ModuleFeatures = h.managerModuleFeatures(p)
+			m.SessionsContentSearch = slices.Contains(p.Capabilities, devicewire.ContentSearchCapability)
 		}
 		if m.Builtin {
 			// Not hidden while it is used: the default, a computer of its own, or something in its inbox that needs
@@ -263,25 +277,28 @@ func (h *Hub) devicesOwner() string {
 	return assistantwire.AssistantID
 }
 
-// validateDevicesOwner checks the persisted role. An identity can be enrolled after the Hub starts.
 func (h *Hub) validateDevicesOwner(ctx context.Context) error {
-	id := h.cfg.DevicesOwner
+	return h.validateFixedManager(ctx, "devices_owner", h.cfg.DevicesOwner)
+}
+
+// validateFixedManager checks the persisted role. An identity can be enrolled after the Hub starts.
+func (h *Hub) validateFixedManager(ctx context.Context, field, id string) error {
 	if id == "" {
 		return nil
 	}
 	if !busManagerID.MatchString(id) {
-		return fmt.Errorf("devices_owner %q is not a valid manager ID", clip(id, 64))
+		return fmt.Errorf("%s %q is not a valid manager ID", field, clip(id, 64))
 	}
 	s := h.managerStore()
 	if s == nil {
-		return errors.New("devices_owner cannot be checked without the manager store")
+		return fmt.Errorf("%s cannot be checked without the manager store", field)
 	}
 	ident, err := s.BusIdentityByID(ctx, id)
 	if err != nil {
-		return fmt.Errorf("check devices_owner %q: %w", id, err)
+		return fmt.Errorf("check %s %q: %w", field, id, err)
 	}
 	if ident != nil && ident.Role != bus.RoleManager {
-		return fmt.Errorf("devices_owner %q requires a manager identity", id)
+		return fmt.Errorf("%s %q requires a manager identity", field, id)
 	}
 	return nil
 }
@@ -370,14 +387,13 @@ func init() {
 	})
 }
 
-// updateManagerStatus commits the update only if this connection still represents the manager. The caller can
-// invalidate the roster after the lock is released.
+// updateManagerStatus commits the update only if this connection still represents the manager.
 func (h *Hub) updateManagerStatus(c *busConn, status assistantwire.ManagerStatus) bool {
 	capabilities, _ := capabilityList(status.Capabilities)
 	modules, _ := capabilityList(status.ModuleFeatures)
 	h.bus.mu.Lock()
-	defer h.bus.mu.Unlock()
 	if h.bus.current[c.ident.ID] != c {
+		h.bus.mu.Unlock()
 		return false
 	}
 	current := c.presence
@@ -391,12 +407,17 @@ func (h *Hub) updateManagerStatus(c *busConn, status assistantwire.ManagerStatus
 		next.Features = replaceModuleFeatures(current.Features, modules)
 	}
 	if current.sameStatus(next) {
+		h.bus.mu.Unlock()
 		return false
 	}
 	c.presence.PendingRestart = next.PendingRestart
 	c.presence.Switch = next.Switch
 	c.presence.Capabilities = next.Capabilities
 	c.presence.Features = next.Features
+	h.bus.mu.Unlock()
+	if !slices.Equal(disabledNodeModules(current.Features), disabledNodeModules(next.Features)) {
+		go h.pushNodeFeatures(c.ident.ID)
+	}
 	return true
 }
 
@@ -741,6 +762,9 @@ func (h *Hub) managerRoutes(api *http.ServeMux) {
 			}
 		}
 		h.managersChanged()
+		if req.Default != nil {
+			go h.pushNodeFeatures("")
+		}
 		if req.Name != nil || req.Default != nil {
 			h.managerUpdated(id) // its prompts name the assistant (Hello.AssistantName)
 		}
@@ -842,6 +866,9 @@ func (h *Hub) managerRoutes(api *http.ServeMux) {
 			return
 		case id == h.devicesOwner():
 			writeErrCode(w, http.StatusConflict, "devices_owner", i18n.Err("hub-admin_machines.devices_owner"))
+			return
+		case id == h.uiPlacementsOwner():
+			writeErrCode(w, http.StatusConflict, "ui_placements_owner", i18n.Err("hub-admin_machines.ui_placements_owner"))
 			return
 		}
 		// Installed or not, its codes and then its identity go in one transaction (DeleteBusIdentity): a join that

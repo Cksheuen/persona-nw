@@ -85,6 +85,66 @@ function uploadedMillis(object) {
   return object.uploaded instanceof Date ? Math.floor(object.uploaded.getTime() / 1000) * 1000 : NaN;
 }
 
+const HTTP_MONTHS = {
+  Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5,
+  Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11,
+};
+const IMF_FIXDATE = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT$/;
+const RFC850_DATE = /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (\d{2})-(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-(\d{2}) (\d{2}):(\d{2}):(\d{2}) GMT$/;
+const ASCTIME_DATE = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) ( \d|\d{2}) (\d{2}):(\d{2}):(\d{2}) (\d{4})$/;
+
+// Strict RFC 9110 §5.6.7 HTTP-date parser returning UTC milliseconds or NaN.
+function parseHttpDate(raw) {
+  let day, monthName, year, hour, min, sec;
+  let m = IMF_FIXDATE.exec(raw);
+  if (m) {
+    day = Number(m[1]);
+    monthName = m[2];
+    year = Number(m[3]);
+    hour = Number(m[4]);
+    min = Number(m[5]);
+    sec = Number(m[6]);
+  } else if ((m = RFC850_DATE.exec(raw))) {
+    day = Number(m[1]);
+    monthName = m[2];
+    const yy = Number(m[3]);
+    year = yy >= 70 ? 1900 + yy : 2000 + yy;
+    hour = Number(m[4]);
+    min = Number(m[5]);
+    sec = Number(m[6]);
+  } else if ((m = ASCTIME_DATE.exec(raw))) {
+    monthName = m[1];
+    day = Number(m[2].trim());
+    hour = Number(m[3]);
+    min = Number(m[4]);
+    sec = Number(m[5]);
+    year = Number(m[6]);
+  } else {
+    return NaN;
+  }
+  const month = HTTP_MONTHS[monthName];
+  if (month === undefined || hour > 23 || min > 59 || sec > 59) return NaN;
+  const ms = Date.UTC(year, month, day, hour, min, sec);
+  const d = new Date(ms);
+  if (d.getUTCFullYear() !== year || d.getUTCMonth() !== month || d.getUTCDate() !== day) return NaN;
+  return ms;
+}
+
+// RFC 9110 §13.1.5: If-Range holds a single strong entity-tag or an HTTP-date matching Last-Modified.
+function ifRangeMatches(header, object) {
+  if (typeof header !== "string") return false;
+  const raw = header.trim();
+  if (!raw) return false;
+  if (raw.startsWith('"') || raw.startsWith("W/") || raw.startsWith("w/")) {
+    if (raw.startsWith("W/") || raw.startsWith("w/")) return false;
+    if (!object.httpEtag || object.httpEtag.startsWith("W/") || object.httpEtag.startsWith("w/")) return false;
+    return raw === object.httpEtag;
+  }
+  const parsed = parseHttpDate(raw);
+  const uploaded = uploadedMillis(object);
+  return !Number.isNaN(parsed) && !Number.isNaN(uploaded) && parsed === uploaded;
+}
+
 // RFC 9110 §13.2.2 evaluation for conditional HEAD requests against R2 head metadata.
 // Returns 412, 304, or 0 when all preconditions pass.
 function headPreconditionStatus(headers, object) {
@@ -141,11 +201,23 @@ async function serveDownload(request, env, name, version) {
     if (!slot) return new Response("not found", { status: 404 });
     key = `${slot}/${name}`;
   }
-  const ranged = request.method === "GET" && request.headers.has("range");
-  const object = request.method === "HEAD"
+  const ifRange = request.headers.get("if-range");
+  let ranged = request.method === "GET" && request.headers.has("range");
+  if (ranged && ifRange !== null) {
+    const head = await env.DL.head(key);
+    if (!head) return new Response("not found", { status: 404 });
+    ranged = ifRangeMatches(ifRange, head);
+  }
+  let object = request.method === "HEAD"
     ? await env.DL.head(key)
     : await env.DL.get(key, { onlyIf: request.headers, ...(ranged ? { range: request.headers } : {}) });
   if (!object) return new Response("not found", { status: 404 });
+  if (ranged && ifRange !== null && "body" in object && object.body && !ifRangeMatches(ifRange, object)) {
+    await object.body.cancel?.();
+    ranged = false;
+    object = await env.DL.get(key, { onlyIf: request.headers });
+    if (!object) return new Response("not found", { status: 404 });
+  }
   const headers = new Headers();
   object.writeHttpMetadata(headers);
   if (!headers.has("content-type")) headers.set("content-type", name.endsWith(".json") ? "application/json" : "application/gzip");

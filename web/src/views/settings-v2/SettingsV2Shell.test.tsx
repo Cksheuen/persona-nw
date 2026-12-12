@@ -27,6 +27,7 @@ import { resetModulesForTest } from "../../core/module-host";
 import { forgetModuleSwitches, MODULE_SWITCH_KEY } from "../../core/module-switch";
 import { initI18n } from "../../i18n";
 import { loadPages } from "../../lib/lazy-page";
+import { chooseManager, resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
 import { clearBinding, getConfigured, isShortcutsHeld, resetAllBindings } from "../../lib/shortcuts";
 import { readSettingsFocusMode, writeSettingsFocusMode } from "../../lib/settings/focus-mode";
 import { readSettingsScrollMode, writeSettingsScrollMode } from "../../lib/settings/scroll-mode";
@@ -102,6 +103,7 @@ afterEach(async () => {
   act(() => root.unmount());
   appShell.remove();
   resetModulesForTest();
+  resetManagerChoice();
   resetAllBindings();
   localStorage.clear();
   forgetModuleSwitches();
@@ -114,10 +116,10 @@ afterEach(async () => {
 });
 
 describe("Settings v2 information architecture", () => {
-  it.each(["en", "zh-Hans", "ja"])("keeps 17 categories in four groups with zero compound labels or collisions in %s", async (lang) => {
+  it.each(["en", "zh-Hans", "ja"])("keeps 18 categories in four groups with zero compound labels or collisions in %s", async (lang) => {
     await initI18n(lang);
     expect(V2_GROUPS).toHaveLength(4);
-    expect(V2_CATEGORIES).toHaveLength(17);
+    expect(V2_CATEGORIES).toHaveLength(18);
     expect(V2_CATEGORIES.filter(({ group }) => group === "system").map(({ id }) => id)).toEqual(["devices", "hub", "labs"]);
 
     const groupNames = new Set(V2_GROUPS.map((g) => groupLabel(g)));
@@ -165,7 +167,7 @@ describe("Settings v2 shell behavior", () => {
     expect(appShell.hasAttribute("data-settings-focused")).toBe(false);
     expect(host.querySelectorAll("[data-settings-nav-group]")).toHaveLength(4);
     const navTabs = [...host.querySelectorAll<HTMLButtonElement>("[data-settings-v2-tab]")];
-    expect(navTabs).toHaveLength(17);
+    expect(navTabs).toHaveLength(18);
     // Sidebar items expose each category's concise mental-model summary on hover (categoryHint, never repeating label).
     for (const cat of V2_CATEGORIES) {
       const tab = host.querySelector<HTMLButtonElement>(`[data-settings-v2-tab="${cat.id}"]`)!;
@@ -361,7 +363,7 @@ describe("Settings v2 shell behavior", () => {
     expect(filterBtn.getAttribute("aria-pressed")).toBe("true");
     const filteredTabs = [...host.querySelectorAll<HTMLElement>("[data-settings-v2-tab]")].map((el) => el.dataset.settingsV2Tab);
     expect(filteredTabs).toContain("appearance");
-    expect(filteredTabs.length).toBeLessThan(17);
+    expect(filteredTabs.length).toBeLessThan(18);
   });
 
   it("defaults to paginated mode and lazily mounts sections in optional continuous-scroll mode", async () => {
@@ -390,7 +392,7 @@ describe("Settings v2 shell behavior", () => {
     const stream = host.querySelector("[data-settings-v2-stream]");
     expect(stream).not.toBeNull();
     expect(host.querySelectorAll("[data-settings-v2-stream-group]")).toHaveLength(4);
-    expect(host.querySelectorAll("[data-settings-v2-stream-section]")).toHaveLength(17);
+    expect(host.querySelectorAll("[data-settings-v2-stream-section]")).toHaveLength(18);
 
     // Progressive mounting: only initial category ('appearance') is mounted; off-screen 'shortcuts' stays placeholder
     expect(host.querySelector('[data-settings-v2-stream-section="appearance"]')?.getAttribute("data-settings-v2-mounted")).toBe("true");
@@ -409,6 +411,81 @@ describe("Settings v2 shell behavior", () => {
     await flush();
     expect(readSettingsScrollMode()).toBe(false);
     expect(host.querySelector("[data-settings-v2-stream]")).toBeNull();
+  });
+
+  async function openSettings(url: string) {
+    history.replaceState(null, "", url);
+    await act(async () => root.render(<SettingsV2Shell onToggleSidebar={() => {}} />));
+  }
+
+  async function leaveSettings() {
+    history.replaceState(null, "", "/persona");
+    await act(async () => root.render(null));
+  }
+
+  it("reopens the last desktop category without pushing history or losing Safe UI", async () => {
+    await openSettings("/settings");
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-settings-v2-tab="shortcuts"]')!.click());
+    await leaveSettings();
+    const length = history.length;
+    await openSettings("/settings/?safe_ui=1");
+    expect(location.pathname + location.search).toBe("/settings?tab=shortcuts&safe_ui=1");
+    expect(history.length).toBe(length);
+    expect(host.querySelector('[data-settings-row="shortcuts-all"]')).not.toBeNull();
+  });
+
+  it.each([
+    ["?tab=models&view=uses", '[data-models-page="uses"]'],
+    ["?tab=hub&page=recovery", '[data-settings-v2-page="hub-recovery"]'],
+    ["?tab=automation&sub=admission", '[data-settings-v2-page="automation-admission"]'],
+  ])("restores the page shown by %s", async (search, selector) => {
+    setRosterDefault("assistant");
+    vi.stubGlobal("fetch", async () => new Response(null, { status: 404 }));
+    await openSettings(`/settings${search}`);
+    expect(host.querySelector(selector)).not.toBeNull();
+    await leaveSettings();
+    await openSettings("/settings");
+    expect(host.querySelector(selector)).not.toBeNull();
+  });
+
+  it.each(["/settings?tab=general", "/settings/appearance", "/settings#theme", "/settings?page=recovery"])(
+    "leaves the explicit destination %s alone", async (destination) => {
+      await openSettings("/settings?tab=shortcuts");
+      await leaveSettings();
+      await openSettings(destination);
+      expect(location.pathname + location.search + location.hash).toBe(destination);
+      expect(host.querySelector('[data-settings-row="shortcuts-all"]')).toBeNull();
+    },
+  );
+
+  it("does not reopen another assistant's integration after leaving Settings", async () => {
+    await openSettings("/settings?tab=integrations&integration=builtin:mail");
+    await leaveSettings();
+    chooseManager("work");
+    await openSettings("/settings");
+    expect(location.search).toBe("?tab=integrations");
+  });
+
+  it("remembers the settled integration, never a conflicting link or sign-in return", async () => {
+    await openSettings("/settings/connectors/mail?code=auth&state=nonce");
+    await leaveSettings();
+    await openSettings("/settings?tab=integrations&manager=work&integration=ext:demo@other");
+    await leaveSettings();
+    await openSettings("/settings");
+    expect(location.search).toBe("?tab=integrations&integration=builtin%3Amail");
+  });
+
+  it("stays on the phone index after backing out of a restored page", async () => {
+    mediaState.phone = true;
+    await openSettings("/settings?tab=shortcuts");
+    await leaveSettings();
+    await openSettings("/settings");
+    expect(host.querySelector('[data-settings-row="shortcuts-all"]')).not.toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>("header button")!.click());
+    expect(host.querySelector("[data-settings-v2-mobile-list]")).not.toBeNull();
+    await leaveSettings();
+    await openSettings("/settings");
+    expect(host.querySelector("[data-settings-v2-mobile-list]")).not.toBeNull();
   });
 
   it("renders crisp mobile category list and detail back stack on narrow viewports", async () => {
@@ -569,7 +646,7 @@ describe("Settings v2 shell behavior", () => {
 
     // Filter turns off automatically, hidden section mounts in the DOM, and sidebar highlights shortcuts.
     expect(host.querySelector<HTMLButtonElement>("[data-settings-modified-filter]")?.getAttribute("aria-pressed")).toBe("false");
-    expect(host.querySelectorAll("[data-settings-v2-stream-section]")).toHaveLength(17);
+    expect(host.querySelectorAll("[data-settings-v2-stream-section]")).toHaveLength(18);
     expect(host.querySelector('[data-settings-v2-stream-section="shortcuts"]')?.getAttribute("data-settings-v2-mounted")).toBe("true");
     expect(host.querySelector('[data-settings-v2-tab="shortcuts"]')?.getAttribute("aria-current")).toBe("page");
   });
@@ -634,6 +711,7 @@ describe("Settings v2 shell behavior", () => {
 
     expect(location.search).toBe("?tab=memory");
     expect(host.querySelector('[data-settings-v2-tab="memory"]')?.getAttribute("aria-current")).toBe("page");
+    expect(JSON.parse(localStorage.getItem("persona.settings.lastPage")!)).toMatchObject({ href: "/settings?tab=memory" });
 
     await act(async () => host.querySelector<HTMLButtonElement>("[data-settings-scroll-mode-toggle]")!.click());
     await flush();

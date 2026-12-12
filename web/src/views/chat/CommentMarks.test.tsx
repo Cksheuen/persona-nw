@@ -306,7 +306,9 @@ describe("selected transcript text actions", () => {
     expect([...bar.querySelectorAll("button")].map((action) => action.getAttribute("aria-label") ?? action.textContent)).not.toContain(t("chat-messageactions.quote"));
     expect(bar.children).toHaveLength(1);
     const side = button(t("side-question.action"));
-    expect(side?.parentElement).toBe(button(t("chat-comments.copy_selection"))?.parentElement);
+    const row = side?.closest("[data-selection-toolbar-actions]");
+    expect(row).toBeTruthy();
+    expect(button(t("chat-comments.copy_selection"))?.closest("[data-selection-toolbar-actions]")).toBe(row);
     await act(async () => side!.click());
     expect(sideQuestion).toHaveBeenCalledWith(expect.objectContaining({ text: "this exact", source: { label: `Chat ${draftKey}`, url: "/s/box/chat?at=reply%230" } }));
     expect(getQuotes(draftKey).list).toEqual([]);

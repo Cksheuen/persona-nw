@@ -157,6 +157,12 @@ func (s *Service) takeOver(ctx context.Context, conversation string, t *PlanTask
 	if !readonly {
 		return nil
 	}
+	if why != "" && why != "continuation" && cmp.Or(t.Permission, "default") == "default" {
+		if pred, ok := s.todoPredecessor(ctx, todo); ok && s.continuationExecuteApproved(ctx, todo, pred) {
+			t.ReadonlyOwnerApproved = true
+			return nil
+		}
+	}
 	if t.ReadonlyScopeChange, err = taskapp.CheckReadonlyReuse(id, why, t.CallerPermission, t.Capability); err == nil && t.ReadonlyScopeChange {
 		t.ReadonlyOwnerApproved = ownerStarts(ctx)
 		if !t.ReadonlyOwnerApproved {

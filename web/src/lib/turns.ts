@@ -1,4 +1,4 @@
-import { FILE_RE, PERSONA_SERVERS, canonicalTool, replaceContextBlocks, type ContextBlockSpan } from "./compatibility";
+import { FILE_RE, canonicalTool, replaceContextBlocks, type ContextBlockSpan } from "./compatibility";
 import { unescapeContextBody } from "./context-body";
 import { splitInlineTrailer } from "./inline-mentions";
 // Items → what the chat shows (docs/apple/ios.md "Information architecture"): every user message opens a segment; the segment shows
@@ -14,6 +14,7 @@ import { injectedOf } from "./injected";
 import { markModelChanges, markReplyModels, type ModelChange, type ReplyModel } from "./model-change";
 import { backgroundFoldCategory, backgroundNewsNotice, foldsMainChatBackground, ownerVisibleBackgroundRound, receiptOf, type BackgroundFoldCategory } from "./main-chat-fold";
 import { sourceKey, sourceOf, userSourceSentinel } from "./message-source";
+import { canonicalMcpToolName, isPersonaMcpServer, readPersonaToolCall } from "./persona-tool-call";
 import { attachedAgentNotices, taskCalls } from "./task-association";
 import { addUsage, countUsage, itemUsage, markFirstUsage, type TurnUsage } from "./turn-usage";
 import type { Botmux, EvaUse, Injected, Item, MessageSource, ModelRefusal, Session, TokenUsage } from "./types";
@@ -60,7 +61,7 @@ export interface UserMessage {
   sourceInTrace?: boolean;
   /** What botmux wrapped, as the node read it (Item.botmux): drawn as written in Lark while the chip decodes (lib/botmux.ts). */
   botmux?: Botmux;
-  /** An explicitly promoted main-chat round keeps this conversation input behind its source disclosure by default. */
+  /** A promoted main-chat background round keeps its input behind its source disclosure by default. */
   promotedRelay?: boolean;
   /** Earlier than the latest compaction boundary (Item.before_compact, #18238). */
   beforeCompact?: boolean;
@@ -125,6 +126,8 @@ export interface Segment {
   /** The exchange ended in a model API error or an interruption after everything in it (turnLines, lineError): its last
    *  words are not a finished reply, and say so (cindy's "This reply did not complete", #5314). */
   cut?: boolean;
+  /** The turn is still running and a later segment owns its live activity. */
+  turnContinues?: true;
   /** A settled user turn without a visible response or an explicit closing notice. */
   emptyResponse?: boolean;
   /** The transcript recorded an assistant reply consisting of whitespace. */
@@ -529,7 +532,7 @@ export function segmentIdentity(s: Segment): string {
 
 // The first line worth showing for a tool call: the command, the file, the pattern…
 export function toolChip(use: Item): string {
-  const inp = (use.tool_input ?? {}) as Record<string, unknown>;
+  const { name = "", input: inp = {} } = readPersonaToolCall(use);
   const pick = (...keys: string[]) => {
     for (const k of keys) {
       const v = inp[k];
@@ -537,7 +540,6 @@ export function toolChip(use: Item): string {
     }
     return "";
   };
-  const name = canonicalMcpToolName(use.tool_name) ?? "";
   const tool = name.startsWith("mcp__") && !isPersonaTool(name) ? "" : name;
   const newer = ownEntry(CLAUDE_TOOL_CHIP, tool);
   let v = "";
@@ -683,15 +685,7 @@ export const TOOL_LABEL: Record<string, string> = {
   apply_patch: t("lib-turns.tool_change"),
 };
 
-const AGY_PERSONA_MCP_RE = new RegExp(`^mcp_(?:${[...PERSONA_SERVERS].join("|")})(?:_[0-9a-fA-F]{8,16})?_([a-z][a-z0-9_]*)$`);
 const AGY_TOOL_RESULT_HEADER_RE = /^(?:Created At: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\r?\nCompleted At: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})(?:\r?\n|$))+/;
-
-/** Normalize Antigravity's single-underscore Persona MCP names (`mcp_persona_<tool>`, `mcp_persona_<hex>_<tool>`) to `mcp__persona__<tool>`. */
-export function canonicalMcpToolName(name?: string): string | undefined {
-  if (!name || !name.startsWith("mcp_") || name.startsWith("mcp__")) return name;
-  const m = AGY_PERSONA_MCP_RE.exec(name);
-  return m ? `mcp__persona__${m[1]}` : name;
-}
 
 /** Strip leading Antigravity Created At / Completed At RFC3339 wrapper lines (and an immediate Output: line) from tool results. */
 export function stripToolResultTimestampHeaders(text: string): string {
@@ -713,7 +707,7 @@ export function toolLabel(rawName?: string): string {
 /** The MCP server's name as shown: Persona's own server keeps its old id `persona` (allow lists and hooks match it). */
 export function mcpServerLabel(server: string): string {
   const s = server.replace(/^plugin_/, "");
-  return PERSONA_SERVERS.has(s) ? "Persona" : s;
+  return isPersonaMcpServer(server) ? "Persona" : s;
 }
 
 /** The server part of mcp__<server>__<tool> ("mcp__<server>" alone for a server-wide request), else null. */
@@ -732,7 +726,7 @@ export function toolDisplayName(rawName?: string): string {
   const server = mcpServer(name);
   if (server === null) return name || toolLabel();
   const raw = name!.slice(5 + server.length + 2);
-  if (PERSONA_SERVERS.has(server.replace(/^plugin_/, ""))) return raw ? `Persona · ${raw.replace(/_/g, " ")}` : "Persona";
+  if (isPersonaMcpServer(server)) return raw ? `Persona · ${raw.replace(/_/g, " ")}` : "Persona";
   const tool = humanizeTool(raw);
   return tool ? `${mcpServerName(server)} · ${tool}` : mcpServerName(server);
 }
@@ -742,14 +736,11 @@ export function cardToolName(ix: { tool_name?: string; tool_title?: string }): s
   return ix.tool_title || toolDisplayName(ix.tool_name);
 }
 
-/** The MCP server ids that are Persona itself (`persona` today, `persona` if it is ever renamed; plugin_ dropped). */
-
-
 /** Whether a tool is one of Persona's own MCP tools (mcp__persona__agent_read…). */
 export function isPersonaTool(rawName?: string): boolean {
   const name = canonicalMcpToolName(rawName);
   const server = mcpServer(name);
-  return server !== null && PERSONA_SERVERS.has(server.replace(/^plugin_/, "")) && name!.length > 5 + server.length + 2;
+  return server !== null && isPersonaMcpServer(server) && name!.length > 5 + server.length + 2;
 }
 
 /** Persona's tools with a verb of their own, by their bare name (iOS PersonaToolNames + ToolPresentation.verb). */
@@ -856,13 +847,6 @@ function newTurn(id: string): Turn {
   return { id, users: [], process: [], trailing: [], ordered: [] };
 }
 
-/** Only Persona's visibility tools, not similarly named tools on unrelated MCP servers. */
-export function supervisionTool(rawName?: string): "notify_user" | "ask_user" | "supervision_finish" | "task_review" | "ask_escalate" | undefined {
-  const name = canonicalMcpToolName(rawName);
-  const bare = name?.startsWith("mcp__") && isPersonaTool(name) ? name.slice(name.lastIndexOf("__") + 2) : name;
-  return bare === "notify_user" || bare === "ask_user" || bare === "supervision_finish" || bare === "task_review" || bare === "ask_escalate" ? bare : undefined;
-}
-
 /** Visibility is round-wide and derived again after every page merge. Arguments alone never prove success. `newsFolds`:
  *  full-caliber folding, where an explicit P1 notify_user without the owner's own words is background news, not a
  *  promotion — the same reading the category makes. */
@@ -871,30 +855,40 @@ function supervisionDisposition(ordered: Item[], results: ReadonlyMap<string, It
   for (const use of ordered) {
     if (use.supervisionUser || use.supervision_user || use.fold?.supervision_user || injectedOf(use)?.level === "user") return "user";
     if (use.kind !== "tool_use") continue;
-    const name = supervisionTool(use.tool_name);
+    const { bareName: name, input } = readPersonaToolCall(use);
     if (!name) continue;
     const result = use.tool_use_id ? results?.get(use.tool_use_id) : undefined;
     if (result?.is_error) continue;
     // A waiting question is user-facing before its receipt arrives; a notify_user rings the owner unless, under full
     // folding, it is an explicit P1 notice without the owner's own words (lib/main-chat-fold.ts backgroundNewsNotice).
-    if (name === "ask_user" && (active || result) || name === "notify_user" && result && !(newsFolds && backgroundNewsNotice(use))) return "user";
+    if (name === "ask_user" && (active || result) || name === "notify_user" && result && !(newsFolds && backgroundNewsNotice(input))) return "user";
     // An internal custody-chain ask_escalate climb reports `{"background": true}`: the owner is not asked.
     if (name === "ask_escalate") {
       if (!result || receiptOf(result)?.background !== true) return "user";
       continue;
     }
-    if (!result) continue;
+    if (!result || name !== "task_review" && name !== "supervision_finish") continue;
     let receipt: { background?: boolean; visibility?: string } | undefined;
     try { receipt = JSON.parse(stripToolResultTimestampHeaders(result.text ?? "")); } catch { /* Legacy receipts carry no flags. */ }
     if (name === "task_review") {
-      const verdict = use.tool_input?.verdict;
-      if (verdict === "needs_user" || verdict === "accepted" && (use.tool_input?.user_check === true || receipt?.background !== true)) return "user";
+      const verdict = input?.verdict;
+      if (verdict === "needs_user" || verdict === "accepted" && (input?.user_check === true || receipt?.background !== true)) return "user";
     } else {
       if (receipt?.visibility === "user") return "user";
       silent ||= receipt?.visibility === "silent";
     }
   }
   return silent ? "silent" : undefined;
+}
+
+/** A successful explicit P1 notify_user without the owner's words: the round graded itself background news. */
+function sentBackgroundNews(ordered: readonly Item[], results: ReadonlyMap<string, Item>): boolean {
+  return ordered.some((use) => {
+    if (use.kind !== "tool_use" || !use.tool_use_id) return false;
+    const { bareName, input } = readPersonaToolCall(use);
+    const result = results.get(use.tool_use_id);
+    return bareName === "notify_user" && !!result && !result.is_error && backgroundNewsNotice(input);
+  });
 }
 
 export function supervisionVisible(ordered: Item[], results: ReadonlyMap<string, Item>, live: boolean, routineMainRelay = false, attentionReply?: string): boolean {
@@ -931,14 +925,14 @@ export function backgroundSource(it: Item): MessageSource | undefined {
 
 /** Full-caliber folding's round opener (lib/main-chat-fold.ts): also a scheduled task's, an extension event's or a
  *  task notice's input, which the older rules never fold on their own. An unknown kind (a meeting…) opens no round. */
-const FOLD_SOURCES: ReadonlySet<string> = new Set(["conversation", "patrol", "followup", "notice", "scheduled_task", "extension"]);
+const PROMOTED_SOURCES: ReadonlySet<string> = new Set(["conversation", "patrol", "followup", "notice", "extension"]);
 function fullFoldSource(it: Item): MessageSource | undefined {
   if (!isUserInput(it) || it.kind !== "text") return undefined;
   const injected = injectedOf(it);
   // A task notice keeps its dedicated row everywhere else; folding opens a round here so its done state can fold.
   if (injected?.kind === "task_notice") return injected.state === "done" ? { kind: "notice", title: injected.title } : undefined;
   const source = turnSource(it, injected);
-  return source && FOLD_SOURCES.has(source.kind) ? source : undefined;
+  return source && (PROMOTED_SOURCES.has(source.kind) || source.kind === "scheduled_task") ? source : undefined;
 }
 
 function isSupervisionInput(item: Item): boolean {
@@ -1158,8 +1152,13 @@ function turnLines(t: Turn, live: boolean, results?: ReadonlyMap<string, Item>, 
   const user = end?.user;
   if (end && user && !live && !waiting && !stale && !end.answer && !t.trailing.length && isOwnMessage(user) && !user.queued && !isLoopTick(user) &&
       !isLocalCommandTurn(user, end.steps) &&
-      !end.steps.some((step) => step.kind === "visualization" || (step.kind === "image" && step.item.role === "assistant") ||
-        (step.kind === "tool" && !step.result && supervisionTool(step.use.tool_name) === "supervision_finish" && step.use.tool_input?.visibility === "silent")) &&
+      !end.steps.some((step) => {
+        if (step.kind === "tool" && !step.result) {
+          const { bareName, input } = readPersonaToolCall(step.use);
+          return bareName === "supervision_finish" && input?.visibility === "silent";
+        }
+        return step.kind === "visualization" || step.kind === "image" && step.item.role === "assistant";
+      }) &&
       !(supervisionDisposition(ordered, results, false) === "silent" && !hasBackgroundReply(ordered, true))) {
     end.emptyResponse = true;
   }
@@ -1169,7 +1168,9 @@ function turnLines(t: Turn, live: boolean, results?: ReadonlyMap<string, Item>, 
     const opening = k === 0 && !seg.user && woke;
     // the work a wake opened is known by the wake: its row keeps its key from before its first step to its last
     if (opening) Object.assign(seg, { id: `seg:${woke.id}`, start: woke.ts });
-    out.push({ kind: "segment", id: opening ? `exchange-${woke.seq}` : segmentIdentity(seg), seg, live: live && k === segs.length - 1 });
+    const active = live && k === segs.length - 1;
+    if (live && !active) seg.turnContinues = true;
+    out.push({ kind: "segment", id: opening ? `exchange-${woke.seq}` : segmentIdentity(seg), seg, live: active });
   });
   for (const n of t.trailing) out.push({ kind: "notice", id: n.id, item: n });
   return out;
@@ -1211,7 +1212,12 @@ export function chatLines(items: Item[], opts: ChatLinesOptions = {}): ChatLine[
     // An absorbed round's final reply is the owner's answer: show it instead of folding it into Background activity.
     const answersOwner = round.absorbed && !round.live && hasBackgroundReply(round.ordered, false);
     const needsAttention = attentionReply !== undefined && round.ordered.some((i) => i.id === attentionReply);
-    if (fullFold && !round.ownerVisible && !answersOwner && !waitingOnOwner && !needsAttention && disposition !== "user") {
+    // A finished relay round whose final reply is substantive stays readable, as with push grading off, on the other
+    // clients and in the hub's finished push, unless the owner opted in to folding routine relay replies, the round
+    // settled silent, or the model itself graded it background news (docs/assistant/assistant.md "Background rounds").
+    const relayReply = relay && !round.live && !opts.foldRoutineRelayReplies && disposition === undefined &&
+      hasBackgroundReply(round.ordered, false) && !sentBackgroundNews(round.ordered, results);
+    if (fullFold && !round.ownerVisible && !answersOwner && !waitingOnOwner && !needsAttention && !relayReply && disposition !== "user") {
       // Undefined for anything fail-visible: such a round falls through to the older rules and stays open.
       const fold = backgroundFoldCategory({ items: round.ordered, source: round.source, results });
       if (fold) {
@@ -1224,9 +1230,10 @@ export function chatLines(items: Item[], opts: ChatLinesOptions = {}): ChatLine[
       }
     }
     if (round.ownerVisible || answersOwner || disposition === "user" || !triage && !round.live && hasBackgroundReply(round.ordered, disposition === "silent" || opts.foldRoutineRelayReplies === true && relay, attentionReply)) {
-      if (opts.main && disposition === "user" && relay) {
+      if (opts.main && !round.ownerVisible && (disposition === "user" || fullFold)) {
         for (const line of round.lines) {
-          if (line.kind === "segment" && line.seg.user?.source?.kind === "conversation") line.seg.user.promotedRelay = true;
+          const user = line.kind === "segment" ? line.seg.user : undefined;
+          if (user?.source && PROMOTED_SOURCES.has(user.source.kind)) user.promotedRelay = true;
         }
       }
       out.push(...round.lines);

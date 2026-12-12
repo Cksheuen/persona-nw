@@ -32,6 +32,7 @@ Hand part of your own task to workers: each task you give this starts a new codi
             "type": "string",
             "description": "the worker's first message: everything it needs to do the work without asking you"
           },
+          "agent_notes": {{template "shared/agent_notes_schema" .}},
           "role": {
             "type": "string",
             "enum": ["worker"],

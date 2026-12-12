@@ -22,11 +22,13 @@ import (
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/agentnaming"
-	"github.com/nwverse/persona/server/internal/assistant/chatsearch"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/sessionreview"
+	"github.com/nwverse/persona/server/internal/assistant/sharedresources"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/chatsearch"
 	"github.com/nwverse/persona/server/internal/conversationlog"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devices"
@@ -147,6 +149,10 @@ func (d *fleetDevs) Has(id string) bool {
 	defer d.mu.Unlock()
 	return d.machines[id] != nil
 }
+
+func (d *fleetDevs) NodeAnnounced(_, capability string) bool {
+	return capability == nodeproto.ParkWatch
+}
 func (d *fleetDevs) SetKeep(map[string][]string) {}
 
 func (d *fleetDevs) CallNode(_ context.Context, id, method string, params json.RawMessage) (json.RawMessage, error) {
@@ -161,6 +167,8 @@ func (d *fleetDevs) CallNode(_ context.Context, id, method string, params json.R
 	d.mu.Unlock()
 	if call == nil {
 		switch method {
+		case proto.MethodWatchCheck:
+			return json.Marshal(proto.RoutineCheckResult{ExitCode: 0, OutputHash: strings.Repeat("0", 64)})
 		case DeviceSessionsList:
 			d.mu.Lock()
 			list := append([]proto.Session(nil), n.sessions...)
@@ -2161,6 +2169,7 @@ const (
 	sessionReviewMachine  = "mac"
 	sessionReviewSource   = "source"
 	sessionReviewSourceWD = "/code/app"
+	sessionReviewPrefix   = sessionreview.ReviewIDPrefix // the review cards' ids start with it
 )
 
 type sessionReviewFixture struct {
@@ -2286,9 +2295,7 @@ func (fx *sessionReviewFixture) finish(t *testing.T, reviewer, raw, displayed st
 	waitFor(t, "the finished session-review card", func() bool {
 		for _, ix := range sessionReviewCards(fx.ft.s) {
 			if strings.Contains(ix.ReviewReport, displayed) {
-				fx.ft.s.sessionReviews.mu.Lock()
-				defer fx.ft.s.sessionReviews.mu.Unlock()
-				return len(fx.ft.s.sessionReviews.taking) == 0 // sessionReviewTurnEnded took this run before its card
+				return fx.ft.s.sessionReviewComp().TakingCountForTest() == 0 // sessionReviewTurnEnded took this run before its card
 			}
 		}
 		return false
@@ -4692,7 +4699,7 @@ func parkFor(t *testing.T, s *Service, id, what, on, until string) {
 		case parkExternalEvent:
 			kind, target, sourceURL, wake = "external_event", "the upstream release", "https://example.com/releases/next", "The upstream release is published"
 		case parkDate:
-			kind, target, wake = "date", "the agreed date", "The recorded date arrives"
+			kind, target, sourceURL, wake = "date", "the agreed date", "https://example.com/events/agreed-window", "The recorded date arrives"
 			at, err := parseParkUntil(until, time.Now())
 			if err != nil {
 				t.Fatal(err)
@@ -4796,7 +4803,7 @@ func testParkEvidence(kind, target, sourceURL, wake string) map[string]any {
 		evidence["url"], evidence["ready"] = sourceURL, true
 		evidence["contact"] = map[string]any{"channel": "GitHub review request", "url": "https://example.com/messages/43", "sender": "task supervisor",
 			"sent_at": time.Now().Add(-time.Minute).UTC().Format(time.RFC3339), "request": "Please review and merge this ready change.", "status": "sent"}
-	case "external_event":
+	case "external_event", "date":
 		evidence["url"] = sourceURL
 	}
 	return evidence
@@ -5254,3 +5261,34 @@ func (st *failTodoLoadStore) ListTodos(ctx context.Context) ([]db.TodoRow, error
 	}
 	return nil, errors.New("the todo book is unavailable")
 }
+
+// parkEvidenceArgs uses the public tool's JSON contract so these tests still
+// compile against the pre-change production code. It lives in the untagged
+// fleet testkit because both fleet- and channels_ext-shard tests reference it.
+func parkEvidenceArgs(kind string) map[string]any {
+	e := map[string]any{"kind": kind, "next_actor": "external", "target": "reviewer-a", "wake": "The named reviewer replies in the linked thread"}
+	a := map[string]any{"verdict": "parked", "reason": "The requested review is outside the Agent's control",
+		"waiting_on": "someone_else", "until": "3d", "evidence": e}
+	switch kind {
+	case "person_reply", "merge_review":
+		e["contact"] = map[string]any{"channel": "project discussion", "url": "https://example.org/messages/request-1",
+			"sender": "requester-a", "sent_at": time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano),
+			"request": "Please review the ready change and reply in this thread", "status": "sent"}
+		if kind == "merge_review" {
+			e["ready"], e["url"] = true, "https://github.com/example/project/pull/42"
+		}
+	case "external_event":
+		a["waiting_on"] = "external_event"
+		e["target"], e["url"], e["wake"] = "upstream check run 42", "https://example.org/checks/42", "The bound check run completes"
+	case "date":
+		a["waiting_on"], a["until"] = "date", time.Now().UTC().Add(72*time.Hour).Format(time.RFC3339Nano)
+		e["target"], e["wake"] = "the announced application window", "The recorded opening date arrives"
+	}
+	return a
+}
+
+// resourceDefinitionsKey and resourceMirrorKey are the shared resources' settings of the definitions and of a
+// resource's mirror, which orchestration_policy_test.go seeds (internal/assistant/sharedresources' test hooks).
+const resourceDefinitionsKey = sharedresources.DefinitionsSettingKey
+
+func resourceMirrorKey(id string) string { return sharedresources.MirrorSettingKey(id) }

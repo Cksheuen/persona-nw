@@ -83,6 +83,7 @@ struct PinnedPlace: View {
 
     @ViewBuilder private var root: some View {
         switch card.target {
+        case .messages: EmptyView() // Messages is placed through Conversation Layout.
         case .route(let route):
             ShellDestinations.place(route, path: $path, accounts: accounts)
         #if os(iOS) && canImport(PersonaNavigationSchedules)

@@ -39,16 +39,16 @@ function deps(over: Partial<ConversationMenuDeps> = {}) {
 describe("a Persona conversation's sidebar menu (iOS AssistantSidebar)", () => {
   it("offers 设为常驻, 重命名…, 归档, 复制会话 ID and 结束… for a running conversation, and never the word 置顶", () => {
     const items = conversationMenuItems(conv(), { main: false });
-    expect(items.map((i) => i.label)).toEqual(["设为常驻", "重命名…", "归档", "复制会话 ID", "结束…"]);
+    expect(items.map((i) => i.label)).toEqual(["在新标签页打开", "设为常驻", "重命名…", "归档", "复制会话 ID", "结束…"]);
     expect(items.find((i) => i.key === "end")).toMatchObject({ danger: true, confirm: "确认结束", inline: true });
   });
 
   it("gives the main conversation only 复制会话 ID and 结束…", () => {
-    expect(conversationMenuItems(conv(), { main: true }).map((i) => i.key)).toEqual(["copy", "end"]);
+    expect(conversationMenuItems(conv(), { main: true }).map((i) => i.key)).toEqual(["open-tab", "copy", "end"]);
   });
 
   it("has no 结束… once it has stopped", () => {
-    expect(conversationMenuItems(conv({ status: "offline" }), { main: false, leader: true }).map((i) => i.label)).toEqual(["取消常驻", "重命名…", "归档", "复制会话 ID"]);
+    expect(conversationMenuItems(conv({ status: "offline" }), { main: false, leader: true }).map((i) => i.label)).toEqual(["在新标签页打开", "取消常驻", "重命名…", "归档", "复制会话 ID"]);
   });
 
   it("asks a second time before pinning or unpinning, and says what moves (#6214)", () => {
@@ -135,9 +135,9 @@ describe("a Persona conversation's sidebar menu (iOS AssistantSidebar)", () => {
   it("gives the background supervisor only 复制会话 ID: it is built in, running or not (#5082)", async () => {
     const { d, calls } = deps();
     const items = conversationMenuItems(conv(), { main: false, builtIn: true }, d);
-    expect(items.map((i) => i.label)).toEqual(["复制会话 ID"]);
-    expect(conversationMenuItems(conv({ status: "offline" }), { main: false, leader: true, builtIn: true }).map((i) => i.key)).toEqual(["copy"]);
-    await items[0].onSelect();
+    expect(items.map((i) => i.label)).toEqual(["在新标签页打开", "复制会话 ID"]);
+    expect(conversationMenuItems(conv({ status: "offline" }), { main: false, leader: true, builtIn: true }).map((i) => i.key)).toEqual(["open-tab", "copy"]);
+    await items.find((i) => i.key === "copy")!.onSelect();
     expect(calls).toEqual(["copy:c1"]);
   });
 
@@ -160,8 +160,8 @@ describe("Mark as read on a conversation's row (#7356)", () => {
     try {
       expect(keys(conv({ state: "idle", status: "done" }))).not.toContain("mark-read");
       const items = conversationMenuItems(conv({ state: "unread", status: "done" }), { main: true }, d);
-      expect(items[0].key).toBe("mark-read");
-      void items[0].onSelect?.();
+      expect(items[1].key).toBe("mark-read");
+      void items[1].onSelect?.();
       expect(read).toEqual(["c1"]);
     } finally {
       setManualReadLocal(false);

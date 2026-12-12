@@ -69,10 +69,19 @@ export type RecentPlan<T> = {
 };
 
 /** Recent's rows and 等你回复's (#28535). The cap's places go to 等你回复 first, then to the running and unread chats in
- *  the list's order; what is past it folds away (`open`: shown all the same) and takes none of the `n` places either. */
-export function planRecent<T>(list: readonly T[], n: number, cap: number, kindOf: (x: T) => AlwaysKind | undefined, open: boolean): RecentPlan<T> {
-  const waiting = list.filter((x) => kindOf(x) === "waiting");
-  const rest = list.filter((x) => kindOf(x) !== "waiting");
+ *  the list's order; what is past it folds away (`open`: shown all the same) and takes none of the `n` places either.
+ *  When `separateWaiting` is false (the waiting subgroup is hidden by UI placements), waiting chats stay in `recent` as
+ *  always-shown rows so needs-you items remain visible and counted. */
+export function planRecent<T>(
+  list: readonly T[],
+  n: number,
+  cap: number,
+  kindOf: (x: T) => AlwaysKind | undefined,
+  open: boolean,
+  separateWaiting = true,
+): RecentPlan<T> {
+  const waiting = separateWaiting ? list.filter((x) => kindOf(x) === "waiting") : [];
+  const rest = separateWaiting ? list.filter((x) => kindOf(x) !== "waiting") : list;
   const over = [...waiting, ...rest.filter((x) => kindOf(x) !== undefined)].slice(cap);
   const folded: Record<AlwaysKind, number> = { waiting: 0, running: 0, unread: 0 };
   for (const x of over) folded[kindOf(x)!]++;

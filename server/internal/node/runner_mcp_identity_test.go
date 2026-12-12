@@ -179,7 +179,7 @@ func TestAdoptedRunnerLegacyAndInvalidChildStartTime(t *testing.T) {
 		t.Skip("platform reports no process start mark")
 	}
 	resetRunnerHandover(t)
-	dir, err := os.MkdirTemp("", "nho-leg-")
+	dir, err := os.MkdirTemp("/tmp", "nho-leg-") // its runners' unix socket paths stay short (macOS)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -12,8 +12,9 @@ import { cx } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { useFullText } from "./FullText";
 import { Thumb } from "./Steps";
-import { parseSupervisionPrompt, supervisionTriggerLabel, type SupervisionTask } from "./supervision-prompt";
-import { hasSystemEventSummary } from "./system-event-summary";
+import { shortenBareLinks } from "./short-links";
+import { readSupervisionPrompt, supervisionFallbackText, supervisionTriggerLabel, type SupervisionPrompt, type SupervisionTask } from "./supervision-prompt";
+import { hasSystemEventSummary, splitSystemEventSummaries } from "./system-event-summary";
 
 const SystemEventSummaryText = lazy(() => import("./SystemEventSummaryCard"));
 
@@ -111,21 +112,52 @@ function TaskSummary({ task, sid, embedded }: { task: SupervisionTask; sid: stri
   );
 }
 
-function SupervisionTasks({ tasks, sid, embedded }: { tasks: SupervisionTask[]; sid: string; embedded: boolean }) {
+function SupervisionTasks({ prompt, sid, embedded }: { prompt: SupervisionPrompt; sid: string; embedded: boolean }) {
+  const { tasks, count, stored } = prompt;
+  const linked = tasks.some((task) => task.id || task.url);
   return <div className={cx("flex min-w-0 flex-col", embedded ? "divide-y divide-line" : "gap-2")} data-supervision-summary>
     {tasks.map((task, i) => <TaskSummary key={i} task={task} sid={sid} embedded={embedded} />)}
+    {stored && (
+      // Only the digest's start reached this conversation; the whole of it is kept on the server.
+      <div className={cx("flex min-w-0 flex-col gap-0.5 text-[length:var(--chat-secondary)] text-ink-3 [overflow-wrap:anywhere]", embedded && "pt-2.5")} data-supervision-stored>
+        {count > tasks.length && <p>{t("chat-supervision.stored_more", { count: count - tasks.length })}</p>}
+        <p>{t(linked ? "chat-supervision.stored_note" : "chat-supervision.stored_note_plain")}</p>
+      </div>
+    )}
   </div>;
+}
+
+/** A supervision digest no reader understands, as words: its title once, its text, any stored summary as a card,
+ *  and never a context block or marker written for the model. */
+function SupervisionWords({ text, mid, embedded }: { text: string; mid: string; embedded: boolean }) {
+  const { title, body } = useMemo(() => supervisionFallbackText(text), [text]);
+  const summaries = useMemo(() => hasSystemEventSummary(body) ? splitSystemEventSummaries(body) : undefined, [body]);
+  const repeated = summaries?.some((part) => part.kind === "summary" && part.summary.title === title);
+  return (
+    <div className={cx("flex min-w-0 flex-col gap-1.5 [overflow-wrap:anywhere]", !embedded && !summaries && "rounded-card bg-inset p-3")} data-supervision-words>
+      {title && !repeated && <p className="text-[length:var(--chat-secondary)] font-medium text-ink">{title}</p>}
+      {summaries ? (
+        <Suspense fallback={<div className="h-16" aria-hidden="true" />}>
+          <SystemEventSummaryText text={body} mid={mid} excerptMarkdown={shortenBareLinks} />
+        </Suspense>
+      ) : body && <Markdown text={shortenBareLinks(body)} mid={mid} small compact lineBreaks />}
+    </div>
+  );
 }
 
 function TraceText({ item, mid, sid, embedded }: { item: Item; mid: string; sid: string; embedded: boolean }) {
   const full = useFullText(item, mid, sid);
-  const tasks = useMemo(() => embedded || injectedOf(item)?.state === "supervise" ? parseSupervisionPrompt(full.text) : undefined, [embedded, item, full.text]);
-  const hasSummary = !tasks && hasSystemEventSummary(full.text);
+  const supervision = embedded || injectedOf(item)?.state === "supervise" || item.source?.kind === "supervision";
+  const prompt = useMemo(() => supervision ? readSupervisionPrompt(full.text) : undefined, [supervision, full.text]);
+  const hasSummary = !supervision && hasSystemEventSummary(full.text);
   return (
     <div className="flex min-w-0 flex-col gap-1" data-items={item.id}>
-      {tasks ? (
-        <SupervisionTasks tasks={tasks} sid={sid} embedded={embedded} />
-      ) : hasSummary ? <>
+      {prompt ? (
+        <SupervisionTasks prompt={prompt} sid={sid} embedded={embedded} />
+      ) : supervision ? <>
+        <SupervisionWords text={full.text} mid={mid} embedded={embedded} />
+        {full.more}
+      </> : hasSummary ? <>
         <span className="text-[length:var(--chat-secondary)] text-ink-3">{t("chat-lines.supervision_input")}</span>
         <Suspense fallback={<div className="h-16" aria-hidden="true" />}>
           <SystemEventSummaryText text={full.text} mid={mid} />
@@ -140,17 +172,17 @@ function TraceText({ item, mid, sid, embedded }: { item: Item; mid: string; sid:
   );
 }
 
-export default function SupervisionInput({ items, mid, sid, tasks, embedded = false }: {
+export default function SupervisionInput({ items, mid, sid, prompt, embedded = false }: {
   items: Item[];
   mid: string;
   sid: string;
-  tasks?: SupervisionTask[];
+  prompt?: SupervisionPrompt;
   embedded?: boolean;
 }) {
   const text = items.filter((item) => item.kind !== "image" && (item.text?.trim() || item.full_size));
   return (
     <div className="flex min-w-0 flex-col gap-1" data-supervision-input>
-      {tasks ? <SupervisionTasks tasks={tasks} sid={sid} embedded={embedded} />
+      {prompt ? <SupervisionTasks prompt={prompt} sid={sid} embedded={embedded} />
         : text.length ? text.map((item) => <TraceText key={item.id} item={item} mid={mid} sid={sid} embedded={embedded} />)
         : items.filter((item) => item.kind === "image").map((item) => <Thumb key={item.id} item={item} mid={mid} sid={sid} />)}
     </div>

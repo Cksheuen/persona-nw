@@ -13,10 +13,6 @@ import persona.core.contracts.api.DefaultRepositoryProviders
 import persona.core.contracts.api.DirectionLeader
 import persona.core.contracts.api.DirectionNotesConflictException
 import persona.core.contracts.api.DirectionNotesResult
-import persona.core.contracts.api.ModelLedBundleApplyRequest
-import persona.core.contracts.api.ModelLedBundleApplyResult
-import persona.core.contracts.api.ModelLedBundlePreview
-import persona.core.contracts.api.ModelLedBundleSettingKey
 import persona.core.contracts.api.OrchestrationPolicy
 import persona.core.contracts.api.RepositoryBinding
 import persona.core.contracts.api.RepositoryCatalog
@@ -65,9 +61,6 @@ internal enum class SupervisionDigestMinutesField {
 internal interface AssistantSettingsApi {
     suspend fun config(): AssistantConfig
     suspend fun updateConfig(update: AssistantConfigUpdate): AssistantConfig
-    suspend fun modelLedBundlePreview(): ModelLedBundlePreview? = null
-    suspend fun applyModelLedBundle(request: ModelLedBundleApplyRequest): ModelLedBundleApplyResult =
-        throw UnsupportedOperationException("Model-led enablement bundle unavailable")
     suspend fun memory(): List<MemoryFile>
     suspend fun editMemory(name: String, edit: MemoryEdit): MemoryFile = throw UnsupportedOperationException("Memory editing unavailable")
     suspend fun deleteMemory(name: String)
@@ -99,8 +92,6 @@ internal fun AssistantManagement.settingsApi(): AssistantSettingsApi {
     return object : AssistantSettingsApi {
         override suspend fun config() = management.config()
         override suspend fun updateConfig(update: AssistantConfigUpdate) = management.updateConfig(update)
-        override suspend fun modelLedBundlePreview() = management.modelLedBundlePreview()
-        override suspend fun applyModelLedBundle(request: ModelLedBundleApplyRequest) = management.applyModelLedBundle(request)
         override suspend fun memory() = management.memoryCards()
         override suspend fun editMemory(name: String, edit: MemoryEdit) = management.editMemory(name, edit)
         override suspend fun deleteMemory(name: String) = management.deleteMemory(name)
@@ -219,13 +210,6 @@ internal data class SkillsState(
     val empty: Boolean get() = !loading && (failed || list != null) && list?.skills.isNullOrEmpty()
 }
 
-internal data class ModelLedBundleUiState(
-    val preview: ModelLedBundlePreview? = null,
-    val loading: Boolean = false,
-    val applying: Boolean = false,
-    val error: String? = null,
-)
-
 internal data class TaskTrustState(
     val kinds: List<TaskTrustKind>? = null,
     val supported: Boolean = false,
@@ -273,7 +257,6 @@ internal data class AssistantSettingsUiState(
     val memory: MemoryState = MemoryState(),
     val places: PlacesState = PlacesState(),
     val skills: SkillsState = SkillsState(),
-    val modelLedBundle: ModelLedBundleUiState = ModelLedBundleUiState(),
     val pendingAutonomousConfirmation: Boolean = false,
     val followPhone: Boolean = true,
     val taskTrust: TaskTrustState = TaskTrustState(),
@@ -550,44 +533,16 @@ internal class AssistantSettingsState(
     /**
      * Picks an orchestration policy from the settings UI:
      * - Switching into Autonomous opens an explicit confirmation dialog first (never writes immediately).
-     * - Upgrading into Model-led (Balanced) previews the recommended companion bundle first.
-     * - Stepping down from Autonomous to Model-led or Guided saves immediately in one tap.
+     * - Stepping down from Autonomous to Default saves immediately in one tap.
      */
     suspend fun chooseOrchestrationPolicy(policy: OrchestrationPolicy) {
         val config = state.value.config ?: return
         val current = config.effectiveOrchestrationPolicy ?: return
-        if (state.value.busy || state.value.modelLedBundle.loading || current == policy || policy !in OrchestrationPolicy.OPTIONS) return
+        if (state.value.busy || current == policy || policy !in OrchestrationPolicy.OPTIONS) return
         if (policy == OrchestrationPolicy.Autonomous) {
             set { copy(pendingAutonomousConfirmation = true, notice = null) }
             return
         }
-        if (policy != OrchestrationPolicy.ModelLed || current == OrchestrationPolicy.Autonomous) {
-            setOrchestrationPolicy(policy)
-            return
-        }
-        val revision = configRevision
-        set { copy(busy = true, notice = null, modelLedBundle = ModelLedBundleUiState(loading = true)) }
-        val preview = try {
-            api.modelLedBundlePreview()
-        } catch (cancelled: CancellationException) {
-            set { copy(busy = false, modelLedBundle = ModelLedBundleUiState()) }
-            throw cancelled
-        } catch (err: Exception) {
-            if (revision == configRevision) {
-                val message = err.message?.takeIf { it.isNotBlank() }?.let { SettingsText.plain(it) }
-                    ?: SettingsText(R.string.assistant_settings_save_failed)
-                set { copy(busy = false, notice = SettingsNotice(message, error = true), modelLedBundle = ModelLedBundleUiState()) }
-            }
-            return
-        }
-        currentCoroutineContext().ensureActive()
-        if (revision != configRevision) return
-        val ownerMatches = config.manager == null || preview == null || preview.manager.isEmpty() || preview.manager == config.manager
-        if (preview != null && ownerMatches && preview.hasPendingItems) {
-            set { copy(busy = false, modelLedBundle = ModelLedBundleUiState(preview = preview)) }
-            return
-        }
-        set { copy(busy = false, modelLedBundle = ModelLedBundleUiState()) }
         setOrchestrationPolicy(policy)
     }
 
@@ -600,96 +555,6 @@ internal class AssistantSettingsState(
         if (!state.value.pendingAutonomousConfirmation || state.value.busy) return
         set { copy(pendingAutonomousConfirmation = false) }
         setOrchestrationPolicy(OrchestrationPolicy.Autonomous, confirmAutonomous = true)
-    }
-
-    /** Opens the recommended companion bundle while already in Model-led mode. */
-    suspend fun openModelLedBundle() {
-        val config = state.value.config ?: return
-        if (state.value.busy || state.value.modelLedBundle.loading || state.value.modelLedBundle.applying) return
-        val revision = configRevision
-        set { copy(notice = null, modelLedBundle = ModelLedBundleUiState(loading = true)) }
-        val preview = try {
-            api.modelLedBundlePreview()
-        } catch (cancelled: CancellationException) {
-            set { copy(modelLedBundle = ModelLedBundleUiState()) }
-            throw cancelled
-        } catch (err: Exception) {
-            if (revision == configRevision) {
-                val message = err.message?.takeIf { it.isNotBlank() }?.let { SettingsText.plain(it) }
-                    ?: SettingsText(R.string.assistant_settings_save_failed)
-                set { copy(notice = SettingsNotice(message, error = true), modelLedBundle = ModelLedBundleUiState()) }
-            }
-            return
-        }
-        currentCoroutineContext().ensureActive()
-        if (revision != configRevision) return
-        val ownerMatches = config.manager == null || preview == null || preview.manager.isEmpty() || preview.manager == config.manager
-        if (preview == null || !ownerMatches || !preview.hasPendingItems) {
-            set {
-                copy(
-                    notice = SettingsNotice(SettingsText(R.string.assistant_settings_model_led_bundle_all_met_notice), error = false),
-                    modelLedBundle = ModelLedBundleUiState(),
-                )
-            }
-            return
-        }
-        set { copy(modelLedBundle = ModelLedBundleUiState(preview = preview)) }
-    }
-
-    fun dismissModelLedBundle() {
-        if (state.value.modelLedBundle.applying) return
-        set { copy(modelLedBundle = ModelLedBundleUiState()) }
-    }
-
-    /** Applies the selected companion settings and bound project trust directories atomically. */
-    suspend fun applyModelLedBundle(
-        settingKeys: List<ModelLedBundleSettingKey>,
-        directoryKeys: List<String>,
-    ) {
-        val config = state.value.config ?: return
-        val bundle = state.value.modelLedBundle
-        if (bundle.preview == null || bundle.applying) return
-        val revision = configRevision
-        set { copy(modelLedBundle = modelLedBundle.copy(applying = true, error = null)) }
-        val result = try {
-            api.applyModelLedBundle(ModelLedBundleApplyRequest(settingKeys = settingKeys, directoryKeys = directoryKeys))
-        } catch (cancelled: CancellationException) {
-            set { copy(modelLedBundle = modelLedBundle.copy(applying = false)) }
-            throw cancelled
-        } catch (err: Exception) {
-            if (revision == configRevision) {
-                set { copy(modelLedBundle = modelLedBundle.copy(applying = false, error = err.message ?: "")) }
-            }
-            return
-        }
-        currentCoroutineContext().ensureActive()
-        if (revision != configRevision) return
-        val ownerMatches = config.manager == null || result.manager.isEmpty() || result.manager == config.manager
-        if (!ownerMatches || result.orchestrationPolicy != OrchestrationPolicy.ModelLed.wire) {
-            set {
-                copy(
-                    modelLedBundle = modelLedBundle.copy(applying = false),
-                    notice = SettingsNotice(SettingsText(R.string.assistant_settings_orchestration_policy_unconfirmed), error = true),
-                )
-            }
-            return
-        }
-        val nextSupervisionMode = AutoSupervisionMode.fromWire(result.autoSupervisionMode).takeIf { result.autoSupervisionMode.isNotBlank() }
-        set {
-            copy(
-                config = this.config?.copy(
-                    orchestrationPolicy = OrchestrationPolicy.ModelLed,
-                    agentCardSupervision = result.agentCardSupervision.ifBlank { this.config.agentCardSupervision },
-                    taskLessons = result.taskLessons,
-                    autoSupervisionMode = nextSupervisionMode ?: this.config.autoSupervisionMode,
-                    autoSupervisionMessages = nextSupervisionMode?.let { it != AutoSupervisionMode.Off } ?: this.config.autoSupervisionMessages,
-                    autopullIdleDirections = result.autopullIdleDirections,
-                    supervisionBatchMinutes = result.supervisionBatchMinutes,
-                ),
-                modelLedBundle = ModelLedBundleUiState(),
-                notice = SettingsNotice(SettingsText(R.string.assistant_settings_model_led_bundle_saved_notice), error = false),
-            )
-        }
     }
 
     /** Automatic supervision messages (#16475): confirmed by hub echo; older hubs write the boolean switch. */
@@ -1071,6 +936,23 @@ internal class AssistantSettingsState(
             rollback = { it.copy(taskLessons = was) },
             update = AssistantConfigUpdate(taskLessons = on),
             verify = { it.taskLessons == null || it.taskLessons == on },
+        )
+    }
+
+    /**
+     * One prompt slimming switch, written on its own and confirmed by the hub's echo. A switch Autonomous turned on is
+     * read-only ([promptSlimLocked]), so nothing is written; a hub that does not report the switch (null) is left alone.
+     */
+    suspend fun setPromptSlim(switch: PromptSlimSwitch, on: Boolean): Boolean {
+        val config = state.value.config ?: return false
+        val was = switch.value(config) ?: return false
+        if (was == on || promptSlimLocked(config.effectiveOrchestrationPolicy == OrchestrationPolicy.Autonomous, was)) return false
+        return updateGovernanceConfig(
+            requireOwnerMatch = !config.manager.isNullOrBlank(),
+            optimistic = { switch.with(it, on) },
+            rollback = { switch.with(it, was) },
+            update = switch.update(on),
+            verify = { switch.value(it) == null || switch.value(it) == on },
         )
     }
 

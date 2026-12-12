@@ -40,6 +40,8 @@ function ActivityBody({ mid, sid, updatedAt, rev, live, collaborationRoles }: { 
   const feed = useFeed((s) => s.feeds[sid] ?? NO_FEED);
   const needsYou = useStore((s) => s.interactions.some((ix) => ix.machine_id === mid && ix.session_id === sid));
   const pushGrading = useStore((s) => s.pushGrading);
+  // The main chat's own opt-in: rounds it folds as routine relay replies must be here too (ChatView passes the same).
+  const foldRoutineRelayReplies = useStore((s) => sid === s.assistant?.main && s.assistant.fold_routine_relay_replies === true);
   useEffect(() => {
     const release = retainFeedConversation(sid);
     void loadFeed(sid);
@@ -48,8 +50,8 @@ function ActivityBody({ mid, sid, updatedAt, rev, live, collaborationRoles }: { 
   const oldest = useMemo(() => loadedFrom(tr.items), [tr.items]);
   useEarlierFeed(tr.firstRead ? sid : undefined, oldest);
   const activity = useMemo(
-    () => splitBackgroundActivity(chatLines(tr.items, { background: true, main: true, pushGrading, live, needsYou, collaborationRoles }), feed, tr.hasMore ? oldest : undefined).activity,
-    [tr.items, tr.hasMore, oldest, feed, live, needsYou, pushGrading, collaborationRoles],
+    () => splitBackgroundActivity(chatLines(tr.items, { background: true, main: true, pushGrading, foldRoutineRelayReplies, live, needsYou, collaborationRoles }), feed, tr.hasMore ? oldest : undefined).activity,
+    [tr.items, tr.hasMore, oldest, feed, live, needsYou, pushGrading, foldRoutineRelayReplies, collaborationRoles],
   );
   const tasks = useMemo(() => buildTaskIndex(tr.items), [tr.items]);
   const ctx = useMemo<ChatContextValue>(() => ({ tasks, subagents: NO_SUBAGENTS, scope: `${mid}/${sid}:background:`, workflowCalls: NO_WORKFLOW_CALLS, collaborationRoles }), [tasks, mid, sid, collaborationRoles]);

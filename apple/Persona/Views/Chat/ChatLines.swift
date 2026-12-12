@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import PersonaKit
+import PersonaModuleAPI
 import PersonaWire
 
 /// The chat as a flat list of lines (`ChatLine`), from the store's blocks: every message of a turn opens its own
@@ -20,12 +21,15 @@ struct ChatLines {
 
     /// Group only adjacent provenance rows after feed/date insertion. A reply, work line, genuine user input or
     /// date separator starts a new run even when the next relay has the same title.
-    static func sourceRuns(_ lines: [ChatLine]) -> [ChatLine] {
+    static func sourceRuns(_ lines: [ChatLine], compactBackgroundSources: Bool = false) -> [ChatLine] {
         var previous: String?
         return lines.map { original in
             var line = original
             let source: MessageSource?
-            if case .row(.user(let item)) = line.content { source = MessageSource.of(item) } else { source = nil }
+            if case .row(.user(let item)) = line.content {
+                source = MessageSource.of(item)
+                if compactBackgroundSources, !line.inFoldedRound { line.compactSourceLabel = source?.compactLabel(item) }
+            } else { source = nil }
             line.showsSource = source == nil || source?.identity != previous
             previous = source?.identity
             return line
@@ -96,6 +100,7 @@ struct ChatLines {
     var includeTurnChanges = false
     /// Session working directory used to normalize relative edit paths and relativize displayed file paths.
     var turnChangesCwd: String? = nil
+    var processLayout: MessageProcessLayout?
 
     /// The two read-only views of the main conversation. A completed silent round is removed before `unfold`, so an
     /// open work/supervision flag cannot put its tool rows back into the default timeline.
@@ -157,7 +162,7 @@ struct ChatLines {
         // Agent chats and leader conversations keep their existing renderer; only Main needs a second projection and
         // the receipt index used to find it. Do not scan another whole transcript for every other chat.
         guard main else {
-            return Projection(timeline: showTimeline ? unfold(placed) : [], activity: [], intervals: [])
+            return Projection(timeline: showTimeline ? unfold(placed, streaming: streaming) : [], activity: [], intervals: [])
         }
         let all = blocks.flatMap(Self.transcriptItems)
         let results = all.reduce(into: [String: Item]()) { out, item in
@@ -184,7 +189,7 @@ struct ChatLines {
             activity.append(line)
             if let interval = Self.activityInterval(trace: trace, all: all) { intervals.append(interval) }
         }
-        return Projection(timeline: showTimeline ? unfold(timeline) : [],
+        return Projection(timeline: showTimeline ? unfold(timeline, streaming: streaming) : [],
                           activity: showActivity ? unfold(activity) : [], intervals: intervals)
     }
 
@@ -378,18 +383,19 @@ struct ChatLines {
 
         var review: String?
         for use in items.reversed() where use.kind == .toolUse {
+            guard let call = Supervision.call(use.toolName, input: use.toolInput) else { continue }
             let result = use.toolUseID.flatMap { results[$0] }
             guard result?.isError != true else { continue }
             let receipt = Supervision.receipt(result)
-            switch Supervision.tool(use.toolName) {
+            switch call.name {
             case "supervision_finish":
-                if let summary = prose(receipt?["summary"]?.string) ?? prose(use.toolInput?["summary"]?.string) {
+                if let summary = prose(receipt?["summary"]?.string) ?? prose(call.input?["summary"]?.string) {
                     return summary
                 }
             case "task_review":
-                if review == nil, result != nil, let verdict = use.toolInput?["verdict"]?.string,
-                   let title = prose(receipt?["task_title"]?.string ?? receipt?["title"]?.string ?? use.toolInput?["task_title"]?.string) {
-                    let round = receipt?["round"]?.int ?? use.toolInput?["round"]?.int
+                if review == nil, result != nil, let verdict = call.input?["verdict"]?.string,
+                   let title = prose(receipt?["task_title"]?.string ?? receipt?["title"]?.string ?? call.input?["task_title"]?.string) {
+                    let round = receipt?["round"]?.int ?? call.input?["round"]?.int
                     let label = verdict == "rework" && (round ?? 0) < 1
                         ? String(localized: "Changes requested")
                         : ReviewText.verdict(verdict, round: round)
@@ -457,7 +463,7 @@ struct ChatLines {
         case .tools(let steps): return steps.flatMap { step in
             switch step {
             case .call(let call): return [call.use] + [call.result].compactMap { $0 }
-            case .thought(let i), .folded(let i): return [i]
+            case .thought(let i), .folded(let i), .planResult(let i): return [i]
             }
         }
         }
@@ -515,6 +521,7 @@ struct ChatLines {
                                                  trailing: k == segments.count - 1 ? t.trailing : [],
                                                  following: blocks.dropFirst(blockIndex + 1).first ?? following))
                     }
+                    let processStart = out.count
                     let anchor = seg.user?.id ?? opening ?? seg.rows.first?.id ?? t.id
                     let needsAttention = latestReplyNeedsAttention && k == segments.count - 1
                         && blockIndex == blocks.count - 1 && following == nil
@@ -554,7 +561,7 @@ struct ChatLines {
                         // Only compactions (/compact): dividers across the chat, no work line to open.
                         let dividers = work.filter { if case .notice(let i) = $0 { i.compact != nil } else { false } }.map { ChatLine.row($0) }
                         out.insert(contentsOf: dividers, at: workIndex)
-                    } else if !items.isEmpty || live || (!activity.collaboration.isEmpty && !childPlaces.isEmpty) {
+                    } else if items.contains(where: { !$0.isPlanResult }) || live || (!activity.collaboration.isEmpty && !childPlaces.isEmpty) {
                         // The answer and an interrupt end the exchange too; an idle compaction after it does not.
                         let ending = seg.rows.indices.filter { !after.contains($0) }.map { seg.rows[$0] }
                             + (k == segments.count - 1 ? t.trailing : [])
@@ -582,7 +589,7 @@ struct ChatLines {
                             out[out.count - 1].questionRead = receipt
                         }
                         #endif
-                        if includeTurnChanges, !live, idleCompaction,
+                        if includeTurnChanges, processLayout?.shows(.turnChanges) != false, !live, idleCompaction,
                            seg.user != nil || seg.rows.first?.userInput != nil,
                            !(k == segments.count - 1 && !t.trailing.isEmpty),
                            case .assistant(let answer) = seg.rows[tail],
@@ -593,6 +600,9 @@ struct ChatLines {
                         }
                     }
                     if let workBelowReply { out.append(workBelowReply) }
+                    if processLayout != nil {
+                        for index in processStart..<out.count { out[index].processExchange = anchor }
+                    }
                     // Match the web: the model's final words precede the messages actually sent to Lark.
                     out += replies.filter { !BotmuxDisplay.hidesSentinel($0.text, role: $0.role, mode: botmuxMode) }
                         .map { .row(.assistant($0)) }
@@ -718,14 +728,22 @@ struct ChatLines {
     }
 
     /// Open work lines get their steps as lines of their own and a Collapse line after the last.
-    func unfold(_ lines: [ChatLine]) -> [ChatLine] {
+    func unfold(_ lines: [ChatLine], streaming: Bool = false) -> [ChatLine] {
         var out: [ChatLine] = []
         out.reserveCapacity(lines.count)
-        for line in lines {
-            // A role-only exchange can still anchor a child session. If no child was placed, it has no work row.
-            if collaborationRoles, case .work(_, let items, false, _, _) = line.content, items.isEmpty { continue }
-            out.append(line)
+        var index = lines.startIndex
+        while index < lines.endIndex {
+            let line = lines[index]
+            index += 1
+            if let processLayout, let exchange = line.processExchange {
+                let start = index - 1
+                while index < lines.endIndex, lines[index].processExchange == exchange { index += 1 }
+                out += processRows(lines[start..<index], layout: processLayout, streaming: streaming)
+                continue
+            }
+            if case .row(.thinking) = line.content, processLayout?.shows(.thinking) == false { continue }
             if case .supervision(let id, let trace, _, let source) = line.content {
+                out.append(line)
                 if openSupervision.contains(id) != openAllSupervision {
                     // A supervision round shows its raw input; a background round its source block (`hidesPrompt`).
                     let raw = trace.compactMap { child -> ChatLine? in
@@ -735,24 +753,36 @@ struct ChatLines {
                         }
                         return child
                     }
-                    out += unfold(raw).map { child in
+                    out += unfold(raw, streaming: streaming).map { child in
                         var child = child
                         child.inFoldedRound = true
                         return child
                     }
                 }
-                continue
-            }
-            if case .work(let id, let items, let live, _, _) = line.content, isOpen(id, live: live), !items.isEmpty {
-                // The BeautifulUI style folds runs of tool calls into a line of chips; the others list every step.
-                out += Self.gridAgents(chipRuns ? runLines(group: id, items: items)
-                    : items.enumerated().map { .workStep(group: id, item: $0.element, first: $0.offset == 0) })
-                out.append(.workEnd(group: id, count: items.reduce(0) { n, item in
-                    if case .step(.folded(let f)) = item { n + (f.fold.map { $0.tools + $0.thoughts } ?? 1) } else { n + 1 }
-                }, files: chipRuns ? Self.changedFiles(items) : [])) // the BeautifulUI style shows them
+            } else {
+                appendUnfolded(line, to: &out)
             }
         }
         return out
+    }
+
+    func appendUnfolded(_ line: ChatLine, to out: inout [ChatLine]) {
+        // A role-only exchange can still anchor a child session. If no child was placed, it has no work row.
+        if collaborationRoles, case .work(_, let items, false, _, _) = line.content, items.isEmpty { return }
+        out.append(line)
+        if case .work(let id, let items, let live, _, _) = line.content, isOpen(id, live: live), !items.isEmpty {
+            // The BeautifulUI style folds runs of tool calls into a line of chips; the others list every step.
+            let plan = ChatPlan.card(in: items)
+            let items = items.filter { !$0.isPlanResult }
+            guard !items.isEmpty else { return }
+            out += Self.gridAgents(chipRuns ? runLines(group: id, items: items, plan: plan)
+                : items.enumerated().map { index, item in
+                    .workStep(group: id, item: item, first: index == 0, plan: plan?.callID == item.id ? plan : nil)
+                })
+            out.append(.workEnd(group: id, count: items.reduce(0) { n, item in
+                if case .step(.folded(let f)) = item { n + (f.fold.map { $0.tools + $0.thoughts } ?? 1) } else { n + 1 }
+            }, files: chipRuns ? Self.changedFiles(items) : [])) // the BeautifulUI style shows them
+        }
     }
 
     /// Running and completed work lines both stay folded until the user opens them.
@@ -807,12 +837,13 @@ struct ChatLines {
     /// An open work line's steps: two or more tool calls in a row fold into one line of chips (`ToolRunRow`); opened,
     /// their rows follow it, one lazy line per call as before. Thoughts, notices and words stay lines of their own, and
     /// so does a call that went to the background: its row says how the task went (Background · Done).
-    func runLines(group: String, items: [WorkItem]) -> [ChatLine] {
+    func runLines(group: String, items: [WorkItem], plan: ChatPlan?) -> [ChatLine] {
         var out: [ChatLine] = []
-        for piece in runs(items) {
+        for piece in runs(items, planCallID: plan?.callID) {
             switch piece {
             case .item(let n):
-                out.append(.workStep(group: group, item: items[n], first: n == 0))
+                let item = items[n]
+                out.append(.workStep(group: group, item: item, first: n == 0, plan: plan?.callID == item.id ? plan : nil))
             case .run(let calls, let start, let key):
                 guard calls.count > 1 else {
                     out.append(.workStep(group: group, item: .step(.call(calls[0])), first: start == 0))
@@ -833,7 +864,7 @@ struct ChatLines {
     /// Each run's key is its first call's id, except the first run of a stretch of calls, which takes the stretch's
     /// first call: a call that goes to the background leaves its run (its row says how the task went), and when it was
     /// the first one the run went on under a new id and an opened run closed (#5602). Now it keeps the id it had.
-    private func runs(_ items: [WorkItem]) -> [RunPiece] {
+    private func runs(_ items: [WorkItem], planCallID: String?) -> [RunPiece] {
         var out: [RunPiece] = []
         var run: [ToolCall] = []
         var runStart = 0
@@ -849,7 +880,7 @@ struct ChatLines {
             }
             run = []
         }
-        for (n, item) in items.enumerated() {
+        for (n, item) in items.enumerated() where !item.isPlanResult {
             guard case .step(.call(let c)) = item else {
                 flush()
                 stretch = nil
@@ -860,7 +891,7 @@ struct ChatLines {
             if !inStretch { stretch = c.id }
             inStretch = true
             // A subagent's card is a line of its own (or in a grid), a plan's line has its bar under it.
-            if foldsIntoRun(c), !SubagentCard.isAgent(c), ToolPresentation.baseName(c.name) != "TodoWrite" {
+            if foldsIntoRun(c), !SubagentCard.isAgent(c), c.id != planCallID, ToolPresentation.baseName(c.name) != "TodoWrite" {
                 if run.isEmpty { runStart = n }
                 run.append(c)
                 continue
@@ -876,7 +907,7 @@ struct ChatLines {
 
     /// The run line (`runLines`) a call is folded into, if it is.
     func runID(holding call: String, group: String, items: [WorkItem]) -> String? {
-        for case .run(let calls, _, let key) in runs(items) where calls.count > 1 && calls.contains(where: { $0.id == call }) {
+        for case .run(let calls, _, let key) in runs(items, planCallID: ChatPlan.card(in: items)?.callID) where calls.count > 1 && calls.contains(where: { $0.id == call }) {
             return group + "/run-" + key
         }
         return nil
@@ -909,6 +940,7 @@ struct ChatLines {
         switch row {
         case .tools(let steps):
             return steps.contains { step in
+                if case .planResult = step { return false }
                 guard collaborationRoles, case .call(let call) = step else { return true }
                 return CollaborationCall.handle(call) == nil
             }
@@ -972,7 +1004,7 @@ struct ChatLines {
                 case .call(let call):
                     return followsStop(call.use) || call.result.map(resultFollowsStop) == true
                         || call.results.contains(where: resultFollowsStop)
-                case .thought(let item), .folded(let item): return followsStop(item)
+                case .thought(let item), .folded(let item), .planResult(let item): return followsStop(item)
                 }
             }
         }
@@ -1110,8 +1142,10 @@ extension ChatLines {
     /// `earliest`: while older transcript pages are still unloaded (`hasMore`), the time of the oldest loaded item
     /// (`loadedFrom`); older historical feed cards wait for the page that covers them instead of piling up above the
     /// newest window.
-    static func mergeFeed(_ lines: [ChatLine], _ feed: [FeedItem], earliest: Date? = nil) -> [ChatLine] {
-        let shown = earliest.map { cutoff in feed.filter { $0.at >= cutoff } } ?? feed
+    static func mergeFeed(_ lines: [ChatLine], _ feed: [FeedItem], earliest: Date? = nil,
+                          compactBackgroundSources: Bool = false) -> [ChatLine] {
+        let window = earliest.map { cutoff in feed.filter { $0.at >= cutoff } } ?? feed
+        let shown = compactBackgroundSources ? withoutDuplicateInboxForwards(window, in: lines) : window
         guard !shown.isEmpty else { return lines }
         var out: [ChatLine] = []
         out.reserveCapacity(lines.count + shown.count)
@@ -1130,6 +1164,19 @@ extension ChatLines {
             next += 1
         }
         return out
+    }
+
+    private static func withoutDuplicateInboxForwards(_ feed: [FeedItem], in lines: [ChatLine]) -> [FeedItem] {
+        let receipts = Dictionary(grouping: feed.filter { $0.inboxForwardStatus == "fallback" }, by: \.ref)
+        guard !receipts.isEmpty else { return feed }
+        var duplicates = Set<String>()
+        for line in lines {
+            guard !line.inFoldedRound, case .row(.user(let item)) = line.content,
+                  let fallback = MessageSource.of(item)?.inboxForwardFallback(item),
+                  let id = fallback.inboxItemID, let candidates = receipts[fallback.taskID] else { continue }
+            duplicates.formUnion(candidates.lazy.filter { $0.inboxForwardItemID == id }.map(\.id))
+        }
+        return duplicates.isEmpty ? feed : feed.filter { !duplicates.contains($0.id) }
     }
 
     /// The hidden rounds and their feed cards in transcript order. A quiet header has no top-level user input for
@@ -1305,10 +1352,13 @@ extension ChatLines {
     static func stackRows(
         lines: [ChatLine],
         placed: (before: [String: [PendingMessage]], rest: [PendingMessage]),
-        kept: [UndeliveredMessage]
+        kept: [UndeliveredMessage],
+        leading: [ChatStackRow] = [],
+        liveBefore: String? = nil
     ) -> [ChatStackRow] {
-        var out: [ChatStackRow] = []
-        out.reserveCapacity(placed.rest.count + kept.count + lines.count)
+        let inlineLive = liveBefore != nil && leading.first?.id == "live"
+        var out = inlineLive ? Array(leading.dropFirst()) : leading
+        out.reserveCapacity(leading.count + placed.rest.count + kept.count + lines.count)
         for msg in placed.rest.reversed() {
             out.append(.pending(msg))
         }
@@ -1322,6 +1372,7 @@ extension ChatLines {
                     out.append(.pending(msg))
                 }
             }
+            if inlineLive, line.id == liveBefore { out.append(.live) }
         }
         return out
     }
@@ -1335,7 +1386,7 @@ extension ChatLines {
         let previous = rows[newestIndex - 1]
         switch previous {
         case .pending, .undelivered: return previous.id
-        case .line: return nil
+        case .live, .sendFeedback, .startingTurn, .line: return nil
         }
     }
 
@@ -1461,13 +1512,6 @@ extension ChatLines {
         }
         return pick(from: visibleLines) ?? pick(from: drawnLines) ?? newestID
     }
-
-    /// Whether the newest plan's inline row is currently reported in `visibleLines`.
-    nonisolated static func isPlanLineVisible(planCallID: String?, visibleLines: [String]) -> Bool {
-        guard let callID = planCallID else { return false }
-        let suffix = "/" + callID
-        return visibleLines.contains { $0.hasSuffix(suffix) }
-    }
 }
 
 /// One direct row of the flipped chat `LazyVStack`, newest first (`ChatView.chatRows`).
@@ -1475,12 +1519,18 @@ extension ChatLines {
 /// scroll-target IDs avoids sibling-`ForEach` index shifts, nested empty `ForEach` containers, and UUID-vs-String
 /// identity mismatches under `.scrollTargetLayout()`.
 enum ChatStackRow: Identifiable {
+    case live
+    case sendFeedback(ChatSendFeedback.Phase)
+    case startingTurn
     case pending(PendingMessage)
     case undelivered(UndeliveredMessage)
     case line(ChatLine)
 
     var id: String {
         switch self {
+        case .live: "live"
+        case .sendFeedback: "send-feedback"
+        case .startingTurn: "starting-turn"
         case .pending(let msg): msg.id.uuidString
         case .undelivered(let m): "undelivered-" + m.id
         case .line(let line): line.id
@@ -1492,6 +1542,8 @@ enum ChatStackRow: Identifiable {
     /// false-positives.
     func expectsVisibleBox(assistantStyle: Bool) -> Bool {
         switch self {
+        case .live, .sendFeedback, .startingTurn:
+            return false
         case .pending, .undelivered:
             return true
         case .line(let line):

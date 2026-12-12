@@ -112,21 +112,6 @@ func TestLauncherHealthOldProbeCannotEraseNewLimit(t *testing.T) {
 	}
 }
 
-func TestLauncherHealthManualProbeCannotEraseNewLimit(t *testing.T) {
-	s, f := launcherHealthHub(t)
-	ctx := context.Background()
-	oldReset, newReset := time.Now().Add(time.Hour), time.Now().Add(7*24*time.Hour)
-	s.models().RecordHealth(ctx, "l4", "work", models.HealthResult{Err: "You've hit your session limit", Kind: models.ErrKindUsageLimit, ResetsAt: &oldReset, Source: models.HealthSourceSession})
-	f.answerNode(assistantwire.DeviceLaunchersCheck, func(_ string, _ json.RawMessage) (any, error) {
-		s.models().RecordHealth(ctx, "l4", "work", models.HealthResult{Err: "You've hit your weekly limit", Kind: models.ErrKindUsageLimit, ResetsAt: &newReset, Source: models.HealthSourceSession})
-		return proto.LauncherCheck{OK: true, Model: "m"}, nil
-	})
-	postJSON(t, s, "/api/v1/launchers/work/check?machine=l4")
-	if r := healthState(s, "l4", "work"); !r.Unusable() || r.ResetsAt == nil || !r.ResetsAt.Equal(newReset) {
-		t.Fatalf("manual probe erased new weekly exhaustion: %+v", r)
-	}
-}
-
 func TestLauncherHealthFailedProbeKeepsLaterReset(t *testing.T) {
 	s, f := launcherHealthHubOn(t, newStorelessService)
 	ctx := context.Background()

@@ -24,6 +24,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation3.runtime.EntryProviderScope
 import androidx.navigation3.runtime.NavKey
 import dagger.hilt.android.EntryPointAccessors
+import persona.core.moduleapi.SecondaryAction.*
+import persona.core.moduleapi.SecondaryPlacementRegion
+import persona.core.moduleapi.rememberSecondaryPlacement
 import persona.core.contracts.api.ConnectionState
 import persona.core.designsystem.JAction
 import persona.core.designsystem.JDialog
@@ -169,6 +172,7 @@ private fun SpacePage(route: SpaceRoute, model: AgentsViewModel, navigator: Navi
         fallbackToast = toast,
         onCompleted = { _, adopted -> navigator.navigate(ChatRoute(adopted.machineId, adopted.sessionId)) },
     )
+    val rowPlacement = rememberSecondaryPlacement(SecondaryPlacementRegion.AgentRow)
     val rowMenu: @Composable (AgentSession) -> List<JAction> = { row ->
         val onlineForRow = groups.stateFor(row.session.machineId, connection) == ConnectionState.Online &&
             page.machines.firstOrNull { it.id == row.session.machineId }?.online != false
@@ -185,7 +189,7 @@ private fun SpacePage(route: SpaceRoute, model: AgentsViewModel, navigator: Navi
                 add(JAction(stringResource(persona.feature.chat.R.string.chat_menu_fork), PersonaIcons.forkChat,
                     enabled = !operations.busy && onlineForRow, onClick = it))
             }
-            if (row.session.canDelete) add(JAction(stringResource(R.string.agents_action_delete_chat), destructive = true, enabled = !operations.busy) {
+            if (rowPlacement.shown(AgentDelete) && row.session.canDelete) add(JAction(stringResource(R.string.agents_action_delete_chat), destructive = true, enabled = !operations.busy) {
                 operationDialog = AgentOperationDialog.Delete(row.session)
             })
         } else AgentSessionMenuItems(row, row.id in page.preferences.pins.sessions, page.preferences.mutes.mutes(row), operations.busy,

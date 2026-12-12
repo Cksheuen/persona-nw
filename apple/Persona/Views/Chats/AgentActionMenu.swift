@@ -1,3 +1,5 @@
+import PersonaModuleAPI
+import PersonaWire
 import SwiftUI
 
 /// A page or sheet an Agent's action opens. A list row routes to its Agent's chat with this request;
@@ -48,6 +50,10 @@ nonisolated struct AgentActionFacts: Equatable, Sendable {
     var offersTakeover: Bool
     var offersContinuation: Bool
     var terminalResume: TerminalResume
+    var terminalPlacement: UIPlacementVisibility
+    var headerProjection: UIPlacementProjection?
+    var rowProjection: UIPlacementProjection?
+    var workspaceProjection: UIPlacementProjection?
     var autoRename: Bool
     var canShare: Bool
     var phone: Bool
@@ -61,7 +67,9 @@ nonisolated struct AgentActionFacts: Equatable, Sendable {
     /// by a row or a header that holds it (#10231). Elsewhere this does not compile.
     @MainActor
     fileprivate init(session: Session, model: AppModel, currentPane: SessionPane = .chat, hosted: Bool = false,
-                     showsSpace: Bool = true, showsLinkedTodo: Bool = true, sides: SideSessions? = nil) {
+                     showsSpace: Bool = true, showsLinkedTodo: Bool = true, sides: SideSessions? = nil,
+                     headerProjection: UIPlacementProjection? = nil, rowProjection: UIPlacementProjection? = nil,
+                     workspaceProjection: UIPlacementProjection? = nil) {
         let moveChoices = DirectionFilings.shared.offers(session.key, in: model)
         self.init(session: session,
                   pinned: model.isPinned(session.key), muted: model.isMuted(session.key),
@@ -76,6 +84,10 @@ nonisolated struct AgentActionFacts: Equatable, Sendable {
                   hosted: hosted, showsSpace: showsSpace,
                   terminalResume: session.status == .offline || session.status == .unknown
                     ? session.terminalResume(on: model.machine(session.key.machineRef)) : .hidden,
+                  terminalPlacement: headerProjection?.visibility(of: ConversationHeaderPlacement.terminal.id) ?? .more,
+                  headerProjection: headerProjection,
+                  rowProjection: rowProjection,
+                  workspaceProjection: workspaceProjection,
                   autoRename: model.features(session.group).contains(APIClient.agentAutonameFeature),
                   canShare: !model.isDemo && !session.assistant,
                   phone: AgentMenuFacts.supportsTakeover, moveChoices: moveChoices,
@@ -88,7 +100,11 @@ nonisolated struct AgentActionFacts: Equatable, Sendable {
          paneBadges: [SessionPane: String] = [:], currentPane: SessionPane = .chat, review: Bool = false,
          preview: Bool = false, screen: Bool = false, todoHub: Bool = false, showsLinkedTodo: Bool = true, sideCount: Int = 0,
          hosted: Bool = false, showsSpace: Bool = true, terminalResume: TerminalResume = .hidden,
-         autoRename: Bool = false, canShare: Bool = false, phone: Bool = false, git: GitStatus? = nil, moveChoices: [DirectionFilings.Choice] = [],
+         terminalPlacement: UIPlacementVisibility = .more, headerProjection: UIPlacementProjection? = nil,
+         rowProjection: UIPlacementProjection? = nil,
+         workspaceProjection: UIPlacementProjection? = nil,
+         autoRename: Bool = false, canShare: Bool = false, phone: Bool = false,
+         git: GitStatus? = nil, moveChoices: [DirectionFilings.Choice] = [],
          abilities: HostAbilities? = nil) {
         key = session.key
         self.session = session
@@ -108,6 +124,10 @@ nonisolated struct AgentActionFacts: Equatable, Sendable {
         offersTakeover = session.isCodex && !session.canSend && session.capabilities?.takeover?.canResume == true
         offersContinuation = session.isCodex && !session.canSend && session.capabilities?.takeover != nil
         self.terminalResume = terminalResume
+        self.terminalPlacement = terminalPlacement
+        self.headerProjection = headerProjection
+        self.rowProjection = rowProjection
+        self.workspaceProjection = workspaceProjection
         self.autoRename = autoRename && !session.assistant
         self.canShare = canShare && !session.assistant
         self.phone = phone
@@ -121,7 +141,9 @@ nonisolated struct AgentActionFacts: Equatable, Sendable {
             && a.preview == b.preview && a.screen == b.screen && a.todoHub == b.todoHub && a.showsLinkedTodo == b.showsLinkedTodo && a.sideCount == b.sideCount
             && a.hosted == b.hosted && a.showsSpace == b.showsSpace && a.offersTakeover == b.offersTakeover
             && a.offersContinuation == b.offersContinuation && a.terminalResume == b.terminalResume && a.phone == b.phone && a.autoRename == b.autoRename
-            && a.canShare == b.canShare
+            && a.canShare == b.canShare && a.terminalPlacement == b.terminalPlacement && a.headerProjection == b.headerProjection
+            && a.rowProjection == b.rowProjection
+            && a.workspaceProjection == b.workspaceProjection
             && a.session.state == b.session.state && a.session.status == b.session.status
             && a.session.capabilities == b.session.capabilities
             && a.session.state == b.session.state && a.session.status == b.session.status
@@ -149,9 +171,18 @@ nonisolated struct AgentActionFacts: Equatable, Sendable {
             out.append(AgentActionItem(id: id, group: group))
         }
         if currentPane != .chat { add(.backToChat) }
-        if canShare { add(.share) }
-        for pane in panes where pane == .files || pane == .git { add(pane == .files ? .files : .git) }
-        if review { add(.review) }
+        if canShare, headerProjection?.visibility(of: ConversationHeaderPlacement.share.id) != .hidden { add(.share) }
+        for pane in panes where pane == .files || pane == .git {
+            if pane == .git {
+                if workspaceProjection?.deviceVisibility(of: FileWorkspacePlacement.workspaceGit.id) != .hidden { add(.git) }
+            } else if currentPane == .git || currentPane == .files {
+                if (workspaceProjection?.deviceVisibility(of: FileWorkspacePlacement.workspaceBrowser.id)
+                    ?? headerProjection?.visibility(of: ConversationHeaderPlacement.files.id)) != .hidden { add(.files) }
+            } else if headerProjection?.visibility(of: ConversationHeaderPlacement.files.id) != .hidden {
+                add(.files)
+            }
+        }
+        if review, workspaceProjection?.deviceVisibility(of: FileWorkspacePlacement.workspaceReview.id) != .hidden { add(.review) }
         if preview { add(.preview) }
         if !hosted, subagentCount > 0 { add(.subagents) }
         if sideCount > 0 { add(.sideSessions) }
@@ -163,7 +194,7 @@ nonisolated struct AgentActionFacts: Equatable, Sendable {
             if offersTakeover { add(.takeover) }
             if offersContinuation { add(.continueInNewSession) }
         }
-        if session.canRename { add(.rename) }
+        if session.canRename, headerProjection?.visibility(of: ConversationHeaderPlacement.rename.id) != .hidden { add(.rename) }
         if autoRename { add(.autoRename) }
         add(.pin, .session)
         add(.mute, .session)
@@ -181,7 +212,7 @@ nonisolated struct AgentActionFacts: Equatable, Sendable {
         if screen { add(.screen, .session) }
         add(.copyDirectory, .utilities)
         if session.canTerminal {
-            add(.terminal, .utilities)
+            if terminalPlacement != .hidden { add(.terminal, .utilities) }
             add(.copyResume, .utilities)
         }
         if terminalResume != .hidden { add(.resume, .utilities) }
@@ -239,6 +270,25 @@ nonisolated struct AgentActionItem: Equatable, Identifiable, Sendable {
         case todo, moveTodo, unlinkTodo, linkTodo, moveTo, stopLoop, handToPersona, screen, share
         case copyDirectory, terminal, copyResume, resume
         case splitPane, splitRight, splitDown, nodeGit, gitPull, gitPush, gitFetch, closeTab, close, delete
+
+        var rowPlacement: AgentRowPlacement? {
+            switch self {
+            case .markSeen: .seen
+            case .attach: .attach
+            case .pin: .pin
+            case .rename, .autoRename: .rename
+            case .mute: .mute
+            case .handToPersona: .handOff
+            case .linkTodo, .moveTodo: .linkTodo
+            case .unlinkTodo: .unlinkTodo
+            case .moveTo: .moveDirection
+            case .copyDirectory: .copyFolder
+            case .copyResume: .copyResume
+            case .close: .close
+            case .delete: .delete
+            default: nil
+            }
+        }
     }
     enum Group: String, CaseIterable, Sendable { case navigation, session, utilities, node, destructive }
     static let screenTitle: LocalizedStringResource = "Live Screen"
@@ -246,11 +296,10 @@ nonisolated struct AgentActionItem: Equatable, Identifiable, Sendable {
     let group: Group
 }
 
-/// Where the Agent menu draws each item of its inventory (#13396): at most seven on the top level, More counted. Interrupt,
-/// Mark as Seen, Rename and Pin, with Back to Chat while the chat shows another pane, stay there, then More, then one
-/// destructive item last: Close Agent…, else Delete Chat…. Everything else is in More, in the inventory's order.
+/// The native Agent menu (#13396) keeps its frequent actions, More and one destructive action at the top level.
+/// Explicit row choices can add actions to that level, while preserving the order of the inventory.
 nonisolated struct AgentActionLayout: Equatable, Sendable {
-    /// The most items the top level holds, More and the last item counted.
+    /// The native top-level budget, with More and the last item counted.
     static let topLimit = 7
     /// What stays on the top level when offered, before More.
     static let topIDs: Set<AgentActionItem.ID> = [.backToChat, .interrupt, .markSeen, .rename, .pin]
@@ -259,12 +308,23 @@ nonisolated struct AgentActionLayout: Equatable, Sendable {
     var more: [AgentActionItem]
     var last: AgentActionItem?
 
-    init(_ items: [AgentActionItem]) {
-        let last = items.first { $0.id == .close } ?? items.first { $0.id == .delete }
-        var frequent = Self.topIDs
-        // Keep both rename actions together when there is room, preserving all existing top-level actions.
+    init(_ inventory: [AgentActionItem], pinned: Set<AgentActionItem.ID> = [], row: UIPlacementProjection? = nil) {
+        func choice(_ item: AgentActionItem.ID) -> UIPlacementVisibility? {
+            item.rowPlacement.flatMap { row?.deviceVisibility(of: $0.id) }
+        }
+        let items = inventory.filter { choice($0.id) != .hidden }
+        let last = items.first { $0.id == .close && choice($0.id) != .more }
+            ?? items.first { $0.id == .delete && choice($0.id) != .more }
+        var frequent = Self.topIDs.filter { choice($0) != .more }
+        frequent.formUnion(items.lazy.map(\.id).filter { $0 != last?.id && choice($0) == .pinned })
+        // Conversation shortcuts use spare slots. Explicit row placements already have their requested position.
         let reserved = 1 + (last == nil ? 0 : 1) // More and the destructive action
-        if items.filter({ frequent.contains($0.id) }).count + reserved < Self.topLimit { frequent.insert(.autoRename) }
+        var room = Self.topLimit - reserved - items.filter { frequent.contains($0.id) }.count
+        for item in items where room > 0 && item.id != last?.id && pinned.contains(item.id) && !frequent.contains(item.id) {
+            frequent.insert(item.id)
+            room -= 1
+        }
+        if room > 0, choice(.autoRename) != .more { frequent.insert(.autoRename) }
         top = items.filter { frequent.contains($0.id) }
         more = items.filter { !frequent.contains($0.id) && $0.id != last?.id }
         self.last = last
@@ -275,7 +335,17 @@ nonisolated struct AgentActionLayout: Equatable, Sendable {
 }
 
 extension AgentActionFacts {
-    nonisolated var layout: AgentActionLayout { AgentActionLayout(items) }
+    nonisolated var layout: AgentActionLayout {
+        var pinned: Set<AgentActionItem.ID> = []
+        if terminalPlacement == .pinned { pinned.insert(.terminal) }
+        if currentPane == .files || currentPane == .git {
+            if (workspaceProjection?.deviceVisibility(of: FileWorkspacePlacement.workspaceBrowser.id)
+                ?? headerProjection?.visibility(of: ConversationHeaderPlacement.files.id)) == .pinned { pinned.insert(.files) }
+        } else if headerProjection?.visibility(of: ConversationHeaderPlacement.files.id) == .pinned {
+            pinned.insert(.files)
+        }
+        return AgentActionLayout(items, pinned: pinned, row: rowProjection)
+    }
 
     /// What More's items are and say: a change builds its nested menu again (`AgentActionMenu.more`).
     nonisolated var moreIdentity: [String] {
@@ -322,14 +392,26 @@ struct AgentActionMenuReader: View {
     var showsSpace = true
     var showsLinkedTodo = true
     var sides: SideSessions?
+    var usesHeaderPlacements = false
     var fromWorktreeSubmenu = false
     /// Visible pinned Agent keys when the row sits inside the reorderable Pinned section (#26887).
     var pinnedOrder: [SessionKey]? = nil
     let handlers: AgentMenuHandlers
 
     var body: some View {
+        #if os(iOS)
+        let link = model.link(session.group)
+        let projection = usesHeaderPlacements ? link?.uiPlacementProjection : nil
+        let rowProjection = usesHeaderPlacements ? nil : link?.uiPlacementProjection(in: AgentRowPlacement.region.id)
+        let workspaceProjection = usesHeaderPlacements ? link?.uiPlacementProjection(in: FileWorkspacePlacement.region.id) : nil
+        #else
+        let projection: UIPlacementProjection? = nil
+        let rowProjection: UIPlacementProjection? = nil
+        let workspaceProjection: UIPlacementProjection? = nil
+        #endif
         AgentActionMenu(facts: AgentActionFacts(session: session, model: model, currentPane: currentPane, hosted: hosted,
-                                                showsSpace: showsSpace, showsLinkedTodo: showsLinkedTodo, sides: sides),
+                                                showsSpace: showsSpace, showsLinkedTodo: showsLinkedTodo, sides: sides,
+                                                headerProjection: projection, rowProjection: rowProjection, workspaceProjection: workspaceProjection),
                         fromWorktreeSubmenu: fromWorktreeSubmenu, pinnedOrder: pinnedOrder, handlers: handlers)
             .equatable()
     }

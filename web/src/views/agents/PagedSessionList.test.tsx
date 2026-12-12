@@ -22,6 +22,9 @@ vi.mock("../../lib/store", () => ({
   },
   // the grouped list reads the computers' online state (a space's + is offered on one that is online, #13523): none here
   useStore: (select: (state: { machines: [] }) => unknown) => select({ machines: [] }),
+  // since #29317 the list's imports load ui-placements-client, which subscribes to these when it loads; no test sends one
+  onUIPlacementMessage: () => () => {},
+  onAppSocket: () => () => {},
 }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;

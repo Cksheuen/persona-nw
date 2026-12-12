@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/nodeproto"
@@ -21,6 +22,15 @@ import (
 // runtimes this machine does not enable never offer launchers (runtimeRegistry.hostOff), so they cannot take a name
 // from an enabled runtime.
 func (n *Node) runtimeOf(name string) *runtimeConn {
+	if strings.HasPrefix(name, agyProfilePrefix) {
+		if n.runtimes != nil {
+			h := n.runtimes.launcherRuntime(agyAgent)
+			if n.isBuiltinAgyRuntime(h) || (h != nil && h.localAgyRuntime()) {
+				return h
+			}
+		}
+		return nil
+	}
 	if shellLauncherNames()[name] {
 		return nil
 	}
@@ -42,6 +52,9 @@ func (n *Node) engineHostOff(runtime string) bool {
 // name. Checks about an agent already in a terminal (a launcher switch) ask here; a new start asks startRuntimeIn.
 // nil when the start is not a runtime's.
 func (n *Node) startRuntime(name string) (h *runtimeConn, model string) {
+	if strings.HasPrefix(name, agyProfilePrefix) {
+		return n.runtimeOf(name), ""
+	}
 	if h = n.runtimeOf(name); h != nil {
 		return h, ""
 	}
@@ -55,6 +68,9 @@ func (n *Node) startRuntime(name string) (h *runtimeConn, model string) {
 // whose engine runtime runs only its own launchers, that runtime for every name it offers); false when none does.
 func (n *Node) runtimeStart(ctx context.Context, p runtimeStartParams) (*proto.Session, *proto.StartInstead, error, bool) {
 	h, model := n.startRuntimeIn(ctx, p.Launcher)
+	if strings.HasPrefix(p.Launcher, agyProfilePrefix) && h == nil {
+		return nil, nil, errors.New("agy-profile: a local Antigravity companion is required"), true
+	}
 	if h == nil || n.usesAgyPane(ctx, p.Launcher, p.AgentType) {
 		return nil, nil, nil, false
 	}
@@ -117,6 +133,15 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 			return nil, nil, readonlyStartUnsupported()
 		}
 	}
+	// A remote companion owns its filesystem. For a fresh local start, check the
+	// requested directory on this node before the companion can spawn a worker.
+	if p.Resume == "" && p.Cwd != "" && h.id() == agyRuntimeID && !h.remoteAgent() && !h.isDaemon() {
+		w, err := n.taskDirectory(p.Cwd)
+		if err != nil {
+			return nil, nil, err
+		}
+		p.Cwd = w.Cwd
+	}
 	if p.AgentType != "" && !sameKind(h) && h.id() != t3codeRuntimeID {
 		// only a runtime that runs a launcher it lacks by its kind is told the kind, and T3 Code's bridge, which picks
 		// its provider by it
@@ -124,6 +149,9 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 	}
 	ctx, cancel := context.WithTimeout(ctx, runtimeStartBudget)
 	defer cancel()
+	if h.agent() == agyAgent && p.Model != "" && p.Effort != "" {
+		p.Model, p.Effort = n.agyRuntimeModelEffort(p.Launcher, p.Model, p.Effort)
+	}
 	params := map[string]any{"cwd": p.Cwd, "prompt": p.Prompt}
 	for k, v := range map[string]string{"launcher": p.Launcher, "model": p.Model, "permission_mode": p.PermissionMode,
 		"effort": p.Effort, "workspace_id": p.WorkspaceID, "resume": p.Resume, "session_id": p.SessionID, "agent_type": p.AgentType,
@@ -154,7 +182,7 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 			}
 			params["orchestrator"] = orch
 		}
-		ch, err := n.agyChannelFor(ctx, p.Launcher)
+		ch, err := n.agyChannelForRuntime(ctx, h, p.Launcher)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -232,6 +260,9 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 		_ = json.Unmarshal(res.Session, &row)
 	}
 	if p.Resume == "" && runtimeIDRe.MatchString(s.SessionID) {
+		if strings.HasPrefix(p.Launcher, agyProfilePrefix) {
+			s.Launcher = p.Launcher
+		}
 		n.recordAgyRuntimeStart(h, &s, p)
 		if !h.isDaemon() && s.StartError == "" {
 			transcript := row.Transcript
@@ -321,6 +352,8 @@ func (n *Node) recordRuntimeStart(h *runtimeConn, s *proto.Session, p runtimeSta
 	if n.state == nil {
 		return
 	}
+	model := cmp.Or(strings.TrimSpace(s.Model), strings.TrimSpace(p.Model))
+	effort := cmp.Or(strings.TrimSpace(s.Effort), strings.TrimSpace(p.Effort))
 	if n.state.update(s.SessionID, func(st *sessionState) bool {
 		changed := false
 		if h.remoteAgent() && !st.RemoteAgent {
@@ -332,6 +365,14 @@ func (n *Node) recordRuntimeStart(h *runtimeConn, s *proto.Session, p runtimeSta
 			n.state.indexStartAlias(s.SessionID, transcript)
 			changed = true
 		}
+		if model != "" && st.Model != model {
+			st.Model = model
+			changed = true
+		}
+		if effort != "" && st.ModelEffort != effort {
+			st.ModelEffort = effort
+			changed = true
+		}
 		return changed
 	}) {
 		return
@@ -339,6 +380,7 @@ func (n *Node) recordRuntimeStart(h *runtimeConn, s *proto.Session, p runtimeSta
 	engine := engineRuntimes[h.id()]
 	n.state.put(s.SessionID, sessionState{
 		Launcher: cmp.Or(s.Launcher, p.Launcher), Cwd: cmp.Or(s.Cwd, p.Cwd), StartedAt: time.Now().UTC(),
+		Model: model, ModelEffort: effort,
 		EngineRuntime: engine, RemoteAgent: h.remoteAgent(), LaunchTranscript: transcript,
 	})
 }
@@ -350,7 +392,7 @@ func (n *Node) recordRuntimeStart(h *runtimeConn, s *proto.Session, p runtimeSta
 // taken over keeps its own, runtimetranscript.go), taken as a list naming it would be: a watch right after the start
 // is the transcript's, and the next list naming it moves nothing (transcriptMoved).
 func (n *Node) listStarted(h *runtimeConn, started proto.Session, transcript string) (*proto.Session, error) {
-	list := normalizeRuntimeSessions(h, []proto.Session{started})
+	list := n.normalizeRuntimeSessionsWithForkDenied(h, []proto.Session{started}, nil)
 	if len(list) == 0 {
 		return nil, fmt.Errorf("%s started a session without a valid id", h.label())
 	}

@@ -1,3 +1,7 @@
+import { secondaryAction, secondaryPlacementLayout } from '../core/SecondaryPlacements';
+import type { SecondaryAction } from '../core/SecondaryPlacements';
+import type { NativePlacementActions, UIPlacementFormFactor } from '../core/UIPlacementProjection';
+import { SecondaryMore } from './SecondaryPlacementActions';
 import { SymbolGlyphModifier } from '@kit.ArkUI';
 import { sidebarConversationTitle } from '../models/AssistantRecentChats';
 import { isDeletedConversation } from '../core/RemovalRules';
@@ -26,6 +30,8 @@ type ArchivedTab = 'chats' | 'agents';
 @ComponentV2
 export struct ArchivedConversationsSheet {
   @Require @Param model: ClientModel;
+  @Param placementFormFactor: UIPlacementFormFactor = 'compact';
+  @Local private historySearchRevealed: boolean = false;
   @Param initialTab: ArchivedTab = 'chats';
   @Event onOpen: (row: ResourceRow) => void = () => {};
   @Event onClose: () => void = () => {};
@@ -124,8 +130,16 @@ export struct ArchivedConversationsSheet {
     });
   }
 
+  @Computed get historyPlacement(): NativePlacementActions {
+    return secondaryPlacementLayout(this.model.publicPlacementRead, this.placementFormFactor, 'agentHistory');
+  }
+
+  @Computed get agentQuery(): string {
+    return this.historyPlacement.visibility.get('core/agents.history-filter') === 'hidden' ? '' : this.query.trim().toLowerCase();
+  }
+
   @Computed get filteredAgents(): ResourceRow[] {
-    const cleanQuery = this.query.trim().toLowerCase();
+    const cleanQuery = this.agentQuery;
     const sorted = this.archivedAgents
       .filter((row: ResourceRow) => !isDeletedConversation(row.data()))
       .slice()
@@ -271,15 +285,15 @@ export struct ArchivedConversationsSheet {
   }
 
   @Builder rowContextMenu(row: ResourceRow, isAgent: boolean = false) {
-    Menu() {
+    if (!isAgent || this.historyPlacement.visibility.get('core/agents.history-restore') !== 'hidden') Menu() {
       MenuItem({
         content: tr('unarchive'),
         symbolStartIcon: new SymbolGlyphModifier($r('sys.symbol.archivebox'))
       })
         .enabled(!this.isBusy(row))
         .onClick(() => {
-          if (isAgent) void this.unarchiveAgent(row);
-          else void this.unarchive(row);
+          if (!isAgent) void this.unarchive(row);
+          else if (this.historyPlacement.visibility.get('core/agents.history-restore') !== 'hidden') void this.unarchiveAgent(row);
         })
         .id('archived.menu.unarchive.' + this.rowSessionId(row))
       if (!isAgent && this.canDeleteConversationRow(row)) {
@@ -543,8 +557,22 @@ export struct ArchivedConversationsSheet {
             .scrollBar(BarState.Auto)
           }
         } else {
-          if (this.archivedAgents.length > 0 || this.query.trim()) {
-            this.searchBar()
+          if (this.archivedAgents.length > 0 || this.agentQuery) {
+            if (this.historyPlacement.visibility.get('core/agents.history-filter') === 'more') {
+              SecondaryMore({
+                items: [secondaryAction('core/agents.history-filter', tr('search'), true, '', this.historySearchRevealed)],
+                run: () => {
+                  if (this.historyPlacement.visibility.get('core/agents.history-filter') === 'more') {
+                    this.historySearchRevealed = !this.historySearchRevealed;
+                    if (!this.historySearchRevealed) this.query = '';
+                  }
+                }
+              })
+            }
+            if (this.historyPlacement.visibility.get('core/agents.history-filter') === 'pinned' ||
+              this.historyPlacement.visibility.get('core/agents.history-filter') === 'more' && (this.historySearchRevealed || !!this.agentQuery)) {
+              this.searchBar()
+            }
           }
 
           if (this.loadingAgents && !this.agentsLoaded) {
@@ -579,8 +607,8 @@ export struct ArchivedConversationsSheet {
             .alignItems(HorizontalAlign.Center)
           } else if (this.filteredAgents.length === 0) {
             this.emptyState(
-              this.query.trim() ? tr('archived_search_empty') : tr('archived_agents_empty_title'),
-              this.query.trim() ? '' : tr('archived_agents_empty_message')
+              this.agentQuery ? tr('archived_search_empty') : tr('archived_agents_empty_title'),
+              this.agentQuery ? '' : tr('archived_agents_empty_message')
             )
           } else {
             List({ space: Tokens.spaceS }) {
@@ -614,7 +642,7 @@ export struct ArchivedConversationsSheet {
                       this.onOpen(row);
                     })
 
-                    Button({ type: ButtonType.Capsule }) {
+                    if (this.historyPlacement.visibility.get('core/agents.history-restore') === 'pinned') Button({ type: ButtonType.Capsule }) {
                       Row({ space: Tokens.spaceXs }) {
                         if (this.isBusy(row)) {
                           LoadingProgress().width(13).height(13).color(Colors.link)
@@ -639,6 +667,15 @@ export struct ArchivedConversationsSheet {
                     .enabled(!this.isBusy(row))
                     .onClick(() => { void this.unarchiveAgent(row); })
                     .id('archived.agent.unarchive.' + this.rowSessionId(row))
+                    if (this.historyPlacement.visibility.get('core/agents.history-restore') === 'more') {
+                      SecondaryMore({
+                        items: [secondaryAction('core/agents.history-restore', tr('unarchive'), !this.isBusy(row), row.key())],
+                        run: (item: SecondaryAction) => {
+                          const target = this.archivedAgents.find((agent: ResourceRow) => agent.key() === item.identity);
+                          if (target && this.historyPlacement.visibility.get(item.id) === 'more') void this.unarchiveAgent(target);
+                        }
+                      })
+                    }
                   }
                   .width('100%')
                   .constraintSize({ minHeight: Tokens.controlBar })

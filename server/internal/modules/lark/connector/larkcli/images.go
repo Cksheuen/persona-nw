@@ -71,10 +71,7 @@ func (c *Connector) Media(ctx context.Context, ref string) (connectorwire.Media,
 	if !found || len(media) != 1 || media[0].Ref != ref {
 		return connectorwire.Media{}, errors.New("image no longer available")
 	}
-	c.inboxMu.Lock()
-	excluded := c.managedInboxVisibilityInvalid || c.replyChatExcludedLocked(m.ChatID, m.ChatType, "")
-	c.inboxMu.Unlock()
-	if excluded {
+	if c.replyMessageExcluded(m) {
 		return connectorwire.Media{}, errors.New("image unavailable")
 	}
 	data, err := c.runner.DownloadImage(ctx, id, key, connectorwire.MediaMost)

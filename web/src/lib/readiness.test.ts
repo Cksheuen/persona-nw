@@ -146,6 +146,11 @@ describe("turn errors", () => {
     expect(turnErrorFix("auth_failed")?.action).toBe("edit_provider");
     expect(turnErrorFix("model_route")?.action).toBe("pick_model");
     expect(turnErrorFix("tool_search_unsupported")?.action).toBe("retry");
+    // the service refused one request with its bare 400: another model for the chat, with Retry beside it
+    expect(turnErrorFix("upstream_invalid_argument")).toMatchObject({ action: "pick_model", retry: true });
+    expect(turnErrorFix("upstream_invalid_argument")?.label).toBeTruthy();
+    expect(turnErrorFix("upstream_invalid_argument")?.title).not.toBe(turnErrorFix("model_route")?.title);
+    expect(turnErrorFix("model_route")?.retry).toBeUndefined();
     expect(turnErrorFix("rate_limited")).toBeNull();
     expect(turnErrorFix(undefined)).toBeNull();
   });
@@ -303,7 +308,7 @@ describe("turn errors", () => {
 describe("providerName", () => {
   it("hides the hub's old provider ids", () => {
     expect(providerName("legacy.kb", [])).toBeUndefined();
-    expect(providerName("legacy.kb", [{ id: "legacy.kb", name: "hub 知识 API" } as never])).toBe("hub 知识 API");
+    expect(providerName("legacy.kb", [{ id: "legacy.kb", name: "Persona 服务器知识 API" } as never])).toBe("Persona 服务器知识 API");
     expect(providerName("mine", [])).toBe("mine");
   });
 });

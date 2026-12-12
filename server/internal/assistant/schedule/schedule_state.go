@@ -269,9 +269,10 @@ func currentTaskStateRun(items []proto.Item, key string) bool {
 	return i >= 0 && current == key
 }
 
-// taskStateUnknownLimit bounds consecutive history reads that cannot prove what happened to this run. Active
-// session/transcript work resets the streak, so a slow or lagging page gets several chances without holding a run
-// forever when the node is persistently unreadable.
+// taskStateUnknownLimit bounds consecutive readable history pages that cannot prove what happened to this run's
+// prompt. Failed reads stay unknown until they recover or the watch context ends; active session/transcript work
+// resets the streak, so a lagging page gets several chances without holding a run forever when pages are readable
+// but persistently missing the prompt.
 const taskStateUnknownLimit = 3
 
 const (
@@ -375,7 +376,7 @@ func (c *Component) finishTaskStateRun(ctx context.Context, t Task, run Schedule
 		d.exitReason = "starting"
 		return sess, d
 	}
-	if sess.State == proto.StateNeedsYou {
+	if sess.State == proto.StateNeedsYou && schedulewatch.ConcreteUserWait(sess) {
 		d.exitReason = "needs_you"
 		return sess, d
 	}
@@ -393,6 +394,11 @@ func (c *Component) finishTaskStateRun(ctx context.Context, t Task, run Schedule
 	needWait := true
 	if read && runPromptEvidence(items, t.StateRunKey) == promptStatusCurrent {
 		needWait = c.shouldWaitTaskStateRun(ctx, machine, run.SessionID, t.StateRunKey, items)
+	}
+	if sess.State == proto.StateNeedsYou {
+		// Without a concrete interaction, blocked/needs_you is not enough to settle and delete the draft. Let
+		// waitRunBackground apply the same active-work and stability confirmation as the turn watcher.
+		needWait = true
 	}
 	for {
 		if needWait {
@@ -477,8 +483,9 @@ func (s *Component) waitRunBackground(ctx context.Context, machine, sid, key str
 	if s.turnPoll > 0 {
 		poll = s.turnPoll
 	}
-	quiet, needsYou, unknown := 0, 0, 0
-	looked, needsYouID := "", ""
+	quiet, unknown := 0, 0
+	needsYou := schedulewatch.NeedsYouConfirmation{}
+	looked := ""
 	hasLooked, lookedStaged, lookedCurrent := false, false, false
 	for {
 		select {
@@ -488,10 +495,9 @@ func (s *Component) waitRunBackground(ctx context.Context, machine, sid, key str
 		}
 		c, read := s.ownSession(ctx, machine, sid)
 		if !read {
-			unknown++
-			if unknown >= taskStateUnknownLimit {
-				return nil, proto.Session{}, false, "session_read_unknown"
-			}
+			// A failed session read is unknown, not evidence that the run ended. The watch context is the bound.
+			quiet, unknown = 0, 0
+			needsYou.Reset()
 			continue
 		}
 		if schedulewatch.SessionHardStopped(c) {
@@ -499,24 +505,13 @@ func (s *Component) waitRunBackground(ctx context.Context, machine, sid, key str
 		}
 		if c.State == proto.StateNeedsYou {
 			quiet = 0
-			if needsYou == 0 {
-				if it, found := s.lastItem(ctx, machine, sid); found {
-					needsYouID = it.ID
-				}
-			}
-			needsYou++
-			if needsYou >= 2 {
-				// A new tool item after the first NeedsYou poll means the turn moved again; a pending approval with
-				// the same newest item is a real wait for the user and must not be held until the watch timeout.
-				if it, found := s.lastItem(ctx, machine, sid); found && it.ID != needsYouID && schedulewatch.ItemShowsMidTurnWork(it) {
-					needsYou, needsYouID = 0, it.ID
-					continue
-				}
+			it, found := s.lastItem(ctx, machine, sid)
+			if needsYou.Settled(c, it, found, time.Now()) {
 				return nil, proto.Session{}, false, "needs_you"
 			}
 			continue
 		}
-		needsYou, needsYouID = 0, ""
+		needsYou.Reset()
 		if schedulewatch.SessionInProgress(c) {
 			quiet, unknown = 0, 0
 			continue
@@ -527,9 +522,8 @@ func (s *Component) waitRunBackground(ctx context.Context, machine, sid, key str
 		last, read := s.lastItem(ctx, machine, sid)
 		staged := s.taskStateStaged(key)
 		if !read {
-			if unknown++; unknown >= taskStateUnknownLimit {
-				return nil, proto.Session{}, false, "item_read_unknown"
-			}
+			unknown = 0
+			lookedCurrent = false
 			continue
 		}
 		if hasLooked && last.ID == looked && staged == lookedStaged && lookedCurrent {
@@ -537,9 +531,7 @@ func (s *Component) waitRunBackground(ctx context.Context, machine, sid, key str
 		}
 		if items, read = s.taskStateItems(ctx, machine, sid); !read {
 			lookedCurrent = false
-			if unknown++; unknown >= taskStateUnknownLimit {
-				return nil, c, false, "history_read_unknown"
-			}
+			unknown = 0
 			continue
 		}
 		looked, hasLooked, lookedStaged = last.ID, true, staged

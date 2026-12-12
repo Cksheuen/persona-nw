@@ -14,11 +14,13 @@ import {
   groupOpens,
   groupTitle,
   isThinkingOnlyGroup,
+  isCollaborationStep,
   isRowStep,
   isWorkflowStep,
   planCardStep,
   planProgress,
   planTodos,
+  spawnedChild,
   workBlocks,
   workDuration,
   toolDurationMs,
@@ -79,9 +81,11 @@ describe("collaboration steps", () => {
     expect(handleFor("mcp__persona__agent_start")).toBe("review");
     expect(handleFor("mcp_persona_0123abcd_task_spawn")).toBe("review");
     expect(handleFor("mcp__other__task_spawn")).toBeUndefined();
+    expect(collaborationHandle({ tool_name: "mcp__persona__persona_call", tool_input: { name: "task_plan", arguments: { tasks: [{ tier: " @Review " }] } } })).toBe("review");
+    expect(collaborationHandle({ tool_name: "task_plan", tool_input: { tasks: [{ tier: "dev" }, { tier: "review" }] } })).toBeUndefined();
   });
 
-  it("keeps roles in order around a single folded summary for tools and older words", () => {
+  it("keeps child cards in order around a single folded summary for tools and older words", () => {
     const seg = segments([
       user("role-exchange"),
       ...tool("role-review", "mcp__persona__task_spawn", undefined, undefined, { tier: "review" }),
@@ -94,10 +98,10 @@ describe("collaboration steps", () => {
     const steps = exchangeSteps(seg);
     const opts = { live: false, identity: seg.id };
     const enabled = workBlocks(steps, { ...opts, collaborationRoles: true });
-    expect(enabled.map((node) => node.kind)).toEqual(["step", "group", "step", "step"]);
-    expect(topSteps(enabled)).toEqual(["role-review", "role-writing", "answer"]);
+    expect(enabled.map((node) => node.kind)).toEqual(["step", "group", "step"]);
+    expect(topSteps(enabled)).toEqual(["role-review", "answer"]);
     expect(groupsHolding(enabled, "tu-role-review")).toEqual([]);
-    expect(groupsHolding(enabled, "tu-role-writing")).toEqual([]);
+    expect(groupsHolding(enabled, "tu-role-writing")?.[0]).toBe(groups(enabled)[0].id);
     expect(groupsHolding(enabled, "tu-read-before")?.[0]).toBe(groups(enabled)[0].id);
     expect(groupsHolding(enabled, "tu-read-after")?.[0]).toBe(groups(enabled)[0].id);
     expect(folded(enabled, "narration")).toBe(true);
@@ -106,6 +110,41 @@ describe("collaboration steps", () => {
     expect(topSteps(disabled)).toEqual(["answer"]);
     expect(groupsHolding(disabled, "tu-role-review")).not.toEqual([]);
     expect(folded(disabled, "role-writing")).toBe(true);
+  });
+
+  it.each([
+    ["task_plan", { tasks: [{ tier: "dev", title: "Prepare the sample calendar" }] }],
+    ["agent_start", { tier: "dev", title: "Prepare the sample calendar" }],
+  ])("keeps both %s attempts inside one folded summary", (toolName, input) => {
+    const failed = tool("failed", toolName, 1000, 2000, input, "No worker was available.");
+    failed[1].is_error = true;
+    const seg = segments([user("u", 0), ...failed, ...tool("retry", toolName, 3000, 4000, input),
+      ...tool("review", "task_spawn", 5000, 6000, { tier: "review" }), say("reply", "The calendar is underway.", 7000)])[0];
+    const steps = exchangeSteps(seg);
+    const nodes = workBlocks(steps, { live: false, turnStart: seg.user?.ts, collaborationRoles: true });
+    expect(steps.filter(isCollaborationStep)).toHaveLength(3);
+    expect(groups(nodes).map((node) => node.children.map(idOf))).toEqual([["failed", "retry"]]);
+    expect(topSteps(nodes)).toEqual(["review", "reply"]);
+  });
+
+  it("keeps a pending or failed spawn in the fold and matches a started child by both session and machine", () => {
+    const receipt = JSON.stringify({ machine_id: "example-computer", session_id: "example-agent" });
+    const [use, result] = tool("spawn", "task_spawn", 1000, 2000, { title: "Check the dates" }, receipt);
+    const input = user("u", 0);
+    const pending = segments([input, use])[0];
+    const nodes = workBlocks(exchangeSteps(pending), { live: true, turnStart: pending.user?.ts, collaborationRoles: true });
+    expect(topSteps(nodes)).toEqual([]);
+    expect(folded(nodes, "spawn")).toBe(true);
+
+    const [started] = exchangeSteps(segments([input, use, result])[0]);
+    expect(spawnedChild(started, "example-computer", "example-agent")).toBe(true);
+    expect(spawnedChild(started, "other-computer", "example-agent")).toBe(false);
+    expect(spawnedChild(started, "example-computer", "other-agent")).toBe(false);
+
+    const failed = segments([input, use, { ...result, is_error: true }])[0];
+    const failedNodes = workBlocks(exchangeSteps(failed), { live: false, collaborationRoles: true });
+    expect(topSteps(failedNodes)).toEqual([]);
+    expect(folded(failedNodes, "spawn")).toBe(true);
   });
 });
 

@@ -149,8 +149,10 @@ function unionCatalogEfforts(catalog: LauncherModels): string[] {
   const seen = new Set<string>();
   const extra: string[] = [];
   for (const m of catalog.models) {
-    if (m.custom || !m.efforts?.length) continue;
-    for (const e of m.efforts) {
+    if (m.custom) continue;
+    const levels = m.effort_options !== undefined ? m.effort_options.map((o) => o.id) : (m.efforts ?? []);
+    if (!levels.length) continue;
+    for (const e of levels) {
       if (seen.has(e)) continue;
       seen.add(e);
       if (!CANONICAL_EFFORT_ORDER.includes(e)) extra.push(e);
@@ -181,16 +183,18 @@ export function effortFieldState(args: {
 
   if (matched) {
     knownModel = true;
-    supported = matched.efforts?.length ? [...matched.efforts] : [];
+    supported = matched.effort_options !== undefined
+      ? matched.effort_options.map((o) => o.id)
+      : matched.efforts?.length ? [...matched.efforts] : [];
   } else if (!model) {
     const official = catalog.models.filter((m) => !m.custom);
     if (official.length > 0) {
       knownModel = true;
       supported = unionCatalogEfforts(catalog);
-    } else if (!isFixedModelPolicy(catalog) && takesEffort(catalog.agent)) {
+    } else if (!isFixedModelPolicy(catalog) && takesEffort(catalog.agent, undefined, catalog)) {
       supported = catalog.agent === "codex" ? CODEX_EFFORT_IDS : EFFORT_IDS;
     }
-  } else if (!isFixedModelPolicy(catalog) && takesEffort(catalog.agent)) {
+  } else if (!isFixedModelPolicy(catalog) && takesEffort(catalog.agent, undefined, catalog)) {
     supported = catalog.agent === "codex" ? CODEX_EFFORT_IDS : EFFORT_IDS;
   }
 

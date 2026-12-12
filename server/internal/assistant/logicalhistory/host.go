@@ -1,11 +1,12 @@
 // Package logicalhistory is a conversation's history as the manager reads it across the conversation's segments, and
 // the branches it keeps of it (docs/assistant/assistant.md "Logical assistant conversations", docs/protocol/protocol.md
 // "History branches and in-place edit projection (#18238)"): a logical conversation's pages, single items and images,
-// user-input index and handoff, each read from its physical sources and checked against a switch that moved them; and
-// the branches a rewind or an edit leaves (the snapshot taken before a rewind reaches the node, the overlay of versions
-// on session.items, an archived item a client still asks for, the feed cards a branch hides, and the branch route). It
-// moved out of the root package as one component (docs/server/architecture.md "The assistant root package"): it
-// reaches the rest of the assistant only through its Host, and the root reaches it only through its exported methods.
+// user-input index, user-input previews, window of items around a position and handoff, each read from its physical
+// sources and checked against a switch that moved them; and the branches a rewind or an edit leaves (the snapshot taken
+// before a rewind reaches the node, the overlay of versions on session.items, an archived item a client still asks for,
+// the feed cards a branch hides, and the branch route). It moved out of the root package as one component
+// (docs/server/architecture.md "The assistant root package"): it reaches the rest of the assistant only through its
+// Host, and the root reaches it only through its exported methods.
 //
 //persona:layer application
 package logicalhistory
@@ -51,12 +52,8 @@ type Host interface {
 	HistoryRewound(machine string, sid string)
 	// Hub is the hub's device calls; nil when the assistant runs without a hub.
 	Hub() ports.Hub
-	// InputPreviews is a logical conversation's user-input previews, read across its segments.
-	InputPreviews(ctx context.Context, st ports.LogicalConversationStore, c *db.LogicalConversation, raw json.RawMessage) (json.RawMessage, error)
 	// IsMain says whether machine's session sid is the main conversation (machine "": on any machine).
 	IsMain(ctx context.Context, machine string, sid string) bool
-	// ItemsWindow is a logical conversation's window of items around a position, read across its segments.
-	ItemsWindow(ctx context.Context, st ports.LogicalConversationStore, c *db.LogicalConversation, raw json.RawMessage) (json.RawMessage, error)
 	// ListedSession is machine's session sid as it lists it, marked an assistant's by its machine; false when the
 	// machine lists none.
 	ListedSession(ctx context.Context, machine string, sid string) (proto.Session, bool)

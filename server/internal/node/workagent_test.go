@@ -21,8 +21,11 @@ func TestWorkAgentStartTypesTheModel(t *testing.T) {
 	testkit.Slow(t, "waits out the 1 s abandoned-start wait in each case")
 	for _, tc := range []struct{ kind, program, model, mode, want string }{
 		{piAgent, "pi", "ag-chat/cursor/grok-4.7", "", "HERDR_AGENT=pi pi --model ag-chat/cursor/grok-4.7 --approve"},
-		{cursorAgent, "cursor-agent", "cursor/grok-4.7", "", "HERDR_AGENT=cursor cursor-agent --model cursor/grok-4.7"},
-		{cursorAgent, "cursor-agent", "", proto.ModeBypass, "HERDR_AGENT=cursor cursor-agent"}, // cursor takes no mode
+		// cursor runs in Allow all (--force) unless the start names another mode, and always trusts the folder.
+		{cursorAgent, "cursor-agent", "cursor/grok-4.7", "", "HERDR_AGENT=cursor cursor-agent --model cursor/grok-4.7 --trust --force"},
+		{cursorAgent, "cursor-agent", "", proto.ModeBypass, "HERDR_AGENT=cursor cursor-agent --trust --force"},
+		{cursorAgent, "cursor-agent", "", proto.ModePlan, "HERDR_AGENT=cursor cursor-agent --trust --mode plan"},
+		{cursorAgent, "cursor-agent", "", "default", "HERDR_AGENT=cursor cursor-agent --trust"},
 		// agy runs in Allow all unless the start names another mode, in agy's own flags.
 		{agyAgent, "agy", "", "", "HERDR_AGENT=agy agy --dangerously-skip-permissions"},
 		{agyAgent, "agy", "", proto.ModeBypass, "HERDR_AGENT=agy agy --dangerously-skip-permissions"},
@@ -65,7 +68,7 @@ func TestWorkAgentCommandApprovesPiProjectFiles(t *testing.T) {
 		{"pi", "pi", "", "pi --approve"},
 		{"pi", "pi", "ag-chat/cursor/grok-4.7", "pi --model ag-chat/cursor/grok-4.7 --approve"},
 		{"my-pi", "pi", "", "my-pi --approve"},
-		{"cursor", "cursor-agent", "cursor/grok-4.7", "cursor-agent --model cursor/grok-4.7"},
+		{"cursor", "cursor-agent", "cursor/grok-4.7", "cursor-agent --model cursor/grok-4.7 --trust"},
 		{"agy", "agy", "", "agy"},
 	} {
 		if got := workAgentCommand(tc.launcher, tc.program, tc.model, "", ""); got != tc.want {

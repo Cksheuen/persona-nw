@@ -369,6 +369,7 @@ export interface TodoDecisionOption {
   id?: TodoDecisionOptionID;
   label: string;
   leads_to: string;
+  grants_execute?: boolean;
 }
 
 export interface TodoDecisionOrigin {

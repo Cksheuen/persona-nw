@@ -203,7 +203,7 @@ func TestReadonlyModeTaskPlan(t *testing.T) {
 
 func TestReadonlyModeKeepsUnsupportedLaunchersRefused(t *testing.T) {
 	for _, mode := range []string{readonlySandbox, readonlyPrompt} {
-		for _, launcher := range []string{"pi", "cursor", "agy"} {
+		for _, launcher := range []string{"pi", "agy"} {
 			t.Run(mode+"/"+launcher, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					s, f := readonlyTaskService(t)

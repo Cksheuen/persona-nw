@@ -6,6 +6,8 @@ import { describe, expect, it, vi } from "vitest";
 import { t } from "../../i18n";
 import * as api from "../../lib/api";
 import { openFirstScreenGate } from "../../lib/first-screen-gate";
+import { clearRateHistories, emptyRateHistory, saveRateHistory } from "../../lib/token-rate";
+import { RefinedAgentStatusLine } from "./RefinedAgentStatusLine";
 import type { Session } from "../../lib/types";
 import type { UsageAccount } from "../../lib/usage-windows";
 import { AgentStatusLine, gitPanelCwd, sessionQuota, workingLocation } from "./AgentStatusLine";
@@ -23,6 +25,25 @@ const quota: UsageAccount = {
 };
 
 describe("Agent status line", () => {
+  it("uses the latest turn average until a generation sample arrives for this session", () => {
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    try {
+      act(() => root.render(<RefinedAgentStatusLine session={session} items={[
+        { id: "user", seq: 1, role: "user", kind: "text", ts: "2026-01-01T10:00:00Z", text: "Prompt" },
+        { id: "answer", seq: 2, role: "assistant", kind: "text", ts: "2026-01-01T10:00:10Z", text: "Answer", usage: [{ out: 272 }] },
+      ]} />));
+      const sample = { ...emptyRateHistory(), samples: [{ durationMs: 2000, rate: 32.8 }], latestRate: 32.8 };
+      act(() => saveRateHistory("m/other", sample));
+      expect(host.querySelector('[data-speed-source="turn"]')?.textContent).toContain("27.2");
+      act(() => saveRateHistory("m/s", sample));
+      expect(host.querySelector('[data-speed-source="stream"]')?.textContent).toContain("32.8");
+    } finally {
+      act(() => root.unmount());
+      clearRateHistories();
+    }
+  });
+
   it.each(["prop", "session"])("skips the usage subscription for an Assistant identified by its %s", async (kind) => {
     openFirstScreenGate();
     const read = vi.spyOn(api, "api").mockResolvedValue({ accounts: [{ ...quota, sampled_at: new Date().toISOString() }] });

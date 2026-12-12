@@ -42,5 +42,8 @@
   "signal_todo_ready": "可以开始",
   "signal_unjudged": "Agent 已停止，结果待确认",
   "signal_unknown": "任务动态",
-  "source": "来源对话"
+  "source": "来源对话",
+  "stored_more_other": "另有 {count} 个任务没有列出。",
+  "stored_note": "这条督办消息较长，这里只显示开头。完整内容保存在 Persona 服务器上；点任务名可以打开任务，查看最新进展。",
+  "stored_note_plain": "这条督办消息较长，这里只显示开头。完整内容保存在 Persona 服务器上。"
 }

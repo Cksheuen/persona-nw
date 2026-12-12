@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
@@ -15,6 +17,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/visualevidence"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -189,6 +192,19 @@ func (s *Service) decisionImageContent(ctx context.Context, todoID, imageID stri
 			ask.VisualEvidence == nil || index >= len(ask.VisualEvidence.Screenshots) || s.askPolicyBlocked(ctx, task, ask) {
 			continue
 		}
+		if st, ok := s.store().(interface {
+			DecisionImageContent(context.Context, string, string, int) (db.DecisionImage, error)
+		}); ok {
+			if im, storedErr := st.DecisionImageContent(ctx, todoID, at.Format(time.RFC3339Nano), index); storedErr == nil {
+				if mime, _, valid := botcard.DetectImageMIME(im.Data); valid {
+					return db.TodoImage{Mime: mime, Name: im.Name, Data: im.Data}, nil
+				}
+			} else if !errors.Is(storedErr, db.ErrTodoImageNotFound) {
+				return db.TodoImage{}, storedErr
+			}
+		}
+		// Legacy asks without committed bytes keep one best-effort source read. New decisions
+		// always have a row for successfully preflighted bytes and never depend on /tmp here.
 		readCtx, cancel := context.WithTimeout(ctx, visualEvidencePerImageTimeout)
 		shot := ask.VisualEvidence.Screenshots[index]
 		_, data, _, err := s.readVisualScreenshotBytes(readCtx, task, shot)
@@ -250,4 +266,42 @@ func todoProtoImages(rows []db.TodoImage) []proto.Image {
 			Size: len(row.Data), Width: row.Width, Height: row.Height})
 	}
 	return out
+}
+
+// toolTodoEvidenceAdd imports one explicit image after the same review authorization, privacy
+// gate and root/type/size checks as a decision screenshot. No listing, glob or cross-task read.
+func (s *Service) toolTodoEvidenceAdd(ctx context.Context, self string, raw json.RawMessage) (string, error) {
+	todoID, p, machine, label, err := visualevidence.ParseImportRequest(raw)
+	if err != nil {
+		return "", err
+	}
+	if err := s.ensureTodosLoaded(ctx); err != nil {
+		return "", err
+	}
+	t, ok := s.todoNow(todoID)
+	if !ok {
+		return "", fmt.Errorf("no task %q", todoID)
+	}
+	if !s.canReviewLedger(ctx, self, t, t.Supervision) {
+		return "", fmt.Errorf("task %s was not handed out from this conversation", t.ID)
+	}
+	if s.askPolicyBlocked(ctx, t, &acceptAsk{}) {
+		return "", errors.New("task privacy/isolation policy blocks importing evidence")
+	}
+	name, data, code, err := s.readVisualScreenshotBytes(ctx, t, visualScreenshot{Label: label, Path: p, MachineID: machine})
+	if err != nil {
+		return "", fmt.Errorf("evidence import rejected (%s): %s", code, visualevidence.FixEnglish(code))
+	}
+	st, ok := s.store().(interface {
+		PutPendingDecisionImage(context.Context, db.DecisionImage) error
+	})
+	if !ok {
+		return "", errors.New("task evidence storage is unavailable")
+	}
+	id := "ev_" + randomHex(12)
+	mime, _, _ := botcard.DetectImageMIME(data)
+	if err := st.PutPendingDecisionImage(ctx, db.DecisionImage{TodoID: t.ID, EvidenceID: id, Mime: mime, Name: name, Data: data}); err != nil {
+		return "", err
+	}
+	return visualevidence.ImportResult(id, t.ID, mime, len(data)), nil
 }

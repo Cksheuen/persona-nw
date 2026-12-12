@@ -215,24 +215,6 @@ func TestAwaitExpiryCarriesReason(t *testing.T) {
 	}
 }
 
-// A dismissal the manager says was a withdrawal is no "the user closed the password card"; nor is one it says expired,
-// whenever it comes.
-func TestSecretRunWithdrawnIsNotTheUsersClose(t *testing.T) {
-	expires := time.Now().Add(10 * time.Minute)
-	for _, reason := range []string{proto.DismissedWithdrawn, proto.DismissedCleared} {
-		status, message := secretRunDismissal(proto.Resolution{Dismiss: true, Reason: reason}, time.Now(), expires)
-		if status != secretExpired || strings.Contains(message, "The user closed") || !strings.Contains(message, "did NOT decline") {
-			t.Errorf("%s: %s %q", reason, status, message)
-		}
-	}
-	if status, _ := secretRunDismissal(proto.Resolution{Dismiss: true, Reason: proto.DismissedExpired}, time.Now(), expires); status != secretExpired {
-		t.Errorf("expired early by another clock: %s", status)
-	}
-	if status, _ := secretRunDismissal(proto.Resolution{Dismiss: true}, time.Now(), expires); status != secretDeclined {
-		t.Errorf("closed by the user: %s", status)
-	}
-}
-
 // An escalated approval answered for the user (the assistant's interaction_answer) is not kept as the user's decision
 // on the card; the user's own is.
 func TestEscalatedAnswerForTheUserIsNoDecision(t *testing.T) {

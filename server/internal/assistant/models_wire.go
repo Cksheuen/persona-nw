@@ -24,6 +24,18 @@ func (s *Service) models() *models.Component {
 	return s.modelsComponent.Load()
 }
 
+// OrcaChats is what the manager reads of the computers' switches: the devices'. The models ask it through their
+// Host's OrcaChatStarts ("Start new Agents as Orca chats", models/orca_chat_default.go).
+type OrcaChats interface {
+	// OrcaChatStarts: the switch is on for machine id and Orca is in its engine set.
+	OrcaChatStarts(ctx context.Context, id string) bool
+}
+
+// routeOrcaChat is the models' RouteOrcaChat, under the name agents_start.go calls it by.
+func (s *Service) routeOrcaChat(ctx context.Context, m Device, own models.StartPick, params map[string]any, agent models.StartAgent) (models.StartAgent, string) {
+	return s.models().RouteOrcaChat(ctx, m, own, params, agent)
+}
+
 // modelsHost is the models component's Host: the Service it forwards to, held in a field (platform_host.go says why).
 type modelsHost struct {
 	platform.Base
@@ -50,7 +62,7 @@ func (h modelsHost) AssistantDefaultLauncher(ctx context.Context) string {
 func (h modelsHost) AssistantID() string { return h.s.id }
 
 func (h modelsHost) BotmuxOwnerNodeCall(ctx context.Context, machine string) (devicewire.NodeCall, bool) {
-	return h.s.botmuxOwnerNodeCall(ctx, machine)
+	return h.s.botmuxOwner().NodeCall(ctx, machine)
 }
 
 func (h modelsHost) Canonical(machine string) string { return h.s.canonical(machine) }
@@ -123,8 +135,9 @@ func (h modelsHost) NodeSessionsWhere(machine string, keep func(*proto.Session) 
 	return h.s.nodeSessionsWhere(machine, keep)
 }
 
-func (h modelsHost) OrcaChatDefault(ctx context.Context, m Device, def map[string]any, host string) map[string]any {
-	return h.s.orcaChatDefault(ctx, m, def, host)
+// OrcaChatStarts reads s.orcaChats on each call, not once when the component is made: a test sets the field after.
+func (h modelsHost) OrcaChatStarts(ctx context.Context, machine string) bool {
+	return h.s.orcaChats != nil && h.s.orcaChats.OrcaChatStarts(ctx, machine)
 }
 
 func (h modelsHost) PhysicalDeviceLayer() models.DeviceLayer { return h.s.physicalDevices() }
@@ -175,8 +188,8 @@ func (h modelsHost) SupervisionPickerLaunchers(list []ConfiguredLauncher, unavai
 	return h.s.supervisionPickerLaunchers(list, unavailable, lang)
 }
 
-func (h modelsHost) TaskModelBaseline(ctx context.Context, machine string) (ModelBinding, error) {
-	return h.s.schedule().TaskModelBaseline(ctx, machine)
+func (h modelsHost) TaskModelOn(ctx context.Context, machine string, inherited ModelBinding) (ModelBinding, error) {
+	return h.s.schedule().TaskModelOn(ctx, machine, inherited)
 }
 
 func (h modelsHost) TaskTierCandidates(ctx context.Context, tier string, machine string, candidates []assistantwire.TierCandidate, requireCatalog bool) ([]assistantwire.TierCandidate, error) {

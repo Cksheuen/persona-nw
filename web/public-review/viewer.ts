@@ -135,9 +135,6 @@ export class ReviewViewerController {
     this.state.phase = "ready";
     this.state.review = payload.review ?? null;
     this.state.comments = payload.comments ?? [];
-    if (!this.state.activeSection && this.state.comments.length > 0) {
-      this.state.activeSection = this.state.comments[0].section_key;
-    }
   }
 
   private applyError(err: unknown) {
@@ -242,9 +239,10 @@ export class ReviewViewerController {
     this.emit();
   }
 
-  async saveNickname(name: string): Promise<void> {
+  /** Saves the reviewer's name, then posts the comment that waited for it; true once both are done. */
+  async saveNickname(name: string): Promise<boolean> {
     const trimmed = name.trim();
-    if (!trimmed || this.state.busy) return;
+    if (!trimmed || this.state.busy) return false;
     const pending = this.state.nicknamePrompt.pendingSubmit;
     this.state.busy = true;
     this.state.errorCode = "";
@@ -269,20 +267,29 @@ export class ReviewViewerController {
           this.state.activeHighlightCommentId = res.comment.id;
         }
       }
+      return true;
     } catch (err) {
       this.applyError(err);
+      return false;
     } finally {
       this.state.busy = false;
       this.emit();
     }
   }
 
-  async submitComment(sectionKey: string, body: string, parentId: string | null): Promise<boolean> {
+  /** `displayName`: the name typed beside the first comment, saved before the comment goes (the same two calls as the
+   *  name prompt); without it a reviewer with no name gets the prompt, the comment kept for after. */
+  async submitComment(sectionKey: string, body: string, parentId: string | null, displayName?: string): Promise<boolean> {
     const trimmed = body.trim();
     if (!trimmed || this.state.busy || this.state.review?.locked) return false;
     const quote = !parentId && this.state.selectedQuote?.sectionKey === sectionKey ? this.state.selectedQuote : null;
     if (!this.state.viewer.has_name) {
-      this.openNicknameModal({ sectionKey, parentId, body: trimmed, quote });
+      const pending = { sectionKey, parentId, body: trimmed, quote };
+      if (displayName?.trim()) {
+        this.state.nicknamePrompt = { open: false, pendingSubmit: pending };
+        return this.saveNickname(displayName);
+      }
+      this.openNicknameModal(pending);
       return false;
     }
     this.state.busy = true;

@@ -162,6 +162,10 @@ type conversation struct {
 	stopAt time.Time
 
 	barge barge // the user's voice over the model's speech (gate.go, protocol 2)
+	// With TTS (gate.go "Barging in"): bargeFrom is when barge's stretch began; bargeHeld is when voice last came in a
+	// stretch held back from cutting the speech in its first ttsEchoSettle (zero: none); ttsRunAt is when the app began
+	// to play TTS speech with nothing of it left to play before.
+	bargeFrom, bargeHeld, ttsRunAt time.Time
 	// own is the user's own voice, clear of the model's speech, for the user-speech gate (gate.go).
 	own ownVoice
 	// cutAt: the energy rule cut the model off then (dropAudio); its reply to the user comes once they are quiet.
@@ -205,11 +209,23 @@ type conversation struct {
 	talkIgnored bool
 	// holdIgnored: a hold frame came on a call that takes none (protocol 1, a meeting call), and was logged (suspend.go).
 	holdIgnored bool
+	// av is the call's avatar stage when its start asked for one and the extension has one (avatar_stage.go; nil
+	// otherwise, and nothing of it then runs). typed: the call negotiated it, so every binary frame to the app starts
+	// with its type byte (writeApp); set before ready, never cleared.
+	av    *avatarStage
+	typed atomic.Bool
+	// faceTold is what the current upstream session was told of the avatar's face (avatar_instructions.go); faceTellMu
+	// keeps the updates to it one at a time, in order.
+	faceTold   avatarTold
+	faceTellMu sync.Mutex
 }
 
 type outFrame struct {
 	text  []byte
 	audio []byte
+	// typed: audio already starts with its type byte (the avatar's Opus); otherwise it is PCM, which a call that
+	// negotiated the avatar sends after avatarFramePCM.
+	typed bool
 	close *websocket.StatusCode
 	done  bool // the conversation is over: stop after what was queued before
 }
@@ -298,7 +314,11 @@ func (c *conversation) writeApp(done chan<- struct{}) {
 				_ = c.app.Close(*f.close, "voice session ended")
 				return
 			case f.audio != nil:
-				err = c.app.Write(c.ctx, websocket.MessageBinary, f.audio)
+				b := f.audio
+				if !f.typed && c.typed.Load() {
+					b = append([]byte{avatarFramePCM}, f.audio...)
+				}
+				err = c.app.Write(c.ctx, websocket.MessageBinary, b)
 			default:
 				err = c.app.Write(c.ctx, websocket.MessageText, f.text)
 			}
@@ -400,6 +420,7 @@ func (c *conversation) begin() error {
 	} else if voicePattern.MatchString(start.Voice) && !gone { // a voice of the other upstream's may not exist here
 		c.voice = start.Voice
 	}
+	c.avatarBeginLocked() // in parallel with the upstream's connect (avatar_stage.go)
 	c.mu.Unlock()
 	c.logStart(&start, p)
 	if err := c.connect(false); err != nil {
@@ -443,13 +464,24 @@ func (c *conversation) negotiate(s *startFrame) error {
 		return errors.New("protocol 2 starts with the conversation to bind (target)")
 	}
 	c.version = 2
+	if !meeting && s.Avatar.takes() && c.pl.cfg.HasAvatar() {
+		// The avatar stage (avatar_stage.go): from here on every binary frame to the app is typed.
+		c.av = newAvatarStage()
+		c.typed.Store(true)
+		c.pl.avatarCalls.Store(c.av.token, c)
+		c.pl.posters.refresh() // the avatar's poster as the service has it now, in the background (avatar_poster.go)
+	}
 	machine, session, recent := s.Target.MachineID, s.Target.SessionID, appRecent(c.language(), s.Recent)
 	c.toneConv = session
 	recording := ""
 	if meeting {
 		// The snapshot is the room's own turns, read from it: the app's recent may hold lines the room must not know
 		// (the meeting page shows Just me beside the room).
-		c.meeting, recording, recent = &meetingCall{recording: s.RecordingID, continuous: s.Continuous}, s.RecordingID, nil
+		c.meeting, recording, recent = &meetingCall{
+			recording:  s.RecordingID,
+			continuous: s.Continuous,
+			wakeNames:  cleanWakeNames(s.WakeNames),
+		}, s.RecordingID, nil
 	}
 	c.prep = make(chan prepared, 1)
 	go func() { c.prep <- c.prepare(c.ctx, machine, session, recent, recording) }()
@@ -497,6 +529,9 @@ func (c *conversation) bind(ctx context.Context) func() (online bool, err error)
 			}
 			c.mu.Lock()
 			c.target, c.snap = p.target, p.snap
+			if c.meeting != nil && len(p.artifacts) > 0 && len(c.meeting.artifacts) == 0 {
+				c.meeting.artifacts = p.artifacts
+			}
 			c.mu.Unlock()
 			online := "online"
 			if !p.online {
@@ -592,6 +627,8 @@ func (c *conversation) shutdown() {
 	if tts != nil {
 		c.cancelTTSLocked(false)
 	}
+	c.avatarShutdown()
+	c.cancelMeetingHoldingLocked()
 	c.finishReplyAudio(true)
 	up, w := c.up, c.w
 	lines := callLines{user: c.userSeq, model: c.asstSeq, pauses: c.sus.pauses, holds: c.sus.holds, meeting: c.meeting.meetingLog()}

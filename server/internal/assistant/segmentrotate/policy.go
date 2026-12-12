@@ -6,18 +6,21 @@
 package segmentrotate
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
 const (
 	DefaultIdleMinutes             = 30
 	DefaultTaskBoundaryIdleMinutes = 5
 	DefaultMinCompactions          = 3
-	DefaultMaxItems                = 400
+	DefaultMaxItems                = 1000
 	DefaultMaxTokens               = 0
 	DefaultCooldownMinutes         = 60
 	DefaultFailureCooldownMinutes  = 30
@@ -26,7 +29,7 @@ const (
 	MaxIdleMinutes            = 10080
 	MaxMinCompactions         = 1000
 	MaxItemsLimit             = 100000
-	MaxTokensLimit            = 10_000_000_000
+	MaxTokensLimit            = int64(10_000_000_000)
 	MaxCooldownMinutes        = 10080
 	MaxFailureCooldownMinutes = 10080
 	MaxSessionIDs             = 256
@@ -34,9 +37,12 @@ const (
 
 	MaxFailureBackoff = 6 * time.Hour
 	ProbeRetryDelay   = 5 * time.Minute
-	ProbeItemsLimit   = 500
 	SweepTimeout      = 2 * time.Minute
 	BatchKeep         = 7 * 24 * time.Hour
+
+	// ProbeItemsLimit bounds the page read and fits the node's session.items limit.
+	// The history tail can report positions beyond that page.
+	ProbeItemsLimit = 500
 )
 
 type defaultTrueBool struct {
@@ -241,17 +247,18 @@ func (c Config) Resolve() Policy {
 }
 
 // WithSettings applies the owner-facing settings to a copy of the file policy.
-// A nil field keeps the file's value, including its built-in default.
-func (c Config) WithSettings(enabled *bool, idleMinutes, minCompactions *int) Config {
-	if enabled != nil {
-		c.enabled = *enabled
+// Omitted overrides inherit the file values or built-in defaults.
+func (c Config) WithSettings(patch assistantwire.AutoFreshSegmentPatch) Config {
+	switch patch.Enabled {
+	case assistantwire.AutoFreshSegmentEnabledOff:
+		c.enabled = false
+	case assistantwire.AutoFreshSegmentEnabledOn:
+		c.enabled = true
 	}
-	if idleMinutes != nil {
-		c.idleMinutes = idleMinutes
-	}
-	if minCompactions != nil {
-		c.minCompactions = minCompactions
-	}
+	c.idleMinutes = cmp.Or(patch.IdleMinutes, c.idleMinutes)
+	c.minCompactions = cmp.Or(patch.MinCompactions, c.minCompactions)
+	c.maxItems = cmp.Or(patch.MaxItems, c.maxItems)
+	c.maxTokens = cmp.Or(patch.MaxTokens, c.maxTokens)
 	return c
 }
 

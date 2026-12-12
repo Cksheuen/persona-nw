@@ -24,10 +24,8 @@ import persona.core.navigation.MessageJumps
 import persona.feature.chat.ConversationTopicsActions
 import persona.feature.chat.ConversationTopicsBlock
 import persona.feature.chat.ConversationTopicsController
-import persona.feature.chat.ConversationTopicsEntryButton
 import persona.feature.chat.ConversationTopicsUiState
 import persona.feature.chat.rememberConversationTopicsController
-import persona.feature.chat.toBadge
 import java.time.ZoneId
 import java.util.concurrent.ConcurrentHashMap
 
@@ -99,16 +97,6 @@ internal fun assistantTopicsController(
     connection = LocalAssistantHost.current?.connection,
     features = LocalHubFeatures.current,
 )
-
-/** Outer top-bar entry button for Conversation Topics on the Persona tab; zero presence when empty or unavailable. */
-@Composable
-internal fun AssistantTopicsTopBarAction(
-    controller: ConversationTopicsController?,
-    onOpen: () -> Unit,
-) {
-    val state = controller?.state?.collectAsStateWithLifecycle()?.value ?: ConversationTopicsUiState.Hidden
-    ConversationTopicsEntryButton(state.toBadge(), onClick = onOpen)
-}
 
 /** "Session info" of the conversation on the Persona tab: Conversation Topics at the top, session id, and always-allowed grants. */
 @Composable

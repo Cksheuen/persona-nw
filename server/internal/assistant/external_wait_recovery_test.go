@@ -41,12 +41,12 @@ func TestExternalReviewParkPollsConfiguredGitLab(t *testing.T) {
 	}
 }
 
-func TestUnobservedExternalParkRequiresWatchOrExplicitRecheck(t *testing.T) {
+func TestUnobservedExternalParkDefaultsRecheck(t *testing.T) {
 	now := time.Now()
 	for _, address := range []string{"https://forge.example.test/team/app/merge_requests/7", "https://gitlab.example.test/team/app/-/merge_requests/7", "https://build.example.test/jobs/7"} {
 		e := &ParkEvidence{Kind: "external_event", NextActor: nextActorExternal, Target: "External job", URL: address, Wake: "The external result changes"}
-		if _, err := readPark("Waiting for the external result", "", parkExternalEvent, e, now); err == nil || !strings.Contains(err.Error(), "explicit recheck") {
-			t.Fatalf("unobserved wait admitted: %s %v", address, err)
+		if p, err := readPark("Waiting for the external result", "", parkExternalEvent, e, now); err != nil || !p.Until.Equal(now.Add(2*time.Hour)) {
+			t.Fatalf("unobserved wait default: %s %+v %v", address, p, err)
 		}
 		if _, err := readPark("Waiting for the external result", "1h", parkExternalEvent, e, now); err != nil {
 			t.Fatal(err)
@@ -62,18 +62,19 @@ func TestUnobservedExternalParkRequiresWatchOrExplicitRecheck(t *testing.T) {
 	}
 }
 
-func TestProgressExternalWaitRequiresExplicitDeadline(t *testing.T) {
+func TestProgressExternalWaitDefaultsDeadline(t *testing.T) {
 	for _, kind := range []string{"progress", "blocked"} {
 		t.Run(kind, func(t *testing.T) {
 			s, _, task := newSupervisedService(t)
 			a := task.Agents[0]
 			report := map[string]any{"kind": kind, "phase": "waiting", "text": "Waiting for build and deployment", "wait_state": map[string]any{"waiting_on": "external", "wait_target": map[string]any{"ref": "build and deployment"}, "reason": "The build and deployment must finish"}}
 			raw, _ := json.Marshal(report)
-			if _, err := s.reportToSupervisor(t.Context(), a.MachineID, a.SessionID, raw, time.Now()); err == nil {
-				t.Fatalf("unobserved runtime wait accepted: %v", err)
+			now := time.Now().UTC()
+			if _, err := s.reportToSupervisor(t.Context(), a.MachineID, a.SessionID, raw, now); err != nil {
+				t.Fatal(err)
 			}
-			if got := todoNow(s, task.ID); got.WaitState != nil {
-				t.Fatal("refused report changed runtime wait")
+			if got := todoNow(s, task.ID); got.WaitState == nil || !got.WaitState.Until.Equal(now.Add(2*time.Hour)) {
+				t.Fatalf("missing two-hour default: %+v", got.WaitState)
 			}
 			report["wait_state"].(map[string]any)["until"] = time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
 			raw, _ = json.Marshal(report)
@@ -166,14 +167,23 @@ func TestExternalReviewParkPollsInstalledProvider(t *testing.T) {
 	}
 }
 
-func TestExternalReviewEventWithoutProviderNeedsWatchOrTimer(t *testing.T) {
+func TestExternalReviewEventWithoutProviderRegistersTimedRecheck(t *testing.T) {
 	s, _, task := newSupervisedService(t)
-	args := externalPRParkArgs("https://forge.example.test/team/app/merge_requests/7")
-	if _, err := reviewErr(s, task.ID, args); err == nil || !strings.Contains(err.Error(), "no registered observer") {
-		t.Fatalf("unobserved event accepted: %v", err)
+	holdDigest(s)
+	args := parkEvidenceArgs("merge_review")
+	evidence := args["evidence"].(map[string]any)
+	evidence["url"] = "https://forge.example.test/team/app/merge_requests/7"
+	evidence["pr_event"] = "terminal_or_review"
+	out, err := reviewErr(s, task.ID, args)
+	if err != nil || !strings.Contains(out, "A timed recheck is registered") {
+		t.Fatalf("timed recheck receipt: %q, %v", out, err)
 	}
-	delete(args["evidence"].(map[string]any), "pr_event")
-	if _, err := reviewErr(s, task.ID, args); err != nil {
-		t.Fatalf("explicit timer refused: %v", err)
+	got := todoNow(s, task.ID)
+	park := got.Supervision.parking()
+	if park == nil || park.Evidence.PREvent != "" || park.Evidence.URL != evidence["url"] {
+		t.Fatalf("unexpected park: %+v", park)
+	}
+	if _, due := parkedDueSignal(got, park.Until); !due {
+		t.Fatal("the fallback did not schedule a due signal")
 	}
 }

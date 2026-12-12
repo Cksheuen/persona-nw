@@ -86,7 +86,7 @@ func (s *Service) projectTodoReads(ctx context.Context, list []listedTodo, now t
 	b.mu.Lock()
 	for i := range facts {
 		f := &facts[i]
-		applyTodosV2FactsConfig(f, cfg)
+		applyTodoProjectionSettings(f, cfg)
 		if canonical, ok := states[f.ID]; ok {
 			f.Canonical = &canonical
 			if target, ok := targets[projection.WaitTodoTarget(canonical)]; ok {
@@ -118,7 +118,7 @@ func (s *Service) projectTodoReads(ctx context.Context, list []listedTodo, now t
 	visitTask := func(i int, view assistantwire.TodoSummary, wait *assistantwire.TodoWait, _ string, blocker assistantwire.TodoBlockerID) {
 		task := taskview.Summary(manager, &facts[i], view, wait, blocker != "")
 		task.Wait = taskview.NameBlockedBy(task.Wait, list[i].ActiveBlockers, nil)
-		p.tasks[i].summary, p.tasks[i].nextChangeAt = task, view.NextChangeAt
+		p.tasks[i].summary, p.tasks[i].view, p.tasks[i].wait, p.tasks[i].nextChangeAt = task, view, wait, view.NextChangeAt
 	}
 	projection.VisitReadRows(facts, now, legacy, func(i int, view assistantwire.TodoSummary, wait *assistantwire.TodoWait, section string, blocker assistantwire.TodoBlockerID) {
 		p.views[i], p.waits[i], p.sections[i] = view, wait, section
@@ -650,9 +650,7 @@ func normalizeRepoGateURL(raw string) string {
 	return strings.ToLower(strings.TrimRight(raw, "/"))
 }
 
-// applyTodosV2FactsConfig copies resolved todos_v2 projection SLA preferences onto f.
-func applyTodosV2FactsConfig(f *projection.Facts, cfg Settings) {
-	f.TodosV2 = true
+func applyTodoProjectionSettings(f *projection.Facts, cfg Settings) {
 	f.PrioritizeOwnerRequests = prioritizeOwnerRequestsOf(cfg)
 	if h := cfg.todosV2PendingReviewSLAHours(); h == 0 {
 		f.PendingReviewSLADisabled = true
@@ -711,6 +709,15 @@ func (s *Service) todoFactsOf(ctx context.Context, list []listedTodo, loc *time.
 			// mark.
 			facts[i].Unreached = facts[i].Unreached || runs.failed[a.MachineID]
 			facts[i].Interactions = append(facts[i].Interactions, runs.cards[[2]string{a.MachineID, a.SessionID}]...)
+		}
+		if linked {
+			e := t.Supervision.Parked.Evidence
+			if e.NextActor == "owner" && !slices.ContainsFunc(facts[i].Interactions, func(ix proto.Interaction) bool { return ix.ID == e.InteractionID }) {
+				if ix, ok := s.pendingIx(e.InteractionID); ok && !ix.Delegating && !s.directoryHiddenSession(ix.MachineID, ix.SessionID) {
+					ix.Private = ix.Private || identity.InSpace(ix.Cwd)
+					facts[i].Interactions = append(facts[i].Interactions, ix)
+				}
+			}
 		}
 	}
 	return facts

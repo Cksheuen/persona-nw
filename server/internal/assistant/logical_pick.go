@@ -61,6 +61,7 @@ func (s *Service) logicalUpdatePick(ctx context.Context, session string, change 
 		if !changed {
 			return true, nil
 		}
+		picked := next != nil
 		if next == nil {
 			cfg := s.settings(ctx)
 			follows := cfg.Main != "" && session == cfg.Main && cfg.mainRouteMachine() == c.MachineID || s.isLeader(ctx, session) || s.isBackground(ctx, session) || s.isTaskConversation(ctx, c.MachineID, session) || s.startedByTask(session)
@@ -83,6 +84,9 @@ func (s *Service) logicalUpdatePick(ctx context.Context, session string, change 
 		}
 		if err = st.SetConversationPick(ctx, c.MachineID, session, c.Epoch, db.ConversationPick{Launcher: next.Launcher, Runtime: next.Runtime, Channel: next.Channel, Model: next.Model, Effort: next.Effort}); err != nil {
 			return true, err
+		}
+		if picked {
+			s.models().DropFollowMark(ctx, session) // a model picked again: it no longer follows the defaults
 		}
 		s.logicalChanged()
 		s.publish(ctx)

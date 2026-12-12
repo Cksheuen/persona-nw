@@ -140,3 +140,86 @@ func TestInboxRestoresRetainedImagePreviewOnUpgrade(t *testing.T) {
 		t.Fatal("upgrade read or downloaded historical messages")
 	}
 }
+
+func TestMediaEnforcesChatModeAndIsGroupVisibility(t *testing.T) {
+	cases := []struct {
+		name           string
+		msgJSON        string
+		invalidManaged bool
+		wantAllowed    bool
+	}{
+		{
+			name:        "group chat_type with p2p chat_mode is excluded",
+			msgJSON:     `{"message_id":"om_case","chat_id":"oc_case","chat_type":"group","chat_mode":"p2p","msg_type":"image","content":{"image_key":"img_case"}}`,
+			wantAllowed: false,
+		},
+		{
+			name:        "group chat_type with is_group false is excluded",
+			msgJSON:     `{"message_id":"om_case","chat_id":"oc_case","chat_type":"group","is_group":false,"msg_type":"image","content":{"image_key":"img_case"}}`,
+			wantAllowed: false,
+		},
+		{
+			name:        "private chat_type with group chat_mode is allowed",
+			msgJSON:     `{"message_id":"om_case","chat_id":"oc_case","chat_type":"private","chat_mode":"group","msg_type":"image","content":{"image_key":"img_case"}}`,
+			wantAllowed: true,
+		},
+		{
+			name:        "private chat_type with is_group true is allowed",
+			msgJSON:     `{"message_id":"om_case","chat_id":"oc_case","chat_type":"private","is_group":true,"msg_type":"image","content":{"image_key":"img_case"}}`,
+			wantAllowed: true,
+		},
+		{
+			name:           "invalid managed visibility still rejects group image",
+			msgJSON:        `{"message_id":"om_case","chat_id":"oc_case","chat_type":"group","chat_mode":"group","is_group":true,"msg_type":"image","content":{"image_key":"img_case"}}`,
+			invalidManaged: true,
+			wantAllowed:    false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "cli")
+			log := filepath.Join(dir, "download")
+			script := `#!/bin/sh
+if [ "$2" = +messages-mget ]; then
+ printf '{"messages":[%s]}' "$TEST_MSG_JSON"
+ exit 0
+fi
+if [ "$2" = +messages-resources-download ]; then
+ printf called >> "$IMAGE_DOWNLOAD_LOG"
+ while [ "$#" -gt 0 ]; do
+  if [ "$1" = --output ]; then shift; output="$1"; fi
+  shift
+ done
+ printf '\211PNG\r\n\032\nexample' > "$output"
+ printf '{"ok":true}'
+ exit 0
+fi
+exit 1
+`
+			if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("TEST_MSG_JSON", tc.msgJSON)
+			t.Setenv("IMAGE_DOWNLOAD_LOG", log)
+			c := NewWithRunner(adapter.NewRunner(bin, "", 0))
+			c.inboxExcludeDirectChats = true
+			c.managedInboxVisibilityInvalid = tc.invalidManaged
+
+			got, err := c.Media(t.Context(), "om_case/img_case")
+			if tc.wantAllowed {
+				if err != nil || got.Mime != "image/png" || len(got.Data) == 0 {
+					t.Fatalf("expected private group image to be allowed, got media=%+v err=%v", got, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "image unavailable") {
+				t.Fatalf("expected image unavailable error, got media=%+v err=%v", got, err)
+			}
+			if _, statErr := os.Stat(log); !os.IsNotExist(statErr) {
+				t.Fatal("excluded media still triggered DownloadImage")
+			}
+		})
+	}
+}

@@ -1,4 +1,5 @@
 #if os(iOS)
+import PersonaModuleAPI
 import PersonaWire
 import SwiftUI
 import TasksKernel
@@ -449,6 +450,7 @@ struct TaskWorkspaceBoardView: View {
     let session: TasksKernelSession
     let openDetail: (TaskAddress) -> Void
     @Binding var showCreate: Bool
+    @Environment(AppModel.self) private var model
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var grouping: TaskWorkspaceBoardGrouping = .direction
@@ -699,7 +701,8 @@ struct TaskWorkspaceBoardView: View {
     }
 
     private func columnSection(_ column: TaskWorkspaceBoardColumnModel) -> some View {
-        VStack(alignment: .leading, spacing: Theme.Space.s) {
+        let placement = SecondaryLayout<TaskBoardPlacement>(model.hub).choice(.openDetail)
+        return VStack(alignment: .leading, spacing: Theme.Space.s) {
             TaskWorkspaceBoardColumnHeader(column: column)
 
             if column.cards.isEmpty {
@@ -717,6 +720,7 @@ struct TaskWorkspaceBoardView: View {
                             showsDirectionChip: grouping == .status,
                             canWrite: canWrite,
                             moveBusy: store.reorganization.isLoading,
+                            detailPlacement: placement,
                             onOpen: {
                                 Haptics.tap()
                                 openDetail(card.address)
@@ -838,6 +842,7 @@ private struct TaskWorkspaceBoardCard: View {
     let showsDirectionChip: Bool
     let canWrite: Bool
     let moveBusy: Bool
+    let detailPlacement: UIPlacementVisibility?
     let onOpen: () -> Void
     let onMove: () -> Void
 
@@ -852,42 +857,50 @@ private struct TaskWorkspaceBoardCard: View {
             if card.isMoving {
                 RowProgress()
                     .padding(.top, Theme.Space.xxs)
-            } else if canWrite {
-                Menu {
-                    Button(action: onOpen) {
-                        Label(String(localized: "Open Task [Tasks Kernel]"), systemImage: Theme.Icon.open)
-                    }
-                    Button(action: onMove) {
-                        Label(String(localized: "Move to Direction… [Tasks Kernel]"), systemImage: Theme.Icon.moveTo)
-                    }
-                    .disabled(moveBusy)
-                } label: {
-                    ThemedIcon(Theme.Icon.more)
-                        .font(Theme.Font.secondary)
-                        .foregroundStyle(.secondary)
-                        .scaledFrame(width: Theme.Size.wellXS, height: Theme.Size.wellXS)
-                        .contentShape(.rect)
+            } else {
+                if detailPlacement == .pinned {
+                    openButton.labelStyle(.iconOnly).buttonStyle(.plain).tapTargetOutset()
                 }
-                .labelOnlyMenu()
-                .tapTargetOutset(.all)
-                .disabled(moveBusy)
-                .accessibilityLabel(String(localized: "Task Actions [Tasks Kernel]"))
-                .accessibilityIdentifier("tasksKernel.workspace.board.card.menu.\(card.id.rawValue)")
+                if canWrite || detailPlacement == .more { actionsMenu }
             }
         }
         .card()
         .contextMenu {
-            Button(action: onOpen) {
-                Label(String(localized: "Open Task [Tasks Kernel]"), systemImage: Theme.Icon.open)
-            }
-            if canWrite {
-                Button(action: onMove) {
-                    Label(String(localized: "Move to Direction… [Tasks Kernel]"), systemImage: Theme.Icon.moveTo)
-                }
-                .disabled(moveBusy)
-            }
+            if detailPlacement == nil { openButton }
+            if canWrite { moveButton }
         }
         .accessibilityIdentifier("tasksKernel.workspace.board.card.\(card.id.rawValue)")
+    }
+
+    private var openButton: some View {
+        Button(action: onOpen) {
+            Label("Open Task [Tasks Kernel]", systemImage: Theme.Icon.open)
+        }
+    }
+
+    private var moveButton: some View {
+        Button(action: onMove) {
+            Label("Move to Direction… [Tasks Kernel]", systemImage: Theme.Icon.moveTo)
+        }
+        .disabled(moveBusy)
+    }
+
+    private var actionsMenu: some View {
+        Menu {
+            if detailPlacement == nil || detailPlacement == .more { openButton }
+            if canWrite { moveButton }
+        } label: {
+            ThemedIcon(Theme.Icon.more)
+                .font(Theme.Font.secondary)
+                .foregroundStyle(.secondary)
+                .scaledFrame(width: Theme.Size.wellXS, height: Theme.Size.wellXS)
+                .contentShape(.rect)
+        }
+        .labelOnlyMenu()
+        .tapTargetOutset(.all)
+        .disabled(moveBusy)
+        .accessibilityLabel(String(localized: "Task Actions [Tasks Kernel]"))
+        .accessibilityIdentifier("tasksKernel.workspace.board.card.menu.\(card.id.rawValue)")
     }
 }
 

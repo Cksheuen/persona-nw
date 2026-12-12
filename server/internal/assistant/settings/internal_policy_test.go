@@ -73,6 +73,7 @@ func TestInternalFleetAllowlistAndHardLocks(t *testing.T) {
 		"assistant.weekly_review",
 		"assistant.progress_away_hours",
 		"assistant.owner_words_triage_enabled",
+		"assistant.owner_words_triage_every_minutes",
 		"assistant.notes",
 		"direction.lead1.prompt",
 		"direction.lead1.auto_review_policy",
@@ -136,6 +137,16 @@ func TestInternalFleetAllowlistAndHardLocks(t *testing.T) {
 		"assistant.autopull_idle_directions",
 		"assistant.autopull_replenish_idle_directions",
 		"inbox.agent.enabled",
+		"inbox.agent.auto_start_agent",
+		"inbox.agent.auto_start_delay_minutes",
+		"inbox.agent.auto_start_delay_seconds",
+		"inbox.agent.auto_start_off_hours_only",
+		"inbox.agent.auto_start_off_hours_delay_minutes",
+		"inbox.agent.concurrency",
+		"inbox.agent.group_debounce_seconds",
+		"inbox.agent.dm_debounce_seconds",
+		"inbox.agent.active_chat_cooldown_seconds",
+		"inbox.agent.session_reuse_window_minutes",
 	}
 	for _, key := range hardLocked {
 		if InternalFleetAutoApproved(key) {
@@ -284,5 +295,8 @@ func TestPayloadGuards(t *testing.T) {
 	}
 	if v := EvaluateLimitFallbacksGuard([]string{"claude"}, []string{"claude", "metered"}, isAPI, func(l string) string { return warn(l, "") }); v.DecisionClass() != proto.DecisionMoney || v.ReversibleOK() {
 		t.Fatalf("API limit_fallbacks = %+v", v)
+	}
+	if v := EvaluateLimitFallbacksGuard([]string{"claude"}, []string{"claude", "agy@work"}, isAPI, nil); v.DecisionClass() != proto.DecisionInPerson || v.ReversibleOK() {
+		t.Fatalf("Antigravity account fallback must require owner confirmation: %+v", v)
 	}
 }

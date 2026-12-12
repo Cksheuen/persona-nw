@@ -2,6 +2,7 @@
 import importlib.util
 import os
 from pathlib import Path
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -172,17 +173,76 @@ class MacBuildSigningTests(unittest.TestCase):
         self.assertIn('"--fallback", str(hub)', source)
 
 
+def make_bundle(bundle, version, app=True):
+    """A stand-in Persona Link.app: the helpers, and with `app` the Info.plist and menu bar executable a bundle needs."""
+    bundle.mkdir()
+    (bundle / "version").write_text(version)
+    for path in installer.COMPONENTS[1:]:
+        (bundle / path).parent.mkdir(parents=True, exist_ok=True)
+        (bundle / path).touch()
+    if app:
+        (bundle / "Contents/MacOS").mkdir(parents=True)
+        (bundle / "Contents/MacOS/PersonaLink").touch()
+        (bundle / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": "PersonaLink"}))
+
+
+class InstalledSignatureTests(unittest.TestCase):
+    """A bundle codesign cannot read has no signature to keep: it counts as not installed (#29818)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def test_a_leftover_helpers_folder_counts_as_not_installed(self):
+        bundle = self.root / "Persona Link.app"
+        make_bundle(bundle, "old", app=False)
+        with patch.object(macsign.subprocess, "run", side_effect=AssertionError("codesign must not run")):
+            self.assertEqual(macsign.installed_signature(bundle), ("", ""))
+
+    def test_a_bundle_without_its_info_plist_or_main_executable_counts_as_not_installed(self):
+        cases = {
+            "no Info.plist": lambda b: (b / "Contents/Info.plist").unlink(),
+            "not a property list": lambda b: (b / "Contents/Info.plist").write_text("not a plist"),
+            "no CFBundleExecutable": lambda b: (b / "Contents/Info.plist").write_bytes(plistlib.dumps({})),
+            "no main executable": lambda b: (b / "Contents/MacOS/PersonaLink").unlink(),
+        }
+        for name, damage in cases.items():
+            with self.subTest(name):
+                bundle = self.root / name / "Persona Link.app"
+                bundle.parent.mkdir()
+                make_bundle(bundle, "old")
+                damage(bundle)
+                with patch.object(macsign.subprocess, "run", side_effect=AssertionError("codesign must not run")):
+                    self.assertEqual(macsign.installed_signature(bundle), ("", ""))
+
+    def test_an_unrecognized_bundle_counts_as_not_installed_and_other_codesign_failures_still_raise(self):
+        bundle = self.root / "Persona Link.app"
+        make_bundle(bundle, "old")
+        unrecognized = f"{bundle}: bundle format unrecognized, invalid, or unsuitable\n"
+        with patch.object(macsign.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "", unrecognized)):
+            self.assertEqual(macsign.installed_signature(bundle), ("", ""))
+        with patch.object(macsign.subprocess, "run",
+                          return_value=subprocess.CompletedProcess([], 1, "", f"{bundle}: Permission denied\n")):
+            with self.assertRaises(subprocess.CalledProcessError):
+                macsign.installed_signature(bundle)
+
+    def test_a_signed_complete_bundle_keeps_its_requirement(self):
+        bundle = self.root / "Persona Link.app"
+        make_bundle(bundle, "old")
+        requirement = 'identifier "local.link" and certificate leaf = H"' + "a" * 40 + '"'
+        with patch.object(macsign.subprocess, "run", return_value=subprocess.CompletedProcess(
+                [], 0, "", f"Identifier=local.link\ndesignated => {requirement}\n")):
+            self.assertEqual(macsign.installed_signature(bundle), ("local.link", requirement))
+
+
 class MacLinkInstallTests(unittest.TestCase):
     def check_update(self, reject):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             source, installed = root / "Built.app", root / "Installed.app"
             for bundle, version in ((source, "new"), (installed, "old")):
-                bundle.mkdir()
-                (bundle / "version").write_text(version)
-                for path in installer.COMPONENTS[1:]:
-                    (bundle / path).parent.mkdir(parents=True, exist_ok=True)
-                    (bundle / path).touch()
+                make_bundle(bundle, version)
             requirements = []
 
             def run(argv, **kwargs):
@@ -213,6 +273,34 @@ class MacLinkInstallTests(unittest.TestCase):
 
     def test_keeps_the_existing_bundle_when_a_helper_fails_verification(self):
         self.check_update(True)
+
+    @unittest.skipUnless(sys.platform == "darwin", "uses the macOS directory exchange")
+    def test_replaces_a_leftover_helpers_folder_and_keeps_its_helpers_signatures(self):
+        """An interrupted install left only Contents/Helpers at the App's path (#29818): the App itself is checked as
+        new, each helper still against the signature it has, and the leftover is replaced."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, installed = root / "Built.app", root / "Installed.app"
+            make_bundle(source, "new")
+            make_bundle(installed, "old", app=False)
+            checks = []
+
+            def run(argv, **kwargs):
+                if argv[0] == "ditto":
+                    shutil.copytree(argv[1], argv[2])
+                    return subprocess.CompletedProcess(argv, 0)
+                if "-d" in argv:
+                    self.assertNotEqual(Path(argv[-1]), installed, "codesign cannot read the leftover folder")
+                    return subprocess.CompletedProcess(argv, 0, "", 'designated => identifier "local.app" and anchor trusted')
+                checks.append((argv[-1].name, "-R" in argv))
+                return subprocess.CompletedProcess(argv, 0)
+            with patch.object(installer.subprocess, "run", side_effect=run):
+                installer.install(source, installed)
+            self.assertEqual(checks[0], ("Installed.app", False))
+            self.assertEqual(checks[1:], [(Path(c).name, True) for c in installer.COMPONENTS[1:]])
+            self.assertEqual((installed / "version").read_text(), "new")
+            self.assertTrue((installed / "Contents/Info.plist").is_file())
+            self.assertEqual(sorted(p.name for p in root.iterdir()), ["Built.app", "Installed.app"])
 
 
 if __name__ == "__main__":

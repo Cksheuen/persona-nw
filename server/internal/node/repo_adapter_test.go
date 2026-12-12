@@ -336,7 +336,9 @@ func TestRepoAdapterHelperProcess(t *testing.T) {
 
 func repoAdapterTestHome(t *testing.T) string {
 	t.Helper()
-	home := t.TempDir()
+	// The node runs an adapter by its resolved path; name everything the way it does (/var is /private/var on macOS),
+	// so a path in an adapter's message is spelled as the node redacts it.
+	home := resolved(t, t.TempDir())
 	if err := os.Chmod(home, 0o700); err != nil {
 		t.Fatal(err)
 	}

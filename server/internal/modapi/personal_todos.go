@@ -38,31 +38,45 @@ type PersonalTodoID = wireids.TodoID
 
 // PersonalTodoDelegation identifies the task in the same manager as the checklist item.
 type PersonalTodoDelegation struct {
-	TaskID assistantwire.TaskID `json:"task_id"`
+	TaskID           assistantwire.TaskID          `json:"task_id"`
+	MaterialReceipts []PersonalTodoMaterialReceipt `json:"material_receipts,omitempty"`
+}
+
+// PersonalTodoDigestID identifies the digest referenced by a material receipt.
+type PersonalTodoDigestID string
+
+// PersonalTodoMaterialReceipt identifies a source and carries the caller's read evidence when supplied.
+type PersonalTodoMaterialReceipt struct {
+	URL          string               `json:"url"`
+	CanonicalRef string               `json:"canonical_ref,omitempty"`
+	ReadRevision string               `json:"read_revision,omitempty"`
+	DigestID     PersonalTodoDigestID `json:"digest_id,omitempty"`
+	VerifiedAt   PersonalTodoTime     `json:"verified_at,omitzero"`
 }
 
 // PersonalTodo is the individual checklist item. A historical item with task work can be read here and edited for
 // scheduling, while its content and completion remain managed by the task.
 type PersonalTodo struct {
-	ID           PersonalTodoID           `json:"id"`
-	Title        string                   `json:"title"`
-	Notes        string                   `json:"notes"`
-	CreatedAt    time.Time                `json:"created_at"`
-	UpdatedAt    time.Time                `json:"updated_at"`
-	DoneAt       PersonalTodoTime         `json:"done_at,omitzero"`
-	DueAt        PersonalTodoTime         `json:"due_at,omitzero"`
-	EndAt        PersonalTodoTime         `json:"end_at,omitzero"`
-	DueDate      string                   `json:"due_date,omitempty"`
-	RemindAt     PersonalTodoTime         `json:"remind_at,omitzero"`
-	RemindedAt   PersonalTodoTime         `json:"reminded_at,omitzero"`
-	Priority     string                   `json:"priority,omitempty"`
-	SomedayUntil PersonalTodoTime         `json:"someday_until,omitzero"`
-	RestoredAt   PersonalTodoTime         `json:"restored_at,omitzero"`
-	ScheduleOnly bool                     `json:"schedule_only,omitempty"`
-	Section      string                   `json:"section,omitempty"`
-	Checklist    []PersonalTodoStep       `json:"checklist,omitempty"`
-	Handoffs     []PersonalTodoHandoff    `json:"handoffs,omitempty"`
-	LinkedTasks  []PersonalTodoLinkedTask `json:"linked_tasks,omitempty"`
+	ID               PersonalTodoID                `json:"id"`
+	Title            string                        `json:"title"`
+	Notes            string                        `json:"notes"`
+	CreatedAt        time.Time                     `json:"created_at"`
+	UpdatedAt        time.Time                     `json:"updated_at"`
+	DoneAt           PersonalTodoTime              `json:"done_at,omitzero"`
+	DueAt            PersonalTodoTime              `json:"due_at,omitzero"`
+	EndAt            PersonalTodoTime              `json:"end_at,omitzero"`
+	DueDate          string                        `json:"due_date,omitempty"`
+	RemindAt         PersonalTodoTime              `json:"remind_at,omitzero"`
+	RemindedAt       PersonalTodoTime              `json:"reminded_at,omitzero"`
+	Priority         string                        `json:"priority,omitempty"`
+	SomedayUntil     PersonalTodoTime              `json:"someday_until,omitzero"`
+	RestoredAt       PersonalTodoTime              `json:"restored_at,omitzero"`
+	ScheduleOnly     bool                          `json:"schedule_only,omitempty"`
+	Section          string                        `json:"section,omitempty"`
+	Checklist        []PersonalTodoStep            `json:"checklist,omitempty"`
+	Handoffs         []PersonalTodoHandoff         `json:"handoffs,omitempty"`
+	LinkedTasks      []PersonalTodoLinkedTask      `json:"linked_tasks,omitempty"`
+	MaterialReceipts []PersonalTodoMaterialReceipt `json:"material_receipts,omitempty"`
 }
 
 // PersonalTodoStepID identifies a step within a checklist.
@@ -127,13 +141,14 @@ type PersonalTodoHandoffResult struct {
 // PersonalTodoPlan is the optional scheduling and checklist part of a write. Omitted fields keep their values.
 // Null clears a reminder or due date. An empty string clears a section and an empty array clears a checklist.
 type PersonalTodoPlan struct {
-	DueAt     TodoDateInput      `json:"due_at,omitzero"`
-	EndAt     TodoDateInput      `json:"end_at,omitzero"`
-	DueDate   TodoDateInput      `json:"due_date,omitzero"`
-	RemindAt  TodoDateInput      `json:"remind_at,omitzero"`
-	Priority  *string            `json:"priority"`
-	Section   *string            `json:"section,omitempty"`
-	Checklist []PersonalTodoStep `json:"checklist,omitzero"`
+	DueAt            TodoDateInput                 `json:"due_at,omitzero"`
+	EndAt            TodoDateInput                 `json:"end_at,omitzero"`
+	DueDate          TodoDateInput                 `json:"due_date,omitzero"`
+	RemindAt         TodoDateInput                 `json:"remind_at,omitzero"`
+	Priority         *string                       `json:"priority"`
+	Section          *string                       `json:"section,omitempty"`
+	Checklist        []PersonalTodoStep            `json:"checklist,omitzero"`
+	MaterialReceipts []PersonalTodoMaterialReceipt `json:"material_receipts,omitempty"`
 }
 
 // PersonalTodoEdit changes the supplied fields of one item.

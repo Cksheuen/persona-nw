@@ -22,7 +22,6 @@ import persona.core.hub.HttpComputerPairing
 import persona.core.hub.HttpHubUpdates
 import persona.core.hub.HttpHubManagers
 import persona.core.hub.HttpHubSent
-import persona.core.hub.HttpMachineManagement
 import persona.core.hub.HttpAgentTriage
 import persona.core.hub.HttpKnowledgeSelection
 import persona.core.hub.HttpExecutionConfig
@@ -77,10 +76,10 @@ object MachineManagementModule {
     // Subscription quota belongs to a hub: every open group's, each on its own hub, as the overview lists every group's machines.
     @Provides @Singleton fun machines(stacks: GroupStacks): MachineManagement = mergedMachineManagement(object : MachineRoutes {
         override suspend fun <T> on(machineId: String, call: suspend (MachineManagement) -> T): T =
-            stacks.use(GroupKeys.namespaceOf(machineId)) { call(HttpMachineManagement(it.connection).inGroup(it.names)) }
+            stacks.use(GroupKeys.namespaceOf(machineId)) { call(stacks.machines(it).inGroup(it.names)) }
     }, usage = {
         stacks.stacks.value.map { stack ->
-            GroupUsageRead(stack.namespace.orEmpty()) { stacks.use(stack.namespace) { HttpMachineManagement(it.connection).usageWindows() } }
+            GroupUsageRead(stack.namespace.orEmpty()) { stacks.use(stack.namespace) { stacks.machines(it).usageWindows() } }
         }
     })
 
@@ -133,20 +132,8 @@ object MachineManagementModule {
         override suspend fun document(id: String) = api().document(id)
     }
 
-    @Provides @Singleton fun models(runtime: ConnectionRuntime): ModelConfiguration = object : ModelConfiguration {
-        private fun api() = HttpModelConfiguration(runtime.connection())
-        override suspend fun catalog() = api().catalog()
-        override suspend fun purpose(id: String) = api().purpose(id)
-        override suspend fun save(purpose: ModelPurpose, draft: ModelConfigurationDraft) = api().save(purpose, draft)
-        override suspend fun providerModels(provider: String, refresh: Boolean, machine: String?) = api().providerModels(provider, refresh, machine)
-        override suspend fun profiles() = api().profiles()
-        override suspend fun applyProfile(id: String) = api().applyProfile(id)
-        override suspend fun rollbackProfile() = api().rollbackProfile()
-        override suspend fun saveProfile(id: String, input: ModelProfileSaveInput) = api().saveProfile(id, input)
-        override suspend fun deactivateProfile() = api().deactivateProfile()
-        override suspend fun deleteProfile(id: String, revision: Long?) = api().deleteProfile(id, revision)
-        override suspend fun clearProfiles(revision: Long?) = api().clearProfiles(revision)
-    }
+    @Provides @Singleton fun models(runtime: ConnectionRuntime): ModelConfiguration =
+        ForwardingModelConfiguration { HttpModelConfiguration(runtime.connection()) }
 
     @Provides @Singleton fun execution(runtime: ConnectionRuntime): ExecutionConfig = object : ExecutionConfig {
         private fun api() = HttpExecutionConfig(runtime.connection())
@@ -156,6 +143,8 @@ object MachineManagementModule {
         override suspend fun saveChannel(config: ChannelConfig, revision: Long?) = api().saveChannel(config, revision)
         override suspend fun deleteChannel(name: String, revision: Long?) = api().deleteChannel(name, revision)
         override suspend fun rollbackChannels(revision: Long?) = api().rollbackChannels(revision)
+        override suspend fun discovered(machine: String?) = api().discovered(machine)
+        override suspend fun saveDiscovered(update: persona.core.contracts.api.DiscoveredOptInUpdate) = api().saveDiscovered(update)
     }
 
     // The setup checklist's main-conversation steps: the selected group's hub, while its hello says assistant_readiness.
@@ -223,6 +212,7 @@ object MachineManagementModule {
         override suspend fun check(name: String, machine: String?) = api().check(name, machine)
         override suspend fun importPreview(machine: String, alias: String?) = api().importPreview(machine, alias)
         override suspend fun import(machine: String, providers: List<String>, alias: String?) = api().import(machine, providers, alias)
+        override suspend fun setDefaultPermissionMode(name: String, mode: String) = api().setDefaultPermissionMode(name, mode)
         override suspend fun parse(text: String) = api().parse(text)
     }
 
@@ -455,10 +445,15 @@ object MachineManagementModule {
 
     // Settings › Managers (docs/assistant/managers.md): the selected group's hub, reading the list again on its `managers` pushes.
     @OptIn(ExperimentalCoroutinesApi::class)
-    @Provides @Singleton fun managers(runtime: ConnectionRuntime, application: Application): HubManagers = object : HubManagers {
-        override val changes: Flow<Unit> = (application as PersonaApp).hub
-            .flatMapLatest { hub -> hub?.connection?.events ?: emptyFlow() }.filterIsInstance<ManagersEvent>().map { }
-        private fun api() = HttpHubManagers(runtime.connection())
+    @Provides @Singleton fun managers(runtime: ConnectionRuntime, application: Application): HubManagers =
+        selectedGroupManagers(
+            changes = (application as PersonaApp).hub
+                .flatMapLatest { hub -> hub?.connection?.events ?: emptyFlow() }.filterIsInstance<ManagersEvent>().map { },
+            api = { HttpHubManagers(runtime.connection()) },
+        )
+
+    internal fun selectedGroupManagers(changes: Flow<Unit>, api: () -> HubManagers): HubManagers = object : HubManagers {
+        override val changes: Flow<Unit> = changes
         override suspend fun roster() = api().roster()
         override suspend fun create(name: String) = api().create(name)
         override suspend fun newCode(id: String) = api().newCode(id)
@@ -466,6 +461,7 @@ object MachineManagementModule {
         override suspend fun makeDefault(id: String) = api().makeDefault(id)
         override suspend fun setHide(id: String, hide: Boolean) = api().setHide(id, hide)
         override suspend fun delete(id: String) = api().delete(id)
+        override suspend fun restart(id: String) = api().restart(id)
     }
 
     // Settings › Sent as you (docs/extensions/connectors.md "Sent as the user"): the selected group's hub, its rows' machine ids in the group's form.

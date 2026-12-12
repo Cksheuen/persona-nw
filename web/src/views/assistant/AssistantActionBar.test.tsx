@@ -757,14 +757,23 @@ describe("Assistant Needs you / In progress trays", () => {
         await vi.dynamicImportSettled();
         await new Promise((r) => setTimeout(r, 0));
       });
-      // several hand-offs share one card: a head counting them, then every one as a progress row, in plan order with
-      // no duplicates (P6 Q3 / N3, the owner 2026-12-06; a fold only past HANDOFF_ROWS_SHOWN)
+      // several hand-offs share one collapsible card: collapsed by default with live summary, opening all rows in one click (#30149)
       const group = host.querySelector("[data-handoff-cards]")!;
       expect(group.getAttribute("data-handoff-cards")).toBe("4");
-      expect(group.getAttribute("data-handoff-group")).toBe("open");
-      expect(group.querySelector("[data-handoff-group-head]")!.textContent).toContain(t("assistant-tasks.multi_handoff_title", { count: 4 }));
-      expect(group.querySelector("[data-handoff-group-toggle]")).toBeNull();
+      expect(group.getAttribute("data-handoff-group")).toBe("collapsed");
+      const toggle = group.querySelector<HTMLButtonElement>("[data-handoff-group-toggle]")!;
+      expect(toggle).not.toBeNull();
+      expect(toggle).toBe(group.querySelector("[data-handoff-group-head]"));
+      expect(toggle.getAttribute("aria-expanded")).toBe("false");
+      expect(toggle.textContent).toContain(t("assistant-tasks.multi_handoff_title", { count: 4 }));
+      expect(group.querySelector('[data-handoff-summary-state="failed"]')?.className).toContain("text-red");
+      expect(group.querySelector('[data-handoff-summary-state="needs_you"]')?.className).toContain("text-status-needs-ink");
       expect(group.querySelector('[data-testid="handoff-group-more"]')).toBeNull();
+      expect(group.querySelectorAll("[data-handoff-card]")).toHaveLength(0);
+
+      act(() => toggle.click());
+      expect(group.getAttribute("data-handoff-group")).toBe("expanded");
+      expect(toggle.getAttribute("aria-expanded")).toBe("true");
       const cards = [...group.querySelectorAll<HTMLElement>("[data-handoff-card]")];
       expect(cards.map((el) => [el.tagName, el.getAttribute("data-handoff-card")])).toEqual([["BUTTON", "demo/worker"], ["BUTTON", "demo/second"], ["BUTTON", "demo/third"], ["DIV", "tray-plan-many/2"]]);
       // an Agent that needs you says so in its row's state column; every row is named by its task, the Agent's own

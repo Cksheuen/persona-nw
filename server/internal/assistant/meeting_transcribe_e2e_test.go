@@ -133,7 +133,6 @@ type e2eFixture struct {
 func newE2EFixture(t *testing.T, s voicetest.Script) *e2eFixture {
 	t.Helper()
 	shortHubTimes(t)
-	jobReadyWait, jobDoneWait = 20*time.Second, time.Minute // and the recording module's below (recTimings)
 	voice, ok := builtinext.VoiceExtension(moduleswitch.Set{})
 	if !ok {
 		t.Skip("the voice module, the built-in transcription these tests run, is not in this build")

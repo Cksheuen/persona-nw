@@ -50,7 +50,13 @@ export struct SecretHandoffForm {
     return Wire.text(rawEnvelope(this.request), 'always_label').trim();
   }
 
+  private canApprove(): boolean {
+    return this.interactive && secretHandoffCanApproveFromCard(true, this.handoff.variables.length) &&
+      (!this.handoff.isStore || this.handoff.storeTargetReady);
+  }
+
   private titleText(): string {
+    if (this.handoff.isStore) return tr('wave44b_store_title');
     if (this.handoff.site) return tr('secret_handoff_fill_site_title');
     if (this.handoff.isAppFill) return tr('secret_handoff_fill_app_title');
     return tr('secret_handoff_title');
@@ -58,9 +64,7 @@ export struct SecretHandoffForm {
 
   private leadText(): string {
     const h = this.handoff;
-    if (h.isStore && this.request.prompt) {
-      return this.request.prompt;
-    }
+    if (h.isStore) return this.request.prompt || h.prompt || tr('wave44b_store_check_target');
     if (h.site) {
       if (h.machineName) {
         return tr('secret_handoff_fill_site_lead').replace('{machine}', h.machineName).replace('{site}', h.site);
@@ -128,6 +132,12 @@ export struct SecretHandoffForm {
           .id('interaction.secret_handoff.app_id')
       }
 
+      if (this.handoff.isStore && !this.handoff.storeTargetReady) {
+        Text(tr('wave44b_store_missing_target'))
+          .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption'))
+          .fontColor(Colors.danger).width('100%')
+      }
       if (this.handoff.variables.length > 0) {
         Column({ space: 8 }) {
           ForEach(this.handoff.variables.slice(), (variable: SecretHandoffVariable, index: number) => {
@@ -196,7 +206,7 @@ export struct SecretHandoffForm {
           .fontSize(Tokens.cappedFontVp('caption', this.env.fontScale, this.env.isCompactSlab))
           .fontColor([Colors.secondary])
           .accessibilityLevel('no')
-        Text(tr('secret_handoff_note'))
+        Text(tr(this.handoff.isStore ? 'wave44b_store_check_target' : 'secret_handoff_note'))
           .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
           .minFontScale(Tokens.typeMinScale('caption'))
           .maxFontScale(Tokens.typeMaxScale('caption'))
@@ -205,7 +215,7 @@ export struct SecretHandoffForm {
       }.width('100%').alignItems(VerticalAlign.Top)
 
       if (this.errorText) {
-        Text(trError(this.errorText))
+        Text(this.handoff.isStore && this.errorText === 'authorization_required' ? tr('wave44b_store_authorize') : trError(this.errorText))
           .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
           .minFontScale(Tokens.typeMinScale('caption'))
           .maxFontScale(Tokens.typeMaxScale('caption'))
@@ -227,6 +237,7 @@ export struct SecretHandoffForm {
                 .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
                 .backgroundColor(Colors.control)
                 .fontColor(Colors.ink)
+                .accessibilityText(tr('deny'))
                 .enabled(this.interactive)
                 .onClick(() => { Haptics.tap(); this.onDeny(); })
                 .id('interaction.secret_handoff.deny')
@@ -240,8 +251,9 @@ export struct SecretHandoffForm {
                 .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
                 .backgroundColor(Colors.action)
                 .fontColor(Colors.onAction)
-                .enabled(this.interactive && secretHandoffCanApproveFromCard(true, this.handoff.variables.length))
-                .onClick(() => { Haptics.impactMedium(); this.onApprove(); })
+                .accessibilityText(tr('allow'))
+                .enabled(this.canApprove())
+                .onClick(() => { if (this.canApprove()) { Haptics.impactMedium(); this.onApprove(); } })
                 .id('interaction.secret_handoff.allow')
             }.width('100%')
           } else {
@@ -255,6 +267,7 @@ export struct SecretHandoffForm {
                 .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
                 .backgroundColor(Colors.control)
                 .fontColor(Colors.ink)
+                .accessibilityText(tr('deny'))
                 .enabled(this.interactive)
                 .onClick(() => { Haptics.tap(); this.onDeny(); })
                 .id('interaction.secret_handoff.deny')
@@ -268,13 +281,14 @@ export struct SecretHandoffForm {
                 .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
                 .backgroundColor(Colors.action)
                 .fontColor(Colors.onAction)
-                .enabled(this.interactive && secretHandoffCanApproveFromCard(true, this.handoff.variables.length))
-                .onClick(() => { Haptics.impactMedium(); this.onApprove(); })
+                .accessibilityText(tr('allow'))
+                .enabled(this.canApprove())
+                .onClick(() => { if (this.canApprove()) { Haptics.impactMedium(); this.onApprove(); } })
                 .id('interaction.secret_handoff.allow')
             }.width('100%')
           }
 
-          if (this.alwaysLabel) {
+          if (this.alwaysLabel && !this.handoff.isStore) {
             Column({ space: 2 }) {
               Button(tr('secret_handoff_always_allow'), { type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL })
                 .width('100%')
@@ -285,8 +299,9 @@ export struct SecretHandoffForm {
                 .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
                 .fontColor(Colors.link)
                 .backgroundColor(Color.Transparent)
-                .enabled(this.interactive && secretHandoffCanApproveFromCard(true, this.handoff.variables.length))
-                .onClick(() => { Haptics.impactMedium(); this.onApproveAlways(); })
+                .accessibilityText(this.alwaysLabel)
+                .enabled(this.canApprove())
+                .onClick(() => { if (!this.handoff.isStore && this.canApprove()) { Haptics.impactMedium(); this.onApproveAlways(); } })
                 .id('interaction.secret_handoff.always')
               Text(tr('secret_handoff_always_scope').replace('{scope}', this.alwaysLabel))
                 .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))

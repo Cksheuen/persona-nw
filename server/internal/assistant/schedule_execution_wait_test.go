@@ -78,26 +78,6 @@ func (h *taskExecutionUpgradeHub) strictCalls() []DeviceCall {
 	return append([]DeviceCall(nil), h.strict...)
 }
 
-func newTaskExecutionWaitService(t *testing.T, f *fakeHub, h Hub, assistantConfig string) *Service {
-	t.Helper()
-	if assistantConfig != "" {
-		file := filepath.Join(t.TempDir(), ManagerFile)
-		raw := `{"assistant":` + assistantConfig + `}`
-		if err := os.WriteFile(file, []byte(raw), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		c, err := readOwnConfig(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		f.mu.Lock()
-		f.hello = c.over(f.hello)
-		f.mu.Unlock()
-	}
-	st := &memStore{}
-	return withSettings(t, f, New(Options{Hub: h, Store: func() Store { return st }, Logf: testLogf(t)}))
-}
-
 type taskExecutionWaitFixture struct {
 	s    *Service
 	f    *fakeHub
@@ -479,7 +459,7 @@ func TestTaskExecutionCompatibilityManagerConfig(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		encoded, err := json.Marshal(c.over(Hello{}).Assistant)
+		encoded, err := json.Marshal(c.Over(Hello{}).Assistant)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -535,7 +515,7 @@ func TestNodeUpdateHandoffManagerConfig(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := c.over(Hello{}).Assistant.NodeUpdateHandoffGraceSeconds; got == nil || time.Duration(*got)*time.Second != tc.want {
+			if got := c.Over(Hello{}).Assistant.NodeUpdateHandoffGraceSeconds; got == nil || time.Duration(*got)*time.Second != tc.want {
 				t.Fatalf("node_update_handoff_grace_seconds %s did not reach the hello as %s", tc.value, tc.want) // bounds, default: nodeupdate's test
 			}
 		})
@@ -567,10 +547,14 @@ func taskExecutionRunHistory(t *testing.T, s *Service) []map[string]any {
 		t.Fatalf("run history: %d %s", r.Code, r.Body.String())
 	}
 	var body struct {
-		Runs []map[string]any `json:"runs"`
+		Runs   []map[string]any `json:"runs"`
+		States []map[string]any `json:"run_states"`
 	}
 	if err := json.Unmarshal(r.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
+	}
+	if body.States != nil {
+		return body.States
 	}
 	return body.Runs
 }

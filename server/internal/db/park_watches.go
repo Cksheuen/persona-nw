@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // ParkWatchRow is a durable observation job bound to one parking round.
@@ -19,6 +22,57 @@ type ParkWatchRow struct {
 	LeaseUntil  time.Time
 	Stopped     bool
 	WakeKey     string
+}
+
+// ParkWatchCondition is the requested observation; defaults are fixed on admission.
+type ParkWatchCondition struct {
+	Machine    string   `json:"machine"`
+	Command    string   `json:"command"`
+	Interval   int      `json:"interval_s,omitempty"`
+	Timeout    int      `json:"timeout_s,omitempty"`
+	Trigger    string   `json:"trigger"`
+	ExitCode   int      `json:"exit_code,omitempty"`
+	Match      string   `json:"match,omitempty"`
+	MatchAny   []string `json:"match_any,omitempty"`
+	MatchRegex string   `json:"match_regex,omitempty"`
+	Risk       string   `json:"risk,omitempty"`
+}
+
+type ParkWatchObservation struct {
+	Baseline        string                              `json:"baseline,omitempty"`
+	CheckedAt       time.Time                           `json:"checked_at,omitzero"`
+	Result          proto.RoutineCheckResult            `json:"result"`
+	Failure         *assistantwire.TodoWaitWatchFailure `json:"failure,omitempty"`
+	Failures        int                                 `json:"failures,omitempty"`
+	FailureTold     bool                                `json:"failure_told,omitempty"`
+	FailureTerminal bool                                `json:"failure_terminal,omitempty"`
+	Hit             bool                                `json:"hit,omitempty"`
+}
+
+// Older observations stored a string error. Only storage reads accept that shape;
+// new writes and public projections always use the typed failure.
+func (o *ParkWatchObservation) UnmarshalJSON(data []byte) error {
+	type stored ParkWatchObservation
+	var next stored
+	legacy := struct {
+		*stored
+		LegacyError string `json:"error"`
+	}{stored: &next}
+	if err := json.Unmarshal(data, &legacy); err != nil {
+		return err
+	}
+	if next.Failure == nil && legacy.LegacyError != "" {
+		next.Failure = &assistantwire.TodoWaitWatchFailure{Code: assistantwire.TodoWaitWatchFailureCodeExecutionFailed, Message: legacy.LegacyError}
+	}
+	*o = ParkWatchObservation(next)
+	return nil
+}
+
+func (o ParkWatchObservation) FailureMessage() string {
+	if o.Failure == nil {
+		return ""
+	}
+	return o.Failure.Message
 }
 
 // PutParkWatch never resets the results of an existing parking round.

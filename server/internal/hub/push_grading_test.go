@@ -246,6 +246,48 @@ func gradingNotification(level, key, title string) assistantwire.Notification {
 	}
 }
 
+func TestPushGradingScheduledBriefingDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name                       string
+		asked, briefing, delivered bool
+		gradingOff                 bool
+	}{
+		{name: "ordinary P1", asked: true},
+		{name: "scheduled briefing", asked: true, briefing: true, delivered: true},
+		{name: "implicit push with briefing marker", briefing: true},
+		{name: "grading disabled", asked: true, briefing: true, delivered: true, gradingOff: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hub, apns := gradingHub(t)
+			if err := hub.push.setPushGrading(t.Context(), !tc.gradingOff); err != nil {
+				t.Fatal(err)
+			}
+			notification := gradingNotification(assistantwire.LevelP1, "report", "Report")
+			notification.GateClass = assistantwire.PushGateSubscribed
+			notification.Asked, notification.ScheduledBriefing = tc.asked, tc.briefing
+			out, err := hub.deliverPushFrom(assistantwire.AssistantID, notification)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := notifyAnswer(out)
+			if result.Held == tc.delivered || result.Devices == nil || (*result.Devices > 0) != tc.delivered {
+				t.Fatalf("unexpected routing result: %+v", result)
+			}
+			if tc.delivered {
+				wantBasis := assistantwire.GradingBasisScheduledBriefing
+				if tc.gradingOff {
+					wantBasis = ""
+				}
+				if result.GradingBasis != wantBasis || len(apns.calls(t, 1)) != 1 {
+					t.Fatalf("missing briefing routing evidence: %+v", result)
+				}
+			} else if result.Reason != interceptReasonP1 || result.GradingBasis != "" {
+				t.Fatalf("unexpected hold: %+v", result)
+			}
+		})
+	}
+}
+
 // disablePushGradingForTest explicitly turns push grading off for unit tests that exercise
 // non-graded push delivery (e.g. NotifyDone, P1 health reminders, or default-level POST /api/v1/notify)
 // on hubs with or without a backing store.

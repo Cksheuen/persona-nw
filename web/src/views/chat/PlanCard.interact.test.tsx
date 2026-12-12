@@ -2,11 +2,14 @@
 // The plan as cindy draws it (#5156): the card opens and closes in place (open first, a bar when closed), the pill above
 // the composer says which step of how many, its flyout opens on hover and stays on a click (a second click, a press
 // outside or Esc closes it), and Close Plan hides the pill until the plan changes.
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Item } from "../../lib/types";
+import type { PlanSnapshot } from "../../lib/plan-snapshot-wire";
+import type { Item, PlanInfo } from "../../lib/types";
 import type { Segment, UserMessage } from "../../lib/turns";
 import type { Todo } from "../../lib/work-groups";
 import { emptyTaskIndex } from "../../lib/tasks";
@@ -14,9 +17,15 @@ import { ChatContext, type ChatContextValue } from "./chat-context";
 import { forgetExpanded } from "./expanded";
 import { planCardStep } from "../../lib/work-groups";
 import { useEscapeClose } from "../../ui/overlay";
-import { latestPlan, usePlanClosed } from "./latest-plan";
+import { latestPlan, usePlanClosed, withSessionPlan } from "./latest-plan";
 import { PlanCard, PlanPill } from "./PlanCard";
 import { SegmentView } from "./SegmentView";
+
+/** The plans the hub sends with Claude Code's task calls (spec/fixtures/plan-snapshot, #29553), by case and call. */
+const fixture = JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../spec/fixtures/plan-snapshot/cases.json"), "utf8")) as {
+  cases: { name: string; input: { calls: { tool_use_id: string; tool: string; input: Record<string, unknown>; result: string | null; is_error?: boolean }[] }; expected: { plan_snapshots: (PlanSnapshot | null)[] } }[];
+};
+const fixtureCase = (name: string) => fixture.cases.find((c) => c.name === name)!;
 
 const todos: Todo[] = [
   { content: "读代码", status: "completed" },
@@ -301,6 +310,54 @@ describe("an exchange's plan in its summary", () => {
     const rows = [...host.querySelectorAll('[data-action-row="TodoWrite"]')];
     expect(rows.map((r) => r.getAttribute("data-tool-use"))).toEqual(["c-1", "c-4"]);
   });
+
+  // A fixture case's calls as an exchange's steps; `hub`: the hub sent the plan with each result (#29553), else it is an
+  // older one, which sends none
+  const fixtureSteps = (name: string, hub: boolean): Segment["steps"] => {
+    const c = fixtureCase(name);
+    return c.input.calls.map((call, i) => ({
+      kind: "tool", id: `t${i}#0`,
+      use: { id: `t${i}#0`, seq: i, role: "assistant", kind: "tool_use", tool_name: call.tool, tool_use_id: call.tool_use_id, tool_input: call.input } as Item,
+      result: call.result === null ? undefined : ({ id: `t${i}-r#0`, seq: i, role: "user", kind: "tool_result", tool_use_id: call.tool_use_id, text: call.result, is_error: call.is_error,
+        ...(hub && c.expected.plan_snapshots[i] ? { plan_snapshot: c.expected.plan_snapshots[i] } : {}) } as Item),
+      images: [],
+    }));
+  };
+  const openSummary = async (steps: Segment["steps"]) => {
+    forgetExpanded();
+    const seg: Segment = { id: "seg", steps: [...steps, answer], tools: steps.length, thoughts: 0, replies: 1, folds: [] };
+    const ctx: ChatContextValue = { tasks: emptyTaskIndex(), subagents: [], scope: "tasks:", lineStyle: "agents" };
+    await render(<ChatContext.Provider value={ctx}><SegmentView seg={seg} live={false} mid="m" sid="s" expandFold={async () => {}} /></ChatContext.Provider>);
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>("[data-work-group] > button")!.click();
+      await vi.dynamicImportSettled();
+    });
+  };
+
+  it("Claude Code's task calls draw one card: the plan the hub sent with the exchange's latest one (#29276, #29553)", async () => {
+    await openSummary(fixtureSteps("task_tools_create_update_complete", true));
+    const cards = [...host.querySelectorAll("[data-plan-card]")];
+    expect(cards.map((c) => c.getAttribute("data-plan-id"))).toEqual(["t5#0"]);
+    expect(cards[0].querySelector("[data-plan-count]")!.textContent).toBe("1/3");
+    expect([...cards[0].querySelectorAll("[data-todo]")].map((r) => [r.getAttribute("data-todo"), r.textContent])).toEqual([
+      ["completed", "Reproduce the crash"],
+      ["in_progress", "Fix the layout"],
+      ["pending", "Open a PR"],
+    ]);
+    // every call stays inspectable: the earlier task calls are rows
+    expect([...host.querySelectorAll("[data-action-row]")].map((r) => r.getAttribute("data-tool-use"))).toEqual(["toolu_1", "toolu_2", "toolu_3", "toolu_4", "toolu_5"]);
+  });
+
+  it("an older hub sends no plan: the task calls stay rows and draw no card, as the client folds nothing", async () => {
+    await openSummary(fixtureSteps("task_tools_create_update_complete", false));
+    expect(host.querySelector("[data-plan-card]")).toBeNull();
+    expect(host.querySelectorAll('[data-action-row="TaskCreate"], [data-action-row="TaskUpdate"]')).toHaveLength(6);
+  });
+
+  it("the card counts what the hub counted, also a plan whose items are not all sent", async () => {
+    await render(<PlanCard id="p" todos={todos} done={3} total={120} />);
+    expect(host.querySelector("[data-plan-count]")!.textContent).toBe("3/120");
+  });
 });
 
 describe("latestPlan", () => {
@@ -330,7 +387,7 @@ describe("latestPlan", () => {
     const fold: Item = { id: "f#0", seq: 5, role: "assistant", kind: "fold", fold: { items: 6, tools: 3, thoughts: 0, through_seq: 10,
       tasks: [{ replace: "todo", entries: [{ id: "todo:0", subject: "读代码", status: "completed" }, { id: "todo:1", subject: "改实现", status: "in_progress" }], source_item_id: "tw#0", source_tool_use_id: "tw", source_seq: 7 }] } };
     const seg = { id: "s", steps: [{ kind: "fold" as const, id: fold.id, item: fold }], tools: 3, thoughts: 0, replies: 0, folds: [fold] };
-    expect(latestPlan([seg])).toEqual({ id: "tw#0", todos: [{ content: "读代码", status: "completed" }, { content: "改实现", status: "in_progress" }], superseded: false });
+    expect(latestPlan([seg])).toEqual({ id: "tw#0", todos: [{ content: "读代码", status: "completed" }, { content: "改实现", status: "in_progress" }], done: 1, total: 2, superseded: false });
   });
 
   it("is an earlier turn's once a message of the user's came after it (cindy's ownership boundary)", () => {
@@ -343,5 +400,67 @@ describe("latestPlan", () => {
     expect(latestPlan([planSeg("a", user("u1")), plain("b", user("u2", { queued: true }))])?.superseded).toBe(false);
     // a newer plan in the later turn is that turn's own
     expect(latestPlan([planSeg("a", user("u1")), planSeg("b", user("u2"))])).toMatchObject({ id: "b-tw#0", superseded: false });
+  });
+
+  describe("the hub's plans (#29276, #29553)", () => {
+    const task = (id: string, name: string, plan?: PlanSnapshot, text = "ok"): Segment["steps"][number] => ({
+      kind: "tool", id, use: { id, seq: 1, role: "assistant", kind: "tool_use", tool_name: name, tool_input: {} } as Item,
+      result: { id: `${id}-r`, seq: 2, role: "user", kind: "tool_result", text, ...(plan ? { plan_snapshot: plan } : {}) } as Item, images: [],
+    });
+    const item = (id: string, subject: string, status: PlanSnapshot["items"][number]["status"]) => ({ id: `task:${id}`, subject, status }) as PlanSnapshot["items"][number];
+    const plan = (...items: PlanSnapshot["items"]): PlanSnapshot => ({ items, done: items.filter((it) => it.status === "completed").length, total: items.length });
+    const stepsSeg = (id: string, steps: Segment["steps"], u?: UserMessage): Segment => ({ id, user: u, steps, tools: steps.length, thoughts: 0, replies: 0, folds: [] });
+    const ab = plan(item("1", "A", "completed"), item("2", "B", "pending"));
+
+    it("is the plan the newest call left, with the hub's counts, an earlier turn's once the user writes again", () => {
+      const segs = [stepsSeg("a", [task("c1", "TaskCreate", plan(item("1", "A", "pending"))), task("c2", "TaskCreate", plan(item("1", "A", "pending"), item("2", "B", "pending"))), task("u1", "TaskUpdate", ab)], user("u1"))];
+      expect(latestPlan(segs)).toEqual({ id: "u1", todos: [{ content: "A", status: "completed" }, { content: "B", status: "pending" }], done: 1, total: 2, superseded: false });
+      expect(latestPlan([...segs, plain("b", user("u2"))])).toMatchObject({ id: "u1", superseded: true });
+      expect(latestPlan([...segs, stepsSeg("b", [task("u2", "TaskUpdate", plan(item("1", "A", "completed"), item("2", "B", "in_progress")))], user("u2"))])).toMatchObject({ id: "u2", done: 1, total: 2, superseded: false });
+    });
+
+    it("is none once the newest plan has fewer than two items: an older list or an older TodoWrite does not come back", () => {
+      expect(latestPlan([planSeg("p", user("u0")), stepsSeg("a", [task("c", "TaskUpdate", ab), task("d", "TaskUpdate", plan(item("1", "A", "completed")))], user("u1"))])).toBeUndefined();
+      expect(latestPlan([stepsSeg("a", [task("c", "TaskUpdate", ab), task("d", "TaskList", plan())])])).toBeUndefined();
+    });
+
+    it("skips a call that changed nothing (it carries no plan): an older plan answers", () => {
+      const segs = [stepsSeg("a", [task("c", "TaskUpdate", ab), task("x", "TaskUpdate", undefined, "Task #9 not found")])];
+      expect(latestPlan(segs)).toMatchObject({ id: "c", total: 2 });
+      expect(planCardStep(segs[0].steps)).toBe("c");
+    });
+
+    it("draws the card and the pill from the same plan when a TodoWrite and the task tools share it", () => {
+      const merged = plan({ id: "todo:0", subject: "Read", status: "completed" } as PlanSnapshot["items"][number], { id: "todo:1", subject: "Test", status: "in_progress" } as PlanSnapshot["items"][number], item("1", "Ship", "pending"));
+      const tw = { ...task("tw", "TodoWrite", plan({ id: "todo:0", subject: "Read", status: "completed" } as PlanSnapshot["items"][number], { id: "todo:1", subject: "Test", status: "in_progress" } as PlanSnapshot["items"][number])), use: { id: "tw", seq: 1, role: "assistant", kind: "tool_use", tool_name: "TodoWrite", tool_input: { todos: todos.slice(0, 2) } } as Item };
+      const steps = [tw, task("c1", "TaskCreate", merged)];
+      expect(planCardStep(steps)).toBe("c1");
+      expect(latestPlan([stepsSeg("a", steps)])).toMatchObject({ id: "c1", done: 1, total: 3 });
+      // the newest plan has one item: neither a card nor the pill, not the TodoWrite's list before it
+      const one = [tw, task("c2", "TaskUpdate", plan(item("1", "Ship", "pending")))];
+      expect(planCardStep(one)).toBe("");
+      expect(latestPlan([stepsSeg("a", one)])).toBeUndefined();
+    });
+
+    it("finds the plan in a fold the hub made", () => {
+      const fold: Item = { id: "f#0", seq: 5, role: "assistant", kind: "fold", fold: { items: 6, tools: 3, thoughts: 0, through_seq: 10, plan_snapshot: ab,
+        tasks: [{ entries: [{ id: "task:1", status: "completed" }], source_item_id: "u1", source_tool_use_id: "u1", source_seq: 8 }] } };
+      const seg = { id: "s", steps: [{ kind: "fold" as const, id: fold.id, item: fold }], tools: 3, thoughts: 0, replies: 0, folds: [fold] };
+      expect(latestPlan([seg])).toEqual({ id: "f#0", todos: [{ content: "A", status: "completed" }, { content: "B", status: "pending" }], done: 1, total: 2, superseded: false });
+    });
+
+    it("from an older node, which sends no plan, the pill shows the session's own plan (Session.plan)", () => {
+      const segs = [stepsSeg("a", [task("c1", "TaskCreate"), task("u1", "TaskUpdate")], user("u1"))];
+      const newest = latestPlan(segs);
+      expect(newest).toMatchObject({ id: "u1", session: true, superseded: false });
+      const info: PlanInfo = { done: 1, total: 3, current: "Fixing", items: [{ text: "A", status: "done" }, { text: "B", status: "in_progress" }, { text: "C", status: "pending" }] };
+      expect(withSessionPlan(newest, info)).toEqual({ id: "u1", session: true, superseded: false, done: 1, total: 3, step: 2,
+        todos: [{ content: "A", status: "completed" }, { content: "B", status: "in_progress" }, { content: "C", status: "pending" }] });
+      expect(withSessionPlan(newest, undefined)).toBeUndefined();
+      expect(withSessionPlan(newest, { done: 0, total: 1, items: [{ text: "A", status: "pending" }] })).toBeUndefined();
+      // a plan the hub sent is used as it is
+      const hub = latestPlan([stepsSeg("a", [task("c", "TaskUpdate", ab)])]);
+      expect(withSessionPlan(hub, info)).toBe(hub);
+    });
   });
 });

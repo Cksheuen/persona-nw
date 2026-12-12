@@ -16,16 +16,31 @@ type localServices struct {
 }
 
 func (o *socketOwner) startLocal(ctx context.Context, config LocalConfig, rh *RuntimeHost, offline *standby, logf func(string, ...any)) (*localServices, func()) {
+	o.setLogf(logf)
 	ctx, cancel := context.WithCancel(ctx)
 	wake := make(chan struct{}, 1)
+	lastErr := make(map[string]string)
 	check := func(path string, hook bool) {
 		before := o.binding(path)
-		switch err := o.check(ctx, path, hook, 0); {
+		reason, err := o.checkReason(ctx, path, hook, 0)
+		switch {
 		case err != nil && ctx.Err() == nil:
-			logf("check socket %s: %v", path, err)
-		case err == nil && o.binding(path) != before:
-			logf("listening on %s", path)
+			if msg := err.Error(); lastErr[path] != msg {
+				lastErr[path] = msg
+				logf("check socket %s: %v", path, err)
+			}
+		case err == nil:
+			delete(lastErr, path)
+			if o.binding(path) != before {
+				if reason != "" {
+					logf("socket %s %s, re-creating", path, reason)
+				}
+				logf("listening on %s", path)
+			}
 		}
+	}
+	if config.AttachPath != "" && o.hasEndpoint(config.AttachPath) {
+		check(config.AttachPath, false)
 	}
 	check(config.HookPath, true)
 	check(config.RuntimePath, false)
@@ -62,6 +77,9 @@ func (o *socketOwner) startLocal(ctx context.Context, config LocalConfig, rh *Ru
 			case <-ctx.Done():
 				return
 			case <-tick.C:
+				if config.AttachPath != "" && o.hasEndpoint(config.AttachPath) {
+					check(config.AttachPath, false)
+				}
 				check(config.HookPath, true)
 			case <-wake:
 			}

@@ -121,7 +121,7 @@ func TestBuildProfileQuotaWarningFallbacksInventNoUse(t *testing.T) {
 		}}, "claude"),
 		"inventory": inventoryHeadroom(proto.GatewayAccounts{Accounts: []proto.GatewayAccount{
 			{Source: "pool-a", Provider: "claude", Status: "cooldown", CooldownUntil: &recovers},
-		}}, GatewayQuotaPool{Source: "pool-a", Provider: "claude"}, now),
+		}}, GatewayQuotaPool{Source: "pool-a", Provider: "claude"}, "model", now),
 	} {
 		for _, policy := range []string{CandidatePolicyPace, CandidatePolicyOrdered} {
 			if got := quotaWarningJSON(t, policy, h, now); got != want {

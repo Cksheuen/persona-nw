@@ -28,6 +28,9 @@ struct ShellHome: View {
     @State private var route: ReadinessRoute?
     /// The composer's @ list is open (#2319): Needs You steps aside for it.
     @State private var mentionOpen = false
+    /// The page the @ list opens over: no more than 40% of it, nor more than it leaves besides the top bar and the
+    /// footer (`MentionMenu.cap`).
+    @State private var listRoom = PageMentionRoom()
 
     /// How far the welcome fades out over Needs You and the composer, rather than being cut off at their edge.
     fileprivate static let fade = Theme.Space.xl
@@ -90,11 +93,15 @@ struct ShellHome: View {
                 if let m = model.assistantManagerOffline { ManagerOfflineNote(manager: m) }
                 StarterComposer(disabled: pending != nil || model.assistantManagerOffline != nil, shell: StarterComposer.ShellModes(launcher: $launcher, launcherModel: $launcherModel, mode: $mode, effort: $effort),
                                 gate: model.readinessGate(route: $route), offersClear: cleared && pending == nil, send: send)
+                    .environment(\.mentionRoom, listRoom)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { room.composerAtRest($0, typeSize: typeSize) }
                     .onPreferenceChange(MentionMenuOpen.self) { open in withAnimation(Theme.Motion.standard) { mentionOpen = open } }
             }
             .padding(.horizontal, Theme.Space.m)
             .padding(.bottom, Theme.Space.s)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
+                if abs(listRoom.mentionFooter - h) >= 1 { listRoom.mentionFooter = h }
+            }
             .frame(maxWidth: ChatView.readableWidth)
             .frame(maxWidth: .infinity)
             // The welcome reaches down here: back what needs the user and the field with the page, or the cards read
@@ -109,7 +116,11 @@ struct ShellHome: View {
             .background(Theme.pageBackground.ignoresSafeArea(edges: .bottom))
         }
         .keepsHeightUnderUndockedKeyboard() // the composer stays at the bottom under a floating keyboard (#2565)
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { room.pageAtRest($0) }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+            room.pageAtRest(size)
+            if abs(listRoom.mentionPage - size.height) >= 1 { listRoom.mentionPage = size.height }
+        }
+        .onChange(of: AssistantTopBar.room(railEdge), initial: true) { _, top in listRoom.mentionReserved = top }
         .navigationTitle(model.assistantShownName)
         .task(id: launcher) { if pending == nil { await model.warmAssistant(launcher: launcher) } }
         .modifier(ReadinessRefresh())

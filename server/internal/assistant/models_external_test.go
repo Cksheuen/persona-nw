@@ -1127,26 +1127,6 @@ func TestExternalHotInventoryAndOrdinaryListsDoNotRefresh(t *testing.T) {
 	}
 }
 
-func TestExternalFailureDoesNotTriggerHealthChecks(t *testing.T) {
-	s, f, l := externalPickFixture(t)
-	s.models().RecordStartFailure(t.Context(), "server", l.Name, errors.New("adapter_config_conflict"))
-	if _, ok := s.models().LauncherHealth(t.Context(), "server", l.Name); ok {
-		t.Fatal("adapter configuration failure became provider health")
-	}
-	if _, asked := s.models().ProbeLauncherHealth(t.Context(), "server", l.Name); asked {
-		t.Fatal("external source was automatically probed")
-	}
-	list, _, err := s.models().HealthLaunchers(t.Context(), "server")
-	if err != nil || slices.Contains(list, l.Name) || len(f.checked) != 0 {
-		t.Fatalf("external source entered automatic health polling: %v %v %v", list, err, f.checked)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	if err := s.models().ApplyPick(ctx, map[string]any{}, models.ModelPick{MachineID: "server", Launcher: l.Name, Model: "vendor/model-one"}); err == nil {
-		t.Fatal("an arbitrary modelPick struct granted external scope")
-	}
-}
-
 func TestExternalSpaceConversationAllowedAndScoped(t *testing.T) {
 	s, f := spaceTrackService(t)
 	s.devs = spaceDevs{fleetDevs: newFleetDevs()}

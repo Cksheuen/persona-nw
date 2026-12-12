@@ -95,7 +95,8 @@ describe("Persona chats fold keeps the main conversation visible (ui-fix1)", () 
     const main = mainRow();
     expect(main).not.toBeNull();
     expect(main.isConnected).toBe(true);
-    expect(main.getAttribute("href")).toBe("/");
+    // Upstream route restructure: "/" is now the Start page and the main chat lives at "/persona" (mainChatHref).
+    expect(main.getAttribute("href")).toBe("/persona");
     // the row must not live inside the folded (inert) collapse body
     expect(main.closest("[inert]")).toBeNull();
     // the other chats are folded away (lazy collapse unmounted them)

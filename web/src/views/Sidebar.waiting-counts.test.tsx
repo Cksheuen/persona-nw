@@ -15,12 +15,14 @@ import { directUserWaiting, directWaitingCount } from "../lib/direct-waiting";
 import { resetDirectionNames } from "../lib/direction-names";
 import { getFeedState, type TaskPlan } from "../lib/feed";
 import { resetManagerChoice } from "../lib/manager-choice";
+import { writeSidebarConversationTreeEnabled } from "../lib/sidebar-conversation-tree";
 import { setRecentCount } from "../lib/sidebar-recent";
 import { refresh, refreshTodos, reset, useStore } from "../lib/store";
 import type { Todo } from "../lib/todos";
 import type { OwnerAsk } from "../lib/todo-view-wire";
 import type { Interaction, Session } from "../lib/types";
 import { Sidebar } from "./Sidebar";
+import { SidebarRail } from "./SidebarRail";
 import { AssistantActionBar } from "./assistant/Tasks";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -48,6 +50,7 @@ const flush = async () => {
 
 beforeEach(async () => {
   localStorage.clear();
+  writeSidebarConversationTreeEnabled(true);
   await initI18n("en");
   history.replaceState(null, "", "/overview");
   host = document.createElement("div");
@@ -113,7 +116,7 @@ describe("sidebar waiting counts and cross-surface agreement", () => {
     const badge = () => host.querySelector("[data-main-waiting]");
     const needs = host.querySelector<HTMLButtonElement>('[data-assistant-actionbar] [data-tray-entry="needs"]')!;
     const needsLabel = t("lib-state-labels.needs_you");
-    expect(badge()?.textContent).toBe(`${t("sidebar.main_chat")}1`); // the main chat row: its label, then the count
+    expect(badge()?.textContent).toBe(t("sidebar.main_chat") + t("sidebar.leader_needs_you", { count: 1 }));
     expect(needs.textContent).toBe(`${needsLabel}1`);
 
     await act(async () => needs.click());
@@ -173,7 +176,7 @@ describe("sidebar waiting counts and cross-surface agreement", () => {
         // Present in tree.directions but omitted from assistant.conversations and not external -> hidden from visible list.
         { id: "dir-hidden", name: "Hidden", counts: { working: 0, needs_you: 5, stuck: 0, review: 0, planned: 0 }, running: true, tasks: [] },
         { id: "bg-sup", name: "Background", counts: { working: 0, needs_you: 3, stuck: 0, review: 0, planned: 0 }, running: false, tasks: [] },
-        { id: "main", name: "", secretary: true, counts: { working: 0, needs_you: 4, stuck: 0, review: 0, planned: 0 }, running: false, tasks: [] },
+        { id: "main", name: "", secretary: true, counts: { working: 0, needs_you: 4, stuck: 0, review: 0, planned: 0 }, running: true, tasks: [] },
       ],
     };
     vi.stubGlobal("fetch", vi.fn((url: string) => {
@@ -218,6 +221,17 @@ describe("sidebar waiting counts and cross-surface agreement", () => {
     act(() => recentToggle.click());
     await flush();
     expect(headerTally()).toBe(t("sidebar.leader_needs_you", { count: 3 }));
+
+    act(() => root.render(<SidebarRail route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
+    await flush();
+    const railMain = [...host.querySelectorAll("[data-sidebar-rail] a")]
+      .find((link) => link.getAttribute("aria-label") === t("sidebar.main_waiting_badge_title", { count: 4 }));
+    expect(railMain).toBeDefined();
+    expect(railMain?.querySelector('[data-state="working"][data-shape="arc"]')).not.toBeNull();
+
+    act(() => { writeSidebarConversationTreeEnabled(false); });
+    expect(railMain?.querySelector('[data-state="working"][data-shape="arc"]')).toBeNull();
+    expect(railMain?.getAttribute("aria-label")).not.toBe(t("sidebar.main_waiting_badge_title", { count: 4 }));
   });
 
   it("keeps Overview, Main Chat, To-dos, visible directions, and section header aligned at 1 when 4 internal read-only permission cards are supervisor-held", async () => {
@@ -317,7 +331,7 @@ describe("sidebar waiting counts and cross-surface agreement", () => {
     const mainWaitingBadge = host.querySelector<HTMLElement>("[data-main-waiting]")!;
     expect(mainWaitingBadge?.getAttribute("data-main-waiting")).toBe("1");
     // the main chat row: its label, then the count
-    expect(mainWaitingBadge?.textContent).toBe(`${t("sidebar.main_chat")}1`);
+    expect(mainWaitingBadge?.textContent).toBe(t("sidebar.main_chat") + t("sidebar.leader_needs_you", { count: 1 }));
     const entries = assistantEntries({ conversation: "main", main: "main", todos, sessions, interactions, plans: {}, feed: [], now: Date.parse(AT) });
     expect(directWaitingCount(directUserWaiting(entries.needsYou), [])).toBe(1);
 

@@ -3,9 +3,11 @@ package ownerwordstest
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/modapi"
 )
 
 // What the Task Workspace's side of the triage keeps, in memory, as db/task_workspace_words.go keeps it: the links of
@@ -170,12 +173,23 @@ func (s *Store) OwnerUtteranceCorrections(_ context.Context, limit int) ([]db.Ow
 
 // TriageTasks are Tasks, the most recently updated first, whatever the span (the fake keeps no times of its tasks;
 // db.TriageTasks holds to the span).
-func (s *Store) TriageTasks(_ context.Context, _ db.TriageTaskSpan, limit int) ([]db.TriageTask, error) {
+func (s *Store) TriageTasks(_ context.Context, span db.TriageTaskSpan, limit int) ([]db.TriageTask, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := slices.Clone(s.Tasks)
+	out := slices.DeleteFunc(slices.Clone(s.Tasks), func(t db.TriageTask) bool { return span.Direction != "" && t.DirectionID != span.Direction })
 	slices.SortStableFunc(out, func(a, b db.TriageTask) int { return b.UpdatedAt.Compare(a.UpdatedAt) })
 	return out[:min(len(out), limit)], nil
+}
+
+// Setting reads Settings[key] into out; false when there is none.
+func (s *Store) Setting(_ context.Context, key string, out any) (bool, error) {
+	s.mu.Lock()
+	raw, ok := s.Settings[key]
+	s.mu.Unlock()
+	if !ok {
+		return false, nil
+	}
+	return true, json.Unmarshal(raw, out)
 }
 
 // LatestTaskWords are each task's perTask latest linked lines, newest first.
@@ -275,7 +289,8 @@ func (s *Store) GetTodo(_ context.Context, id string) (*db.TodoRow, error) {
 	defer s.mu.Unlock()
 	for _, t := range s.Tasks {
 		if t.ID == id {
-			return &db.TodoRow{ID: t.ID, Title: t.Title, Notes: t.Notes, Project: t.Project, ItemType: db.ItemTypeTask}, nil
+			return &db.TodoRow{ID: t.ID, Title: t.Title, Notes: t.Notes, Project: t.Project, ItemType: db.ItemTypeTask,
+				WaitingKind: s.Waiting[t.ID]}, nil
 		}
 	}
 	return nil, db.ErrTodoNotFound
@@ -387,16 +402,28 @@ func (s *Store) Put(r db.OwnerUtteranceRow) int64 {
 }
 
 // TriageHost is a triage's host (triage.Host): platformtest's base, Database as its database, Model as the triage's
-// model, the Task Kernel experiment on unless SetKernelOff, and the tasks it creates added to Database's Tasks (or
-// CreateErr when set).
+// model, the Task Kernel experiment on unless SetKernelOff, the tasks it creates added to Database's Tasks (or
+// CreateErr when set), Supervisors the tasks' supervisors by id, Leaders the directions it can tell, and the
+// supervisors and leaders it wakes kept in order.
 type TriageHost struct {
 	*platformtest.FakeBase
 	Database      *Store
 	Model         *ai.Client
 	CreateErr     error
+	Supervisors   map[string]string
+	Leaders       map[string]bool // the directions with a leader conversation to tell
 	kernelOff     atomic.Bool
 	triageSetting atomic.Pointer[string]
+	triageEvery   atomic.Pointer[string]
 	created       []db.TriageTask
+	wmu           sync.Mutex
+	woken         []Wake
+	led           []Wake
+}
+
+// Wake is a supervisor the triage woke: the task, the message's key and its text.
+type Wake struct {
+	Task, Key, Detail string
 }
 
 // SetKernelOff switches the Task Kernel experiment off (or on again), while a triage may run.
@@ -404,8 +431,16 @@ func (h *TriageHost) SetKernelOff(off bool) { h.kernelOff.Store(off) }
 
 func (h *TriageHost) SetTriageSetting(raw string) { h.triageSetting.Store(&raw) }
 
-func (h *TriageHost) TriageSetting(context.Context) []byte {
-	if raw := h.triageSetting.Load(); raw != nil && *raw != "" {
+// SetTriageEvery stores the triage's interval as raw JSON ("" for nothing stored).
+func (h *TriageHost) SetTriageEvery(raw string) { h.triageEvery.Store(&raw) }
+
+func (h *TriageHost) TriageSetting(_ context.Context, key string) []byte {
+	stored := map[string]*atomic.Pointer[string]{modapi.OwnerWordsTriageEnabledKey: &h.triageSetting,
+		modapi.OwnerWordsTriageEveryKey: &h.triageEvery}[key]
+	if stored == nil {
+		return nil
+	}
+	if raw := stored.Load(); raw != nil && *raw != "" {
 		return []byte(*raw)
 	}
 	return nil
@@ -439,3 +474,38 @@ func (h *TriageHost) CreateTask(_ context.Context, id, title, notes, project str
 
 // Created are the tasks CreateTask created, in order.
 func (h *TriageHost) Created() []db.TriageTask { return slices.Clone(h.created) }
+
+// Supervisor is the task's in Supervisors.
+func (h *TriageHost) Supervisor(_ context.Context, task string) string { return h.Supervisors[task] }
+
+// WakeSupervisor keeps the wake.
+func (h *TriageHost) WakeSupervisor(task, key, detail string) {
+	h.wmu.Lock()
+	defer h.wmu.Unlock()
+	h.woken = append(h.woken, Wake{Task: task, Key: key, Detail: detail})
+}
+
+// TellLeader keeps the wake, its task the direction, when Leaders has it.
+func (h *TriageHost) TellLeader(_ context.Context, direction, key, detail string) bool {
+	if !h.Leaders[direction] {
+		return false
+	}
+	h.wmu.Lock()
+	defer h.wmu.Unlock()
+	h.led = append(h.led, Wake{Task: direction, Key: key, Detail: detail})
+	return true
+}
+
+// Led are the leaders TellLeader told, in order.
+func (h *TriageHost) Led() []Wake {
+	h.wmu.Lock()
+	defer h.wmu.Unlock()
+	return slices.Clone(h.led)
+}
+
+// Woken are the supervisors WakeSupervisor woke, in order.
+func (h *TriageHost) Woken() []Wake {
+	h.wmu.Lock()
+	defer h.wmu.Unlock()
+	return slices.Clone(h.woken)
+}

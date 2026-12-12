@@ -85,6 +85,8 @@ const quietReceipt = (seq: number) => {
 
 const on = { background: true, main: true, pushGrading: true } as const;
 const off = { background: true, main: true, pushGrading: false } as const;
+/** The owner opted in to folding routine relay replies (`assistant.fold_routine_relay_replies`). */
+const routine = { ...on, foldRoutineRelayReplies: true } as const;
 const kinds = (lines: ReturnType<typeof chatLines>) => lines.map((l) => l.kind);
 const category = (lines: ReturnType<typeof chatLines>) => {
   const first = lines[0];
@@ -219,6 +221,34 @@ describe("backgroundFoldCategory", () => {
     expect(roundOf([scheduled(1, "patrol"), use, receipt, answer(4)], { kind: "patrol", title: "Morning brief" })).toBe("patrol");
   });
 
+  it("uses the inner tool and arguments for full background folding", () => {
+    const patrol = scheduled(1, "patrol");
+    const quiet = call(2, "persona_tool_call", { name: "schedule_run_quiet", arguments: { summary: "Nothing new." } });
+    expect(category(chatLines([patrol, quiet, result(3, quiet, '{"quiet":true}'), answer(4)], on))).toBe("patrol");
+    expect(roundOf([patrol, quiet, result(3, quiet, '{"quiet":true}', true)], patrol.source)).toBeUndefined();
+
+    const relay = relayed(1);
+    const notify = call(2, "persona_call", { name: "notify_user", arguments: { push_level: "P1" } });
+    expect(category(chatLines([relay, notify, result(3, notify)], on))).toBe("conversation");
+    const quoted = { ...notify, tool_input: { name: "notify_user", arguments: { push_level: "P1", owner_quote: "Check this." } } };
+    expect(kinds(chatLines([relay, quoted, result(3, quoted)], on))).toEqual(["segment"]);
+  });
+
+  it.each(["notice", "conversation", "patrol", "followup", "extension"])(
+    "compacts a promoted %s input unless the owner asked to see that source",
+    (kind) => {
+      const source = { kind, title: "Release desk" };
+      const input = item(1, "user", "text", { text: "Fictional model-facing details.", source });
+      const review = call(2, "task_review", { verdict: "accepted" });
+      const reply = answer(4);
+      const [promoted] = chatLines([input, review, result(3, review), reply], on);
+      expect(promoted).toMatchObject({ kind: "segment", seg: { user: { promotedRelay: true }, answer: reply } });
+
+      const [ownerVisible] = chatLines([{ ...input, source: { ...source, owner_subscribed: true } }, review, result(3, review), reply], on);
+      expect(ownerVisible.kind === "segment" && ownerVisible.seg.user?.promotedRelay).toBeUndefined();
+    },
+  );
+
   it("folds an external scheduled task, the extension's info events, and done task notices", () => {
     expect(roundOf([scheduled(1, "scheduled_task"), answer(2)], { kind: "scheduled_task", title: "codex heartbeat" })).toBe("scheduled_task");
     expect(roundOf([extensionEvent(1, "info"), answer(2)])).toBe("extension");
@@ -293,7 +323,7 @@ describe("chatLines full-caliber folding", () => {
 
   it("folds every category when pushGrading is on, and the drawer keeps one line each", () => {
     for (const [name, build] of cases) {
-      const lines = chatLines([...build(), next(9)], on);
+      const lines = chatLines([...build(), next(9)], routine);
       expect(kinds(lines), name).toEqual(["supervision", "segment"]);
       expect(category(lines), name).toBe(name === "patrol" ? "patrol" : name === "notice" ? "notice" : name);
       const feed: FeedItem[] = [{ id: "f", kind: "task", conversation: "main", at: at(1.5) }];
@@ -360,9 +390,9 @@ describe("chatLines full-caliber folding", () => {
   it("never folds the round holding the reply the session needs attended (latestReplyNeedsAttention)", () => {
     // A relayed round whose answer is the latest text, with the session blocked or errored but no pending card.
     const items = [relayed(1), answer(2), next(9)];
-    const folded = chatLines(items, on);
+    const folded = chatLines(items, routine);
     expect(kinds(folded)).toEqual(["supervision", "segment"]);
-    const kept = chatLines(items, { ...on, latestReplyNeedsAttention: true });
+    const kept = chatLines(items, { ...routine, latestReplyNeedsAttention: true });
     expect(kinds(kept)).toEqual(["segment", "segment"]);
     expect(kept.some((l) => l.kind === "supervision" && l.foldCategory !== undefined)).toBe(false);
     // Without full folding the same flag still guards the older relay path.
@@ -379,7 +409,7 @@ describe("chatLines full-caliber folding", () => {
 describe("quiet-activity with full-caliber rounds", () => {
   it("moves each folded round's task/routed/answered feed into background activity", () => {
     const items = [relayed(1), answer(2), scheduled(8, "scheduled_task"), answer(9), next(15)];
-    const lines = chatLines(items, on);
+    const lines = chatLines(items, routine);
     const feed: FeedItem[] = [
       { id: "before", kind: "task", conversation: "main", at: at(0) },
       { id: "relay-task", kind: "task", conversation: "main", at: at(1.5) },
@@ -393,5 +423,53 @@ describe("quiet-activity with full-caliber rounds", () => {
     expect(split.activity.flatMap((entry) => entry.feed.map((f) => f.id))).toEqual(["relay-task", "relay-routed", "sched-answered"]);
     expect(split.timelineFeed.map((f) => f.id)).toEqual(["before", "plan", "after"]);
     expect(split.activity.map((entry) => entry.line.foldCategory)).toEqual(["conversation", "scheduled_task"]);
+  });
+});
+
+describe("a finished relay round's substantive reply with push grading on", () => {
+  const delivery = "The fictional release is out: build 42 passed every check and the notes are published.";
+
+  it("stays on the main screen by default, compact relay input above the reply bubble", () => {
+    const lines = chatLines([relayed(1), answer(2, delivery), next(9)], on);
+    expect(kinds(lines)).toEqual(["segment", "segment"]);
+    expect(lines[0]).toMatchObject({ kind: "segment", seg: { user: { promotedRelay: true }, answer: { text: delivery } } });
+    expect(lines.some((l) => l.kind === "supervision")).toBe(false);
+    // The same with tool work before the reply.
+    const look = call(2, "todo_get", { id: "t-1" });
+    expect(kinds(chatLines([relayed(1), look, result(3, look, "{}"), answer(4, delivery), next(9)], on))).toEqual(["segment", "segment"]);
+  });
+
+  it("folds once the owner opted in to folding routine relay replies", () => {
+    const lines = chatLines([relayed(1), answer(2, delivery), next(9)], routine);
+    expect(kinds(lines)).toEqual(["supervision", "segment"]);
+    expect(category(lines)).toBe("conversation");
+  });
+
+  it("keeps routine relay work folded: running, narration only, tool work only, placeholder-free empty", () => {
+    expect(category(chatLines([relayed(1), answer(2, "Working on it.")], { ...on, live: true }))).toBe("conversation");
+    const look = call(2, "todo_get", { id: "t-1" });
+    expect(category(chatLines([relayed(1), look, result(3, look, "{}"), next(9)], on))).toBe("conversation");
+    const narration = item(2, "assistant", "text", { text: "Checking the task first.", narration: true });
+    expect(category(chatLines([relayed(1), narration, look, result(3, look, "{}"), next(9)], on))).toBe("conversation");
+    expect(category(chatLines([relayed(1), next(9)], on))).toBe("conversation");
+  });
+
+  it("keeps a round that settled silent or graded itself background news folded", () => {
+    const finish = call(2, "supervision_finish", { visibility: "silent" });
+    expect(category(chatLines([relayed(1), finish, result(3, finish, '{"visibility":"silent"}'), answer(4, delivery), next(9)], on))).toBe("conversation");
+    const news = call(2, "notify_user", { title: "Status", body: "Progress news", push_level: "P1" });
+    expect(category(chatLines([relayed(1), news, result(3, news, "{}"), answer(4, delivery), next(9)], on))).toBe("conversation");
+    // A failed P1 notice graded nothing: the reply stays readable.
+    expect(kinds(chatLines([relayed(1), news, result(3, news, "boom", true), answer(4, delivery), next(9)], on))).toEqual(["segment", "segment"]);
+  });
+
+  it("changes no other category: supervision, asked patrol, scheduled task, extension info and done notices still fold", () => {
+    for (const build of [
+      () => [supervision(1), answer(2, delivery)],
+      () => [scheduled(1, "patrol", "asked"), answer(2, delivery)],
+      () => [scheduled(1, "scheduled_task"), answer(2, delivery)],
+      () => [extensionEvent(1, "info"), answer(2, delivery)],
+      () => [taskNotice(1, "done"), answer(2, delivery)],
+    ]) expect(kinds(chatLines([...build(), next(9)], on))).toEqual(["supervision", "segment"]);
   });
 });

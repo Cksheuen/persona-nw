@@ -21,6 +21,7 @@
   "err_effort": "{where} の思考強度 {effort} は無効です。選択肢：{levels}。",
   "err_tier_speed": "プリセット {tier} の速度 {speed} は無効です。選択肢：standard、fast、ultrafast。",
   "err_tier_candidate_policy": "プリセット {tier} の候補ポリシー {policy} は無効です。選択肢：pace、ordered。",
+  "err_tier_balanced": "プリセット {tier} はバランスプールで、2 つ以上の候補を配分します。候補ポリシーを pace にして候補を 2 つ以上にするか、バランスをオフにしてください。",
   "err_cannot_run": "{purpose} を実行できません：{error}",
   "err_profiles": "モデルプロファイルは最大 {max} 個です。",
   "err_role": "モデルプロファイルの変更にはフルアクセスが必要です。",
@@ -63,5 +64,12 @@
   "err_system_role_dispatch": "@supervise は自動で実行されるシステムロールです。作業には派遣できません。派遣できるロール：{tiers}。",
   "err_live_role_not_found": "協力ロール {tier} が見つかりません。利用可能なロール：{tiers}。",
   "err_role_taken": "ハンドル {tier} は別のロールで使われています。",
-  "err_roles_disabled": "この機能を使うには「設定 › ラボ」で「協力ロール」をオンにしてください。"
+  "err_roles_disabled": "この機能を使うには「設定 › ラボ」で「協力ロール」をオンにしてください。",
+  "candidate_policy_balanced": "バランスプール：各ファミリーが残りのクォータで公平に分担",
+  "err_role_delegation_mode": "ロール {tier} の委任モード {mode} は無効です。prefer または always を使ってください。",
+  "err_role_system_constraint": "バックグラウンド監督ロールは読み取り専用にも、常時委任にもできません。",
+  "err_role_readonly_permission": "ロール {tier} は読み取り専用のため、権限モードは plan か読み取り専用（または空）にしてください。{mode} は使えません。",
+  "err_role_readonly_write": "ロール @{tier} は読み取り専用のため、{request} では開始できません。読み取り専用（plan）で派遣するか、書き込みできるロールを選んでください。Agent は開始していません。",
+  "role_readonly": "読み取り専用ロール",
+  "role_always_delegate": "常に委任"
 }

@@ -96,6 +96,20 @@ func PersistGovernedInboxLink(
 	return out.Applied, out.BlockedByTombstone, out.PreservedConfirmed, nil
 }
 
+type inboxTaskLinkStateReader interface {
+	GetInboxTaskLinkState(ctx context.Context, taskID, linkID, inboxItemID string) (db.TaskLinkRow, bool, error)
+}
+
+func taskLinkStateReader(store platform.Store) (inboxTaskLinkStateReader, bool) {
+	if st, ok := TaskLinkStore(store); ok {
+		return st, true
+	}
+	if st, ok := store.(inboxTaskLinkStateReader); ok {
+		return st, true
+	}
+	return nil, false
+}
+
 // InboxLinkAllowsAutomation enforces the hard gate on forwarding, supervision wakes, and task-done auto-filing.
 // When task_links storage is available, the persisted row is authoritative (failing closed on DB error or unknown state).
 // When no task_links row exists yet (legacy items or in-memory fixtures), mirroredState decides via links.State.AllowsAutomation.
@@ -104,7 +118,7 @@ func InboxLinkAllowsAutomation(ctx context.Context, store platform.Store, taskID
 	if taskID == "" || inboxItemID == "" {
 		return false
 	}
-	if st, ok := TaskLinkStore(store); ok {
+	if st, ok := taskLinkStateReader(store); ok {
 		row, found, err := st.GetInboxTaskLinkState(ctx, taskID, InboxLinkID(wire.TaskID(taskID), wire.ExternalInboxItemID(inboxItemID)), inboxItemID)
 		if err != nil {
 			return false
@@ -126,7 +140,7 @@ func InboxLinkBlockedByTombstone(ctx context.Context, store platform.Store, task
 	if taskID == "" || inboxItemID == "" {
 		return false
 	}
-	st, ok := TaskLinkStore(store)
+	st, ok := taskLinkStateReader(store)
 	if !ok {
 		return false
 	}
@@ -202,7 +216,7 @@ func InboxTaskLinkConfirmedForFollow(ctx context.Context, store platform.Store, 
 	if taskID == "" || inboxItemID == "" {
 		return false
 	}
-	if st, ok := TaskLinkStore(store); ok {
+	if st, ok := taskLinkStateReader(store); ok {
 		row, found, err := st.GetInboxTaskLinkState(ctx, taskID, InboxLinkID(wire.TaskID(taskID), wire.ExternalInboxItemID(inboxItemID)), inboxItemID)
 		if err != nil {
 			return false

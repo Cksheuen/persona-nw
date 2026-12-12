@@ -7,15 +7,18 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/notifylog"
+	"github.com/nwverse/persona/server/internal/assistant/outboundreceipt"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
+	"github.com/nwverse/persona/server/internal/assistant/pushgrade"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // The notifications log's side of the root package (internal/assistant/notifylog): the component on first use, its
 // Host, the book the log shares with the follow-ups of a push nobody got (push_delivery_followup.go), the owner quotes
-// (notify_decision_gate.go) and the snapshot's read (notified_snapshot.go), and the entry the root's writers fill.
+// (notifygate_wire.go) and the snapshot's read (notified_snapshot.go), and the entry the root's writers fill.
 
 // notificationBook is the Service's notifications book (Service.notifs). The log's lock and records are here, not in
 // the component, which New is handed them: the root's follow-ups, quotes and snapshot read take the same lock, the
@@ -86,6 +89,76 @@ func (s *Service) recordNotification(ctx context.Context, in notificationEntry) 
 		Held: in.held, HeldReason: in.heldReason, PushID: in.pushID, PushLevel: in.pushLevel,
 		DeliverySuppressWake: in.deliverySuppressWake, DeliveryFailed: in.deliveryFailed, DeliveryReason: in.deliveryReason,
 	}, in.needsOwner)
+}
+
+func (s *Service) maybeExternalReceipt(ctx context.Context, machine, session string, turnStart time.Time, running, attentionSuppressed bool) {
+	if running {
+		return
+	}
+	st, ok := s.store().(outboundreceipt.Store)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	records, err := st.Interactions(ctx, machine, session, 100)
+	if err != nil {
+		return
+	}
+	ids := outboundreceipt.InteractionIDs(records)
+	sends, err := st.SentAsUsersForInteractions(ctx, ids, time.Now().Add(-outboundreceipt.ReceiptLookback))
+	if err != nil {
+		return
+	}
+	var continued map[string]bool
+	if outboundreceipt.HasBefore(records, s.born) {
+		var page struct {
+			Items []proto.Item `json:"items"`
+		}
+		if err := s.call(ctx, machine, DeviceSessionItems, map[string]any{"session_id": session, "turns": 4}, &page); err == nil {
+			continued = outboundreceipt.ContinuationIDs(page.Items, turnStart)
+		}
+	}
+	receipts := outboundreceipt.SelectAll(records, sends, s.born, turnStart, continued, func(id string) bool {
+		return s.notifyLog().ClaimOnce(ctx, id)
+	})
+	if len(receipts) == 0 {
+		return
+	}
+	space, spaceKnown := s.selfSpace(ctx, session)
+	for _, receipt := range receipts {
+		s.sendExternalReceipt(ctx, machine, session, space, spaceKnown, attentionSuppressed, receipt)
+	}
+}
+
+func (s *Service) sendExternalReceipt(ctx context.Context, machine, session, space string, spaceKnown, attentionSuppressed bool, receipt outboundreceipt.Receipt) {
+	title, body := outboundreceipt.Text(s.botLang(ctx), receipt.Code, receipt.Title, receipt.Body)
+	level := outboundreceipt.Level(receipt.Code, attentionSuppressed)
+	id := string(receipt.ID)
+	res, err := s.pushResult(withCard(ctx, cardNotifyUser), Notification{ID: id, Subtitle: "Persona", DeviceID: machine,
+		SessionID: session, Title: title, Body: body, Level: level, RelatedKey: id, Track: space,
+		GateClass: assistantwire.PushGateSubscribed})
+	if err != nil {
+		s.recordNotification(ctx, notificationEntry{id: id, kind: assistantwire.NotificationKindNotifyUser, source: cardNotifyUser,
+			title: title, body: body, pushLevel: level, machineID: machine, sessionID: session, space: space, spaceKnown: spaceKnown,
+			deliveryFailed: true, deliveryReason: err.Error(), deliverySuppressWake: true})
+		s.logf("assistant: external receipt push failed: %v", err)
+		if level == assistantwire.LevelP0 {
+			s.dispatchDeliveryFailureFollowupAsync(ctx, receipt.ID)
+		} else if !attentionSuppressed {
+			_ = s.channelsCopiedFor(id, machine, session, title, body)
+		}
+		return
+	}
+	if !pushgrade.SuppressesCopies(res) {
+		if err := s.promoteSupervision(session); err != nil {
+			s.logf("assistant: external receipt promote: %v", err)
+		}
+		s.channelsCopiedFor(id, machine, session, title, body)
+	}
+	s.recordNotification(ctx, notificationEntry{id: id, kind: assistantwire.NotificationKindNotifyUser, source: cardNotifyUser,
+		title: title, body: body, pushLevel: level, machineID: machine, sessionID: session, space: space, spaceKnown: spaceKnown,
+		held: res.Held, heldReason: res.Reason, deliverySuppressWake: true})
 }
 
 // notifylogHost is the notifications log's Host: the Service it forwards to, held in a field (platform_host.go says

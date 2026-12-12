@@ -11,6 +11,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertContentDescriptionContains
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
@@ -18,12 +19,15 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -40,6 +44,16 @@ import persona.core.contracts.ModelPick
 import persona.core.contracts.PendingSwitch
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
+import persona.core.contracts.UIPlacementAccess
+import persona.core.contracts.UIPlacementEditorState
+import persona.core.contracts.UIPlacementSnapshot
+import persona.core.contracts.generated.UIPlacementBinding
+import persona.core.contracts.generated.UIPlacementBucket
+import persona.core.contracts.generated.UIPlacementEntry
+import persona.core.contracts.generated.UIPlacementLayout
+import persona.core.contracts.generated.UIPlacementRecommendation
+import persona.core.contracts.generated.UIPlacementScope
+import persona.core.contracts.generated.UIPlacementVisibility
 import persona.core.contracts.api.*
 import persona.core.designsystem.AgentMarkKind
 import persona.core.designsystem.AgentMarkSpec
@@ -53,6 +67,7 @@ import persona.core.domain.models.PanelConfig
 import persona.core.domain.models.PanelFavorite
 import persona.core.domain.models.PanelOverride
 import persona.core.domain.models.PanelPrefs
+import persona.core.moduleapi.LocalUIPlacementState
 
 /**
  * The model pill's rules on the page (#5055): which message carries a waiting switch out, a switch drawn at once until
@@ -82,6 +97,36 @@ class ModelPillTest {
         assertEquals(main, retained.value)
         assertTrue(retained.failure != null)
         assertEquals(shared, (lists.assistantCatalog("box") as JLoadable.Loaded<AssistantLaunchers>).value)
+    }
+
+    @Test fun composerOverflowOpensTheExistingAssistantModelPicker() {
+        val region = ComposerTool.region.id
+        val model = ComposerTool.Model.id
+        val catalog = listOf(UIPlacementBucket(UIPlacementScope("global"), region,
+            entries = listOf(UIPlacementEntry(model, UIPlacementBinding(hosts = listOf("android")), UIPlacementVisibility.Pinned))))
+        val override = UIPlacementBucket(UIPlacementScope("android:compact"), region,
+            entries = listOf(UIPlacementEntry(model, visibility = UIPlacementVisibility.More)))
+        val source = MutableStateFlow(UIPlacementEditorState(
+            UIPlacementSnapshot(UIPlacementLayout(baseline = catalog, overrides = listOf(override)), UIPlacementRecommendation("model", catalog)),
+            UIPlacementAccess.Ready,
+        ))
+        val hub = Hub()
+        val state = ChatComposerState().apply { value = TextFieldValue("Review the report") }
+        rule.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true) {
+                CompositionLocalProvider(LocalUIPlacementState provides source) {
+                    ChatComposer(SessionKey("box", "main"), state, working = false, sending = false, canClear = false, service = null,
+                        onSend = {}, onCommand = {}, onNotice = {}, assistantChat = true, modelPill = { width ->
+                            PersonaModelPill(null, "box", hub, width, pagePick = null, onPagePick = {}, onNotice = {})
+                        })
+                }
+            }
+        }
+        rule.onNodeWithTag("model-pill").assertDoesNotExist()
+        rule.onNodeWithContentDescription(res.getString(R.string.chat_composer_add)).performClick()
+        rule.onNodeWithText(res.getString(R.string.chat_layout_model)).performClick()
+        waitForDialogText("Sonnet 4.5")
+        rule.onNodeWithTag("model-pill").assertDoesNotExist()
     }
 
     @Test fun mainPillReadsItsOwnDefaultAndNewChatKeepsTheSharedDefault() {

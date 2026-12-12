@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -96,9 +97,9 @@ func boardSummary(l i18n.Lang, ix proto.Interaction) string {
 	case proto.IxPermission:
 		return i18n.T(l, "assistant-feishu_cards.board_needs_approval")
 	case proto.IxScreen:
-		return answeredT(l, "needs_you")
+		return cardanswer.Text(l, "needs_you")
 	}
-	return clip(oneLine(interactionQuestion(l, ix)), boardSummaryRunes)
+	return clip(oneLine(cardanswer.Question(l, ix)), boardSummaryRunes)
 }
 
 // boardFrom says who asked: Persona (a conversation of its own) or the Agent, by its title.

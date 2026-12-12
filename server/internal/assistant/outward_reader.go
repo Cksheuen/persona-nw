@@ -22,7 +22,7 @@ import (
 
 // outwardOrigins are the origins of conversations that write to other people (as attendeeNeverOrigins, but for the
 // channels: a channel conversation is the user's own, with the user, in a private chat).
-var outwardOrigins = []string{OriginInbox, OriginLarkAgent, OriginExtension}
+var outwardOrigins = []string{OriginInbox, OriginLarkAgent, OriginExtension, OriginMeeting}
 
 // outwardReader says whether conversation session on machine writes to other people, so reads no private part of a
 // profile. A call that names no conversation (the hub's own, or an Agent's) is not one.

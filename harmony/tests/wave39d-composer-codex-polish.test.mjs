@@ -186,7 +186,8 @@ test('3. Inline Paste trailing capsule keeps placeholder at leading edge, clears
 
   const convSrc = readEts('components/Conversation.ets');
   assert.match(convSrc, /ConversationComposerPasteSlot\(\{[\s\S]*placeholder:\s*this\.composerPlaceholder\(\)[\s\S]*reduceMotion:\s*this\.environment\.reduceMotion/);
-  assert.match(convSrc, /right:\s*Tokens\.inset\s*\+\s*\(this\.offersDraftEditor\(\)\s*\?\s*this\.restingSize\.target\s*:\s*0\)/);
+  assert.match(convSrc, /right:\s*Tokens\.inset\s*\+\s*\(this\.hasInlineDraftExpand\(\)\s*\?\s*this\.restingSize\.target\s*:\s*0\)/);
+  assert.match(convSrc, /composerPinned\('core\/composer\.expand'\) && this\.offersDraftEditor\(\)/);
 });
 
 test('4. Composer compaction status pill resolves running, recent done, dismissible failed, ReduceMotion, and 44vp close hit target', () => {

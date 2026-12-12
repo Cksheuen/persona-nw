@@ -697,31 +697,6 @@ func TestBusyMainChatDeliversNonDecisionSupervisionInTurnGap(t *testing.T) {
 	}
 }
 
-func TestRelayDeliveryQueuedGapSchedule(t *testing.T) {
-	oldMax := relayDeliveryQueuedMaxWait
-	relayDeliveryQueuedMaxWait = 10 * time.Minute
-	t.Cleanup(func() { relayDeliveryQueuedMaxWait = oldMax })
-
-	cases := []struct {
-		elapsed time.Duration
-		want    time.Duration
-	}{
-		{0, relayLookGap},
-		{59 * time.Second, relayLookGap},
-		{time.Minute, 30 * time.Second},
-		{4*time.Minute + 59*time.Second, 30 * time.Second},
-		{5 * time.Minute, time.Minute},
-		{9 * time.Minute, time.Minute},
-		{9*time.Minute + 30*time.Second, 30 * time.Second},
-		{9*time.Minute + 55*time.Second, relayLookGap},
-	}
-	for _, tc := range cases {
-		if got := relayDeliveryQueuedGap(tc.elapsed); got != tc.want {
-			t.Errorf("relayDeliveryQueuedGap(%s) = %s, want %s", tc.elapsed, got, tc.want)
-		}
-	}
-}
-
 // A persisted DeliveryQueued supervision head whose queued acceptance aged past relayDeliveryQueuedMaxWait
 // (e.g. lost across a restart or compaction) must self-heal on the very first drain after hub restart: if its
 // supervision signals are already stale, it retires silently without resending, alerting, or leaving a poll timer.

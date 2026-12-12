@@ -1,0 +1,290 @@
+package infotag
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/assistant/infotagcap"
+	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/turnread"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/transcript"
+)
+
+// Tagging information with categories (#13246, docs/assistant/health.md "Information categories"). Collecting is not
+// limited: every assistant conversation is tagged, whatever track it runs in, so its information can follow its
+// categories wherever it is used. A conversation's categories are its track's default categories (a floor nobody
+// takes away) and what was tagged since: by the info.tag use after each turn, by an agent, or by the user, who alone
+// takes one away. The categories only grow otherwise.
+
+const (
+	// TurnText bounds how much of a turn (what the user said, then the reply) is tagged.
+	TurnText = 1000
+	cacheMax = 4000
+	// StoreTimeout bounds reading or writing one object's categories.
+	StoreTimeout = 5 * time.Second
+)
+
+// Completed-turn tagging is asynchronous, so a slow model stream has time to finish without delaying the user.
+var turnTimeout = time.Minute // a var so tests can compress the budget without sleeping (hooks.go)
+
+// CategoryStore keeps the categories (assistant_info_categories).
+type CategoryStore interface {
+	AddInfoCategories(ctx context.Context, kind, ref string, cats []string, by, model string) error
+	RemoveInfoCategories(ctx context.Context, kind, ref string, cats []string) error
+	InfoCategories(ctx context.Context, kind string, refs []string) (map[string][]db.InfoCategory, error)
+}
+
+var _ CategoryStore = (*db.DB)(nil)
+
+// Who tags a category (assistant_info_categories.by): the user is the only one who takes one away.
+const (
+	ByModel = "model"
+	ByUser  = db.InfoCategoryByUser
+)
+
+// NoneTagged is the category kept for a conversation tagged with none: it says the conversation was tagged, and is no
+// category (normalization leaves it out).
+const NoneTagged = ""
+
+// normalize is cats as the manager keeps them: known ones only, each once, in order. ok is false when one was not a
+// known category (it is left out).
+func (c *Component) normalize(cats []string) (out []string, ok bool) {
+	known, _ := c.host.Categories()
+	return infotagcap.Normalize(cats, known)
+}
+
+// CategoryState is the information categories of conversation sid (a session id, on whichever computer it runs): its
+// track's default categories and the ones tagged and not taken away by the user, and whether the conversation was
+// ever tagged (the store keeps a row for it, NoneTagged for none found). ok is false when they could not all be told
+// (its track or the store could not be read): a use outside its track takes it then for sensitive.
+func (c *Component) CategoryState(ctx context.Context, sid string) (cats []string, tagged, ok bool) {
+	space, known := c.host.ConversationSpace(ctx, sid)
+	return c.CategoryStateIn(ctx, sid, space, known)
+}
+
+// CategoryStateIn is CategoryState of conversation sid of track space, known telling whether its track is.
+func (c *Component) CategoryStateIn(ctx context.Context, sid, space string, known bool) (cats []string, tagged, ok bool) {
+	floor, registered := c.host.TrackFloor(ctx, space)
+	cats = append(cats, floor...)
+	ok = known && registered
+	if st, durable := c.host.Store().(CategoryStore); durable && sid != "" {
+		rctx, cancel := context.WithTimeout(ctx, StoreTimeout)
+		rows, err := st.InfoCategories(rctx, db.InfoCategoryConversation, []string{sid})
+		cancel()
+		if err != nil {
+			c.host.Logf("info categories: read %s: %v", sid, err)
+			ok = false
+		}
+		for _, r := range rows[sid] {
+			tagged = true
+			if !r.RemovedByUser {
+				cats = append(cats, r.Category)
+			}
+		}
+	}
+	cats, _ = c.normalize(cats)
+	return cats, tagged, ok
+}
+
+// tagConversation adds cats to conversation sid's categories, by a tagger (model names the model, when one did): a
+// category the user took away is not added back unless by is the user. Unknown categories are left out.
+func (c *Component) tagConversation(ctx context.Context, sid string, cats []string, by, model string) error {
+	cats, _ = c.normalize(cats)
+	st, durable := c.host.Store().(CategoryStore)
+	if !durable || sid == "" || len(cats) == 0 {
+		return nil
+	}
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), StoreTimeout)
+	defer cancel()
+	return st.AddInfoCategories(wctx, db.InfoCategoryConversation, sid, cats, by, model)
+}
+
+// TurnStart starts tagging the turn of assistant conversation machine/sid that just ended, in the background and
+// within the turn's budget, when the conversation waits for that (Host.Waiting); a send joins the run.
+func (c *Component) TurnStart(ctx context.Context, machine, sid string) {
+	c.host.Waiting().Start(ctx, sid, c.Latest(machine, sid, turnTimeout))
+}
+
+// TurnSettled tags the turn of assistant conversation machine/sid that just ended, unless a send or the run its end
+// started (TurnStart) already tagged it (Latest, shared through infotagwait); a meeting's batch is no turn here (the
+// root's turnEnded).
+func (c *Component) TurnSettled(ctx context.Context, machine, sid string) {
+	c.host.Waiting().Resolve(ctx, sid, turnTimeout+StoreTimeout, c.Latest(machine, sid, turnTimeout))
+}
+
+// Latest tags the latest turn of assistant conversation machine/sid within timeout: what the user said and the reply,
+// its first TurnText characters. It reports whether nothing is left to tag; a turn that cannot be read or tagged, or a
+// newer one at work, leaves the conversation's categories as they were and the conversation waiting.
+func (c *Component) Latest(machine, sid string, timeout time.Duration) func(context.Context) bool {
+	return func(ctx context.Context) bool {
+		if _, durable := c.host.Store().(CategoryStore); !durable {
+			return true
+		}
+		sess, ok := c.host.DecoratedSession(machine, sid)
+		if !ok {
+			sess, ok = c.host.Session(ctx, machine, sid)
+		}
+		if !ok || !sess.Assistant || sess.Starting {
+			return !(ok && sess.Assistant) // a conversation still starting is tagged at its turn's end
+		}
+		if sess.Status == proto.StatusWorking {
+			return false // a newer turn: tagged when it ends
+		}
+		ask, answer, turnItems, err := turnread.Last(ctx, c.host, machine, sid)
+		if err != nil {
+			return false
+		}
+		text := infotagcap.TurnText(ask, answer, TurnText)
+		if text == "" {
+			return true
+		}
+		// Native transcript close only: a pre-read session status must not invent a turn identity.
+		turnID, _ := transcript.LastTurnEnd(turnItems)
+		focus := c.Focus(ctx, spaceOf(sess))
+		fp, fpErr := c.host.Models().ModelFingerprint(ctx, models.PurposeInfoTag)
+		answers := c.host.Answers()
+		capKey := ""
+		if fpErr == nil {
+			_, version := c.host.Categories()
+			capKey = infotagcap.Key(version, fp, strings.Join(focus, ","), text)
+			if cached, ok := answers.Get(capKey); ok {
+				answers.RecordSuccess(sid)
+				if err := c.keepTurnTags(ctx, sid, cached); err != nil {
+					c.host.Logf("info categories: tag %s: %v", sid, err)
+					return false
+				}
+				return true // consume a successful local answer even if this sid was capped
+			}
+			now := time.Now()
+			allowed := false
+			if timeout < turnTimeout {
+				allowed = answers.BeforeShort(sid, fp, capKey, now)
+			} else {
+				allowed = answers.Before(sid, fp, capKey, now)
+			}
+			if !allowed {
+				if turnID == "" {
+					return false // no native closing identity: never turn a suppressed probe into a known floor
+				}
+				fails := answers.Failures(sid)
+				c.host.Logf("info tag %s: failure cap after %d attempts; using the deterministic track floor", sid, fails)
+				return true // settle the waiter; CategoryStateIn merges the floor without a fake model-none row
+			}
+		}
+		var cats []string
+		if fpErr != nil {
+			err = fpErr // one fingerprint snapshot; never do a second, differently-attributed model call
+		} else {
+			cats, err = c.tagResolved(ctx, text, focus, timeout, fp, capKey)
+		}
+		if err != nil && !ai.IsNotConfigured(err) {
+			shortDeadline := errors.Is(err, context.DeadlineExceeded) && timeout < turnTimeout
+			if fpErr == nil && !shortDeadline {
+				record := answers.RecordFailure
+				if timeout < turnTimeout {
+					record = answers.RecordShortFailure
+				}
+				if record(sid, fp, capKey, turnID, time.Now()) {
+					c.host.Logf("info tag %s: consecutive failure cap reached across turns", sid)
+					return true // the cap-reaching failure itself settles the waiter with the track floor
+				}
+			}
+			c.host.Logf("info tag %s: %v", sid, Failure(err))
+			return false
+		}
+		if err == nil {
+			if fpErr == nil {
+				answers.RecordSuccess(sid)
+			}
+			if err := c.keepTurnTags(ctx, sid, cats); err != nil {
+				c.host.Logf("info categories: tag %s: %v", sid, err)
+				return false
+			}
+		}
+		return true
+	}
+}
+
+// keepTurnTags keeps what the model tagged of a turn of conversation sid: its categories, or that it was tagged with
+// none (NoneTagged).
+func (c *Component) keepTurnTags(ctx context.Context, sid string, cats []string) error {
+	cats, _ = c.normalize(cats)
+	if len(cats) > 0 {
+		return c.tagConversation(ctx, sid, cats, ByModel, "")
+	}
+	st, durable := c.host.Store().(CategoryStore)
+	if !durable {
+		return nil
+	}
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), StoreTimeout)
+	defer cancel()
+	return st.AddInfoCategories(wctx, db.InfoCategoryConversation, sid, []string{NoneTagged}, ByModel, "")
+}
+
+// Focus are the categories a track's tagging looks for especially (InfoTag.Focus): its effective tag_focus (#13472)
+// and its default categories, which everything from it carries anyway (the health space's focus stays health). None
+// for the main space or a track the registry does not know.
+func (c *Component) Focus(ctx context.Context, space string) []string {
+	defaults, tagFocus, ok := c.host.TrackFocus(ctx, space)
+	if !ok {
+		return nil
+	}
+	focus, _ := c.normalize(append(slices.Clone(defaults), tagFocus...))
+	return focus
+}
+
+// Failure says why tagging failed, never the text: unconfigured, paused, timeout or the error.
+func Failure(err error) string {
+	switch {
+	case ai.IsNotConfigured(err):
+		return "no model set up"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timed out"
+	}
+	var paused *ai.PausedError
+	if errors.As(err, &paused) {
+		return "model paused"
+	}
+	return err.Error()
+}
+
+// Tag tags text with the information categories it carries, by the info.tag use; timeout bounds the model's call
+// alone, not reading which model it is. Answers are kept by the text, the focus and the model, so the same text is
+// tagged once.
+func (c *Component) Tag(ctx context.Context, text string, focus []string, timeout time.Duration) ([]string, error) {
+	return c.tagResolved(ctx, text, focus, timeout, "", "")
+}
+
+func (c *Component) tagResolved(ctx context.Context, text string, focus []string, timeout time.Duration, fp, key string) ([]string, error) {
+	focus, _ = c.normalize(focus)
+	known, version := c.host.Categories()
+	var err error
+	if fp == "" {
+		fp, err = c.host.Models().ModelFingerprint(ctx, models.PurposeInfoTag)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if key == "" {
+		key = infotagcap.Key(version, fp, strings.Join(focus, ","), text)
+	}
+	answers := c.host.Answers()
+	if cats, ok := answers.Get(key); ok {
+		return cats, nil
+	}
+	cctx, cancel := context.WithTimeout(ctx, timeout)
+	// An answer naming a category the manager does not know keeps the known ones.
+	cats, err := infotagcap.TagInfoWith(cctx, c.host.Models().PurposeModel(models.PurposeInfoTag), text, focus, known)
+	cancel()
+	if err != nil {
+		return nil, err
+	}
+	answers.Put(key, cats, cacheMax)
+	return cats, nil
+}

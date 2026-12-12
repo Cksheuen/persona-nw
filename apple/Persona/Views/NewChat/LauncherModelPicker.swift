@@ -108,12 +108,23 @@ nonisolated struct LauncherModelChoice: Equatable {
         }
     }
 
+    /// Server-declared effort rule on this catalog ("any", "listed", "none"), or nil when omitted.
+    var effortRule: String? { list.effortRule }
+
+    /// Whether the active non-custom model row carries server-supplied `effort_options`.
+    var hasServerEffortOptions: Bool {
+        if unlisted != nil { return false }
+        let running = selected ?? (configured.isEmpty ? defaultModel : listed(configured))
+        guard let running, !running.custom else { return false }
+        return running.effortOptions != nil
+    }
+
     /// The thinking efforts the model that will run takes; nil: not known (every level stays offered): a typed ID's.
     var efforts: [String]? {
         if unlisted != nil { return nil }
         let running = selected ?? (configured.isEmpty ? defaultModel : listed(configured))
         guard let running, !running.custom else { return nil }
-        return running.efforts ?? []
+        return running.selectableEfforts ?? []
     }
 
     /// What is typed, as an id to use when no model has exactly that id and the hub would take it (`ModelID`); nil: none.
@@ -164,8 +175,21 @@ extension AgentModel {
         var parts: [String] = []
         if id != displayName { parts.append(id) }
         if let r = resolved, r != name, r != id { parts.append("→ \(r)") }
+        if let cw = contextWindow, cw > 0 { parts.append(contextWindowShort(cw)) }
         return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
+}
+
+/// Short token-window label for a model row: "128K", "1M", "1.5M", etc.
+/// Must stay nonisolated: LauncherModelChoice.detail is nonisolated on a MainActor-isolated target.
+nonisolated private func contextWindowShort(_ tokens: Int) -> String {
+    if tokens >= 1_000_000 {
+        let m = Double(tokens) / 1_000_000
+        let formatted = m == round(m) ? String(format: "%.0fM", m) : String(format: "%.1fM", m)
+        return formatted
+    }
+    let k = tokens / 1000
+    return "\(k)K"
 }
 
 /// A model row names its launcher without dropping the ID, resolved model or typed-model explanation.
@@ -187,6 +211,12 @@ struct LauncherModelPicker: View {
     var allowsCustom = false
     /// New Agent: "Other Model…" opens a field for a model ID (`TypedModelSheet`), and a typed pick stays shown.
     var offersTyping = false
+    /// The startLauncher wrapped in `choice` (or nil on a bare model settings page); convenience to detect Agy.
+    private var boundLauncher: Launcher? { choice.startLauncher }
+    private var isAgyLauncher: Bool {
+        guard let l = boundLauncher else { return false }
+        return l.runtimeAgent == "agy" || l.name == "agy" || l.name.hasPrefix("agy@")
+    }
     /// Forgets an ID typed before (`DELETE …/models/custom`); nil: those rows can't be forgotten here.
     var forget: ((String) async -> Void)? = nil
     /// Why the last Forget didn't go through.
@@ -284,6 +314,11 @@ struct LauncherModelPicker: View {
         #if os(iOS) || os(visionOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if query.isEmpty, isAgyLauncher, let launcher = boundLauncher {
+                agyFooter(launcher)
+            }
+        }
         .sheet(isPresented: $typing, onDismiss: {
             guard let id = typedPick else { return }
             typedPick = nil
@@ -346,6 +381,34 @@ struct LauncherModelPicker: View {
         } else {
             r
         }
+    }
+}
+
+extension LauncherModelPicker {
+    /// When New Agent runs on an Antigravity launcher, surface the bound profile plus pool_mode context under the model list.
+    /// Antigravity's pool mode is a scheduling hint, not storage isolation — the wording keeps that distinction explicit.
+    @ViewBuilder private func agyFooter(_ launcher: Launcher) -> some View {
+        let active = launcher.activeSessions ?? 0
+        VStack(alignment: .leading, spacing: Theme.Space.xs) {
+            HStack(spacing: Theme.Space.sm) {
+                if let profile = launcher.profileID, !profile.isEmpty {
+                    Chip(text: String(localized: "Profile: \(profile)"), look: .neutral)
+                    if let isolation = launcher.isolationMode, !isolation.isEmpty {
+                        Chip(text: isolation.isolationModeLabel, look: .neutral)
+                    }
+                }
+                if active > 0 {
+                    Chip(text: active == 1
+                         ? String(localized: "\(active) active session")
+                         : String(localized: "\(active) active sessions"), look: .neutral)
+                }
+            }
+            Text(String(localized: "Antigravity bound this launcher to one profile. Antigravity's pool mode decides how sessions are scheduled across profiles — it never moves or shares profile files between runs."))
+                .font(Theme.Font.label)
+                .foregroundStyle(.secondary)
+        }
+        .padding(Theme.Space.m)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

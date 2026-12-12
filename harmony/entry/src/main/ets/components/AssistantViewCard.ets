@@ -82,9 +82,9 @@ export struct AssistantViewCard {
       client.scope() === scope && client.target() === target;
   }
 
-  @Monitor('presentation.confirmationRevision') confirmationChanged(): void {
-    const presentation = this.presentation;
+  private handleConfirmationChanged(presentation: AssistantViewModel | undefined): void {
     if (!presentation || !this.effectiveActive()) return;
+    if (this.presentation !== presentation) return;
     const selection = presentation.selectionSnapshot;
     const token = Wire.text(selection, 'token');
     if (!token) return;
@@ -119,10 +119,9 @@ export struct AssistantViewCard {
       } } });
   }
 
-  @Monitor('presentation.effectRevision') effectChanged(): void {
-    const presentation = this.presentation;
-    if (!presentation || !this.effectiveActive() || !presentation.canDispatchEffects()) {
-      presentation?.clearEffect();
+  private handleEffectChanged(presentation: AssistantViewModel): void {
+    if (this.presentation !== presentation || !this.effectiveActive() || !presentation.canDispatchEffects()) {
+      presentation.clearEffect();
       return;
     }
     const effect = presentation.effect;
@@ -283,20 +282,50 @@ export struct AssistantViewCard {
   }
 
   build() {
-    if (this.usesBareSurface()) {
-      Column({ space: 0 }) {
-        this.cardInnerContent()
-      }.width('100%').alignItems(HorizontalAlign.Start)
-        .onVisibleAreaChange([0, 1], (visible: boolean, ratio: number) => this.visibleAreaChanged(visible, ratio))
-        .id('assistant.view.bare_html')
-    } else {
-      Column({ space: 18 }) {
-        this.cardInnerContent()
-      }.width('100%').alignItems(HorizontalAlign.Start)
-        .padding(this.isDenoised() ? (this.env.isCompactSlab ? 16 : 22) : (this.env.isCompactSlab ? 16 : 20))
-        .backgroundColor(Colors.v35Card)
-        .borderRadius(Tokens.radiusSheetCard)
-        .onVisibleAreaChange([0, 1], (visible: boolean, ratio: number) => this.visibleAreaChanged(visible, ratio))
-    }
+    Column({ space: 0 }) {
+      if (this.presentation) {
+        AssistantViewEffectsMonitor({
+          presentation: this.presentation,
+          onConfirmation: (target: AssistantViewModel): void => this.handleConfirmationChanged(target),
+          onEffect: (target: AssistantViewModel): void => this.handleEffectChanged(target)
+        })
+      }
+      if (this.usesBareSurface()) {
+        Column({ space: 0 }) {
+          this.cardInnerContent()
+        }.width('100%').alignItems(HorizontalAlign.Start)
+          .onVisibleAreaChange([0, 1], (visible: boolean, ratio: number) => this.visibleAreaChanged(visible, ratio))
+          .id('assistant.view.bare_html')
+      } else {
+        Column({ space: 18 }) {
+          this.cardInnerContent()
+        }.width('100%').alignItems(HorizontalAlign.Start)
+          .padding(this.isDenoised() ? (this.env.isCompactSlab ? 16 : 22) : (this.env.isCompactSlab ? 16 : 20))
+          .backgroundColor(Colors.v35Card)
+          .borderRadius(Tokens.radiusSheetCard)
+          .onVisibleAreaChange([0, 1], (visible: boolean, ratio: number) => this.visibleAreaChanged(visible, ratio))
+      }
+    }.width('100%')
+  }
+}
+
+@ComponentV2
+struct AssistantViewEffectsMonitor {
+  @Require @Param presentation: AssistantViewModel;
+  @Param onConfirmation: (presentation: AssistantViewModel) => void = () => {};
+  @Param onEffect: (presentation: AssistantViewModel) => void = () => {};
+
+  @Monitor('presentation.confirmationRevision')
+  confirmationChanged(): void {
+    this.onConfirmation(this.presentation);
+  }
+
+  @Monitor('presentation.effectRevision')
+  effectChanged(): void {
+    this.onEffect(this.presentation);
+  }
+
+  build() {
+    Row().width(0).height(0).visibility(Visibility.None).accessibilityLevel('no')
   }
 }

@@ -16,7 +16,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -410,30 +409,30 @@ func TestOwnerSubscribedScheduledTaskLiveRoundAndInternalExclusion(t *testing.T)
 	sc.Mu.Unlock()
 
 	// Before a live round starts, user-chat is not executing fu_once.
-	if _, ok := s.ownerSubscribedScheduledTask(ctx, "server", "user-chat", now); ok {
+	if _, ok := s.notifyGate().OwnerSubscribedTask(ctx, "server", "user-chat", now); ok {
 		t.Fatal("user-chat should not match fu_once before round starts")
 	}
 	// While fu_once's round is active, notify_user classifies as PushGateSubscribed (cardNotifyScheduled).
 	s.schedule().NoteRound("server", "user-chat", "fu_once", "", now)
-	d := s.classifyNotifyAlert(ctx, "server", "user-chat", "", "", cardNotifyUser, now)
+	d := s.notifyGate().Classify(ctx, "server", "user-chat", "", "", cardNotifyUser, now)
 	if d.GateClass != assistantwire.PushGateSubscribed || d.CardSource != cardNotifyScheduled {
 		t.Fatalf("during live round: decision = %+v, want subscribed/notify_scheduled", d)
 	}
 	// Once the round finishes, subsequent turns in user-chat do NOT inherit scheduled-task status.
 	s.schedule().EndRound("server", "user-chat", "fu_once")
-	d = s.classifyNotifyAlert(ctx, "server", "user-chat", "", "", cardNotifyUser, now)
+	d = s.notifyGate().Classify(ctx, "server", "user-chat", "", "", cardNotifyUser, now)
 	if d.GateClass != assistantwire.PushGateSilent {
 		t.Fatalf("after endRound: decision = %+v, want silent", d)
 	}
 	// Internal task never qualifies as owner-subscribed.
-	d = s.classifyNotifyAlert(ctx, "server", "internal-chat", "", "", cardNotifyUser, now)
+	d = s.notifyGate().Classify(ctx, "server", "internal-chat", "", "", cardNotifyUser, now)
 	if d.GateClass != assistantwire.PushGateSilent {
 		t.Fatalf("internal task: decision = %+v, want silent", d)
 	}
-	if !s.isInternalScheduleCaller(ctx, "server", "bg-sup") {
+	if !s.notifyGate().IsInternalScheduleCaller(ctx, "server", "bg-sup") {
 		t.Fatal("background supervisor must be classified as internal schedule caller")
 	}
-	if s.isInternalScheduleCaller(ctx, "server", "main-chat") {
+	if s.notifyGate().IsInternalScheduleCaller(ctx, "server", "main-chat") {
 		t.Fatal("main chat must not be classified as internal schedule caller")
 	}
 }
@@ -611,8 +610,8 @@ func TestPhoneNotifyMainChatGateWhenPushGradingOn(t *testing.T) {
 	}
 }
 
-// Suppressed non-Asked category-0 pushes (such as housekeeping memory_merge) also land in assistant.notifications
-// with held=true and their decision-gate held_reason.
+// Suppressed non-Asked category-0 pushes (such as housekeeping memory_merge, told through memorymerge_wire.go) also
+// land in assistant.notifications with held=true and their decision-gate held_reason.
 func TestSuppressedCategoryZeroPushRecordedInNotificationsLog(t *testing.T) {
 	ctx := context.Background()
 	f := newFakeHub().withMachine()
@@ -620,7 +619,7 @@ func TestSuppressedCategoryZeroPushRecordedInNotificationsLog(t *testing.T) {
 	f.notifyResult = NotifyResult{OK: true, Held: true, Reason: assistantwire.PushHeldDecisionGate, Devices: &zero}
 	s := newTestService(t, f)
 
-	s.push(withCard(ctx, cardMemoryMerge), Notification{
+	memoryMergeHost{s, s}.TellMerged(ctx, Notification{
 		Subtitle:  "Persona",
 		DeviceID:  "mac",
 		SessionID: "main-conv",
@@ -662,48 +661,19 @@ func TestDecisionGateHeldAnswerLocalized(t *testing.T) {
 	}
 }
 
-func TestAugmentPhoneNotifyToolsAddsGateArgs(t *testing.T) {
-	in := []proto.Tool{
-		{
-			Name:        "phone_notify",
-			InputSchema: json.RawMessage(`{"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"}},"required":["title","body"]}`),
-		},
-		{Name: "phone_device_info", InputSchema: json.RawMessage(`{"type":"object","properties":{}}`)},
-	}
-	got := augmentPhoneNotifyTools(in)
-	var schema map[string]any
-	if err := json.Unmarshal(got[0].InputSchema, &schema); err != nil {
-		t.Fatalf("unmarshal augmented phone_notify schema: %v", err)
-	}
-	props, _ := schema["properties"].(map[string]any)
-	if props["push_level"] == nil || props["owner_quote"] == nil || props["title"] == nil || props["body"] == nil {
-		t.Fatalf("augmented phone_notify properties = %+v, want push_level, owner_quote, title, body", props)
-	}
-	// Original slice must not be mutated.
-	var origSchema map[string]any
-	_ = json.Unmarshal(in[0].InputSchema, &origSchema)
-	if origProps, _ := origSchema["properties"].(map[string]any); origProps["owner_quote"] != nil {
-		t.Fatalf("original phone_notify schema was mutated: %+v", origProps)
-	}
-
-	// Both phone_notify and notify_user schemas must align with default-on push grading:
-	// omitting push_level selects the server default, while explicit P1 is held under grading.
-	checkPushLevelDesc := func(name string, raw json.RawMessage) {
-		t.Helper()
-		var sc map[string]any
-		if err := json.Unmarshal(raw, &sc); err != nil {
-			t.Fatalf("%s schema unmarshal: %v", name, err)
-		}
-		p, _ := sc["properties"].(map[string]any)
-		pl, _ := p["push_level"].(map[string]any)
-		desc, _ := pl["description"].(string)
-		if !strings.Contains(desc, "Omit for default") || !strings.Contains(desc, "P1: hold") {
-			t.Fatalf("%s push_level description = %q, want omit-for-default and P1-hold guidance", name, desc)
-		}
-		if strings.Contains(desc, "P1 (default)") || strings.Contains(desc, "P1 otherwise") {
-			t.Fatalf("%s push_level description still tells callers to pass P1 as default: %q", name, desc)
+// The gate's Host reads a conversation's task off the origin book (notifygate_wire.go): an OriginTask conversation's
+// ref on its own machine or with either machine unknown, and nothing for another machine or another origin.
+func TestNotifyGateHostReadsTheTaskOrigin(t *testing.T) {
+	s, ctx := newTestService(t, newFakeHub().withMachine()), t.Context()
+	s.originSet(ctx, "server", "o-run", OriginTask, "rt_x", "")
+	s.originSet(ctx, "", "o-any", OriginTask, "rt_y", "")
+	s.originSet(ctx, "server", "o-chat", OriginUser, "", "")
+	for _, tc := range []struct{ machine, session, ref string }{
+		{"server", "o-run", "rt_x"}, {"", "o-run", "rt_x"}, {"laptop", "o-run", ""}, {"laptop", "o-any", "rt_y"},
+		{"server", "o-chat", ""}, {"server", "o-none", ""},
+	} {
+		if ref := (notifyGateHost{s, s}).TaskOrigin(tc.machine, tc.session); ref != tc.ref {
+			t.Errorf("TaskOrigin(%q, %q) = %q, want %q", tc.machine, tc.session, ref, tc.ref)
 		}
 	}
-	checkPushLevelDesc("phone_notify", got[0].InputSchema)
-	checkPushLevelDesc("notify_user", prompts.Tool("notify_user", "").InputSchema)
 }

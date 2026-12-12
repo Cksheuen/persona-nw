@@ -10,7 +10,6 @@ import { navigate } from "../lib/router";
 import { getState, useStore } from "../lib/store";
 import { rewriteReviewMarkdownAssets } from "../sharing/review-assets";
 import {
-  buildSignedInviteURL,
   createReviewInvite,
   getReviewShare,
   listReviewInvites,
@@ -33,23 +32,24 @@ import {
   ReviewCommentThreadCard,
 } from "../sharing/ReviewCommentThreadCard";
 import { refreshReviewsUnread, setReviewsUnreadCount, sumUnreadReviewComments } from "../sharing/review-unread";
-import { Button, Dialog, EASE, IconButton, Loading, Pill, Switch, toast } from "../ui/atoms";
+import { ReviewInvites, reviewTime, type NewReviewInvite } from "../sharing/ReviewInvites";
+import "../sharing/review-share.css";
+import { fileName } from "../lib/files";
+import { Button, cx, EASE, IconButton, Menu, PageLoading, Pill, pillClass, toast, useMenu, type MenuItem, type PillTone } from "../ui/atoms";
+import { askConfirm } from "../ui/confirm";
+import { Empty } from "../ui/Empty";
+import { ErrorNotice } from "../ui/ErrorNotice";
+import { Icon } from "../ui/icons";
+import { ListError, ListLoading } from "../ui/ListError";
 import { Markdown } from "../ui/Markdown";
+import { SearchField } from "../ui/SearchField";
 import "../ui/share-tokens.css";
+import { TabPanel, Tabs } from "../ui/Tabs";
+import { Segmented } from "./assistant/parts";
 
 const lbl = (key: string, vars?: Record<string, string | number>) => t(`review-sharing.${key}`, vars);
 
-function fmtTime(iso: string | null | undefined): string {
-  if (!iso) return lbl("expiry_never");
-  const d = new Date(iso);
-  return Number.isFinite(d.getTime()) ? d.toLocaleString() : iso;
-}
-
-function absoluteURL(raw: string): string {
-  if (/^https?:\/\//i.test(raw)) return raw;
-  if (typeof window !== "undefined" && raw.startsWith("/")) return `${window.location.origin}${raw}`;
-  return raw;
-}
+const fmtTime = reviewTime;
 
 type ListFilter = "all" | "open" | "unread" | "archived";
 type DetailTab = "open" | "all" | "resolved" | "ledger" | "invites";
@@ -104,7 +104,7 @@ function groupSnapshotsByDocument(reviews: readonly ReviewSnapshotSummary[]) {
   return Array.from(groups.values());
 }
 
-function snapshotTone(status: ReviewSnapshotSummary["status"]): "green" | "orange" | "red" | undefined {
+function snapshotTone(status: ReviewSnapshotSummary["status"]): PillTone | undefined {
   if (status === "active") return "green";
   if (status === "locked") return "orange";
   if (status === "revoked") return "red";
@@ -138,26 +138,13 @@ export function ReviewsPage({
   const [tab, setTab] = useState<DetailTab>("open");
   const [sectionFilter, setSectionFilter] = useState<string | null>(null);
   const [highlightCommentId, setHighlightCommentId] = useState<string | null>(null);
-  const [confirmRevoke, setConfirmRevoke] = useState(false);
 
   const [baseURLInputs, setBaseURLInputs] = useState<Record<string, string>>({});
-  const [inviteLabel, setInviteLabel] = useState("");
-  const [inviteBypassPasscode, setInviteBypassPasscode] = useState(false);
-  const [inviteExpiryHours, setInviteExpiryHours] = useState(168);
-  const [inviteBusy, setInviteBusy] = useState(false);
-  const [copiedInviteState, setCopiedInviteState] = useState<{ id: string; ok: boolean } | null>(null);
   const [digestBusy, setDigestBusy] = useState(false);
   const [handoffAllBusy, setHandoffAllBusy] = useState(false);
-  const [digestResult, setDigestResult] = useState<{
-    digested_count: number;
-    total_comments: number;
-    summary: string;
-    notified: boolean;
-  } | null>(null);
 
-  const inviteBaseURLID = useId();
-  const inviteLabelID = useId();
-  const inviteExpiryID = useId();
+  const tabsID = useId();
+  const moreMenu = useMenu();
   const docPreviewRef = useRef<HTMLDivElement | null>(null);
   const detailReqRef = useRef(0);
   const selectedIdRef = useRef(selectedId);
@@ -185,9 +172,6 @@ export function ReviewsPage({
     setDetail(null);
     setDetailBusy(true);
     setDetailError("");
-    setConfirmRevoke(false);
-    setDigestResult(null);
-    setCopiedInviteState(null);
     setSectionFilter(null);
     setHighlightCommentId(null);
     try {
@@ -251,7 +235,6 @@ export function ReviewsPage({
       setDetail(null);
       setDetailBusy(false);
       setDetailError("");
-      setConfirmRevoke(false);
     }
   }, [selectedId, loadDetail]);
 
@@ -393,7 +376,7 @@ export function ReviewsPage({
         setDetail((cur) => (cur && cur.review.id === targetId ? { ...cur, review: { ...cur.review, ...res.review } } : cur));
       }
     } catch {
-      if (selectedIdRef.current === targetId) setDetailError(lbl("error"));
+      if (selectedIdRef.current === targetId) toast(lbl("error"), "error");
     } finally {
       if (selectedIdRef.current === targetId) setDetailBusy(false);
     }
@@ -402,7 +385,8 @@ export function ReviewsPage({
   const handleRevoke = async () => {
     if (!detail || detail.review.id !== selectedId) return;
     const targetId = detail.review.id;
-    setConfirmRevoke(false);
+    const ok = await askConfirm({ title: lbl("confirm_revoke"), message: lbl("revoke_help"), confirmLabel: lbl("revoke"), destructive: true });
+    if (!ok || selectedIdRef.current !== targetId) return;
     setDetailBusy(true);
     try {
       const res = await revokeReviewShare(targetId);
@@ -411,7 +395,7 @@ export function ReviewsPage({
         setDetail((cur) => (cur && cur.review.id === targetId ? { ...cur, review: { ...cur.review, ...res.review } } : cur));
       }
     } catch {
-      if (selectedIdRef.current === targetId) setDetailError(lbl("error"));
+      if (selectedIdRef.current === targetId) toast(lbl("error"), "error");
     } finally {
       if (selectedIdRef.current === targetId) setDetailBusy(false);
     }
@@ -423,44 +407,32 @@ export function ReviewsPage({
     setDigestBusy(true);
     try {
       const res = await triggerReviewDigest(targetId);
-      if (selectedIdRef.current === targetId) {
-        setDigestResult(res);
-      }
+      toast(lbl(res.notified ? "digest_sent" : "digest_prepared", { digested: res.digested_count, total: res.total_comments }), "ok");
     } catch {
-      if (selectedIdRef.current === targetId) setDetailError(lbl("error"));
+      if (selectedIdRef.current === targetId) toast(lbl("error"), "error");
     } finally {
       setDigestBusy(false);
     }
   };
 
-  const handleCreateInvite = async () => {
-    if (!detail || detail.review.id !== selectedId) return;
+  const handleCreateInvite = async (input: NewReviewInvite): Promise<boolean> => {
+    if (!detail || detail.review.id !== selectedId) return false;
     const targetId = detail.review.id;
-    const trimmed = inviteLabel.trim();
-    if (!trimmed || inviteBusy) return;
-    setInviteBusy(true);
     try {
-      const res = await createReviewInvite(targetId, {
-        reviewer_label: trimmed,
-        bypass_passcode: inviteBypassPasscode,
-        expires_in_hours: inviteExpiryHours || null,
-      });
+      const res = await createReviewInvite(targetId, input);
       if (selectedIdRef.current === targetId) {
         setDetail((cur) => (cur && cur.review.id === targetId ? { ...cur, invites: [res.invite, ...cur.invites] } : cur));
-        setInviteLabel("");
-        setInviteBypassPasscode(false);
       }
+      return true;
     } catch {
-      if (selectedIdRef.current === targetId) setDetailError(lbl("error"));
-    } finally {
-      setInviteBusy(false);
+      if (selectedIdRef.current === targetId) toast(lbl("error"), "error");
+      return false;
     }
   };
 
   const handleRevokeInvite = async (inviteId: string) => {
     if (!detail || detail.review.id !== selectedId) return;
     const targetId = detail.review.id;
-    setInviteBusy(true);
     try {
       const res = await revokeReviewInvite(targetId, inviteId);
       if (selectedIdRef.current === targetId) {
@@ -471,9 +443,7 @@ export function ReviewsPage({
         );
       }
     } catch {
-      if (selectedIdRef.current === targetId) setDetailError(lbl("error"));
-    } finally {
-      setInviteBusy(false);
+      if (selectedIdRef.current === targetId) toast(lbl("error"), "error");
     }
   };
 
@@ -598,8 +568,7 @@ export function ReviewsPage({
     () => (activeReview ? rewriteReviewMarkdownAssets(activeReview.markdown, activeReview.id, detail?.assets ?? []) : ""),
     [activeReview, detail?.assets],
   );
-  const rawBaseURL = activeReview ? (baseURLInputs[activeReview.id] ?? "").trim() : "";
-  const effectiveBaseURL = rawBaseURL ? absoluteURL(rawBaseURL) : "";
+  const pastedBaseURL = activeReview ? baseURLInputs[activeReview.id] ?? "" : "";
 
   const scrollPreviewToTarget = useCallback(
     (sectionKey: string, comment?: ReviewExternalComment) => {
@@ -622,9 +591,58 @@ export function ReviewsPage({
         }
       }
       target?.scrollIntoView?.({ behavior: scrollBehavior(), block: "center" });
+      if (target) {
+        target.classList.remove("review-center-flash");
+        void target.offsetWidth;
+        target.classList.add("review-center-flash");
+        window.setTimeout(() => target?.classList.remove("review-center-flash"), 1500);
+      }
     },
     [detail],
   );
+
+  const filtering = searchQuery.trim().length > 0 || listFilter !== "all";
+  const live = activeReview ? activeReview.status !== "revoked" && activeReview.status !== "expired" : false;
+  const moreItems: MenuItem[] = activeReview
+    ? [
+        ...(activeReview.source_machine && activeReview.source_item_id
+          ? [{
+              key: "source",
+              label: lbl("center_open_source_file"),
+              icon: "file" as const,
+              onSelect: () =>
+                openPanel({
+                  kind: "file",
+                  mid: activeReview.source_machine!,
+                  path: activeReview.source_item_id!,
+                  ...(activeReview.source_session ? { sid: activeReview.source_session } : {}),
+                }),
+            }]
+          : []),
+        ...(activeReview.supersedes_snapshot_id
+          ? [{ key: "previous", label: lbl("center_supersedes_label"), icon: "history" as const, onSelect: () => navigate({ name: "review-center", id: activeReview.supersedes_snapshot_id }) }]
+          : []),
+        { key: "digest", label: lbl("send_digest"), icon: "bell" as const, disabled: digestBusy, onSelect: () => void handleSendDigest() },
+        ...(live
+          ? [
+              { key: "lock", label: lbl("lock_toggle"), icon: "lock" as const, checkbox: true, checked: activeReview.locked, disabled: detailBusy, divider: true, onSelect: () => void handleToggleLock(!activeReview.locked) },
+              { key: "revoke", label: lbl("revoke"), icon: "trash" as const, danger: true, disabled: detailBusy, onSelect: () => void handleRevoke() },
+            ]
+          : []),
+      ]
+    : [];
+  const commentTab = tab !== "ledger" && tab !== "invites";
+  const handoffAll = (
+    <Button size="sm" tone="primary" icon="spark" busy={handoffAllBusy} onClick={() => void handleHandoffAllComments()}>
+      {lbl("handoff_all_to_ai", { count: openThreads.length })}
+    </Button>
+  );
+  const sectionChip = sectionFilter && commentTab && detail ? (
+    <span className={cx(pillClass({ tone: "accent" }), "inline-flex max-w-56 gap-0.5 pr-0.5")} data-review-section-filter>
+      <span className="min-w-0 truncate">{detail.sectionTitles[sectionFilter] ?? sectionFilter}</span>
+      <IconButton icon="x" size={16} iconSize={10} label={lbl("center_clear_section")} onClick={() => setSectionFilter(null)} className="text-accent-ink" />
+    </span>
+  ) : undefined;
 
   return (
     <div className="flex h-full flex-col">
@@ -633,9 +651,7 @@ export function ReviewsPage({
         <h1 className="min-w-0 flex-1 truncate text-card-title font-semibold text-ink">
           {lbl("nav_title")}
         </h1>
-        <Button size="sm" tone="quiet" onClick={() => void loadList()} disabled={listBusy}>
-          {lbl("refresh")}
-        </Button>
+        <IconButton icon="retry" label={lbl("refresh")} onClick={() => void loadList()} disabled={listBusy} />
       </header>
 
       <div className="min-h-0 flex flex-1 overflow-hidden">
@@ -645,48 +661,36 @@ export function ReviewsPage({
           }`}
         >
           <div className="flex flex-col gap-2 border-b border-line p-3">
-            <input
-              type="search"
-              className="w-full rounded-control border border-line-strong bg-field px-2.5 py-1.5 text-tree-row text-ink outline-none focus:border-accent-ink"
-              placeholder={lbl("center_search_placeholder")}
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+            <SearchField tone="inset" value={searchQuery} onChange={setSearchQuery} placeholder={lbl("center_search_placeholder")} />
+            <Segmented
+              value={listFilter}
+              onChange={setListFilter}
+              label={lbl("center_filter_label")}
+              compact
+              options={(["all", "open", "unread", "archived"] as const).map((f) => ({ v: f, label: lbl(`center_filter_${f}`) }))}
             />
-            <div className="flex flex-wrap gap-1.5">
-              {(["all", "open", "unread", "archived"] as const).map((f) => (
-                <button
-                  key={f}
-                  type="button"
-                  className={`rounded-full px-2.5 py-1 text-submeta font-medium transition-colors ${
-                    listFilter === f
-                      ? "bg-accent-ink text-page"
-                      : "border border-line bg-inset text-ink-2 hover:bg-hover"
-                  }`}
-                  onClick={() => setListFilter(f)}
-                >
-                  {lbl(`center_filter_${f}`)}
-                </button>
-              ))}
-            </div>
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto p-2.5 space-y-3">
-            {listBusy && reviews.length === 0 && <Loading label={lbl("nav_title")} />}
-            {listError && (
-              <div role="alert" className="rounded-control border border-line bg-inset p-3 text-label text-red">
-                {listError}
-              </div>
+          <div className="min-h-0 flex-1 overflow-y-auto p-2">
+            {listBusy && reviews.length === 0 && <ListLoading />}
+            {listError && <ListError text={listError} onRetry={() => void loadList()} action={lbl("retry")} />}
+            {!listBusy && !listError && reviews.length === 0 && (
+              <Empty icon="share" title={lbl("empty_list")} detail={lbl("empty_detail")} />
             )}
-            {!listBusy && docGroups.length === 0 && (
-              <p className="px-2 py-4 text-tree-row text-ink-2">{lbl("empty_list")}</p>
+            {!listError && reviews.length > 0 && docGroups.length === 0 && filtering && (
+              <Empty
+                icon="search"
+                title={lbl("center_no_match")}
+                action={<Button onClick={() => { setSearchQuery(""); setListFilter("all"); }}>{lbl("center_clear_filters")}</Button>}
+              />
             )}
 
             {docGroups.map((grp) => (
-              <div key={grp.key} className="space-y-1.5">
+              <div key={grp.key} className="mb-1 flex flex-col gap-0.5">
                 {grp.items.length > 1 && (
-                  <div className="flex items-center justify-between px-2 pt-1 text-submeta font-medium text-ink-3">
+                  <div className="flex items-center justify-between gap-2 px-2.5 pt-2 pb-0.5 text-submeta font-medium text-ink-3">
                     <span className="truncate">{grp.title}</span>
-                    <span className="shrink-0">{lbl("center_version_group_count", { count: grp.items.length })}</span>
+                    <span className="shrink-0 tabular-nums">{lbl("center_version_group_count", { count: grp.items.length })}</span>
                   </div>
                 )}
                 {grp.items.map((rev) => {
@@ -699,34 +703,26 @@ export function ReviewsPage({
                       key={rev.id}
                       type="button"
                       data-review-list-item={rev.id}
+                      aria-current={isActive ? "true" : undefined}
                       onClick={() => navigate({ name: "review-center", id: rev.id })}
-                      className={`w-full rounded-control border px-3 py-2.5 text-left transition-colors ${
-                        isActive
-                          ? "border-accent-ink bg-accent-tint/30"
-                          : "border-line bg-page hover:bg-hover"
-                      }`}
-                    >
-                      <div className="flex items-start gap-2">
-                        <strong className="min-w-0 flex-1 truncate text-meta text-ink">{rev.title}</strong>
-                        <Pill size="sm" tone={snapshotTone(rev.status)}>{lbl(`status_${rev.status}`)}</Pill>
-                      </div>
-                      {rev.source_item_id && (
-                        <div className="mt-1 truncate font-mono text-submeta text-ink-3">{rev.source_item_id}</div>
+                      className={cx(
+                        "flex w-full flex-col gap-1 rounded-control px-2.5 py-2 text-left transition-colors",
+                        isActive ? "bg-hover-2" : "hover:bg-hover",
                       )}
-                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-submeta text-ink-2">
-                        {unread > 0 && (
-                          <span className="rounded-full bg-status-needs/15 px-1.5 py-0.5 font-semibold text-status-needs tabular-nums">
-                            {lbl("unread_comments", { count: unread })}
-                          </span>
-                        )}
-                        {openCnt > 0 && (
-                          <Pill size="sm" tone="orange">{lbl("center_open_count", { count: openCnt })}</Pill>
-                        )}
-                        {resolvedCnt > 0 && (
-                          <Pill size="sm" tone="green">{lbl("center_resolved_count", { count: resolvedCnt })}</Pill>
-                        )}
-                        <span className="ml-auto text-ink-3">{fmtTime(rev.created_at)}</span>
-                      </div>
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <strong className="min-w-0 flex-1 truncate text-meta font-medium text-ink">{rev.title}</strong>
+                        {rev.status !== "active" && <Pill size="sm" tone={snapshotTone(rev.status)}>{lbl(`status_${rev.status}`)}</Pill>}
+                      </span>
+                      {rev.source_item_id && (
+                        <span className="truncate text-submeta text-ink-3" title={rev.source_item_id}>{fileName(rev.source_item_id)}</span>
+                      )}
+                      <span className="flex min-w-0 flex-wrap items-center gap-1.5 text-submeta text-ink-2">
+                        {unread > 0 && <Pill size="sm" tone="accent" data-review-unread-badge="">{lbl("unread_comments", { count: unread })}</Pill>}
+                        {openCnt > 0 && <Pill size="sm" tone="orange">{lbl("center_open_count", { count: openCnt })}</Pill>}
+                        {resolvedCnt > 0 && <Pill size="sm" tone="green">{lbl("center_resolved_count", { count: resolvedCnt })}</Pill>}
+                        <span className="ml-auto shrink-0 text-ink-3 tabular-nums">{fmtTime(rev.created_at)}</span>
+                      </span>
                     </button>
                   );
                 })}
@@ -737,47 +733,38 @@ export function ReviewsPage({
 
         <main className={`min-h-0 flex-1 flex-col overflow-hidden bg-page ${selectedId ? "flex" : "hidden lg:flex"}`}>
           {!selectedId && (
-            <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
-              <div className="max-w-md space-y-2">
-                <h2 className="text-base font-semibold text-ink">{lbl("nav_title")}</h2>
-                <p className="text-meta text-ink-2">{lbl("center_subtitle")}</p>
-                <p className="text-tree-row text-ink-3">{lbl("center_select_hint")}</p>
-              </div>
+            <div className="pt-16">
+              <Empty icon="chat" title={lbl("center_empty_title")} detail={lbl("center_subtitle")} />
             </div>
           )}
 
-          {selectedId && detailBusy && !activeReview && (
-            <div className="flex flex-1 items-center justify-center">
-              <Loading label={lbl("comments_heading", { count: 0 })} />
-            </div>
-          )}
+          {selectedId && detailBusy && !activeReview && !detailError && <PageLoading />}
 
           {selectedId && detailError && !activeReview && (
             <div className="p-6">
-              <div role="alert" className="rounded-control border border-line bg-inset p-4 text-meta text-red">
-                {detailError}
-              </div>
+              <ErrorNotice
+                message={detailError}
+                actions={<Button onClick={() => void loadDetail(selectedId)}>{lbl("retry")}</Button>}
+              />
             </div>
           )}
 
           {activeReview && detail && (
             <div className="flex min-h-0 flex-1 flex-col" style={{ animation: `fade-up 200ms ${EASE} both` }}>
-              <div className="flex shrink-0 flex-col gap-2 border-b border-line bg-surface px-4 py-3">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    size="sm"
-                    tone="quiet"
-                    className="lg:hidden"
-                    onClick={() => navigate({ name: "review-center" })}
-                  >
-                    {lbl("back")}
-                  </Button>
-                  <h2 className="min-w-0 flex-1 truncate text-card-title font-semibold text-ink">
+              <div className="flex shrink-0 flex-col gap-1.5 border-b border-line bg-surface px-3 py-2.5 sm:px-4">
+                <div className="flex min-w-0 items-center gap-2">
+                  <IconButton icon="chevronLeft" label={lbl("back")} className="lg:hidden" onClick={() => navigate({ name: "review-center" })} />
+                  <h2 className="min-w-0 flex-1 truncate text-card-title font-semibold text-ink" title={activeReview.title}>
                     {activeReview.title}
                   </h2>
-                  <Pill size="sm" tone={snapshotTone(activeReview.status)}>
-                    {lbl(`status_${activeReview.status}`)}
-                  </Pill>
+                  {openThreads.length > 0 && <span className="hidden sm:inline-flex">{handoffAll}</span>}
+                  <IconButton icon="more" label={lbl("more_actions")} onClick={moreMenu.open} active={Boolean(moreMenu.anchor)} testId="review-center-more" />
+                  {moreMenu.anchor && <Menu items={moreItems} anchor={moreMenu.anchor} onClose={moreMenu.close} align="right" />}
+                </div>
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-label text-ink-2">
+                  {activeReview.status !== "active" && (
+                    <Pill size="sm" tone={snapshotTone(activeReview.status)}>{lbl(`status_${activeReview.status}`)}</Pill>
+                  )}
                   {(activeReview.open_comment_count ?? openThreads.length) > 0 && (
                     <Pill size="sm" tone="orange">
                       {lbl("center_open_count", { count: activeReview.open_comment_count ?? openThreads.length })}
@@ -788,160 +775,82 @@ export function ReviewsPage({
                       {lbl("center_resolved_count", { count: activeReview.resolved_comment_count ?? resolvedThreads.length })}
                     </Pill>
                   )}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2 text-label text-ink-2">
-                  <span>
-                    {lbl("meta_summary", { comments: activeReview.comment_count, assets: detail.assets.length })} ·{" "}
-                    {fmtTime(activeReview.expires_at)}
+                  <span className="min-w-0 truncate">
+                    {lbl("meta_summary", { comments: activeReview.comment_count, assets: detail.assets.length })}
+                    {" · "}
+                    {activeReview.expires_at ? lbl("expires_on", { date: fmtTime(activeReview.expires_at) }) : lbl("expiry_never")}
                   </span>
-                  {activeReview.supersedes_snapshot_id && (
-                    <button
-                      type="button"
-                      className="text-accent-ink hover:underline"
-                      onClick={() => navigate({ name: "review-center", id: activeReview.supersedes_snapshot_id })}
-                    >
-                      {lbl("center_supersedes_label")}
-                    </button>
-                  )}
-                  {activeReview.source_machine && activeReview.source_item_id && (
-                    <Button
-                      size="sm"
-                      tone="secondary"
-                      onClick={() =>
-                        openPanel({
-                          kind: "file",
-                          mid: activeReview.source_machine!,
-                          path: activeReview.source_item_id!,
-                          ...(activeReview.source_session ? { sid: activeReview.source_session } : {}),
-                        })
-                      }
-                    >
-                      {lbl("center_open_source_file")}
-                    </Button>
-                  )}
-                  <div className="ml-auto flex flex-wrap items-center gap-2">
-                    {openThreads.length > 0 && (
-                      <Button size="sm" tone="secondary" onClick={() => void handleHandoffAllComments()} disabled={handoffAllBusy}>
-                        {lbl(handoffAllBusy ? "handoff_all_sending" : "handoff_all_to_ai", { count: openThreads.length })}
-                      </Button>
-                    )}
-                    <Button size="sm" tone="quiet" onClick={() => void handleSendDigest()} disabled={digestBusy}>
-                      {lbl(digestBusy ? "digest_sending" : "send_digest")}
-                    </Button>
-                    {activeReview.status !== "revoked" && activeReview.status !== "expired" && (
-                      <>
-                        <label className="flex items-center gap-1.5 text-label">
-                          <span>{lbl("lock_toggle")}</span>
-                          <Switch
-                            label={lbl("lock_toggle")}
-                            on={activeReview.locked}
-                            disabled={detailBusy}
-                            onChange={(next) => void handleToggleLock(next)}
-                          />
-                        </label>
-                        <Button size="sm" tone="danger" onClick={() => setConfirmRevoke(true)} disabled={detailBusy}>
-                          {lbl("revoke")}
-                        </Button>
-                      </>
-                    )}
-                  </div>
                 </div>
-
-                {digestResult && (
-                  <div role="status" className="rounded-control border border-line bg-inset px-3 py-2 text-label text-ink-2">
-                    {lbl(digestResult.notified ? "digest_sent" : "digest_prepared", {
-                      digested: digestResult.digested_count,
-                      total: digestResult.total_comments,
-                    })}
-                  </div>
-                )}
+                {/* a phone gives the title the row; the page's one action takes its own line under it */}
+                {openThreads.length > 0 && <div className="flex sm:hidden">{handoffAll}</div>}
               </div>
 
-              <div className="min-h-0 flex-1 grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_460px] overflow-hidden">
-                <section className="min-h-0 overflow-y-auto border-b xl:border-b-0 xl:border-r border-line px-5 py-4">
-                  <div className="mb-3 flex flex-col gap-2">
-                    <div className="text-submeta font-semibold uppercase tracking-wide text-ink-3">
-                      {lbl("center_doc_heading")}
-                    </div>
-                    {commentedSections.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-submeta text-ink-3">{lbl("center_commented_sections")}:</span>
-                        {commentedSections.map((sec) => (
+              {/* The document and its comments side by side once the pane is wide enough (a container query: the sidebar and
+                  the list take their share first); narrower, one column with the comments first, the work this page is for. */}
+              <div className="@container/review flex min-h-0 flex-1 flex-col">
+              <div className="grid min-h-0 flex-1 grid-cols-1 content-start overflow-y-auto @4xl/review:grid-cols-[minmax(0,1fr)_440px] @4xl/review:content-stretch @4xl/review:overflow-hidden">
+                <section className="order-2 px-4 py-4 sm:px-5 @4xl/review:order-none @4xl/review:min-h-0 @4xl/review:overflow-y-auto @4xl/review:border-r @4xl/review:border-line" aria-label={lbl("center_doc_heading")}>
+                  {commentedSections.length > 0 && (
+                    <div className="mb-3 flex flex-wrap items-center gap-1.5" role="group" aria-label={lbl("center_commented_sections")}>
+                      {commentedSections.map((sec) => {
+                        const on = sectionFilter === sec.sectionKey;
+                        return (
                           <button
                             key={sec.sectionKey}
                             type="button"
+                            aria-pressed={on}
                             onClick={() => {
                               setSectionFilter((cur) => (cur === sec.sectionKey ? null : sec.sectionKey));
                               const firstComment = allThreads.find((g) => g.comment.section_key === sec.sectionKey)?.comment;
                               scrollPreviewToTarget(sec.sectionKey, firstComment);
                             }}
-                            className={`rounded-full px-2 py-0.5 text-submeta transition-colors ${
-                              sectionFilter === sec.sectionKey
-                                ? "bg-accent-ink text-page font-medium"
-                                : "border border-line bg-surface text-ink-2 hover:bg-hover"
-                            }`}
+                            className={cx(
+                              "inline-flex h-6 max-w-full items-center gap-1 rounded-full px-2 text-submeta transition-colors",
+                              on ? "bg-hover-2 font-medium text-ink" : "bg-inset text-ink-2 shadow-hairline hover:bg-hover",
+                            )}
                           >
-                            {sec.label} ({sec.count})
+                            <span className="min-w-0 truncate">{sec.label}</span>
+                            <span className="shrink-0 tabular-nums text-ink-3">{sec.count}</span>
                           </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                  <div ref={docPreviewRef} className="rounded-card border border-line bg-surface px-5 py-4">
+                        );
+                      })}
+                    </div>
+                  )}
+                  <div ref={docPreviewRef} className="rounded-card bg-surface px-4 py-4 shadow-hairline sm:px-5">
                     <Markdown text={previewMarkdown} readOnly />
                   </div>
                 </section>
 
-                <section className="flex min-h-0 flex-col overflow-hidden bg-surface">
-                  <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-line px-3 py-2">
-                    {(
-                      [
-                        ["open", lbl("center_tab_open", { count: openThreads.length })],
-                        ["all", lbl("center_tab_all", { count: allThreads.length })],
-                        ["resolved", lbl("center_tab_resolved", { count: resolvedThreads.length })],
-                        ["ledger", lbl("center_tab_ledger", { count: detail.events.length })],
-                        ["invites", lbl("center_tab_invites", { count: detail.invites.length })],
-                      ] as const
-                    ).map(([key, text]) => (
-                      <button
-                        key={key}
-                        type="button"
-                        onClick={() => setTab(key)}
-                        className={`rounded-full px-2.5 py-1 text-submeta font-medium transition-colors ${
-                          tab === key
-                            ? "bg-accent-ink text-page"
-                            : "text-ink-2 hover:bg-hover"
-                        }`}
-                      >
-                        {text}
-                      </button>
-                    ))}
+                <section className="order-1 flex flex-col border-b border-line bg-surface @4xl/review:order-none @4xl/review:min-h-0 @4xl/review:overflow-hidden @4xl/review:border-b-0">
+                  <div className="shrink-0 px-3 pt-1">
+                    <Tabs
+                      idBase={tabsID}
+                      label={lbl("center_tabs_label")}
+                      value={tab}
+                      onChange={setTab}
+                      end={sectionChip}
+                      items={[
+                        { id: "open", label: lbl("center_tab_open_plain"), count: openThreads.length, countTone: "neutral" },
+                        { id: "all", label: lbl("center_tab_all_plain"), count: allThreads.length, countTone: "neutral" },
+                        { id: "resolved", label: lbl("center_tab_resolved_plain"), count: resolvedThreads.length, countTone: "neutral" },
+                        { id: "ledger", label: lbl("center_tab_ledger_plain"), count: detail.events.length, countTone: "neutral" },
+                        { id: "invites", label: lbl("center_tab_invites_plain"), count: detail.invites.length, countTone: "neutral" },
+                      ]}
+                    />
                   </div>
 
-                  {sectionFilter && tab !== "ledger" && tab !== "invites" && (
-                    <div className="flex shrink-0 items-center justify-between border-b border-line bg-accent-tint/30 px-3 py-1.5 text-submeta text-accent-ink">
-                      <span>
-                        {lbl("center_filter_section_clear", {
-                          section: detail.sectionTitles[sectionFilter] ?? sectionFilter,
-                        })}
-                      </span>
-                      <button type="button" className="underline" onClick={() => setSectionFilter(null)}>
-                        {lbl("cancel")}
-                      </button>
-                    </div>
-                  )}
-
-                  <div className="min-h-0 flex-1 overflow-y-auto p-3 space-y-3">
-                    {tab !== "ledger" && tab !== "invites" && (
-                      <>
-                        <p role="note" className="share-warning share-label">
-                          {lbl("untrusted_warning")}
+                  <TabPanel idBase={tabsID} id={tab} className="flex-1 p-3 @4xl/review:min-h-0 @4xl/review:overflow-y-auto">
+                    {commentTab && (
+                      <div className="flex flex-col">
+                        <p role="note" className="review-share-untrusted mb-1 text-submeta text-ink-3">
+                          <Icon name="shield" size={12} />
+                          <span>{lbl("untrusted_warning")}</span>
                         </p>
                         {visibleThreads.length === 0 ? (
-                          <p className="text-tree-row text-ink-2 py-4">{lbl("comments_empty")}</p>
+                          <div><Empty icon="chat" title={lbl("comments_empty")} /></div>
                         ) : (
-                          visibleThreads.map((g) => (
+                          <div className="flex flex-col divide-y divide-line">
+                          {visibleThreads.map((g) => (
                             <ReviewCommentThreadCard
                               key={g.comment.id}
                               reviewId={activeReview.id}
@@ -960,199 +869,60 @@ export function ReviewsPage({
                               }}
                               onHandoffComment={handleHandoffComment}
                             />
-                          ))
+                          ))}
+                          </div>
                         )}
-                      </>
+                      </div>
                     )}
 
                     {tab === "ledger" && (
-                      <div className="space-y-2">
-                        {detail.events.length === 0 ? (
-                          <p className="text-tree-row text-ink-2 py-4">{lbl("ledger_empty")}</p>
-                        ) : (
-                          detail.events.map((ev) => {
+                      detail.events.length === 0 ? (
+                        <div><Empty icon="history" title={lbl("ledger_empty")} /></div>
+                      ) : (
+                        <ul className="flex flex-col divide-y divide-line">
+                          {detail.events.map((ev) => {
                             const target = detail.comments.find((c) => c.id === ev.comment_id);
-                            const secLabel = target
-                              ? effectiveCommentSectionLabel(target, detail.sectionTitles)
-                              : ev.comment_id;
+                            const secLabel = target ? effectiveCommentSectionLabel(target, detail.sectionTitles) : ev.comment_id;
                             return (
-                              <div key={ev.id} className="rounded-control border border-line bg-page p-2.5 text-label">
+                              <li key={ev.id} className="flex flex-col gap-1 py-2.5 text-label">
                                 <div className="flex flex-wrap items-center gap-1.5">
                                   <strong className="text-ink">{ev.actor_name}</strong>
                                   <span className="text-ink-2">{lbl(`event_kind_${ev.event_kind}`)}</span>
                                   {ev.from_status && ev.to_status && ev.from_status !== ev.to_status && (
-                                    <Pill size="sm" tone={ev.to_status === "resolved" ? "green" : undefined}>
+                                    <Pill size="sm" tone={ev.to_status === "resolved" ? "green" : ev.to_status === "in_progress" ? "accent" : undefined}>
                                       {lbl(`status_${ev.from_status}`)} → {lbl(`status_${ev.to_status}`)}
                                     </Pill>
                                   )}
-                                  <span className="ml-auto text-submeta text-ink-3">{fmtTime(ev.created_at)}</span>
+                                  <span className="ml-auto text-submeta text-ink-3 tabular-nums">{fmtTime(ev.created_at)}</span>
                                 </div>
-                                <div className="mt-1 text-submeta text-ink-3">{lbl("section_label", { section: secLabel })}</div>
-                                {ev.note && <p className="mt-1 whitespace-pre-wrap text-ink-2">{ev.note}</p>}
-                              </div>
+                                <div className="text-submeta text-ink-3">{lbl("section_label", { section: secLabel })}</div>
+                                {ev.note && <p className="whitespace-pre-wrap text-ink-2">{ev.note}</p>}
+                              </li>
                             );
-                          })
-                        )}
-                      </div>
+                          })}
+                        </ul>
+                      )
                     )}
 
                     {tab === "invites" && (
-                      <div className="share-stack">
-                        <p className="share-label">{lbl("invites_help")}</p>
-                        <label className="share-stack" htmlFor={inviteBaseURLID}>
-                          <span className="share-label">{lbl("invite_base_url_label")}</span>
-                          <input
-                            id={inviteBaseURLID}
-                            className="share-field"
-                            value={rawBaseURL}
-                            placeholder={lbl("invite_base_url_placeholder")}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              setBaseURLInputs((prev) => ({ ...prev, [activeReview.id]: val }));
-                            }}
-                          />
-                        </label>
-
-                        {activeReview.status !== "revoked" && activeReview.status !== "expired" && (
-                          <div className="share-box share-stack">
-                            <label className="share-stack" htmlFor={inviteLabelID}>
-                              <strong>{lbl("invite_reviewer_label")}</strong>
-                              <input
-                                id={inviteLabelID}
-                                className="share-field"
-                                value={inviteLabel}
-                                maxLength={40}
-                                disabled={inviteBusy}
-                                placeholder={lbl("invite_reviewer_placeholder")}
-                                onChange={(e) => setInviteLabel(e.target.value)}
-                              />
-                            </label>
-                            <label className="share-stack" htmlFor={inviteExpiryID}>
-                              <strong>{lbl("invite_expiry_label")}</strong>
-                              <select
-                                id={inviteExpiryID}
-                                className="share-field"
-                                value={inviteExpiryHours}
-                                disabled={inviteBusy}
-                                onChange={(e) => setInviteExpiryHours(Number(e.target.value))}
-                              >
-                                <option value={0}>{lbl("expiry_never")}</option>
-                                <option value={24}>{lbl("expiry_24h")}</option>
-                                <option value={72}>{lbl("expiry_3d")}</option>
-                                <option value={168}>{lbl("expiry_7d")}</option>
-                                <option value={720}>{lbl("expiry_30d")}</option>
-                              </select>
-                            </label>
-                            <div className="share-toggle">
-                              <div>
-                                <strong>{lbl("invite_bypass_passcode")}</strong>
-                                <p className="share-label">{lbl("invite_bypass_help")}</p>
-                              </div>
-                              <Switch
-                                label={lbl("invite_bypass_passcode")}
-                                on={inviteBypassPasscode}
-                                disabled={inviteBusy}
-                                onChange={setInviteBypassPasscode}
-                              />
-                            </div>
-                            <Button
-                              tone="primary"
-                              onClick={() => void handleCreateInvite()}
-                              disabled={inviteBusy || inviteLabel.trim().length === 0}
-                            >
-                              {lbl("invite_create")}
-                            </Button>
-                          </div>
-                        )}
-
-                        {detail.invites.length === 0 ? (
-                          <p className="share-label">{lbl("invites_empty")}</p>
-                        ) : (
-                          detail.invites.map((inv) => {
-                            const queryParam = `?inv=${encodeURIComponent(inv.signed_token)}`;
-                            const fullInviteURL = effectiveBaseURL ? buildSignedInviteURL(effectiveBaseURL, inv.signed_token) : "";
-                            const displayURL = fullInviteURL || queryParam;
-                            return (
-                              <div key={inv.id} className="share-box share-stack" data-review-invite-id={inv.id}>
-                                <div className="share-row">
-                                  <strong>{inv.reviewer_label}</strong>
-                                  <span className="share-label">{lbl(`status_${inv.status}`)}</span>
-                                  {inv.bypass_passcode && (
-                                    <span className="rounded-full bg-field px-2 py-0.5 text-submeta font-medium text-ink-2">
-                                      {lbl("invite_bypass_badge")}
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="share-link text-xs">{displayURL}</div>
-                                <div className="share-buttons">
-                                  {fullInviteURL && (
-                                    <Button
-                                      size="sm"
-                                      onClick={() => {
-                                        void navigator.clipboard.writeText(fullInviteURL).then(
-                                          () => setCopiedInviteState({ id: inv.id, ok: true }),
-                                          () => setCopiedInviteState({ id: inv.id, ok: false }),
-                                        );
-                                      }}
-                                    >
-                                      {lbl("invite_copy_url")}
-                                    </Button>
-                                  )}
-                                  <Button
-                                    size="sm"
-                                    onClick={() => {
-                                      void navigator.clipboard.writeText(queryParam).then(
-                                        () => setCopiedInviteState({ id: inv.id, ok: true }),
-                                        () => setCopiedInviteState({ id: inv.id, ok: false }),
-                                      );
-                                    }}
-                                  >
-                                    {lbl("invite_copy_param")}
-                                  </Button>
-                                  {inv.status === "active" && (
-                                    <Button size="sm" tone="danger" onClick={() => void handleRevokeInvite(inv.id)} disabled={inviteBusy}>
-                                      {lbl("invite_revoke")}
-                                    </Button>
-                                  )}
-                                </div>
-                                {copiedInviteState?.id === inv.id && (
-                                  <p role="status" className="share-label">
-                                    {lbl(copiedInviteState.ok ? "copied" : "copy_failed")}
-                                  </p>
-                                )}
-                              </div>
-                            );
-                          })
-                        )}
-                      </div>
+                      <ReviewInvites
+                        status={activeReview.status}
+                        invites={detail.invites}
+                        pastedBaseURL={pastedBaseURL}
+                        onPasteBaseURL={(val) => setBaseURLInputs((prev) => ({ ...prev, [activeReview.id]: val }))}
+                        disabled={detailBusy}
+                        onCreate={handleCreateInvite}
+                        onRevoke={handleRevokeInvite}
+                      />
                     )}
-                  </div>
+                  </TabPanel>
                 </section>
+              </div>
               </div>
             </div>
           )}
         </main>
       </div>
-
-      {confirmRevoke && activeReview && (
-        <Dialog
-          open
-          title={lbl("confirm_revoke")}
-          onClose={() => setConfirmRevoke(false)}
-          footer={
-            <div className="share-buttons">
-              <Button onClick={() => setConfirmRevoke(false)} disabled={detailBusy}>
-                {lbl("cancel")}
-              </Button>
-              <Button tone="danger" onClick={() => void handleRevoke()} disabled={detailBusy}>
-                {lbl("revoke")}
-              </Button>
-            </div>
-          }
-        >
-          <p>{lbl("revoke_help")}</p>
-        </Dialog>
-      )}
     </div>
   );
 }

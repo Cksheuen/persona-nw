@@ -36,6 +36,7 @@ func (s *Service) agedDecisionBrief(ctx context.Context, now time.Time) string {
 		rows = append(rows, fmt.Sprintf("• %s — %s", title, clip(oneLine(a.Reason), 160)))
 	}
 	rows = append(rows, lifecycle.AgedBriefLinesExcluding(ctx, s.store(), agedSeen)...)
+	rows = append(rows, lifecycle.ConditionBriefLines(ctx, s.store(), l)...)
 	if len(rows) == 0 {
 		return ""
 	}

@@ -42,6 +42,8 @@ final class HostedScreen {
 
     func appear() { _ = view.handle("appear") }
 
+    func uses(_ libraries: HostLibraries) -> Bool { self.libraries === libraries }
+
     func deliver(type: String, event: Value) { _ = view.handle("hubEvent", [.string(type), event]) }
 
     func set(_ name: String, _ value: Value) {

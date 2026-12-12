@@ -46,4 +46,13 @@
     <string name="chat_modes_bypass_restart">这一轮结束后将重启会话以生效，对话接着进行</string>
     <string name="chat_modes_bypass_pending">这一轮结束后会重启会话，切到完全访问</string>
     <string name="chat_modes_bypass_next_message">从下一条消息起生效</string>
+    <string name="chat_layout_attach_local">从此设备添加附件</string>
+    <string name="chat_layout_reference_file">引用文件</string>
+    <string name="chat_layout_reference_session">引用会话</string>
+    <string name="chat_layout_other_references">引用角色或待办</string>
+    <string name="chat_layout_no_file">没有匹配的文件</string>
+    <string name="chat_layout_no_session">没有匹配的会话</string>
+    <string name="chat_layout_no_other_reference">没有匹配的角色或待办</string>
+    <string name="chat_layout_model">模型</string>
+    <string name="chat_layout_more_tools">更多输入工具</string>
 </resources>

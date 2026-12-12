@@ -276,6 +276,12 @@ func (w *Writers) ArtifactsRev(rawID string) int64 {
 func (w *Writers) ArtifactTexts(rawID string) []ArtifactText {
 	return w.engine().ArtifactTexts(rawID)
 }
+func (w *Writers) ArtifactsForRoom(rawID string) []recordingwire.RoomArtifact {
+	return w.engine().ArtifactsForRoom(rawID)
+}
+func (w *Writers) ArtifactForwarded(rawID string, n, version int) error {
+	return w.engine().ArtifactForwarded(rawID, n, version)
+}
 func (w *Writers) MeetingMaterial(rawID, question string) (MeetingMaterial, error) {
 	return w.engine().MeetingMaterial(rawID, question)
 }

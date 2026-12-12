@@ -183,6 +183,7 @@ export class ExtensionUIModel implements ExtensionPresentation {
   private baseContext: ExtensionViewRecord = {};
   private initialRouteState: string = '';
   private legacyRefreshTimer: number = -1;
+  private legacyActionOwner: ExtensionUIConfirmation | undefined;
   private callbackLink: (address: string) => void = (_address: string): void => {};
   private callbackNavigate: ((effect: ExtensionUINavigationEffect) => void) | undefined = undefined;
   private stack: ExtensionUIPageState[] = [];
@@ -1176,21 +1177,36 @@ export class ExtensionUIModel implements ExtensionPresentation {
     const client = this.client; if (!client || !this.captureCurrent(capture)) { this.error = 'request_updated'; return; }
     const body: ExtensionViewRecord = { context: this.contextForLegacy(), action: Wire.text(action, 'id'), values: capture.values };
     if (page.state) body['state'] = page.state;
-    const requestRevision = this.revision; this.busy = true; this.error = ''; this.notice = '';
+    const authorize = this.extensionId === 'onepassword' && page.ui === 'connection' && Wire.text(action, 'id') === 'refresh';
+    const boundRoot = this.stack[0], requestRevision = this.revision;
+    this.legacyActionOwner = capture; this.busy = true; this.error = '';
+    this.notice = authorize ? tr('wave44b_onepassword_checking') : '';
     if (Wire.bool(action, 'submit')) this.clearSecrets();
     const admit = (): boolean => this.captureCurrent(capture) && this.revision === requestRevision && this.currentPage() === page;
     const extraHeaders: Record<string, string> | undefined = this.managerId ? { 'X-Persona-Manager': this.managerId } : undefined;
     try {
       let result: ExtensionViewRecord;
-      try { result = await client.repo().call(this.apiPath(page.ui), 'POST', body, util.generateRandomUUID(), admit, false, undefined, false, undefined, extraHeaders); }
-      catch (error) { if (admit()) this.error = this.safeError(error as Error); throw error as Error; }
-      if (!this.ownerCurrent() || this.currentPage() !== page) return;
+      try {
+        // The server allows 35s for the desktop prompt, plus time for the reply to reach the phone.
+        result = await client.repo().call(this.apiPath(page.ui), 'POST', body, util.generateRandomUUID(), admit,
+          false, undefined, false, undefined, extraHeaders, authorize ? 40000 : undefined);
+      } catch (error) {
+        if (admit()) {
+          const code = this.safeError(error as Error);
+          this.notice = '';
+          this.error = authorize && code === 'extension_update_required' ? 'wave44b_onepassword_update' : code;
+        }
+        throw error as Error;
+      }
+      if (!this.ownerCurrent() || this.client !== client || this.currentPage() !== page ||
+          capture.generation !== this.generation || this.legacyActionOwner !== capture) return;
+      if (authorize && !this.active) return;
       if (!admit()) {
-        this.notice = tr('extension_ui_action_completed');
+        this.notice = authorize ? '' : tr('extension_ui_action_completed');
         await this.renderPage(page, true);
         return;
       }
-      this.notice = tr('extension_ui_action_completed');
+      this.notice = authorize ? '' : tr('extension_ui_action_completed');
       const submit = Wire.bool(action, 'submit');
       if (submit) this.clearFields();
       if (Object.keys(saveViewFromResponse(result)).length) {
@@ -1200,7 +1216,23 @@ export class ExtensionUIModel implements ExtensionPresentation {
       if (!Wire.has(result, 'view') && !Wire.has(result, 'items') && !Wire.has(result, 'lines')) {
         await this.renderPage(page, !submit);
       }
-    } finally { this.busy = false; this.scheduleLegacyRefresh(page); }
+    } finally {
+      if (this.legacyActionOwner === capture) {
+        this.legacyActionOwner = undefined;
+        if (!this.disposed && this.client === client && this.stack[0] === boundRoot) {
+          this.busy = false;
+          if (this.currentPage() === page) {
+            // setVisible(true) will render the saved page again without repeating the authorization action.
+            if (authorize && !this.active) {
+              page.dirty = true;
+              page.dirtyRevision++;
+              this.notice = '';
+            }
+            this.scheduleLegacyRefresh(page);
+          }
+        }
+      }
+    }
   }
   private handleLegacyResult(page: ExtensionUIPageState, result: ExtensionViewRecord, actionKey: string, values: ExtensionViewRecord): void {
     this.storeLineResult(page, actionKey, Wire.text(values, 'path'), Wire.text(values, 'side'), Wire.object(result, 'lines'));

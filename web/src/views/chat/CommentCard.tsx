@@ -16,6 +16,7 @@ import type { CommentBarAnchor, CommentBarBounds } from "./CommentBar";
 import { CommentBarOverlay, preloadCommentBar } from "./CommentBarOverlay";
 import { NumberDot } from "./CommentNumber";
 import { CommentPreview, previewExcerpt, whereOf } from "./QuotePreview";
+import { ReferenceBar } from "./ReferenceBar";
 import { lazyOverlay } from "../LazyOverlay";
 import { t } from "../../i18n";
 
@@ -136,7 +137,7 @@ export const preloadCommentsPopover = CommentsPopover.preload;
 
 const INLINE_COMMENTS = 3;
 const COMMENT_ACTION = "flex size-6 shrink-0 items-center justify-center rounded-control text-ink-3 hover:bg-hover-2 hover:text-ink pointer-coarse:min-h-11 pointer-coarse:min-w-11";
-const COMMENT_LIST_ACTION = "inline-flex h-6 max-w-full items-center gap-1 self-start rounded-control px-1.5 text-submeta font-medium text-accent-ink hover:bg-hover-2 hover:brightness-95 pointer-coarse:min-h-11 dark:hover:brightness-110";
+const COMMENT_LIST_ACTION = "-ml-1 inline-flex h-5 max-w-full min-w-0 items-center gap-1 rounded-control px-1 text-submeta font-medium text-ink-3 transition-colors hover:bg-hover-2 hover:text-ink-2 pointer-coarse:min-h-11";
 
 /** How many comments the preview leaves for the full list. */
 function MoreComments({ count }: { count: number }) {
@@ -261,43 +262,51 @@ export function CommentsChip({ draftKey, comments, onRemove, onAddImages }: {
     />
   ) : null;
 
+  // One bar among the references (#29430): its heading is the full list's button ("Comments", and "+N more" past three),
+  // so the list takes no line of its own; under it, the first three comments.
+  const list = (
+    <button
+      ref={chipRef}
+      type="button"
+      data-comment-chip
+      aria-expanded={open}
+      aria-haspopup="dialog"
+      onClick={() => {
+        if (open) close();
+        else {
+          if (draftKey) void preloadCommentBar().catch(() => {});
+          armDismissal();
+          setOpen(true);
+        }
+        // Edits are live-persisted to the quote store via onDraftChange, so closing the editor keeps any typed note.
+        setEditing(null);
+      }}
+      className={COMMENT_LIST_ACTION}
+    >
+      <Icon name="quote" size={12} className="shrink-0" />
+      <span className="truncate">{t("chat-comments.list_label")}</span>
+      {overflow > 0 && <><span aria-hidden>·</span><MoreComments count={overflow} /></>}
+      <Icon name="chevron" size={11} className={cx("shrink-0", open && "rotate-180")} />
+    </button>
+  );
   return (
-    <div className="flex min-w-0 flex-col" data-comment-chip-row>
-      {comments.slice(0, INLINE_COMMENTS).map((q, index) => (
-        <CommentPreview key={q.id ?? index} quote={q} onJump={() => jump(q)}>
-          {draftKey && q.id && (
-            <button type="button" aria-label={t("chat-comments.edit")} title={t("chat-comments.edit")}
-              data-comment-preview-edit className={COMMENT_ACTION} onClick={(e) => edit(q, index + 1, e.currentTarget)}>
-              <Icon name="pencil" size={12} />
+    <ReferenceBar data-comment-chip-row heading={list}>
+      <div className="flex w-full min-w-0 flex-col">
+        {comments.slice(0, INLINE_COMMENTS).map((q, index) => (
+          <CommentPreview key={q.id ?? index} quote={q} onJump={() => jump(q)}>
+            {draftKey && q.id && (
+              <button type="button" aria-label={t("chat-comments.edit")} title={t("chat-comments.edit")}
+                data-comment-preview-edit className={COMMENT_ACTION} onClick={(e) => edit(q, index + 1, e.currentTarget)}>
+                <Icon name="pencil" size={12} />
+              </button>
+            )}
+            <button type="button" aria-label={t("chat-comments.remove")} title={t("chat-comments.remove")}
+              data-comment-preview-remove className={COMMENT_ACTION} onClick={() => onRemove(q.id!)}>
+              <Icon name="x" size={12} stroke={2.4} />
             </button>
-          )}
-          <button type="button" aria-label={t("chat-comments.remove")} title={t("chat-comments.remove")}
-            data-comment-preview-remove className={COMMENT_ACTION} onClick={() => onRemove(q.id!)}>
-            <Icon name="x" size={12} stroke={2.4} />
-          </button>
-        </CommentPreview>
-      ))}
-      <button
-        ref={chipRef}
-        type="button"
-        data-comment-chip
-        aria-expanded={open}
-        aria-haspopup="dialog"
-        onClick={() => {
-          if (open) close();
-          else {
-            if (draftKey) void preloadCommentBar().catch(() => {});
-            armDismissal();
-            setOpen(true);
-          }
-          // Edits are live-persisted to the quote store via onDraftChange, so closing the editor keeps any typed note.
-          setEditing(null);
-        }}
-        className={COMMENT_LIST_ACTION}
-      >
-        {overflow > 0 ? <MoreComments count={overflow} /> : t("chat-comments.list_label")}
-        <Icon name="chevron" size={11} className={cx("shrink-0", open && "rotate-180")} />
-      </button>
+          </CommentPreview>
+        ))}
+      </div>
       {popover}
       {editing && editedQuote && draftKey && (
         <CommentBarOverlay
@@ -341,7 +350,7 @@ export function CommentsChip({ draftKey, comments, onRemove, onAddImages }: {
           ariaLabel={t("chat-comments.note_label", { n: editing.n })}
         />
       )}
-    </div>
+    </ReferenceBar>
   );
 }
 

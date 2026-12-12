@@ -21,6 +21,7 @@ type ModelOffer struct {
 	tier          EdgeTier
 	wireModel     opt.Option[ModelID]
 	effortWire    EffortWire
+	effortModels  EffortModelList
 	isDefault     ModelDefault
 	recommended   ModelRecommended
 	aliases       ModelQueryList
@@ -88,6 +89,13 @@ func (b ModelOfferBuilder) WithFlags(isDefault ModelDefault, recommended ModelRe
 func (b ModelOfferBuilder) WithAliases(aliases ModelQueryList) ModelOfferBuilder {
 	o := b.modelOfferBuilder
 	o.aliases = aliases
+	return ModelOfferBuilder{modelOfferBuilder: o}
+}
+
+// WithEffortModels sets explicit per-effort concrete wire model IDs for EffortWireModelSuffix folding.
+func (b ModelOfferBuilder) WithEffortModels(models EffortModelList) ModelOfferBuilder {
+	o := b.modelOfferBuilder
+	o.effortModels = models
 	return ModelOfferBuilder{modelOfferBuilder: o}
 }
 
@@ -330,6 +338,7 @@ type ModelMatch struct {
 	tier          EdgeTier
 	efforts       EffortList
 	effortWire    EffortWire
+	effortModels  EffortModelList
 	oneMillion    Feature
 }
 
@@ -573,6 +582,7 @@ func buildVerifiedMatch(o ModelOffer, effort opt.Option[Effort], step MatchStep,
 		tier:          o.tier,
 		efforts:       o.efforts,
 		effortWire:    o.effortWire,
+		effortModels:  o.effortModels,
 		oneMillion:    oneM,
 	}
 }

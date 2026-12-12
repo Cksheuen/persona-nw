@@ -97,8 +97,9 @@ describe("Persona section order", () => {
     const mainRows = host.querySelectorAll<HTMLAnchorElement>("[data-main-chat-row]");
     expect(mainRows.length).toBe(1);
     const main = mainRows[0]!;
-    // PersonaRow routes to the persona home route; identity is carried by the data attribute, not the href
-    expect(main.getAttribute("href")).toBe("/");
+    // PersonaRow routes to the persona home route; identity is carried by the data attribute, not the href.
+    // Upstream route restructure: "/" is the Start page; the main chat is "/persona" (mainChatHref).
+    expect(main.getAttribute("href")).toBe("/persona");
 
     const section = personaSection();
     const viewAll = section.querySelector<HTMLAnchorElement>('a[href="/history"]')!;

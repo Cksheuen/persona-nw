@@ -80,7 +80,7 @@ func TestStrengthWorkoutReceiptLinksBothOrdersAndOtherActivities(t *testing.T) {
 		if first {
 			add()
 		}
-		if err := s.acceptWorkout(ctx, v); err != nil {
+		if err := s.workouts().AcceptForTest(ctx, v); err != nil {
 			t.Fatal(err)
 		}
 		if !first {
@@ -90,13 +90,13 @@ func TestStrengthWorkoutReceiptLinksBothOrdersAndOtherActivities(t *testing.T) {
 		if err != nil || len(rows) != 1 || rows[0].ID != strengthReportTestID("locker-"+v.ID) {
 			t.Fatal("arrival order failed", first, rows, err)
 		}
-		if err := s.acceptWorkout(ctx, v); err != nil {
+		if err := s.workouts().AcceptForTest(ctx, v); err != nil {
 			t.Fatal(err)
 		}
 	}
 	running := sampleWorkout()
 	running.ID = strengthReportTestID("running-no-strength")
-	if err := s.acceptWorkout(ctx, running); err != nil {
+	if err := s.workouts().AcceptForTest(ctx, running); err != nil {
 		t.Fatal(err)
 	}
 	if w, err := d.HealthStrengthWorkout(ctx, running.ID); w != nil || err != nil {
@@ -105,7 +105,7 @@ func TestStrengthWorkoutReceiptLinksBothOrdersAndOtherActivities(t *testing.T) {
 	fault := &workoutReportFault{Layer: s.healthMod, fail: true}
 	s.healthMod = fault
 	v.ID = strengthReportTestID("failed-strength-receive")
-	if err := s.acceptWorkout(ctx, v); err == nil {
+	if err := s.workouts().AcceptForTest(ctx, v); err == nil {
 		t.Fatal("failed strength receive acknowledged")
 	}
 	if _, ok := taskByID(s, "workout-"+v.ID); ok {
@@ -113,7 +113,7 @@ func TestStrengthWorkoutReceiptLinksBothOrdersAndOtherActivities(t *testing.T) {
 	}
 	s.healthMod = nil
 	v.ID = strengthReportTestID("absent-strength-receive")
-	if err := s.acceptWorkout(ctx, v); err != nil {
+	if err := s.workouts().AcceptForTest(ctx, v); err != nil {
 		t.Fatal("absent module blocked ordinary report", err)
 	}
 	if fault.received != 1 {
@@ -137,7 +137,7 @@ func TestStrengthWorkoutTaskAssemblesAtExecutionAndFallsBack(t *testing.T) {
 	v := sampleWorkout()
 	v.ID = strengthReportTestID("run-report-workout")
 	v.Activity = assistantwire.WorkoutActivityStrength
-	if err := s.acceptWorkout(ctx, v); err != nil {
+	if err := s.workouts().AcceptForTest(ctx, v); err != nil {
 		t.Fatal(err)
 	}
 	task, ok := taskByID(s, "workout-"+v.ID)
@@ -161,7 +161,7 @@ func TestStrengthWorkoutTaskAssemblesAtExecutionAndFallsBack(t *testing.T) {
 	}
 	fault := &workoutReportFault{Layer: s.healthMod, fail: true}
 	s.healthMod = fault
-	fallback, day := s.workoutPromptNow(ctx, task)
+	fallback, day := s.workouts().PromptNow(ctx, task)
 	if day != "" {
 		t.Fatal("failed assembly selected a training day")
 	}
@@ -186,7 +186,7 @@ func TestStrengthWorkoutTaskAssemblesAtExecutionAndFallsBack(t *testing.T) {
 	running := sampleWorkout()
 	raw, _ := json.Marshal(running)
 	plain := schedule.Task{Space: SpaceHealth, WorkoutID: running.ID, Prompt: string(raw)}
-	if got, day := s.workoutPromptNow(ctx, plain); got.Prompt != plain.Prompt || day != "" {
+	if got, day := s.workouts().PromptNow(ctx, plain); got.Prompt != plain.Prompt || day != "" {
 		t.Fatal("ordinary report changed")
 	}
 }
@@ -197,7 +197,7 @@ func TestStrengthWorkoutAbsentModuleKeepsStoredReport(t *testing.T) {
 	v := sampleWorkout()
 	v.ID = strengthReportTestID("absent-module-report")
 	v.Activity = assistantwire.WorkoutActivityStrength
-	if err := s.acceptWorkout(context.Background(), v); err != nil {
+	if err := s.workouts().AcceptForTest(context.Background(), v); err != nil {
 		t.Fatal(err)
 	}
 	task, ok := taskByID(s, "workout-"+v.ID)

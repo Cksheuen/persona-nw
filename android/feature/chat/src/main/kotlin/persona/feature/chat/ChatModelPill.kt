@@ -388,8 +388,17 @@ internal fun AgentModelPill(
     val canSpeed = AgentModelPanel.canSwitchSpeed(session)
     val canOpen = model || effort || canSpeed || pending != null || AgentModelPanel.switchesEngine(session, features)
     val editable = online && state.available && canOpen
-    JModelPill(content, spoken, if (canOpen) ({ open = true }) else null, Modifier.testTag("model-pill"), width = width, open = open,
-        enabled = editable && !picking)
+    val placement = LocalComposerModelAccess.current
+    LaunchedEffect(placement?.openRequested) {
+        if (placement?.openRequested == true) {
+            if (editable && !picking) open = true
+            placement.onOpenHandled()
+        }
+    }
+    if (placement?.show != false) {
+        JModelPill(content, spoken, if (canOpen) ({ open = true }) else null, Modifier.testTag("model-pill"), width = width, open = open,
+            enabled = editable && !picking)
+    }
     if (!open) return
     val panel = AgentModelPanel.panel(session, launchers, ::listFor, features)
     fun step(s: ModeStep) = when (s) {
@@ -676,8 +685,17 @@ fun PersonaModelPill(
     }
     val pendingSetup = waitingSwitch?.let { PersonaModelPanel.pendingPill(chat, it, info, lists.list(machineId, it.launcher)) }
     val (content, spoken) = pillContent(view, pendingSetup, false, res, runtime = true)
-    JModelPill(content, spoken, if (management != null) ({ open = true }) else null, modifier.testTag("model-pill"), width = width, open = open,
-        enabled = enabled)
+    val placement = LocalComposerModelAccess.current
+    LaunchedEffect(placement?.openRequested) {
+        if (placement?.openRequested == true) {
+            if (enabled && management != null) open = true
+            placement.onOpenHandled()
+        }
+    }
+    if (placement?.show != false) {
+        JModelPill(content, spoken, if (management != null) ({ open = true }) else null, modifier.testTag("model-pill"), width = width, open = open,
+            enabled = enabled)
+    }
     fun keep(pick: ModelPick?, after: () -> Unit = {}) {
         val s = session
         if (s == null || !kept) { onPagePick(pick); after(); return }

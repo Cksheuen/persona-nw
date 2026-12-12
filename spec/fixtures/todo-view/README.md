@@ -338,7 +338,11 @@ Where the proposal and today's code leave a choice open, these cases make it; ch
   the Needs you row and its urgent count and surfaces it as the calm "to verify" layer (the direction tree's `review`
   state plus `counts.user_check`, and a calm web tray). Its listed `ask` still supplies the existing round-bound Pass
   action. An older hub can still send the Needs you view with reason `verify`; clients honor that authoritative view
-  while the rolling upgrade lasts.
+  while the rolling upgrade lasts. Its canonical row (`needs_review`) reads the same way while none of its runs is live
+  (#29491): Just finished, on the board's pending review, then To do once seen a day ago, never `persona_working`;
+  only later work that runs again, or a supervisor's own `pending_review`, reads as working. Only an accepted review
+  makes it finished work: a `user_check` whose latest review is not an acceptance (none yet, or a later `rework`) keeps
+  the canonical working reading, and the legacy list does not read it as finished either.
 - **A park on someone else is `someone_else`**, with the park's line: row 8 places it, and its `waiting_on` names the
   reason row 10 has for it.
 - **Steps roll up only into Needs you, Working, Waiting and Can wait**, and only when ahead of the parent's own

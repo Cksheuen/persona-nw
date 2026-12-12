@@ -96,6 +96,7 @@ Gateway x-multi-account `GET /agent/v1/accounts`; choose account via gateway hea
 - Event hit ID <eventId>:<instance start>; `calendar/event/:id` only prefix before colon.
 
 ### Documents
+- With `lark_docs` alone (#22873), iOS opens Feishu docx and wiki links in the native reader by requesting `format=json` directly. Document details, comments and media downloads require the gateway.
 - `documents/read?url=&format=markdown`;403 `DOCUMENT_EXPORT_FORBIDDEN` /422 `DOCUMENT_FORMAT_UNSUPPORTED` → `format=json` ProseMirror tree. Base / files / boards Open in Lark. Also `documents/header`, `documents/reader/info`, `documents/ai-summary` (read-only cache), `documents/comments`.
 - Markdown export fixed start # Title + `[Source](<url>)`; images absolute gateway URLs rewritten to `/api/v1/lark/raw/documents/…`.
 - Each list item separate `bulletList` / `orderedList`, continue numbering across siblings. Table colwidth pixels; implement rowspan placeholders. `FeishuDocRenderer.swift` / PersonaTests/FeishuDocsTests.swift.

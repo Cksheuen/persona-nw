@@ -487,8 +487,10 @@ test('Wave 14: slab-phone contrast, sheetCard over sheetBackground, groupedTrans
   assert.match(exportSheet, /Colors\.codeSurfaceTransparent/);
 
   const index = readEts('pages/Index.ets');
-  assert.match(index, /MenuItemGroup\(\{/);
-  assert.match(index, /symbolStartIcon:/);
+  const menu = readEts('components/SessionReviewMenu.ets');
+  assert.match(index, /TitleSessionActionsMenu\(/);
+  assert.match(menu, /MenuItemGroup\(\{/);
+  assert.match(menu, /symbolStartIcon:/);
   assert.match(index, /showShortcuts:\s*this\.wide\(\)/);
   assert.match(index, /shell\.header\.top_scrim/);
 

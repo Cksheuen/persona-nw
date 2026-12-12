@@ -34,6 +34,7 @@ let root: Root;
 let owner = 0;
 
 beforeEach(async () => {
+  localStorage.clear(); // each test's reply starts untranslated (lib/reply-translation-memory.ts)
   await initI18n("en");
   setToken(`test-paged-translation-${++owner}`);
   fullItem.mockReset().mockResolvedValue({ ...item, text: whole });

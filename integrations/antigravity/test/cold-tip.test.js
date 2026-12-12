@@ -188,6 +188,9 @@ test('a changed transcript is read again once, and its new tip is then answered 
   appendFileSync(file, more.map((s) => JSON.stringify(s)).join('\n') + '\n')
   settle(file, 5_000)
   writeSummary(env.agyDir, rawId, steps.length + more.length, '2026-12-01T00:05:00Z')
+  // utimes updates ctime. Advance past the parser's racy-stat window before testing a settled cache entry.
+  const now = Date.now
+  t.mock.method(Date, 'now', () => now() + 5_000)
   const size = statSync(file).size
 
   meter.reset()

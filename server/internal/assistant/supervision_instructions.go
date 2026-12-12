@@ -157,11 +157,12 @@ func (s *Service) putSupervisionInstructions(ctx context.Context, machine, id st
 	} else {
 		delete(p, "supervision_role")
 	}
+	putDirectLeader(p, wireRole == assistantwire.SupervisionRoleLeader && s.leaderDirectOn(ctx, id))
 	// A tone card rides style_instructions (docs/assistant/tone-cards.md), never the caller's: left out (the node keeps what
 	// it has) on a node that cannot take it and wherever toneSessionBlock cannot tell; "" clears one where none applies.
 	delete(p, "style_instructions")
 	if nodes, ok := s.physicalDevices().(nodeAnnouncer); ok && nodes.NodeAnnounced(machine, nodeproto.AssistantStyleInstructions) {
-		if block, _, carries := s.toneSessionBlock(ctx, machine, id, p); carries {
+		if block, _, carries := s.toneSessionBlock(ctx, machine, id, p, true); carries {
 			p["style_instructions"] = block
 		}
 	}
@@ -171,13 +172,13 @@ func (s *Service) putSupervisionInstructions(ctx context.Context, machine, id st
 // toneSessionBlock is conversation id's tone card block for its system layer and, when the owner reads it, for its live
 // context (context.go); carries is false while no card is stored, where the manager cannot tell and for a start that
 // never carries one (tonecards.Session). p is the send's (nil for the context): a start's origin and role, a public
-// mention's turn.
-func (s *Service) toneSessionBlock(ctx context.Context, machine, id string, p map[string]any) (block, owner string, carries bool) {
+// mention's turn. placed: the caller puts it into the prompt (p's slot, else the snapshot): noted as its card (tonecards.Spoken).
+func (s *Service) toneSessionBlock(ctx context.Context, machine, id string, p map[string]any, placed bool) (block, owner string, carries bool) {
 	tc := s.tonecards()
 	if tc.Revision(ctx) == 0 { // nothing ever saved: every send stays as it was (a later empty set clears with "")
 		return "", "", false
 	}
-	v := tonecards.NewSession(id).Public(p["public"] == true)
+	v := tonecards.NewSession(id).Public(p["public"] == true).Slot(placed && p != nil).Snapshot(placed && p == nil)
 	if id == "" { // a start or a warm spare: what its params and the manager's start context say
 		startup, _ := ctx.Value(supervisionStartup{}).(supervisionrole.Role)
 		origin, _ := p["origin"].(string)
@@ -195,11 +196,22 @@ func (s *Service) toneSessionBlock(ctx context.Context, machine, id string, p ma
 			Main(id == cfg.Main && machine == cfg.mainRouteMachine() || machine == cfg.MachineID && s.isLeader(ctx, id)).
 			Background(s.isBackgroundSession(ctx, id) || s.isBackgroundCallerOn(ctx, machine, id)).
 			Scheduled(origin == OriginTask && s.runsScheduledTask(ctx, id))
-		if place, known, busy := s.twinPlace(id, origin == OriginInbox); busy {
+		if place, first, known, busy := s.twinPlace(id, origin == OriginInbox); busy {
 			return "", "", false // the Inbox's book is held: leave the twin's card as it is
 		} else if known {
-			v = v.Item(place)
+			v = v.Item(place).First(first)
 		}
 	}
 	return tc.SessionBlock(ctx, v)
+}
+
+// putDirectLeader tells the node that a leader takes the direct launch (leaderDirectOn), the same decision its
+// per-turn context follows; any caller's value is overwritten. Without it (an older manager included) a leader keeps the
+// standard launch.
+func putDirectLeader(p map[string]any, on bool) {
+	if on {
+		p["direct_leader"] = true
+	} else {
+		delete(p, "direct_leader")
+	}
 }

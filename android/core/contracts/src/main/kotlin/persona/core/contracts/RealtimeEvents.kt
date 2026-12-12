@@ -132,6 +132,35 @@ data class ErrorEvent(
     val body: ErrorBody get() = ErrorBody(error, code, retryable, delivered, draft, clearable, limit = limit, got = got)
 }
 
+/** Hub WebSocket capability enabling live turn status and token progress frames (`type: "live"`, #26174). */
+const val SessionLiveFeature = "session_live"
+
+/** Live turn status and output token progress pushed while a session is working (`proto.SessionLive`, #26174). */
+@KeepGeneratedSerializer
+@Serializable(with = SessionLiveSerializer::class)
+data class SessionLive(
+    val verb: String? = null,
+    @SerialName("elapsed_s") val elapsedSeconds: Int? = null,
+    @SerialName("tokens_down") val tokensDown: Int? = null,
+    val thinking: Boolean = false,
+    @SerialName("thought_s") val thoughtSeconds: Int? = null,
+    val paused: Boolean = false,
+    @SerialName("retry_error") val retryError: String? = null,
+    @SerialName("retry_attempt") val retryAttempt: Int? = null,
+    @SerialName("retry_max") val retryMax: Int? = null,
+    @WireTime val at: String? = null,
+)
+
+@KeepGeneratedSerializer
+@Serializable(with = LiveEventSerializer::class)
+data class LiveEvent(
+    @SerialName("machine_id") val machineId: String,
+    @SerialName("session_id") val sessionId: String,
+    val live: SessionLive? = null,
+) : ServerEvent {
+    val sessionKey: SessionKey get() = SessionKey(machineId, sessionId)
+}
+
 object DeltaEventSerializer : WireSerializer<DeltaEvent>(DeltaEvent.generatedSerializer())
 object ScreenEventSerializer : WireSerializer<ScreenEvent>(ScreenEvent.generatedSerializer())
 object ToolCallEventSerializer : WireSerializer<ToolCallEvent>(ToolCallEvent.generatedSerializer())
@@ -144,3 +173,5 @@ object LookEventSerializer : WireSerializer<LookEvent>(LookEvent.generatedSerial
 object TerminalEventSerializer : WireSerializer<TerminalEvent>(TerminalEvent.generatedSerializer())
 object TerminalControlEventSerializer : WireSerializer<TerminalControlEvent>(TerminalControlEvent.generatedSerializer())
 object ErrorEventSerializer : WireSerializer<ErrorEvent>(ErrorEvent.generatedSerializer())
+object SessionLiveSerializer : WireSerializer<SessionLive>(SessionLive.generatedSerializer())
+object LiveEventSerializer : WireSerializer<LiveEvent>(LiveEvent.generatedSerializer())

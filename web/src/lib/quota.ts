@@ -3,6 +3,13 @@
 import { formatDate, t } from "../i18n";
 import { formatTokens } from "./tokens";
 
+export function modelQuotaReason(limits: Record<string, string | null> | undefined, id: string): string | undefined {
+  if (!limits || !Object.prototype.hasOwnProperty.call(limits, id)) return undefined;
+  const reset = limits[id];
+  const exhausted = t("ui-modelpanel.quota_exhausted");
+  return reset ? `${exhausted} · ${t("ui-modelpanel.quota_reset_estimate", { reset: quotaReset(reset) })}` : exhausted;
+}
+
 export interface QuotaWindow {
   label: string;
   used_ratio?: number;
@@ -30,6 +37,13 @@ export interface QuotaUsage {
   cost_usd?: number;
 }
 
+export interface QuotaPoolSummary {
+  name: string;
+  remaining: number;
+  label: string;
+  resets_at?: string;
+}
+
 export interface LauncherQuota {
   /** The gateway's id (the extension's contribution). */
   gateway: string;
@@ -39,6 +53,8 @@ export interface LauncherQuota {
   usage?: QuotaUsage[];
   budget?: QuotaWindow[];
   pools?: QuotaPool[];
+  /** Distinct per-model weekly pool summaries (e.g. Antigravity's Gemini vs Claude/GPT pools) for hover/focus labels. */
+  pool_summaries?: QuotaPoolSummary[];
   note?: string;
 }
 

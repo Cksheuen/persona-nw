@@ -1,14 +1,19 @@
 package persona.spacepro
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -359,6 +364,60 @@ class SpaceProCrossModelReviewTest {
                 assertNotNull("Expected localized string resource for $formatted", coreOrHubErrorRes(formatted))
             }
         }
+    }
+
+    @Test
+    fun staleReviewStartCannotClearReplacementGenerationGuardForTheSameSessionKey() = runTest {
+        checkReplacementReviewGuard { it.complete(SessionReviewStartResponse(running = true)) }
+    }
+
+    @Test
+    fun cancelledReviewStartCannotClearReplacementGenerationGuardForTheSameSessionKey() = runTest {
+        checkReplacementReviewGuard { it.cancel(CancellationException("Old review cancelled")) }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun TestScope.checkReplacementReviewGuard(finishOld: (CompletableDeferred<SessionReviewStartResponse>) -> Unit) {
+        val oldStart = CompletableDeferred<SessionReviewStartResponse>()
+        val newStart = CompletableDeferred<SessionReviewStartResponse>()
+        val api = FakeSpaceProReviewApi(
+            onGet = { _, _ -> SessionReviewStateResponse(hasChanges = true) },
+            onStart = { _, _, request ->
+                if (request.launcher == "old") oldStart.await() else newStart.await()
+            },
+        )
+        val messages = object : MessageTransport {
+            override val readyToSend: StateFlow<Boolean> = MutableStateFlow(true)
+            override val supportsClientOps: Boolean = false
+            override suspend fun send(request: MessageRequest): MessageTransportResult = MessageTransportResult.Accepted
+        }
+        val key = SessionKey("m1", "reused-session")
+        val controller = SpatialAppController(backgroundScope)
+        controller.reviewApiOverride = api
+        controller.installLiveTransportsForTest(HubScope("hub-1", "scope-old"), messages, null)
+        controller.startSessionReview(key, SessionReviewRequest(launcher = "old"))
+        runCurrent()
+        assertEquals(listOf("old"), api.started.map { it.third.launcher })
+
+        controller.exitDemo()
+        controller.installLiveTransportsForTest(HubScope("hub-1", "scope-new"), messages, null)
+        controller.startSessionReview(key, SessionReviewRequest(launcher = "new"))
+        runCurrent()
+        assertEquals(listOf("old", "new"), api.started.map { it.third.launcher })
+
+        // Drain the old callback before trying another start while the replacement POST is suspended.
+        finishOld(oldStart)
+        runCurrent()
+        assertTrue(controller.state.value.sessionReviews.getValue(key).starting)
+        controller.startSessionReview(key, SessionReviewRequest(launcher = "duplicate"))
+        runCurrent()
+        assertEquals(listOf("old", "new"), api.started.map { it.third.launcher })
+
+        newStart.complete(SessionReviewStartResponse(running = true))
+        runCurrent()
+        val review = controller.state.value.sessionReviews.getValue(key)
+        assertFalse(review.starting)
+        assertTrue(review.status?.running == true)
     }
 
     @Test

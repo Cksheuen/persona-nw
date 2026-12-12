@@ -269,5 +269,14 @@
   "gate_search_loading": "正在加载任务…",
   "gate_pr_waits": "合并后才开始",
   "gate_manual_waits": "由你标为完成",
-  "gate_add_submit": "添加"
+  "gate_add_submit": "添加",
+  "session_pane_show": "显示会话",
+  "session_pane_hide": "收起会话",
+  "detail_pane_show": "显示详情",
+  "detail_pane_hide": "收起详情",
+  "session_pane_label": "会话",
+  "session_pane_subtasks": "子任务",
+  "session_pane_empty": "还没有 Agent 在做这个任务",
+  "agent_show_here": "在右边查看",
+  "session_resize_label": "调整详情和会话的宽度"
 }

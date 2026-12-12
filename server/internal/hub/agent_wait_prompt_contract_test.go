@@ -82,8 +82,9 @@ func TestAgentWaitPromptContract(t *testing.T) {
 
 			requireWaitPromptClause(t, allGuidance, "omission and zero preserve the ordinary receipt",
 				`omit(?:ted|ting)?|omission|absent`, `zero|\b0\b`, `receipt`, `ordinary|current|normal|usual|immediate|unchanged|only|keep|retain|preserve|return`)
+			// "≤50s" is the same bound in fewer bytes (task_plan, #29756).
 			requireWaitPromptClause(t, allGuidance, "positive waits observe for at most 50 seconds after dispatch",
-				`wait_seconds`, `observ\w*`, `at most|up to|capp?ed|max(?:imum)?\b`, `50\s*(?:seconds|s\b)`, `dispatch`)
+				`wait_seconds`, `observ\w*`, `at most|up to|capp?ed|max(?:imum)?\b|≤\s*50`, `50\s*(?:seconds|s\b)`, `dispatch`)
 			requireWaitPromptClause(t, allGuidance, "inline observation", `inline`, `observ\w*|result`)
 			requireWaitPromptClause(t, allGuidance, "this input's completed reply", `completed`, `this\s+input(?:'s|s’)?`, `reply`)
 			requireWaitPromptClause(t, allGuidance, "an existing question reference", `question`, `pending|existing`, `interaction_id|question reference`)

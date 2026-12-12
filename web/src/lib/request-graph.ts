@@ -17,7 +17,7 @@
 // the owner's own words quoted under it when they say something else ("Go ahead" is the owner's words, not a heading):
 // the brief keeps them, else a request to-do's notes do, on a line like `用户原话（…）：…` / `Your words: …`.
 import { foldedState } from "./child-sessions";
-import type { DirectionAgent, DirectionTask, DirectionTree } from "./direction-tree";
+import { conversationDirections, type DirectionAgent, type DirectionTask, type DirectionTree } from "./direction-tree";
 import type { PlanTask, TaskPlan } from "./feed";
 import { reviewState } from "./supervision";
 import { acceptedAtRest, interruption, isAutoDone, isCancelled, openAsk, taskNow, todoStatus, type SessionLookup, type Todo, type TodoStatus } from "./todos";
@@ -246,9 +246,9 @@ export function placement(todos: readonly Todo[]): Placement {
   return p;
 }
 
-/** The direction tree's task for a to-do, wherever it is filed. */
+/** The direction tree's task for a to-do, in either the classic grouping or its conversation home. */
 function directionTask(tree: DirectionTree | null | undefined, todoId: string): DirectionTask | undefined {
-  for (const d of tree?.directions ?? []) {
+  for (const d of [...(tree?.directions ?? []), ...conversationDirections(tree)]) {
     const hit = d.tasks?.find((td) => td.id === todoId);
     if (hit) return hit;
   }

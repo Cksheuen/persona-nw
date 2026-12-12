@@ -32,7 +32,7 @@ class TerminalViewportArbiter {
 
     fun report(key: SessionKey, role: TerminalPanelRole, size: TerminalSize): Outcome {
         val before = effective(key)
-        reports.getOrPut(key) { mutableMapOf() }[role] = size
+        reports.getOrPut(key) { mutableMapOf() }[role] = TerminalGeometry.viewportSize(size.cols, size.rows)
         val after = effective(key)
         return Outcome(isDriver = driver(key) == role, effective = after, changed = before != after)
     }

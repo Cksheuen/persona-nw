@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
+	"github.com/nwverse/persona/server/internal/assistant/todocategory"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 )
@@ -27,35 +28,6 @@ func saveCategoryFixture(t *testing.T, e *todoEnv, cfg assistantwire.TodoCategor
 		t.Fatal(err)
 	}
 	return decodeTaskReply[assistantwire.TodoCategorySettings](t, e.must(http.MethodPut, todoCategoryPath, string(body)))
-}
-
-func TestTodoCategoryRulePrecedence(t *testing.T) {
-	settings, err := compileTodoCategorySettings(assistantwire.TodoCategorySettings{Categories: []assistantwire.TodoCategory{
-		{ID: "paused", Name: "Paused", Paused: true, Rules: []assistantwire.TodoCategoryRule{{Kind: assistantwire.TodoCategoryRepository, Value: "https://github.com/example/docs"}}},
-		{ID: "title", Name: "Title", Rules: []assistantwire.TodoCategoryRule{{Kind: assistantwire.TodoCategoryPattern, Value: "review [0-9]+"}}},
-		{ID: "inbox", Name: "Inbox", Rules: []assistantwire.TodoCategoryRule{{Kind: assistantwire.TodoCategoryOrigin, Value: "inbox"}}},
-		{ID: "project", Name: "Project", Rules: []assistantwire.TodoCategoryRule{{Kind: assistantwire.TodoCategoryProject, Value: "Roadmap"}}},
-		{ID: "repo", Name: "Repo", Rules: []assistantwire.TodoCategoryRule{{Kind: assistantwire.TodoCategoryRepository, Value: "https://github.com/example/docs.git"}}},
-		{ID: "second", Name: "Second", Rules: []assistantwire.TodoCategoryRule{{Kind: assistantwire.TodoCategoryKeyword, Value: "Review"}}},
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		want assistantwire.TodoCategoryID
-		in   todoCategorySignals
-	}{
-		{"repo", newTodoCategorySignals("Review 123", "roadmap", "github", []string{"https://github.com/example/docs"}, true)},
-		{"project", newTodoCategorySignals("Review 123", "ROADMAP", "github", nil, true)},
-		{"inbox", newTodoCategorySignals("Review 123", "", "github", nil, true)},
-		{"title", newTodoCategorySignals("REVIEW 123", "", "chat", nil, false)},
-		{"second", newTodoCategorySignals("Review the roadmap", "", "manual", nil, false)},
-		{"", newTodoCategorySignals("Book an appointment", "", "manual", nil, false)},
-	} {
-		if got := settings.RuleMatch(tc.in); got != tc.want {
-			t.Errorf("ruleMatch(%+v) = %q, want %q", tc.in, got, tc.want)
-		}
-	}
 }
 
 func TestTodoCategoriesSettingsAndLegacyReads(t *testing.T) {
@@ -77,10 +49,10 @@ func TestTodoCategoriesSettingsAndLegacyReads(t *testing.T) {
 		if cfg.Revision != 1 || cfg.Categories[1].ID == "" || cfg.Categories[1].Rules[0].Value != "review" {
 			t.Fatalf("saved config = %+v", cfg)
 		}
-		e.s.categories.classify = func(context.Context, todoCategoryJob) assistantwire.TodoCategoryID {
+		e.s.todoCategories().UseClassifier(func(context.Context, assistantwire.TodoCategorySettings) assistantwire.TodoCategoryID {
 			t.Error("Tier 1 hit should not use a model")
 			return ""
-		}
+		})
 		created := e.create("Review changes")
 		want := assistantwire.TodoCategoryAssignment{CategoryID: cfg.Categories[1].ID, CategorySource: assistantwire.TodoCategoryByRule}
 		if created.TodoCategoryAssignment != want || e.get(created.ID).TodoCategoryAssignment != want {
@@ -116,10 +88,10 @@ func TestTodoCategoriesSettingsAndLegacyReads(t *testing.T) {
 func TestTodoCategoryPausedAssignmentsSurviveEdits(t *testing.T) {
 	todoStores(t, func(t *testing.T, e *todoEnv, _ *db.DB) {
 		var modelCalls atomic.Int32
-		e.s.categories.classify = func(_ context.Context, job todoCategoryJob) assistantwire.TodoCategoryID {
+		e.s.todoCategories().UseClassifier(func(_ context.Context, catalog assistantwire.TodoCategorySettings) assistantwire.TodoCategoryID {
 			modelCalls.Add(1)
-			return job.cfg.Catalog().Categories[0].ID
-		}
+			return catalog.Categories[0].ID
+		})
 		cfg := saveCategoryFixture(t, e, assistantwire.TodoCategorySettings{
 			Enabled: true, UseAI: true, Categories: []assistantwire.TodoCategory{
 				{Name: "Review", Rules: []assistantwire.TodoCategoryRule{{Kind: assistantwire.TodoCategoryKeyword, Value: "review"}}},
@@ -156,11 +128,7 @@ func TestTodoCategoryPausedAssignmentsSurviveEdits(t *testing.T) {
 			})
 		}
 
-		waitFor(t, "category queue to drain", func() bool {
-			e.s.categories.mu.Lock()
-			defer e.s.categories.mu.Unlock()
-			return e.s.categories.running == nil
-		})
+		waitFor(t, "category queue to drain", e.s.todoCategories().QueueIdle)
 		if got := modelCalls.Load(); got != 1 {
 			t.Errorf("model calls = %d, want only the initial AI fallback", got)
 		}
@@ -274,15 +242,15 @@ func TestTodoCategoryAsyncRechecksManualAndInputs(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newTodoEnv(t, nil)
 			called, release := make(chan struct{}), make(chan struct{})
-			e.s.categories.classify = func(ctx context.Context, job todoCategoryJob) assistantwire.TodoCategoryID {
+			e.s.todoCategories().UseClassifier(func(ctx context.Context, catalog assistantwire.TodoCategorySettings) assistantwire.TodoCategoryID {
 				close(called)
 				select {
 				case <-release:
-					return job.cfg.Catalog().Categories[0].ID
+					return catalog.Categories[0].ID
 				case <-ctx.Done():
 					return ""
 				}
-			}
+			})
 			cfg := saveCategoryFixture(t, e, assistantwire.TodoCategorySettings{Enabled: true, UseAI: true, Categories: []assistantwire.TodoCategory{
 				{Name: "AI selected"}, {Name: "Review", Rules: []assistantwire.TodoCategoryRule{{Kind: assistantwire.TodoCategoryKeyword, Value: "review"}}},
 			}})
@@ -302,11 +270,7 @@ func TestTodoCategoryAsyncRechecksManualAndInputs(t *testing.T) {
 				tc.change(e, item, cfg)
 			}
 			close(release)
-			waitFor(t, "category queue drained", func() bool {
-				e.s.categories.mu.Lock()
-				defer e.s.categories.mu.Unlock()
-				return e.s.categories.running == nil
-			})
+			waitFor(t, "category queue drained", e.s.todoCategories().QueueIdle)
 			if got := e.get(item.ID); got.CategorySource != tc.want {
 				t.Fatalf("category after model = %+v, want %q", got.TodoCategoryAssignment, tc.want)
 			}
@@ -342,15 +306,15 @@ func TestTodoCategoryModelUsesConfiguredTriageOrKB(t *testing.T) {
 				f.hello.Models.KBAI = model
 			}
 			s := newStorelessService(t, f)
-			cfg, err := compileTodoCategorySettings(assistantwire.TodoCategorySettings{Categories: []assistantwire.TodoCategory{
+			cfg, err := todocategory.Compile(assistantwire.TodoCategorySettings{Categories: []assistantwire.TodoCategory{
 				{ID: "cat_read", Name: "Reading", Hint: "Guides and references"},
 				{ID: "cat_hid", Name: "Hidden", Paused: true},
 			}})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := s.askTodoCategoryModel(t.Context(), todoCategoryJob{cfg: &cfg,
-				signals: newTodoCategorySignals("Read the guide", "", "", []string{"https://github.com/example/other"}, false)}); got != "cat_read" {
+			if got := s.todoCategories().AskModel(t.Context(), &cfg,
+				newTodoCategorySignals("Read the guide", "", "", []string{"https://github.com/example/other"}, false)); got != "cat_read" {
 				t.Fatalf("category model returned %q", got)
 			}
 		})
@@ -382,15 +346,11 @@ func TestTodoCategoryResultWriteDoesNotDelayCreationOrDispatch(t *testing.T) {
 	e := &todoEnv{t: t, s: s, f: f}
 	t.Cleanup(func() {
 		close(st.release)
-		waitFor(t, "category queue to drain", func() bool {
-			e.s.categories.mu.Lock()
-			defer e.s.categories.mu.Unlock()
-			return e.s.categories.running == nil
-		})
+		waitFor(t, "category queue to drain", e.s.todoCategories().QueueIdle)
 	})
-	e.s.categories.classify = func(_ context.Context, job todoCategoryJob) assistantwire.TodoCategoryID {
-		return job.cfg.Catalog().Categories[0].ID
-	}
+	e.s.todoCategories().UseClassifier(func(_ context.Context, catalog assistantwire.TodoCategorySettings) assistantwire.TodoCategoryID {
+		return catalog.Categories[0].ID
+	})
 	cfg := saveCategoryFixture(t, e, assistantwire.TodoCategorySettings{
 		Enabled: true, UseAI: true, Categories: []assistantwire.TodoCategory{
 			{Name: "AI selected"},

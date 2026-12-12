@@ -8,6 +8,7 @@ package schedulewatch
 
 import (
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -93,6 +94,59 @@ func SessionInProgress(c proto.Session) bool {
 // user-interrupted), so trailing mid-turn transcript items must not keep a watcher waiting.
 func SessionHardStopped(c proto.Session) bool {
 	return c.TurnError != "" || c.Status == proto.StatusOffline || c.Status == proto.StatusInterrupted
+}
+
+// UnconfirmedNeedsYouGrace is how long a needs-you row without a concrete unanswered interaction must remain
+// unchanged before the watch accepts it as a real wait. A runtime can report blocked/needs_you briefly while a tool
+// or model turn is still moving, so the ordinary two-poll debounce is not enough without a card or question.
+const UnconfirmedNeedsYouGrace = 30 * time.Second
+
+// ConcreteUserWait reports whether the row carries an actual unanswered interaction or question rather than only a
+// transient blocked status. Manager-owned questions are stripped before the scheduled watcher sees the row.
+func ConcreteUserWait(c proto.Session) bool {
+	return c.PendingInteractions > 0 || c.AwaitsReply || strings.TrimSpace(c.Asks) != ""
+}
+
+// NeedsYouConfirmation tracks consecutive needs-you observations. Its zero value is ready for use.
+type NeedsYouConfirmation struct {
+	polls  int
+	since  time.Time
+	itemID string
+}
+
+// Reset clears the streak after a readable non-needs-you session or an unknown observation.
+func (n *NeedsYouConfirmation) Reset() { *n = NeedsYouConfirmation{} }
+
+// Settled reports whether the observed needs-you state is enough to end a scheduled watch. A concrete interaction
+// settles after the ordinary two-poll debounce. Without one, active tool/thinking items keep the run open, and any
+// other unchanged state must survive UnconfirmedNeedsYouGrace. An unreadable item is unknown and resets the streak.
+func (n *NeedsYouConfirmation) Settled(c proto.Session, last proto.Item, hasLast bool, now time.Time) bool {
+	if !hasLast {
+		n.Reset()
+		return false
+	}
+	concrete := ConcreteUserWait(c)
+	if n.polls == 0 {
+		n.since = now
+		n.itemID = last.ID
+	} else if last.ID != n.itemID {
+		n.itemID = last.ID
+		if ItemShowsMidTurnWork(last) {
+			n.Reset()
+			return false
+		}
+		n.since = now
+	}
+	if !concrete && ItemShowsMidTurnWork(last) {
+		// The same tool item can still be running; blocked/needs_you alone must not close the run around it.
+		n.Reset()
+		return false
+	}
+	n.polls++
+	if concrete {
+		return n.polls >= 2
+	}
+	return now.Sub(n.since) >= UnconfirmedNeedsYouGrace
 }
 
 // RunPromptAnswered reports whether the scheduled prompt at items[start] already has a completed assistant answer

@@ -16,7 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// These tests pin the ST3a negotiation rule for the shared Agent MCP registration: the generated mcp.json and the
+// These tests pin the registration negotiation rule for the shared Agent MCP registration: the generated mcp.json and the
 // Agent --allowedTools list use the same connection snapshot as the assistant's per-process config
 // (Node.hubSupportsPersonaContracts, set from the hub's persona_contracts_v1 feature). A negotiated hub gets the
 // single canonical persona namespace; an old or unknown hub keeps the dual persona + compat.MCPServer registration so rolling
@@ -97,7 +97,7 @@ func TestGeneratedFilesMCPNamespacePolicy(t *testing.T) {
 				t.Fatalf("legacy %q presence = %v, want %v", compat.MCPServer, hasLegacy, tc.wantLeg)
 			}
 			if tc.wantLeg {
-				// ST3c: the legacy alias is the identical built-in handler except its
+				// The legacy alias is the identical built-in handler except its
 				// environment carries PERSONA_MCP_ALIAS=1 so the alias process advertises
 				// exactly the two fold meta-tools; the canonical entry stays unmarked.
 				personaEnv, _ := persona["env"].(map[string]any)
@@ -281,6 +281,9 @@ func TestAgentStartBoundaryNegotiatesSingleNamespace(t *testing.T) {
 		t.Fatal("the start typed no command into the herdr pane")
 	}
 	cmd := strings.Join(starts, "\n")
+	if !strings.Contains(cmd, "--strict-mcp-config") {
+		t.Errorf("async start bypassed MCP isolation:\n%s", cmd)
+	}
 	for _, tool := range assistantwire.AgentOwnTools {
 		if !strings.Contains(cmd, "mcp__persona__"+tool) {
 			t.Errorf("start command missing canonical rule mcp__persona__%s:\n%s", tool, cmd)

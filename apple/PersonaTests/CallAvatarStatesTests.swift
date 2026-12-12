@@ -349,7 +349,7 @@ struct CallAvatarStatesTests {
         #expect(avatar.contains("let step = speech.pose(look, at: now, level: level)"))
         let screen = try Self.code("Persona/Calls/CallScreen.swift")
         #expect(screen.contains("CallScreenMiddle(call: call, state: state, page: height, covered: details != nil)"))
-        #expect(screen.contains("CallScreenAvatar(call: call, size: size, covered: covered)"))
+        #expect(screen.contains("CallScreenAvatar(call: call, size: size, covered: covered, stage: stage)"))
         #expect(screen.contains("size: size, covered: covered, interrupt:"))
     }
 
@@ -439,7 +439,8 @@ struct CallAvatarStatesTests {
     }
 
     /// The call screen's line carries the row's words as its value and VoiceOver hears a decision waiting as it comes; the
-    /// avatar stays hidden from VoiceOver unless it is Interrupt Voice; the bar's face says its words within the bar's.
+    /// avatar stays hidden from VoiceOver unless it is Interrupt Voice or shows the avatar's video (#29298); the bar's face
+    /// says its words within the bar's.
     @Test func theWordsInTheSources() throws {
         let screen = try Self.code("Persona/Calls/CallScreen.swift")
         #expect(screen.contains("CallScreenStateLine(call: call, line: state.line)"))
@@ -447,7 +448,7 @@ struct CallAvatarStatesTests {
         #expect(screen.contains(".onChange(of: row == .needsYou)") && screen.contains("AccessibilityNotification.Announcement(words).post()"))
         #expect(screen.contains(".accessibilityLabel(state.avatar.barWords ?? \"\")"))
         let avatar = try Self.code("Persona/Calls/CallAvatar.swift")
-        #expect(avatar.contains(".accessibilityHidden(!isButton)"))
+        #expect(avatar.contains(".accessibilityHidden(!isButton && !filmed)"))
     }
 
     // MARK: Mochi's call-only drawing

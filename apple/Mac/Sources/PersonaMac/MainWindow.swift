@@ -2,6 +2,7 @@ import AppKit
 import LoomCore
 import LoomUI
 import PersonaMacKit
+import PersonaWire
 
 /// The main window: the sidebar screen on the left, the current route's screen on the right.
 @MainActor
@@ -12,9 +13,18 @@ final class MainWindow: NSObject, NSWindowDelegate {
     private let sidebarItem: NSSplitViewItem
     private let detail = NSViewController()
     private var sidebar: HostedScreen?
+    private var conversationSidebar: Value?
     private var current: HostedScreen?
     private(set) var currentRoute: AppRoute = .persona
     private var appearanceObservation: NSKeyValueObservation?
+    private var promptTarget: PromptTarget?
+    private var promptTargetRevision = 0
+
+    private struct PromptTarget: Equatable {
+        let machine: String
+        let session: String
+        let manager: String?
+    }
 
     static func makeWindow() -> NSWindow {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 720),
@@ -45,7 +55,9 @@ final class MainWindow: NSObject, NSWindowDelegate {
             sidebar = screen
             embed(screen.view, in: side.view)
             screen.view.onEmit = { [weak self] name, args in
-                if name == "navigate", let route = args.first?.asString { self?.controller.navigate(routeName: route) }
+                guard let target = args.first?.asString else { return }
+                if name == "navigate" { self?.controller.navigate(routeName: target) }
+                if name == "openPath" { self?.controller.open(path: target) }
             }
         }
         appearanceObservation = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
@@ -80,6 +92,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
         guard current != nil else { return }
         controller.unwatchSession()
         current = nil
+        promptTarget = nil
         detail.view.subviews.forEach { $0.removeFromSuperview() }
     }
 
@@ -91,6 +104,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
 
     func showSetup(link: String = "") {
         sidebarItem.isCollapsed = true
+        updateSidebarVisibility()
         guard let screen = HostedScreen.make("setup", controller: controller, state: link.isEmpty ? [:] : ["link": .string(link)]) else { return }
         replace(with: screen)
         currentRoute = AppRoute(name: "setup", path: "/")
@@ -98,7 +112,19 @@ final class MainWindow: NSObject, NSWindowDelegate {
 
     func show(route: AppRoute) {
         sidebarItem.isCollapsed = false
-        guard let screen = HostedScreen.make(route.name, controller: controller, state: ["params": HostedScreen.params(route.params)]) else {
+        var state = ["params": HostedScreen.params(route.params)]
+        if route.name == "persona", let id = route.params["sid"], let chat = controller.sidebarConversation(id) {
+            state["requestedChat"] = chat
+        }
+        if route.name == "session" { state["terminalPlacement"] = .string(controller.sessionTerminalPlacement.rawValue) }
+        if route.name == "inbox" { state["layout"] = controller.secondaryPlacementValue(in: .inboxList) }
+        if route.name == "agent-list" { state["layout"] = controller.secondaryPlacementValue(in: .agentDirectory) }
+        if route.name == "settings" {
+            state["placements"] = controller.placementEditorValue()
+            state["secondaryLayout"] = controller.secondaryEditorValue()
+            state["savedPromptLayout"] = controller.savedPromptEditorValue()
+        }
+        guard let screen = HostedScreen.make(route.name, controller: controller, state: state) else {
             controller.openWeb(path: route.path)
             return
         }
@@ -106,6 +132,9 @@ final class MainWindow: NSObject, NSWindowDelegate {
         currentRoute = route
         let sidebarName = AppController.paths.keys.contains(route.name) ? route.name : (route.name == "session" ? "agent-list" : route.name)
         sidebar?.set("current", .string(sidebarName))
+        sidebar?.set("currentChat", .string(route.name == "persona" ? route.params["sid"] ?? "" : ""))
+        controller.updateConversationSidebar()
+        updateSidebarVisibility()
         screen.view.onEmit = { [weak self] name, args in
             if name == "open", args.count >= 2, let mid = args[0].asString, let sid = args[1].asString {
                 self?.controller.open(path: AppRoute.sessionPath(machineID: mid, sessionID: sid))
@@ -115,6 +144,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
 
     private func replace(with screen: HostedScreen) {
         controller.unwatchSession() // the screen that watched a session is going; the new one watches its own
+        promptTarget = nil
         current = screen
         embed(screen.view, in: detail.view)
         screen.appear()
@@ -122,15 +152,119 @@ final class MainWindow: NSObject, NSWindowDelegate {
 
     func deliver(type: String, event: Value) { current?.deliver(type: type, event: event) }
 
+    func sessionTerminalChanged(_ placement: String) {
+        guard current?.name == "session" else { return }
+        current?.set("terminalPlacement", .string(placement))
+    }
+
+    func placementEditorChanged(_ editor: Value) {
+        guard current?.name == "settings" else { return }
+        current?.set("placements", editor)
+    }
+
+    func secondaryLayoutChanged() {
+        guard let current else { return }
+        switch current.name {
+        case "inbox": current.set("layout", controller.secondaryPlacementValue(in: .inboxList))
+        case "agent-list": current.set("layout", controller.secondaryPlacementValue(in: .agentDirectory))
+        case "settings": current.set("secondaryLayout", controller.secondaryEditorValue())
+        default: break
+        }
+    }
+
+    func selectPromptConversation(machine: String, session: String, manager: String?, from libraries: HostLibraries) {
+        guard let current, current.uses(libraries), current.name == "persona" || current.name == "session" else { return }
+        let target = PromptTarget(machine: machine, session: session, manager: manager)
+        guard !machine.isEmpty, !session.isEmpty, target != promptTarget else { return }
+        promptTarget = target
+        promptTargetRevision += 1
+        if current.name == "persona" { controller.selectPromptAssistant(manager) }
+        savedPromptLayoutChanged()
+    }
+
+    func savedPromptLayoutChanged() {
+        guard let current else { return }
+        if current.name == "settings" {
+            current.set("savedPromptLayout", controller.savedPromptEditorValue())
+        } else if current.name == "persona" || current.name == "session" {
+            current.set("savedPromptChoices", .list(savedPromptChoices()))
+        }
+    }
+
+    private func savedPromptChoices() -> [Value] {
+        let layout = controller.savedPrompts
+        guard let target = promptTarget, let manager = layout.manager,
+              manager == controller.promptManager(for: target.manager) else { return [] }
+        let projection = layout.placements.projection
+        let pinned = SavedPromptPlacement.pinned(in: projection, library: layout.prompts)
+        let more = layout.prompts.filter { SavedPromptPlacement.visibility($0.id, in: projection) == .more }
+        return (pinned + more).map { prompt in
+            .record([
+                "id": .string(prompt.id), "name": .string(prompt.name),
+                "machine": .string(target.machine), "session": .string(target.session),
+                "generation": .int(layout.generation), "targetRevision": .int(promptTargetRevision),
+                "pinned": .bool(SavedPromptPlacement.visibility(prompt.id, in: projection) == .pinned)
+            ])
+        }
+    }
+
+    func savedPromptDraft(_ choice: Value, from libraries: HostLibraries) -> Value {
+        let layout = controller.savedPrompts
+        guard current?.uses(libraries) == true, let target = promptTarget, let manager = layout.manager,
+              manager == controller.promptManager(for: target.manager), case .record(let row) = choice,
+              row["machine"]?.asString == target.machine, row["session"]?.asString == target.session,
+              row["targetRevision"]?.asInt == promptTargetRevision,
+              let id = row["id"]?.asString, let generation = row["generation"]?.asInt,
+              let text = layout.draftText(id, generation: generation, pinned: row["pinned"]?.isTruthy == true) else { return .null }
+        return .string(text)
+    }
+
+    func openTerminalMenu(path: String) {
+        guard controller.sessionTerminalPlacement == .more,
+              let view = current?.view, let button = view.element(id: "session-more") else { return }
+        let menu = NSMenu()
+        let item = menu.addItem(withTitle: controller.l10n("Session.Terminal"), action: #selector(openTerminal(_:)), keyEquivalent: "")
+        item.target = self
+        item.representedObject = path
+        let anchor = view.rect(of: button)
+        menu.popUp(positioning: nil, at: NSPoint(x: anchor.minX, y: anchor.maxY), in: view)
+    }
+
+    @objc private func openTerminal(_ item: NSMenuItem) {
+        if controller.sessionTerminalPlacement == .more, let path = item.representedObject as? String { controller.open(path: path) }
+    }
+
     func linkChanged(_ name: String) { sidebar?.set("link", .string(name)) }
 
     func needsYouChanged(_ n: Int) { sidebar?.set("needsYou", .int(n)) }
+
+    func sidebarOmissionsChanged(_ keys: [String]) {
+        sidebar?.set("sidebarOmitted", .list(keys.map(Value.string)))
+    }
+
+    func conversationsChanged(_ projection: Value) {
+        guard projection != conversationSidebar else { return }
+        conversationSidebar = projection
+        sidebar?.set("conversations", projection)
+    }
+
+    func resetConversationSidebar() { sidebar?.set("openWork", .list([])) }
 
     func reload() { current?.appear() }
 
     func focusSearch() { _ = current?.view.handle("search") }
 
-    func toggleSidebar() { sidebarItem.animator().isCollapsed.toggle() }
+    func toggleSidebar() {
+        let collapsed = !sidebarItem.isCollapsed
+        sidebarItem.animator().isCollapsed = collapsed
+        sidebar?.set("sidebarVisible", .bool(window.occlusionState.contains(.visible) && !collapsed))
+    }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) { updateSidebarVisibility() }
+
+    private func updateSidebarVisibility() {
+        sidebar?.set("sidebarVisible", .bool(window.occlusionState.contains(.visible) && !sidebarItem.isCollapsed))
+    }
 
     // Closing keeps Persona in the menu bar when the user asked for it, releasing the hidden screen to reclaim memory.
     func windowShouldClose(_ sender: NSWindow) -> Bool {

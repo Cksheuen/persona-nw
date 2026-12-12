@@ -512,27 +512,13 @@ func pickExternal(t *testing.T, s *Service, l proto.Launcher, model string) mode
 var hideAlias = models.ZshrcAlias{Alias: "acc", Command: "claude", File: "~/.bashrc", Env: map[string]string{
 	"ANTHROPIC_BASE_URL": "https://a.example.com", "ANTHROPIC_API_KEY": importKeyA, "ANTHROPIC_MODEL": "a1"}}
 
-// hideRemote is what another computer's node answers for its own aliases (err: no answer).
-type hideRemote struct {
-	aliases []models.ZshrcAlias
-	err     error
-}
-
 // hideTestHub is an import hub with three computers: the assistant's (server), m1 (Laptop, imported from)
-// and m2 (Studio); rc are their rc-file launchers.
+// and m2 (Studio); rc are their rc-file launchers. The other computers have no aliases of their own.
 func hideTestHub(t *testing.T, aliases []models.ZshrcAlias, rc map[string][]proto.Launcher) (*Service, http.Handler) {
-	t.Helper()
-	s, mux, _ := hideTestHubOn(t, &downStore{memStore: &memStore{}}, aliases, rc, nil)
-	return s, mux
-}
-
-// hideTestHubOn is hideTestHub on store st, the other computers answering their own aliases from remote (none: they
-// have none); asked are the computers other than m1 asked for theirs.
-func hideTestHubOn(t *testing.T, st Store, aliases []models.ZshrcAlias, rc map[string][]proto.Launcher, remote map[string]hideRemote) (*Service, http.Handler, *[]string) {
 	t.Helper()
 	f := newFakeHub().withMachine()
 	f.ownModels = true
-	s := newServiceOn(t, f, st)
+	s := newServiceOn(t, f, &downStore{memStore: &memStore{}})
 	f.devices = []Device{{ID: "server", Name: "server", Online: true, Reachable: true}, {ID: "m1", Name: "Laptop", Online: true, Reachable: true},
 		{ID: "m2", Name: "Studio", Online: true, Reachable: true}}
 	for _, d := range f.devices {
@@ -540,7 +526,6 @@ func hideTestHubOn(t *testing.T, st Store, aliases []models.ZshrcAlias, rc map[s
 	}
 	f.zshrc = rc
 	var mu sync.Mutex
-	asked := []string{}
 	old := models.ZshrcAliases
 	underLock := 0
 	models.ZshrcAliases = func(_ context.Context, _ *models.Component, machine string) ([]models.ZshrcAlias, error) {
@@ -553,12 +538,11 @@ func hideTestHubOn(t *testing.T, st Store, aliases []models.ZshrcAlias, rc map[s
 			s.models().UnlockModels()
 		}
 		mu.Lock()
-		asked = append(asked, machine)
 		if !free {
 			underLock++
 		}
 		mu.Unlock()
-		return remote[machine].aliases, remote[machine].err
+		return nil, nil
 	}
 	t.Cleanup(func() {
 		models.ZshrcAliases = old
@@ -566,7 +550,7 @@ func hideTestHubOn(t *testing.T, st Store, aliases []models.ZshrcAlias, rc map[s
 			t.Errorf("%d computers were asked for their aliases under the configuration lock", underLock)
 		}
 	})
-	return s, s, &asked
+	return s, s
 }
 func sealedKey(t *testing.T, s *Service, key string) string {
 	t.Helper()
@@ -577,8 +561,8 @@ func sealedKey(t *testing.T, s *Service, key string) string {
 	return sealed
 }
 
-// settingsFaultStore is a memStore that counts reads by key, fails reads of failRead, fails selected batch writes,
-// can fail the second individual write, and runs onRead before a read is answered.
+// settingsFaultStore is a memStore that counts reads by key, fails reads of failRead, can fail the second individual
+// write (and every batch write with it), and runs onRead before a read is answered.
 type settingsFaultStore struct {
 	*memStore
 	mu            sync.Mutex
@@ -586,7 +570,6 @@ type settingsFaultStore struct {
 	prefixReads   int
 	failRead      string
 	failPrefix    error
-	failBatch     string
 	failSecondPut bool
 	putCalls      int
 	onRead        func(st *settingsFaultStore, key string, n int)
@@ -636,11 +619,8 @@ func (st *settingsFaultStore) PutSetting(ctx context.Context, key string, value 
 }
 func (st *settingsFaultStore) PutSettings(ctx context.Context, values map[string]any) error {
 	st.mu.Lock()
-	failBatch, failSecondPut := st.failBatch, st.failSecondPut
+	failSecondPut := st.failSecondPut
 	st.mu.Unlock()
-	if _, ok := values[failBatch]; ok && failBatch != "" {
-		return errors.New("database unavailable")
-	}
 	if failSecondPut {
 		return errors.New("database unavailable")
 	}
@@ -656,11 +636,6 @@ func (st *settingsFaultStore) setFailPrefix(err error) {
 	st.failPrefix = err
 	st.mu.Unlock()
 }
-func (st *settingsFaultStore) setFailBatch(key string) {
-	st.mu.Lock()
-	st.failBatch = key
-	st.mu.Unlock()
-}
 func (st *settingsFaultStore) setFailSecondPut(v bool) {
 	st.mu.Lock()
 	st.failSecondPut = v
@@ -670,11 +645,6 @@ func (st *settingsFaultStore) setOnRead(fn func(st *settingsFaultStore, key stri
 	st.mu.Lock()
 	st.onRead = fn
 	st.mu.Unlock()
-}
-func (st *settingsFaultStore) readCount(key string) int {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	return st.reads[key]
 }
 
 // Fake aliases only: no real gateway, key or header.

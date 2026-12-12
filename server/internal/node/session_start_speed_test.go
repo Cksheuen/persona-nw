@@ -327,3 +327,38 @@ func TestClaudeFastSpeedFunctionWithoutZsh(t *testing.T) {
 		}
 	})
 }
+
+func TestSessionStartSpeedRefusesCursorACPBeforeDispatch(t *testing.T) {
+	n, workDir := setupCursorACPQueueTest(t, "55555555-6666-4777-8888-999999999999")
+	for _, tc := range []struct {
+		name   string
+		params map[string]any
+	}{
+		{
+			name:   "fast speed",
+			params: map[string]any{"cwd": workDir, "launcher": cursorAgent, "prompt": "hello", "speed": "fast"},
+		},
+		{
+			name:   "ultrafast speed via agent_type",
+			params: map[string]any{"cwd": workDir, "launcher": "my-cursor", "agent_type": cursorAgent, "prompt": "hello", "speed": "ultrafast"},
+		},
+		{
+			name:   "service_tier priority",
+			params: map[string]any{"cwd": workDir, "launcher": cursorAgent, "prompt": "hello", "service_tier": "priority"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := request(t, n, "session.start", tc.params)
+			if code := rpcCode(err); code != "agent_speed_unsupported" {
+				t.Errorf("refusal = %q (%v), want agent_speed_unsupported", code, err)
+			}
+		})
+	}
+	res, err := request(t, n, "sessions.list", nil)
+	if err != nil {
+		t.Fatalf("sessions.list failed: %v", err)
+	}
+	if list, _ := res["sessions"].([]any); len(list) != 0 {
+		t.Errorf("refused cursor starts created %d sessions", len(list))
+	}
+}

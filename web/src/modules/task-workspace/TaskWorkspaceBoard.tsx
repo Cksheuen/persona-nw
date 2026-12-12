@@ -49,6 +49,7 @@ import {
 } from "./api";
 import { settingsFieldClass } from "../../views/settings/SettingsParts";
 import { useTasksRailCollapsed, useTasksSplitWidth } from "../../views/tasks/tasks-split-layout";
+import { taskRowHover } from "../../views/tasks/TaskRowHover";
 import { TasksViewSwitcher } from "../../views/tasks/TasksViewSwitcher";
 import { TaskStatusIndicator } from "./TaskStatusMark";
 import { TaskWorkspaceCanvas, type WorkspaceCanvasTab } from "./TaskWorkspaceCanvas";
@@ -1023,6 +1024,7 @@ export function TaskWorkspaceBoard({
           if ((e.target as HTMLElement).closest("button[data-tw-row-action]")) return;
           onSelectTask(task.id, task.manager);
         }}
+        {...taskRowHover({ id: task.id, manager: task.manager || detailManager, title: task.title })}
       >
         <button
           type="button"
@@ -1037,7 +1039,6 @@ export function TaskWorkspaceBoard({
           <div className="flex min-w-0 items-center gap-1.5">
             <TaskStatusIndicator bucket={task.bucket} />
             <span
-              title={task.title}
               data-testid="tw-task-title"
               className={cx(
                 "min-w-0 flex-1 truncate text-tree-row",
@@ -1228,6 +1229,7 @@ export function TaskWorkspaceBoard({
                 data-closed="true"
                 data-selected={isSelected ? "true" : "false"}
                 onClick={() => onSelectTask(item.id, taskMgr)}
+                {...taskRowHover({ id: item.id, manager: taskMgr || detailManager, title })}
               >
                 <button
                   type="button"
@@ -1250,7 +1252,6 @@ export function TaskWorkspaceBoard({
                       aria-hidden
                     />
                     <span
-                      title={title}
                       data-testid="tw-task-title"
                       className={cx(
                         "min-w-0 flex-1 truncate text-tree-row",

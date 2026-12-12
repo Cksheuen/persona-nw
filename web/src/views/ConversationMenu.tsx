@@ -69,7 +69,9 @@ async function undoArchive(s: Session, title: string, deps: ConversationMenuDeps
 /** Archive is the same reversible action in a sidebar row and the open conversation's title menu (#6565). */
 export function conversationArchiveItem(s: Session, deps: ConversationMenuDeps = conversationMenuDeps): MenuItem {
   const title = sessionTitle(s);
-  return {
+  return (
+    // ui-placement-ok: rendered through projected sidebar-conversation-menu and chat-header placements
+    {
     key: "archive",
     label: t("conversation-menu.archive"),
     icon: "archive",
@@ -87,7 +89,7 @@ export function conversationArchiveItem(s: Session, deps: ConversationMenuDeps =
       }
       reread(deps);
     },
-  };
+  });
 }
 
 export interface ConversationMenuOptions {
@@ -116,7 +118,9 @@ export function assistantContextItems(
   const clearMainAction = deps.clearMain ?? conversationMenuDeps.clearMain!;
   return [
     ...(o.canCompact
-      ? [{
+      ? [
+          // ui-placement-ok: projected through core/navigation.conversation-compact in sidebar menu
+          {
           key: "compact",
           label: compacting ? t("assistant-assistantchat.compacting") : t("assistant-assistantchat.compact"),
           icon: "layers" as const,
@@ -131,7 +135,9 @@ export function assistantContextItems(
         }]
       : []),
     ...(o.canClearMain
-      ? [{
+      ? [
+          // ui-placement-ok: projected through core/navigation.conversation-clear in sidebar menu
+          {
           key: "clear",
           label: t("assistant-assistantchat.clear"),
           icon: "retry" as const,
@@ -140,7 +146,9 @@ export function assistantContextItems(
         }]
       : []),
     ...(o.canNewMain && o.onNewMain
-      ? [{
+      ? [
+          // ui-placement-ok: projected through core/navigation.conversation-new-main in sidebar menu
+          {
           key: "newmain",
           label: t("assistant-assistantchat.new_main_ellipsis"),
           icon: "compose" as const,

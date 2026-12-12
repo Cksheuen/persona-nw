@@ -374,6 +374,22 @@ func TestModelTiersSettingRejectsStaleApproval(t *testing.T) {
 	if !ok || !strings.Contains(card.Summary, "Economy · review") {
 		t.Fatalf("missing tier approval: %+v", card)
 	}
+	var shown struct {
+		Diff struct {
+			Version int
+			Groups  []struct {
+				Title      string
+				Candidates []struct{ Change, Order, Launcher string }
+			}
+		} `json:"settings_diff"`
+	}
+	if err := json.Unmarshal(card.ToolInput, &shown); err != nil || shown.Diff.Version != 1 || len(shown.Diff.Groups) != 1 {
+		t.Fatalf("missing prepared tier diff: %s (%v)", card.ToolInput, err)
+	}
+	if group := shown.Diff.Groups[0]; group.Title != "Economy · review" || len(group.Candidates) != 1 ||
+		group.Candidates[0].Change != "removed" || group.Candidates[0].Order != "1" || group.Candidates[0].Launcher != "claude" {
+		t.Fatalf("incorrect deletion card: %s", card.ToolInput)
+	}
 	if _, err := s.models().SaveModelProfile(ctx, nil, "economy", models.ProfileActor{Kind: "hub"}, func(p *models.ModelProfile, _ bool) error {
 		p.Description = "edited meanwhile"
 		return nil

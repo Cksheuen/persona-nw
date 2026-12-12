@@ -2,7 +2,7 @@
 // agent's own chat — everything the Agents page does works here — and, with several agents, a switch between them. Opened
 // while Agents open in the side panel (lib/agent-open.ts, #5424); loaded with the first one (SidePanel).
 
-import { lazy, Suspense, useId, useMemo, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useEffect, useId, useMemo, useState, useSyncExternalStore } from "react";
 import { isCancelled, isClosedForHistory, isRemovable, isSupersededFailedStart, mostUrgentAgent, openAsk, TODO_STATUS_INFO, todoStatus, todoStatusLabel, type Todo } from "../../lib/todos";
 import { openTask, taskChatAgents } from "../../lib/handoff";
 import { supersededSummary } from "../../lib/todo-details";
@@ -31,20 +31,26 @@ import { agentRowKey, agentRowLabel, agentRowMark, agentRowTone } from "../../li
 import { taskSubtaskMeter } from "../../lib/task-cards";
 import { usageLimitLabel } from "../../lib/usage-limit";
 import { href, navigate, type Route } from "../../lib/router";
+import { inDesktopApp, openInNewTabLabel } from "../../lib/open-in-tab";
 import { resolveTodoOriginConversation, sessionRelationRoute } from "../../lib/session-relations";
 import { t } from "../../i18n";
 import { startInFlight, useFeed } from "../../lib/feed";
 import { TaskWorkspaceLine } from "./TaskWorkspace";
 import { todoWithDetail, useTodoDetail } from "../../features/tasks/todo-reads";
+import { usePublicUIPlacements } from "../../lib/ui-placements-client";
+import { ONE_PANE, useMedia } from "../../lib/viewport";
+import { projectTasksBoardToolbar, TASKS_OPEN_DETAIL } from "../tasks/tasks-board-toolbar-placements";
 
 // the question a failed start's tab stopped on, answered here (#10365): only for such a failure. After the imports: in
 // development Vite turns `import { lazy }` into a const at its place, which a call above it would read too early.
 const ShellQuestion = lazy(() => import("../ShellQuestionCard"));
 const TaskPanelDetails = lazy(() => import("./TaskPanelDetails"));
 
-/** ⋯'s "Open in new window": the page the panel shows, as its own tab (⌘-click on the link does the same). */
+/** ⋯'s "Open in new tab" (in the desktop app "Open in new window"): the page the panel shows, on its own (⌘-click on the
+ *  link does the same). */
 function openInWindow(to: Route): MenuItem {
-  return { key: "open-window", label: t("assistant-taskpanel.open_in_new_window"), icon: "external", onSelect: () => void window.open(href(to), "_blank", "noopener") };
+  const label = inDesktopApp() ? t("assistant-taskpanel.open_in_new_window") : openInNewTabLabel();
+  return /* ui-placement-ok: opens the panel's route in a new browser tab */ { key: "open-window", label, icon: "external", onSelect: () => void window.open(href(to), "_blank", "noopener") };
 }
 
 export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string; manager?: string; agent?: TaskPanelAgent; onClose: () => void }) {
@@ -63,6 +69,17 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
   const { task: failedTask, instead } = useFailedStart(todo);
   const [showDetails, setShowDetails] = useState(false);
   const [lastAgent, setLastAgent] = useState<TaskPanelAgent>();
+  const publicPlacements = usePublicUIPlacements();
+  const narrow = useMedia(ONE_PANE);
+  const boardPlacement = useMemo(
+    () => projectTasksBoardToolbar(publicPlacements, narrow ? "compact" : "regular"),
+    [publicPlacements, narrow],
+  );
+  useEffect(() => {
+    if (!boardPlacement.showOpenDetail && showDetails) {
+      setShowDetails(false);
+    }
+  }, [boardPlacement.showOpenDetail, showDetails]);
   const compactReport = useSyncExternalStore(subscribeReviewReportLab, reviewReportLab, () => false);
   const detailsId = useId();
   const agents = todo ? taskChatAgents(todo) : [];
@@ -73,6 +90,7 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
   const detailFeedback = listed?.notes === undefined && (detail.error != null || (listed && detail.data === null))
     ? <div role="alert" className="flex items-center gap-2 px-4 py-2 text-meta text-ink-2">
         {t("todos.detail_load_failed")}
+        {/* ui-placement-ok: retries reading the task panel detail */}
         <Button size="sm" icon="retry" onClick={detail.retry}>{t("todos.retry")}</Button>
       </div>
     : null;
@@ -87,9 +105,10 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
   }
   if (reviewState(todo) === "user_check") {
     return <>
-      <PanelHeader icon="todo" title={todo.title} subtitle={t("assistant-taskpanel.report")} actions={<PanelMore items={[
+      <PanelHeader icon="todo" title={todo.title} subtitle={t("assistant-taskpanel.report")} actions={boardPlacement.showOpenDetail ? <PanelMore items={[
+        // ui-placement-ok: projected core/tasks.open-detail action in verification panel overflow
         { key: "todo-detail", label: t("chat-chatview.todo_label", { title: todo.title }), icon: "todo", onSelect: () => navigate({ name: "todos", id: todo.id, manager: todo.manager }) },
-      ]} />} onClose={onClose} />
+      ]} /> : undefined} onClose={onClose} />
       <div className="min-h-0 flex-1 overflow-y-auto p-4">
         {detailFeedback}
         <VerificationReport allowDirectCompletion todo={todo} onOpenWorker={(mid, sid) => openPanel({ kind: "agent", mid, sid }, { push: true })} />
@@ -129,9 +148,15 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
   const page: Route | undefined = target && { name: "session", mid: target.mid, sid: target.sid };
   const hasSubtasks = derivedNav && (subtasks.length > 0 || (todo.child_summary?.total ?? 0) > 0);
   const taskItems: MenuItem[] = [
-    ...(derivedNav && !chosen ? [{ key: "todo-detail", label: t("assistant-taskpanel.open_todo_detail"), icon: "todo" as const, onSelect: () => navigate({ name: "todos", id: todo.id, manager: todo.manager }) }] : []),
+    ...(derivedNav && !chosen && boardPlacement.showOpenDetail ? [
+      // ui-placement-ok: projected core/tasks.open-detail action in task panel overflow
+      { key: "todo-detail", label: t("assistant-taskpanel.open_todo_detail"), icon: "todo" as const, onSelect: () => navigate({ name: "todos", id: todo.id, manager: todo.manager }) },
+    ] : []),
     openInWindow(page ?? { name: "todos", id: todo.id, manager: todo.manager }),
-    ...(isRemovable(st.status) ? [{ key: "remove", label: t("assistant-taskpanel.remove_ellipsis"), icon: "trash" as const, danger: true, onSelect: () => removeTaskNow(todo) }] : []),
+    ...(isRemovable(st.status) ? [
+      // ui-placement-ok: removes the failed or inactive task from the task panel overflow
+      { key: "remove", label: t("assistant-taskpanel.remove_ellipsis"), icon: "trash" as const, danger: true, onSelect: () => removeTaskNow(todo) },
+    ] : []),
   ];
   // several agents: the ⌄ beside the title switches between them (iOS #3255)
   const switcher: MenuItem[] = agents.map((a) => {
@@ -157,10 +182,15 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
           panel={{ kind: "task", onClose, openPage: page && <OpenAgentPage page={page} onClose={onClose} />, title: todo.title, sub: subtitle, items: taskItems, beside: <>
             {switcher.length > 1 && <AgentSwitch agents={switcher} />}
             {head && <span data-task-panel-status className="ml-1.5 max-w-28 shrink-0 truncate text-label text-ink-3">{head}</span>}
-            <Button size="sm" tone="quiet" className="touch-hit" expanded={showDetails} aria-controls={detailsId}
-              onClick={() => setShowDetails((open) => !open)}>
-              {t("assistant-taskpanel.details")}
-            </Button>
+            {boardPlacement.showOpenDetail && (
+              <span data-ui-placement={TASKS_OPEN_DETAIL} className="inline-flex">
+                {/* ui-placement-ok: renders projected core/tasks.open-detail button in the task panel header */}
+                <Button size="sm" tone="quiet" className="touch-hit" expanded={showDetails} aria-controls={detailsId}
+                  onClick={() => setShowDetails((open) => !open)}>
+                  {t("assistant-taskpanel.details")}
+                </Button>
+              </span>
+            )}
           </> }}
           // what the task's result waits on from the user (#2056), and what its agent last reported, as it wrote it (#3181),
           // over its agent's chat
@@ -195,6 +225,7 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
           <div data-testid="task-panel-superseded" className="flex flex-col items-start gap-2 p-6 text-meta text-ink-2">
             <div>{supersededInfo.text}</div>
             {supersededInfo.todoId && (
+              // ui-placement-ok: opens the covering to-do that superseded this failed start
               <Button size="sm" tone="secondary" testId="task-panel-superseded-open" onClick={() => openTask(supersededInfo.todoId!)}>
                 {t("todos.open_covering_todo")}
               </Button>
@@ -209,15 +240,18 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
             <div className="flex flex-wrap gap-2">
               {/* its launcher can't start there: on the computer's other launcher first (#10365) */}
               {st.status === "failed" && instead && (
+                // ui-placement-ok: retries the failed task start on an alternate launcher
                 <Button icon="retry" tone="accent" busy={retrying} disabled={retrying} onClick={() => retryOnLauncherNow(todo, instead)} testId="task-retry-launcher">
                   {t("assistant-task-actions.use_launcher_instead", { launcher: instead })}
                 </Button>
               )}
               {st.status === "failed" && (
+                // ui-placement-ok: retries the failed task start
                 <Button icon="retry" busy={retrying} disabled={retrying} onClick={() => retryTaskNow(todo)}>
                   {t("assistant-taskpanel.retry")}
                 </Button>
               )}
+              {/* ui-placement-ok: removes the failed task */}
               <Button icon="trash" onClick={() => removeTaskNow(todo)}>
                 {t("assistant-taskpanel.remove")}
               </Button>
@@ -225,12 +259,24 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
           </div>
         )}
         {derivedNav && !supersededInfo && !failure && !starting && hasSubtasks && (
-          <ParentSubtasksBody todo={todo} subtasks={subtasks} />
+          <ParentSubtasksBody todo={todo} subtasks={subtasks} showOpenDetail={boardPlacement.showOpenDetail} />
         )}
         <Suspense fallback={<Loading />}><TaskPanelDetails todo={todo} hideOrigin={hasSubtasks} /></Suspense>
       </div>
     </>
   );
+}
+
+/** A parent's subtasks in the order its panel lists them: what needs the user, then work going on, then the rest,
+ *  the finished last; the latest change first within each. */
+export function sortSubtasks(subtasks: readonly Todo[], lookup: ReturnType<typeof useTaskLookup>): Todo[] {
+  return [...subtasks].sort((a, b) => {
+    const rankDiff = subtaskRank(a, todoStatus(a, lookup)) - subtaskRank(b, todoStatus(b, lookup));
+    if (rankDiff !== 0) return rankDiff;
+    const tb = Date.parse(b.updated_at || b.created_at || "") || 0;
+    const ta = Date.parse(a.updated_at || a.created_at || "") || 0;
+    return tb - ta;
+  });
 }
 
 function subtaskRank(child: Todo, status: string): number {
@@ -240,7 +286,7 @@ function subtaskRank(child: Todo, status: string): number {
   return 2;
 }
 
-function ParentSubtasksBody({ todo, subtasks }: { todo: Todo; subtasks: readonly Todo[] }) {
+function ParentSubtasksBody({ todo, subtasks, showOpenDetail }: { todo: Todo; subtasks: readonly Todo[]; showOpenDetail: boolean }) {
   const lookup = useTaskLookup();
   const allTodos = useStore((s) => s.todos);
   const assistant = useStore((s) => s.assistant);
@@ -261,13 +307,7 @@ function ParentSubtasksBody({ todo, subtasks }: { todo: Todo; subtasks: readonly
   );
   const originRoute = sessionRelationRoute(originConversation);
   const meter = taskSubtaskMeter(todo, subtasks);
-  const sorted = useMemo(() => [...subtasks].sort((a, b) => {
-    const rankDiff = subtaskRank(a, todoStatus(a, lookup)) - subtaskRank(b, todoStatus(b, lookup));
-    if (rankDiff !== 0) return rankDiff;
-    const tb = Date.parse(b.updated_at || b.created_at || "") || 0;
-    const ta = Date.parse(a.updated_at || a.created_at || "") || 0;
-    return tb - ta;
-  }), [subtasks, lookup]);
+  const sorted = useMemo(() => sortSubtasks(subtasks, lookup), [subtasks, lookup]);
 
   return (
     <div className="min-h-0 space-y-3 border-b border-line px-4 py-3" data-testid="task-panel-subtasks">
@@ -280,15 +320,19 @@ function ParentSubtasksBody({ todo, subtasks }: { todo: Todo; subtasks: readonly
             <span className="shrink-0 text-xs text-ink-2 tabular-nums">{taskMeterLabel("children", meter.value, meter.total)}</span>
           </div>
         )}
-        <button
-          type="button"
-          data-testid="task-panel-open-detail"
-          onClick={() => navigate({ name: "todos", id: todo.id, manager: todo.manager })}
-          className="ml-auto inline-flex shrink-0 items-center gap-1 text-xs font-medium text-accent hover:underline"
-        >
-          {t("assistant-taskpanel.open_todo_detail")}
-          <Icon name="chevronRight" size={12} />
-        </button>
+        {showOpenDetail && (
+          // ui-placement-ok: renders projected core/tasks.open-detail link for the parent task
+          <button
+            type="button"
+            data-ui-placement={TASKS_OPEN_DETAIL}
+            data-testid="task-panel-open-detail"
+            onClick={() => navigate({ name: "todos", id: todo.id, manager: todo.manager })}
+            className="ml-auto inline-flex shrink-0 items-center gap-1 text-xs font-medium text-accent hover:underline"
+          >
+            {t("assistant-taskpanel.open_todo_detail")}
+            <Icon name="chevronRight" size={12} />
+          </button>
+        )}
       </div>
       {originConversation && originRoute && (
         <a
@@ -314,26 +358,34 @@ function ParentSubtasksBody({ todo, subtasks }: { todo: Todo; subtasks: readonly
       ) : (
         <div className="flex flex-col items-start gap-3 rounded-card border border-line bg-surface p-4 text-meta text-ink-2">
           <span>{t("assistant-taskpanel.subtasks_empty_hint")}</span>
-          <Button icon="todo" onClick={() => navigate({ name: "todos", id: todo.id, manager: todo.manager })}>
-            {t("assistant-taskpanel.open_todo_detail")}
-          </Button>
+          {showOpenDetail && (
+            <span data-ui-placement={TASKS_OPEN_DETAIL} className="inline-flex">
+              {/* ui-placement-ok: renders projected core/tasks.open-detail button in empty subtasks state */}
+              <Button icon="todo" onClick={() => navigate({ name: "todos", id: todo.id, manager: todo.manager })}>
+                {t("assistant-taskpanel.open_todo_detail")}
+              </Button>
+            </span>
+          )}
         </div>
       )}
     </div>
   );
 }
 
-function SubtaskPanelRow({ child }: { child: Todo }) {
+/** A subtask with its Agent's state; it opens the subtask (in the side panel unless `onOpen` says otherwise: the Tasks
+ *  page selects it in its tree, #30043). */
+export function SubtaskPanelRow({ child, onOpen }: { child: Todo; onOpen?: (child: Todo) => void }) {
   const task = useTaskNow(child);
   const status = task?.status ?? "not_started";
   const finished = isClosedForHistory(child) || status === "done";
   const rowKey = agentRowKey({ live: false, status, lead: task?.lead, todo: true, starting: false });
   const subline = progressLine(child.supervision) || task?.lead?.plan?.current || place(child, task?.lead) || child.done_reason?.trim();
   return (
+    // ui-placement-ok: opens a subtask inside the task side panel
     <button
       type="button"
       data-task-panel-subtask={child.id}
-      onClick={() => openPanel({ kind: "task", todo: child.id }, { push: true })}
+      onClick={() => onOpen ? onOpen(child) : openPanel({ kind: "task", todo: child.id }, { push: true })}
       className="flex w-full min-w-0 items-center gap-2.5 px-3 py-2.5 text-left hover:bg-hover"
     >
       <span className="flex w-4 shrink-0 justify-center">
@@ -356,8 +408,11 @@ function AgentSwitch({ agents }: { agents: MenuItem[] }) {
   const pick = useMenu();
   return (
     <>
+      {/* ui-placement-ok: switches between Agents linked to this task */}
       <IconButton icon="chevron" label={t("assistant-taskpanel.switch_agent")} onClick={pick.open} active={Boolean(pick.anchor)} className="-ml-1.5 shrink-0" />
-      {pick.anchor && <Menu anchor={pick.anchor} onClose={pick.close} items={agents} width={320} />}
+      {pick.anchor &&
+        // ui-placement-ok: lists Agents linked to this task
+        <Menu anchor={pick.anchor} onClose={pick.close} items={agents} width={320} />}
     </>
   );
 }
@@ -367,8 +422,11 @@ function PanelMore({ items }: { items: MenuItem[] }) {
   const more = useMenu();
   return (
     <>
+      {/* ui-placement-ok: host-protected overflow menu trigger for the task panel header */}
       <IconButton icon="more" label={t("assistant-taskpanel.more")} onClick={more.open} active={Boolean(more.anchor)} />
-      {more.anchor && <Menu anchor={more.anchor} onClose={more.close} align="right" items={items} />}
+      {more.anchor &&
+        // ui-placement-ok: overflow menu for the task panel header
+        <Menu anchor={more.anchor} onClose={more.close} align="right" items={items} />}
     </>
   );
 }
@@ -385,8 +443,11 @@ export function AgentPanel({ mid, sid, onClose }: { mid: string; sid: string; on
 }
 
 function OpenAgentPage({ page, onClose }: { page: Route; onClose: () => void }) {
-  return <IconButton icon="chat" label={t("sidepanel.open_agent_page")} onClick={() => {
-    leaveChat(page, true, getPanel() ?? undefined);
-    onClose();
-  }} />;
+  return (
+    // ui-placement-ok: navigates from the Agent side panel to the full Agent session page
+    <IconButton icon="chat" label={t("sidepanel.open_agent_page")} onClick={() => {
+      leaveChat(page, true, getPanel() ?? undefined);
+      onClose();
+    }} />
+  );
 }

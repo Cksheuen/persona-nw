@@ -46,15 +46,7 @@ func (fakeHost) HistoryRewound(string, string) {}
 
 func (fakeHost) Hub() ports.Hub { return nil }
 
-func (fakeHost) InputPreviews(context.Context, ports.LogicalConversationStore, *db.LogicalConversation, json.RawMessage) (json.RawMessage, error) {
-	return nil, errNoFake
-}
-
 func (fakeHost) IsMain(context.Context, string, string) bool { return false }
-
-func (fakeHost) ItemsWindow(context.Context, ports.LogicalConversationStore, *db.LogicalConversation, json.RawMessage) (json.RawMessage, error) {
-	return nil, errNoFake
-}
 
 func (fakeHost) ListedSession(context.Context, string, string) (proto.Session, bool) {
 	return proto.Session{}, false

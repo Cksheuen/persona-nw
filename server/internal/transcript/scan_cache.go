@@ -5,6 +5,7 @@ import (
 	"hash/crc32"
 	"io"
 	"os"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -40,6 +41,7 @@ type scanHit struct {
 	bash       bool
 	ultracode  bool
 	background bool
+	plan       bool // a plan tool's call (window.plan)
 }
 
 // scanState is a scan's raw findings up to some block: the line starts (the last one is where the line after the last
@@ -114,7 +116,7 @@ func scanResume(size int64) int64 {
 }
 
 // scanLinesCached is scanLines for the file at path (stat'ed as st), from what an earlier scan of it kept.
-func scanLinesCached(path string, fh *os.File, st os.FileInfo) (starts []int64, notif []notifSeed, bash, ultracode, background []int, first []byte, lastNL int64, err error) {
+func scanLinesCached(path string, fh *os.File, st os.FileInfo) (starts []int64, notif []notifSeed, bash, ultracode, background, plan []int, first []byte, lastNL int64, err error) {
 	size, ino := st.Size(), inode(st)
 	e := scanEntryFor(path, time.Now())
 	e.mu.Lock()
@@ -128,7 +130,7 @@ func scanLinesCached(path string, fh *os.File, st os.FileInfo) (starts []int64, 
 	scanned, err := scanBlocksRange(fh, &s, from, size)
 	if err != nil {
 		e.idx = nil
-		return nil, nil, nil, nil, nil, nil, 0, err
+		return nil, nil, nil, nil, nil, nil, nil, 0, err
 	}
 	e.idx = nil
 	if scanned == size {
@@ -260,6 +262,25 @@ func scanBlocksRange(fh *os.File, s *scanState, from, size int64) (int64, error)
 				i += j + 1
 			}
 		}
+		if claude { // a Codex rollout's plan is not Meta.trackPlan's (codex_plan.go)
+			for _, m := range seedPlanMarkers {
+				for i := 0; ; {
+					j := bytes.Index(data[i:], m)
+					if j < 0 || int64(i+j) >= own {
+						break
+					}
+					at := i + j
+					i = at + 1
+					if m[0] != '_' && at > 0 && data[at-1] != '"' {
+						continue // a tool's name is quoted: this is a word in some text
+					}
+					if bytes.Equal(m, seedTaskTool) && !slices.ContainsFunc(seedTaskTools, func(rest []byte) bool { return bytes.HasPrefix(data[at+len(m):], rest) }) {
+						continue // another name starting with "Task"
+					}
+					hits = append(hits, scanHit{off: off + int64(at), plan: true})
+				}
+			}
+		}
 		sort.SliceStable(hits, func(i, j int) bool { return hits[i].off < hits[j].off })
 		s.hits = append(s.hits, hits...)
 		for i := int64(0); i < own; {
@@ -278,7 +299,7 @@ func scanBlocksRange(fh *os.File, s *scanState, from, size int64) (int64, error)
 }
 
 // scanFinish turns a scan's findings into scanLines' results. starts and the line lists are the caller's own.
-func scanFinish(fh *os.File, s scanState) (starts []int64, notif []notifSeed, bash, ultracode, background []int, first []byte, lastNL int64, err error) {
+func scanFinish(fh *os.File, s scanState) (starts []int64, notif []notifSeed, bash, ultracode, background, plan []int, first []byte, lastNL int64, err error) {
 	lastNL = s.starts[len(s.starts)-1]
 	starts = s.starts[:len(s.starts)-1] // the last entry is where the line still being written (or nothing) starts
 	for _, h := range s.hits {
@@ -286,7 +307,11 @@ func scanFinish(fh *os.File, s scanState) (starts []int64, notif []notifSeed, ba
 			break
 		}
 		line := sort.Search(len(starts), func(i int) bool { return starts[i] > h.off }) // 1-based line holding h
-		if h.background {
+		if h.plan {
+			if len(plan) == 0 || plan[len(plan)-1] != line {
+				plan = append(plan, line)
+			}
+		} else if h.background {
 			if len(background) == 0 || background[len(background)-1] != line {
 				background = append(background, line)
 			}
@@ -313,5 +338,5 @@ func scanFinish(fh *os.File, s scanState) (starts []int64, notif []notifSeed, ba
 			notif = append(notif, notifSeed{line, h.id})
 		}
 	}
-	return starts, notif, bash, ultracode, background, s.first, lastNL, nil
+	return starts, notif, bash, ultracode, background, plan, s.first, lastNL, nil
 }

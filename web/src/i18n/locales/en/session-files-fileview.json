@@ -57,6 +57,7 @@
   "file_changed_detail": "The file changed between pages. Reload it to read from the beginning.",
   "markdown_anchor_lost": "Couldn't find the original passage with confidence. You can still read it in the comment.",
   "reload": "Reload file",
+  "file_history": "File history",
   "read_incomplete": "The file could not be read completely. Try again or reload it.",
   "download_failed": "Couldn't download this file: {error}"
 }

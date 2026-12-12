@@ -68,4 +68,7 @@
     <string name="chat_topics_todo_unknown">ToDoの状態不明</string>
     <string name="chat_topics_action_failed">議題を更新できませんでした</string>
     <string name="chat_topics_conflict_reloaded">別の場所で更新されました。最新版を表示しています。</string>
+    <string name="chat_layout_new_chat">新しいチャット</string>
+    <string name="chat_layout_knowledge">ナレッジ</string>
+    <string name="chat_saved_prompt_fill_draft">「%1$s」を下書きに入力</string>
 </resources>

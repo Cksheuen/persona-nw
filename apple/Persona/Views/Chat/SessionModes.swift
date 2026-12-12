@@ -53,6 +53,13 @@ nonisolated enum SessionModes {
     /// Levels for something not started yet: auto starts without --effort, which is what Use Launcher's already does.
     static let startEffortLevels = effortLevels.filter { $0.id != "auto" }
 
+    /// Display option for any server-supplied effort ID (covering minimal..ultra, plus a safe fallback for unknown IDs).
+    static func startEffortOption(_ id: String) -> Option {
+        codexEffortLevels.first { $0.id == id }
+            ?? effortLevels.first { $0.id == id }
+            ?? Option(id: id, title: id, detail: "", symbol: Theme.Icon.effort)
+    }
+
     /// Every mode for an assistant conversation (the main one too, new or running): the node restarts its Claude in
     /// Allow Everything (#2416), so the option doesn't say "only when new".
     static let assistantModes = permissionModes.map { o in
@@ -627,7 +634,11 @@ struct SessionModeBar: View {
 /// The shell composer's model menu for a running conversation (#1091): the model (a choice where Claude Code takes
 /// `/model`, otherwise the one it runs), the effort, and the permission mode a level down. Effort and mode are the same
 /// choices as the `SessionModeBar` used above platform composers.
-struct SessionModesMenu: View {
+///
+/// The composer draws it in a view graph of its own (`ComposerModesMenu`, #29052), given a new one only when it is not
+/// equal to the one open: so its body reads nothing observed. The composer hands in the session and what else it shows
+/// (`shown`); the session is compared without what a working agent's pushes change several times a second (`drawn`).
+struct SessionModesMenu: View, Equatable {
     @Environment(AppModel.self) private var model
     let key: SessionKey
     var session: Session?
@@ -652,6 +663,99 @@ struct SessionModesMenu: View {
     var pick: ((String) -> Void)? = nil
     /// Opens the running Agent engine switch sheet (Claude Code ↔ Codex) when eligible via `SwitchAccess`.
     var switchAgent: (() -> Void)? = nil
+    /// What the menu shows from the app besides the session, read by the composer (`Shown.read`).
+    var shown = Shown()
+
+    /// What the menu shows from the app besides the session. Read where the menu is made, so a change to any of it
+    /// makes a menu that is not equal to the open one.
+    nonisolated struct Shown: Equatable, Sendable {
+        /// The launcher's list the model rows come from (`RunningModelLists`); nil: not read, or the session can't switch.
+        var models: [AgentModel]? = nil
+        /// A Speed change is on its way (`AppModel.serviceTierChanges`).
+        var changingSpeed = false
+        /// A running engine switch can be cancelled.
+        var cancelsSwitch = false
+        /// Keep Current Effort is offered for the current effort (`AppModel.canKeepOutboxEffort`).
+        var keepsEffort = false
+        /// Claude Code's ultracode switch and its words; nil where the chat does not offer it.
+        var ultracode: UltracodeMenuSection.Shown? = nil
+
+        @MainActor static func read(_ model: AppModel, key: SessionKey, session: Session?) -> Shown {
+            var shown = Shown(models: RunningModelLists.shared.models(key, session),
+                              changingSpeed: model.serviceTierChanges.contains(key),
+                              keepsEffort: session?.effort.map { model.canKeepOutboxEffort(key, effort: $0) } ?? false,
+                              ultracode: UltracodeMenuSection.shown(model, key: key, session: session))
+            #if canImport(PersonaAgentSwitch)
+            shown.cancelsSwitch = model.agentSwitch.viewState(for: key)?.canCancel == true
+            #endif
+            return shown
+        }
+    }
+
+    /// Equal while it draws and offers the same. The closures count only by whether there is one, so an open menu keeps
+    /// the ones it was made with: they must not capture the session or anything read from it (the page's `requestMode`
+    /// and the sheets they open read the session when they run), or a pick would act on what the session was then.
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.key == b.key && a.picksModel == b.picksModel && a.setsModes == b.setsModes && a.setsEffortOnly == b.setsEffortOnly
+            && a.mainConversation == b.mainConversation && a.assistantModelName == b.assistantModelName
+            && (a.otherModel == nil) == (b.otherModel == nil) && (a.assistantPick == nil) == (b.assistantPick == nil)
+            && (a.pick == nil) == (b.pick == nil) && (a.switchAgent == nil) == (b.switchAgent == nil)
+            && a.shown == b.shown && drawn(a.session) == drawn(b.session)
+    }
+
+    /// The session as the menu sees it: without what a working agent's pushes change all the time (its last line and
+    /// times, activity, context, steps, counts) and where it works (folder, branch, worktree, which can move mid-turn),
+    /// none of which the menu draws or acts on. Its model, effort, modes, state, capabilities and ultracode stay.
+    nonisolated static func drawn(_ session: Session?) -> Session? {
+        guard var s = session else { return nil }
+        s.rev = nil
+        s.title = ""
+        s.cwd = ""
+        s.workspaceCWD = nil
+        s.repoRoot = nil
+        s.worktree = nil
+        s.branch = nil
+        s.updatedAt = nil
+        s.lastText = nil
+        s.stateSince = nil
+        s.seenAt = nil
+        s.view = nil
+        s.activity = nil
+        s.activityAt = nil
+        s.activitySummary = nil
+        s.activityOriginal = nil
+        s.contextTokens = nil
+        s.contextWindow = nil
+        s.promptCache = nil
+        s.checklist = nil
+        s.work = nil
+        s.compaction = nil
+        s.queued = nil
+        s.queuedRelayed = nil
+        s.undelivered = nil
+        s.background = nil
+        s.backgroundWaiting = false
+        s.backgroundWorking = false
+        s.backgroundStalledSince = nil
+        s.listWaiting = nil
+        s.listBackgroundCount = nil
+        s.listRunningSubagents = nil
+        s.listRunningWorkflows = nil
+        s.listBackgroundTasksCount = nil
+        s.listWorkflowProgress = nil
+        s.subagents = nil
+        s.workflows = nil
+        s.children = nil
+        s.ports = nil
+        s.loop = nil
+        s.goal = nil
+        s.asks = nil
+        s.awaitsReply = false
+        s.pendingInteractions = 0
+        s.suggestion = nil
+        s.suggestionRisky = false
+        return s
+    }
 
     /// The button's title for this conversation; the effort carries the workflow mark while ultracode is on (#1307).
     static func title(_ session: Session?, setsModes: Bool) -> SessionModes.ComposerTitle? {
@@ -670,7 +774,7 @@ struct SessionModesMenu: View {
         let effort = session?.effort
         let speedOptions = SessionModes.speedOptions(session, mainConversation: mainConversation)
         let selectedSpeed = session?.serviceTier ?? ""
-        let changingSpeed = model.serviceTierChanges.contains(key)
+        let changingSpeed = shown.changingSpeed
         // The modes an agent that is not Claude Code's lists (#8261): its own approval and Allow Everything, a switch both ways.
         let listsModes = !setsModes && session?.canSwitchListedModes == true
         // Allow Everything is said here, not on the composer's button (#1117). First: a menu opening upward from the button puts
@@ -680,7 +784,7 @@ struct SessionModesMenu: View {
         }
         Section("Model [Assistant View c98e11]") {
             if picksModel {
-                let list = RunningModelLists.shared.models(key, session)
+                let list = shown.models
                 // First, next to the button the menu opens up from: a launcher's list can be long enough to scroll
                 // (#3754), and the last item would be out of reach at the far end.
                 if let otherModel {
@@ -745,7 +849,7 @@ struct SessionModesMenu: View {
                     Label { Text("Switch Agent…") } icon: { ThemedIcon(Theme.Icon.switchAgents) }
                 }
                 .accessibilityIdentifier("sessionModes.switchAgent")
-                if model.agentSwitch.viewState(for: key)?.canCancel == true {
+                if shown.cancelsSwitch {
                     Button(role: .destructive) {
                         Task { await model.cancelAgentSwitch(key) }
                     } label: {
@@ -779,13 +883,13 @@ struct SessionModesMenu: View {
         if setsModes || setsEffortOnly {
             // Claude Code's ultracode (#1307): its own switch under the effort, not a level of it (declared before it where
             // the menu lists its items the other way round, `UltracodeMenuSection.leadsEffort`).
-            if UltracodeMenuSection.leadsEffort { UltracodeMenuSection(key: key, session: session) }
+            if UltracodeMenuSection.leadsEffort, let u = shown.ultracode { UltracodeMenuItems(key: key, shown: u) }
             Section("Thinking Effort") { // switches, so the title is drawn (#4322, `MenuChoice`)
                 let effortChange = SessionModes.effortChange(session)
                 if let effortChange {
                     Label(effortChange.spoken, systemImage: effortChange.symbol)
                 }
-                if let effort, effortChange != nil || model.canKeepOutboxEffort(key, effort: effort) {
+                if let effort, effortChange != nil || shown.keepsEffort {
                     Button("Keep Current Effort") { Task { await model.keepCurrentEffort(key, effort: effort) } }
                 }
                 ForEach(SessionModes.effortOptions(session)) { o in
@@ -794,7 +898,7 @@ struct SessionModesMenu: View {
                     }
                 }
             }
-            if !UltracodeMenuSection.leadsEffort { UltracodeMenuSection(key: key, session: session) }
+            if !UltracodeMenuSection.leadsEffort, let u = shown.ultracode { UltracodeMenuItems(key: key, shown: u) }
         } else if session?.sourceKind == Launcher.claudeDesktopSource {
             Section("Thinking Effort") {
                 Text(SessionModes.effortLabel(effort) ?? String(localized: "Unknown [Session Modes 4d8c1c]"))

@@ -23,7 +23,13 @@ func reclaimWorkspace(t *testing.T, layout repository.Layout, upstreams ...strin
 	stubProcesses(t, func(context.Context, string) (bool, error) { return false, nil })
 	n, host, home := herdrNode(t)
 	host.reply("session.snapshot", snapshot(nil, nil, nil, nil))
-	req := taskworkspace.Request{WorkspaceID: "ws_reclaim", OperationID: "op_reclaim", Plan: workspacePlan(t, resolved(t, home), layout, upstreams...)}
+	plan := workspacePlan(t, resolved(t, home), layout, upstreams...)
+	// The Manager sends back the plan the node resolved: it names the node's home as the node spells it and only the
+	// workspace paths as they are on disk, which differ where home is under a link (/tmp on macOS).
+	if own := n.resolveWorkspacePlan(plan.Source).Plan; own != nil {
+		plan = *own
+	}
+	req := taskworkspace.Request{WorkspaceID: "ws_reclaim", OperationID: "op_reclaim", Plan: plan}
 	ready := workspaceCall(t, n, "prepare", req)
 	if ready.State != "ready" || ready.Error != nil {
 		t.Fatalf("prepare: %+v", ready)

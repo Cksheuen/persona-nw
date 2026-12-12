@@ -43,6 +43,7 @@ var strippedRelayHeaders = []string{
 	"Authorization", "Cookie", "X-Persona-Csrf", compat.HeaderName("X-Persona-CSRF"),
 	assistantwire.RoleHeader, assistantwire.ExtensionHeader, assistantwire.AdminHeader,
 	assistantwire.DeviceNameHeader, assistantwire.DeviceIDHeader, assistantwire.ClientHeader, assistantwire.PersonHeader,
+	assistantwire.UIPlacementHubHeader,
 }
 
 // forwardHTTP passes r on to manager id as http.request and writes its answer.
@@ -75,12 +76,21 @@ func readRelayed(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 }
 
 func relayLimit(r *http.Request) int64 {
+	if isUIPlacementsRoute(r.Pattern) {
+		return assistantwire.UIPlacementBodyMax
+	}
 	if r.Method == http.MethodPost {
 		switch r.URL.Path {
 		case assistantwire.StarredImportPath, assistantwire.StarredImportPreviewPath:
 			return assistantwire.StarredImportBodyMax
 		case assistantwire.AiSearchPath:
 			return assistantwire.AiSearchBodyMax
+		case assistantwire.ModelOverrideResetPath:
+			return assistantwire.ModelOverrideResetBodyMax
+		case assistantwire.ModelOverrideRestorePath:
+			return assistantwire.ModelOverrideRestoreBodyMax
+		case assistantwire.ModelSwitchAllPath:
+			return assistantwire.ModelSwitchAllBodyMax
 		}
 	}
 	return busHTTPLimit
@@ -347,6 +357,9 @@ func (h *Hub) relayHTTP(w http.ResponseWriter, r *http.Request, id string, send,
 	}
 	for _, name := range strippedRelayHeaders {
 		hdr.Del(name)
+	}
+	if isUIPlacementsRoute(r.Pattern) {
+		hdr.Set(assistantwire.UIPlacementHubHeader, h.hubID())
 	}
 	ctx := r.Context()
 	p := principalOf(ctx)

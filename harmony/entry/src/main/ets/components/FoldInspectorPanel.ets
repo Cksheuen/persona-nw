@@ -1,3 +1,4 @@
+import { WorkspacePlacementTabs } from './WorkspacePlacementTabs';
 import { LengthMetrics } from '@kit.ArkUI';
 import { Colors } from '../design/Colors';
 import { ButtonStyles } from '../design/Controls';
@@ -1108,29 +1109,6 @@ export struct FoldInspectorPanel {
     }.width('100%').layoutWeight(1).scrollBar(BarState.Off)
   }
 
-  @Builder embeddedToolPill(labelKey: string, tab: number, identity: string) {
-    Button({ type: ButtonType.Capsule }) {
-      Text(tr(labelKey))
-        .fontSize(Tokens.typeSize('label', this.isCompactPane))
-        .minFontScale(Tokens.typeMinScale('label'))
-        .maxFontScale(Tokens.typeMaxScale('label'))
-        .fontWeight(this.embeddedToolsTab === tab ? FontWeight.Bold : FontWeight.Medium)
-        .fontColor(this.embeddedToolsTab === tab ? Colors.link : Colors.secondary)
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-    }
-    .constraintSize({ minHeight: 28 })
-    .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-    .responseRegion({ x: 0, y: -8, width: '100%', height: Tokens.controlBar })
-    .backgroundColor(this.embeddedToolsTab === tab ? Colors.needsWash : Colors.control)
-    .onClick(() => {
-      Haptics.selection();
-      this.embeddedToolsTab = tab;
-      this.embeddedWorkspace?.selectTab(tab);
-    })
-    .id(identity)
-  }
-
   @Builder codeTabContent() {
     if (this.selectedSession()?.kind === 'session' && this.selectedSession()?.machine) {
       Column({ space: Tokens.spaceSm }) {
@@ -1141,11 +1119,13 @@ export struct FoldInspectorPanel {
           alignContent: FlexAlign.Center,
           space: { main: LengthMetrics.vp(Tokens.spaceSm), cross: LengthMetrics.vp(Tokens.spaceXs) }
         }) {
-          Row({ space: Tokens.spaceSm }) {
-            this.embeddedToolPill('files', 0, 'fold.workbench.code.files')
-            this.embeddedToolPill('git', 1, 'fold.workbench.code.git')
-            this.embeddedToolPill('terminal', 2, 'fold.workbench.code.terminal')
-          }
+          WorkspacePlacementTabs({
+            model: this.activeOwner(), formFactor: 'regular', selectedTab: this.embeddedToolsTab, compact: this.isCompactPane,
+            onSelect: (tab: number) => {
+              this.embeddedToolsTab = tab;
+              this.embeddedWorkspace?.selectTab(tab);
+            }
+          })
           Row({ space: Tokens.spaceSm }) {
             if (this.canDetachCode) {
               Button({ type: ButtonType.Capsule }) {
@@ -1266,7 +1246,7 @@ export struct FoldInspectorPanel {
         } else {
           Column() {
             SessionTools({
-              model: this.activeOwner(),
+              model: this.activeOwner(), placementFormFactor: 'regular',
               initialTab: this.embeddedToolsTab,
               compactHeader: true,
               onWorkspaceReady: (ws: SessionWorkspace | undefined) => {

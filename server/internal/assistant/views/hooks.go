@@ -51,3 +51,12 @@ func (c *Component) PagesPreempted() int64 { return c.pages.preempted.Load() }
 // ViewActionWaits are the card actions' retry waits (view_actions.go): the tick, which the root's wake-up test
 // lengthens so only a wake-up retries, and the give-up age, which its expiry tests date their actions past.
 func ViewActionWaits() (tick, giveUp *time.Duration) { return &viewActionTick, &viewActionGiveUp }
+
+// The bounds of the view errors one message tells (view_errors.go): how many replies, how many problems in all, and
+// the runes of one problem. The root's TestContextViewErrorsAreBounded holds what the Service's Context tells to them;
+// production code reads the component's own unexported names.
+const (
+	ViewErrorRepliesPerMessage = viewErrorReplies
+	ViewErrorLinesPerMessage   = viewErrorLines
+	ViewErrorRunesPerLine      = viewErrorRunes
+)

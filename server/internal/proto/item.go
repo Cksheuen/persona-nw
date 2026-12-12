@@ -49,6 +49,9 @@ type Fold struct {
 	ThroughSeq int                `json:"through_seq"`
 	ThroughID  string             `json:"through_id"`
 	Tasks      []FoldTaskSnapshot `json:"tasks,omitempty"`
+	// PlanSnapshot: the plan as the run's last call that changed it left it (Item.PlanSnapshot of that call's result),
+	// so a chat draws it without opening the run. Absent when no call of the run changed the plan, and from older nodes.
+	PlanSnapshot *PlanSnapshot `json:"plan_snapshot,omitempty"`
 	// Images: the images the run's calls looked at, in order (FoldImage): a chat shows its turn's under the answer
 	// without opening the run.
 	Images []FoldImage `json:"images,omitempty"`
@@ -259,6 +262,11 @@ type Item struct {
 	// Outcome: what a tool_result's call came to (status, exit code, patch, git…), set by the node from the
 	// runtime's record; absent on other items and from older nodes (ToolOutcome).
 	Outcome *ToolOutcome `json:"outcome,omitempty"`
+	// PlanSnapshot: the agent's whole plan right after this tool_result's call changed it (TodoWrite, Claude Code's task
+	// tools, Claude Desktop's plan), counted by the node from the whole transcript with the rules that make
+	// Session.plan (docs/integrations/agent-goal.md "Plan", #29553). Absent on other items, on a call that changed
+	// nothing, and from older nodes.
+	PlanSnapshot *PlanSnapshot `json:"plan_snapshot,omitempty"`
 	// ClientMsgID: this item came from the message an app sent with this client_msg_id (session.send): its words,
 	// its pictures, or the notice it became (/compact). Set by the node, which ties the transcript's line to the send
 	// (node/echo.go); absent for anything else and from older nodes. docs/protocol/protocol.md "Matching pending messages".

@@ -118,7 +118,7 @@ describe("the request", () => {
   it("says when the hub or the device cannot", () => {
     expect(rewindFailure(new ApiError(404, "not found", {}))).toContain("不支持回退");
     expect(rewindFailure(new ApiError(403, "forbidden", {}))).toContain("完整权限");
-    expect(rewindFailure(new ApiError(409, "这台机器上的 personad 太旧", { code: "node_outdated" }))).toContain("太旧");
+    expect(rewindFailure(new ApiError(409, "这台电脑上的 Persona 太旧，还不会回退会话，需要重新部署", { code: "node_outdated" }))).toContain("太旧");
   });
 
   it("tells whether the files went back", () => {

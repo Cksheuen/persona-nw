@@ -24,5 +24,6 @@
   "make_leader_confirm_detail": "The chat moves to Pinned and no longer appears in Recent.",
   "end_leader_confirm": "Confirm Unpin",
   "end_leader_confirm_detail": "The chat returns to Recent. Its open tasks go back to the main chat's supervision; nothing is closed or deleted.",
-  "move_to_direction": "Move to direction…"
+  "move_to_direction": "Move to direction…",
+  "open_in_new_tab": "Open in new tab"
 }

@@ -1,7 +1,6 @@
 package node
 
 import (
-	"cmp"
 	"maps"
 	"os"
 	"path/filepath"
@@ -15,10 +14,17 @@ import (
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 const offlineWindow = 7 * 24 * time.Hour
+
+// spaceOfflineWindow keeps Space-directory transcripts readable longer than ordinary workspace sessions. They are
+// counted in their own bucket below, so a busy coding-agent machine cannot crowd them out of the others' budget.
+const spaceOfflineWindow = 30 * 24 * time.Hour
+
+// maxSpaceOffline bounds the separate Space bucket. The manager's keep set is checked before either window/cap and
+// can protect up to its own larger bound; this cap only applies to unkept Space transcripts.
+const maxSpaceOffline = 100
 
 const (
 	// offlineCacheTTL is how long the offline transcript list is reused on a normal machine.
@@ -220,6 +226,7 @@ func (n *Node) scanOffline() []proto.Session {
 		// the session it came from, a scheduled task's earlier runs under its newest): counted apart, so they do not
 		// take the places of the sessions the sidebar lists at the top level (#15279).
 		desktopFolded
+		spaceOnes // transcripts whose directory is inside a Space: outside the others' 80 and held for 30 days
 	)
 	type cand struct {
 		path  string
@@ -231,13 +238,12 @@ func (n *Node) scanOffline() []proto.Session {
 	n.mu.Lock()
 	forked := maps.Clone(n.forked) // "Branch to New Chat"'s copies (fork.go)
 	n.mu.Unlock()
-	own := n.lazyOwnPersona() // this node's assistant directories, under every spelling of its data directory (#22961)
-	persona := n.personaProjectDirs()
 	unlisted := n.runtimes.unlistedTranscripts() // sessions of a runtime's own that it no longer lists (runtimeunlisted.go)
 	// The desktop app's sessions as its sidebar lists them (claudedesktop.go).
 	desktop := readClaudeDesktopIndex(n.home)
 	desktopProjects := map[string]string{}
 	ownedOnly := n.personaStartedSessionsOnly.Load()
+	elig := n.newEligCtx(keep, forked, unlisted, desktop)
 	for _, p := range files {
 		id := strings.TrimSuffix(filepath.Base(p), ".jsonl")
 		if !validID(id) || n.isRoundFork(id) {
@@ -253,23 +259,32 @@ func (n *Node) scanOffline() []proto.Session {
 		}
 		// In the desktop app's sidebar: listed however long it has been quiet, and however little it says yet.
 		inDesktop := desktop.listed(id)
-		if !inDesktop && (time.Since(st.ModTime()) > offlineWindow ||
+		age := time.Since(st.ModTime())
+		if !inDesktop && (age > spaceOfflineWindow ||
 			(st.Size() < 2048 && !forked[id] && (!ownedOnly || !n.state.ownsLaunch(id)))) {
 			continue
 		}
-		if own().assistantProject(filepath.Base(filepath.Dir(p))) {
-			cands = append(cands, cand{p, st, assistants})
+		// Whether p is this node's own assistant conversation, another platform's run (agentfilters.go) or a
+		// program's one-shot run (`claude -p`, claude_oneshot.go) — those go before the newest are counted: hundreds
+		// a day would crowd out the user's own, unless the desktop app's sidebar lists the transcript: a session New
+		// Agent starts there is written by `claude -p` and taken over by the app (claudedesktop_new.go), and says
+		// only sdk-cli until the app ends a turn in it (#15522). agent_session_eligible.go.
+		base := filepath.Base(filepath.Dir(p))
+		assistant, ok := n.claudeCandidateAllowed(elig, id, base, p, st, inDesktop)
+		if !ok {
 			continue
 		}
-		// Another platform's runs (agentfilters.go) go before the newest are counted: hundreds a day would crowd out
-		// the user's own. So do a program's one-shot runs (`claude -p`, claude_oneshot.go), unless the desktop app's
-		// sidebar lists the transcript: a session New Agent starts there is written by `claude -p` and taken over by the
-		// app (claudedesktop_new.go), and says only sdk-cli until the app ends a turn in it (#15522).
-		if !forked[id] && n.agentFiltered("claude", p) {
-			continue
-		}
-		if !forked[id] && !unlisted[id] && !inDesktop && n.oneShotRun(id, filepath.Base(filepath.Dir(p)), p, st, persona) {
-			continue
+		assistantSpace := false
+		if assistant {
+			dir := n.assistantDirOfProject(base)
+			if dir == "" && !healthSpaceProject(base) || dir != "" && !identity.InSpace(dir) {
+				if !inDesktop && age > offlineWindow {
+					continue // the assistant's own quiet transcripts keep their existing window
+				}
+				cands = append(cands, cand{p, st, assistants})
+				continue
+			}
+			assistantSpace = true // built-in/current/legacy Health and health-m-<id> directories
 		}
 		if inDesktop { // counted on their own: they neither take the others' 80 nor are pushed out by them
 			count := desktopOnes
@@ -279,13 +294,45 @@ func (n *Node) scanOffline() []proto.Session {
 			cands = append(cands, cand{p, st, count})
 			continue
 		}
-		cands = append(cands, cand{p, st, others})
+		// For transcripts older than the ordinary window, avoid opening every coding workspace just to classify it.
+		// Node state can decide directly; otherwise only a project that can encode a Space directory needs a head read.
+		if age > offlineWindow {
+			if n.state != nil {
+				if state, ok := n.state.get(id); ok && state.Cwd != "" {
+					if !identity.InSpace(state.Cwd) {
+						continue
+					}
+					cands = append(cands, cand{p, st, spaceOnes})
+					continue
+				}
+			}
+			if !assistantSpace && !spaceProjectPossible(base) {
+				continue
+			}
+		}
+		// A Space directory is known from the transcript's start/current directory, not from the lossy encoded
+		// project name. Read the cached meta before applying the ordinary seven-day cutoff so a 7–30 day old Space
+		// conversation is neither dropped nor charged to the others' budget.
+		m := n.meta(p, st)
+		cwd := m.cwd
+		if cwd == "" {
+			cwd = m.start
+		}
+		inSpace := identity.InSpace(n.assistantHome(id, cwd))
+		if age > offlineWindow && !inSpace {
+			continue
+		}
+		count := others
+		if inSpace {
+			count = spaceOnes
+		}
+		cands = append(cands, cand{p, st, count})
 	}
 	// Newest first, and only what is listed counts: a session the filters below leave out (a blocked or out-of-scope
 	// directory, a probe that never said anything, an older copy) took one of the 80 and pushed a listed one out.
 	sort.SliceStable(cands, func(i, j int) bool { return cands[i].st.ModTime().After(cands[j].st.ModTime()) })
 	limit := [...]int{others: 80, assistants: maxAssistantOffline, keptOnes: len(cands), desktopOnes: maxDesktopOffline,
-		desktopFolded: maxDesktopFolded}
+		desktopFolded: maxDesktopFolded, spaceOnes: maxSpaceOffline}
 	var counted, ownedCounted [len(limit)]int
 	listed := map[string]bool{}
 	shown := map[string]bool{} // what the desktop app's rules look at: rows are left out before they are counted
@@ -303,49 +350,11 @@ func (n *Node) scanOffline() []proto.Session {
 			continue
 		}
 		m := n.meta(c.path, c.st)
-		if isLauncherCheckRun(c.path, m) {
-			continue // a launcher health check's run, a hundred a day on each computer: no session of the user's (#2959)
-		}
-		if m.surface == transcript.SurfaceDesktop && !keep[id] && !forked[id] && desktop.gone(id, c.st.ModTime()) {
-			continue // a session deleted in the desktop app: its entry is gone, its transcript stays (claudedesktop.go, #8314)
-		}
-		// Where the session is: an assistant conversation's start directory, before the filters look at it. A desktop
-		// app's session whose transcript says nothing yet (it just began, or went on in a new transcript) has the
-		// directory and the title its entry gives.
-		title, cwd := m.title, m.cwd
-		if about, ok := desktop.about[id]; ok {
-			title, cwd = cmp.Or(title, about.title), cmp.Or(cwd, about.cwd)
-		}
-		cwd = n.assistantHome(id, cwd)
-		if c.count == assistants && !identity.IsAssistantDir(cwd) && !identity.InSpace(cwd) {
-			base := filepath.Base(filepath.Dir(c.path))
-			if dir := n.assistantDirOfProject(base); dir != "" {
-				cwd = dir
-			} else if !isMeetingRoomProject(base) {
-				if strings.HasSuffix(base, "-health") {
-					cwd = identity.HealthDir(n.home)
-				} else if strings.HasSuffix(base, "-assistant") {
-					cwd = identity.AssistantDir(n.home)
-				}
-			}
-		}
-		if !n.sessionScopeAllows(cwd) {
-			continue
-		}
-		// Another Persona's assistant conversation on this computer: its own node lists it to its own hub (#22961).
-		if n.foreignAssistantRow(id, "", cwd, own) {
-			continue
-		}
-		// A blocked Agent folder never takes the assistant's own conversations or the sessions the hub keeps out, at
-		// rest as in the live list (sessions.go); a blocked Claude config folder still does here.
-		if n.restBlocked(id, cwd, keep) {
-			continue
-		}
-		// Sessions that never produced output (hook probes): small files read whole with no title and no words. A bigger
-		// one only had its tail read, and a tail of tool calls under one huge line says nothing; the main conversation is
-		// listed whatever its tail holds. Dropping it left the app and the web with no session for the main chat, and its composer
-		// disabled (#1163: its last turn stopped mid tool call, under a 377 KB line).
-		if m.lastText == "" && m.lastTextAt.IsZero() && m.title == "" && !keep[id] && !forked[id] && c.count != desktopOnes && c.count != desktopFolded && c.st.Size() <= quickTail {
+		// Whether the transcript belongs in this node's Agent work at all, and where it is listed: a launcher health
+		// check's run, a session deleted in the desktop app, a directory outside this node's scope or blocked, and
+		// another Persona's assistant conversation on this computer are all left out here (agent_session_eligible.go).
+		title, cwd, ok := n.claudeAgentEligible(elig, id, c.path, c.st, m, c.count == assistants || c.count == spaceOnes, c.count == desktopOnes || c.count == desktopFolded)
+		if !ok {
 			continue
 		}
 		n.setPath(id, c.path)
@@ -470,6 +479,27 @@ func (n *Node) assistantDirOfProject(base string) string {
 		return identity.HealthDir(n.home)
 	}
 	return ""
+}
+
+// spaceProjectPossible says an encoded Claude projects directory could belong to a Space: a default tracks path, the
+// built-in Health directory, or a manager-named track directory (including a session started in one of its subtrees).
+func spaceProjectPossible(base string) bool {
+	if healthSpaceProject(base) || strings.Contains(base, "-tracks-") {
+		return true
+	}
+	for dir := range identity.TrackDirs() {
+		encoded := projectName(dir)
+		if base == encoded || strings.HasPrefix(base, encoded+"-") {
+			return true
+		}
+	}
+	return false
+}
+
+// healthSpaceProject recognizes current and former Health directory names, including a manager's health-m-<hex>
+// directory and a session started below one. The Claude project name is lossy, so match its encoded path suffixes.
+func healthSpaceProject(base string) bool {
+	return strings.HasSuffix(base, "-health") || strings.Contains(base, "-health-m-")
 }
 
 // assistantHome is the directory session id is listed in at rest: the directory its node record says it started in,

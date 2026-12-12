@@ -922,13 +922,13 @@ func (s *Service) fileDirectionSession(ctx context.Context, ask directionAsk) (d
 			b.mu.Unlock()
 			return directionFilingResult{}, nil, errors.New("direction sessions could not be read")
 		}
-		look.frozen, look.missing = true, nil
+		look.Freeze()
 		p, refusal, err := s.decideDirectionFiling(ctx, ask, directionRecordsOf(b.m), look, now)
-		if missing := slices.Sorted(maps.Keys(look.missing)); len(missing) > 0 && try < directionFilingTries {
+		if missing := look.MissingMachines(); len(missing) > 0 && try < directionFilingTries {
 			b.mu.Unlock()
-			look.frozen = false
+			look.Thaw()
 			for _, machine := range missing {
-				look.list(ctx, machine)
+				look.List(ctx, machine)
 			}
 			continue
 		}

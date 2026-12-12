@@ -7,7 +7,8 @@ import type { AssistantInfo, AutoFreshSegmentSettings } from "../../lib/types";
 import { Button, cx } from "../../ui/atoms";
 import { CompactRowHints, Row, settingsInputClass, Switch } from "./SettingsParts";
 
-const thresholds = ["idle_minutes", "min_compactions"] as const;
+const triggers = ["min_compactions", "max_items", "max_tokens"] as const;
+const thresholds = ["idle_minutes", ...triggers] as const;
 type Threshold = (typeof thresholds)[number];
 type SettingPatch = Partial<Pick<AutoFreshSegmentSettings, "enabled" | Threshold>>;
 
@@ -34,25 +35,36 @@ function AutoFreshSegmentControlForManager({ value, manager, disabled, onSaved }
   const id = useId();
   const title = t("settings-assistantsettings.fresh_section_title");
   const enabled = saving?.enabled ?? value.enabled;
-  const defaults = { idle_minutes: value.idle_minutes_default, min_compactions: value.min_compactions_default };
-  const minimums = { idle_minutes: value.idle_minutes_min, min_compactions: 0 };
+  const fields = thresholds.flatMap((field) => {
+    const current = value[field];
+    const max = value[`${field}_max`];
+    const defaultValue = value[`${field}_default`];
+    if (current === undefined || max === undefined || defaultValue === undefined) return [];
+    return [{ field, current, min: field === "idle_minutes" ? value.idle_minutes_min : 0, max, defaultValue }];
+  });
+  const defaults: SettingPatch = {};
   const patch: SettingPatch = {};
   const invalid = new Set<Threshold>();
-  for (const field of thresholds) {
+  for (const { field, current, min, max, defaultValue } of fields) {
+    defaults[field] = defaultValue;
     const text = draft[field];
     if (text === undefined) continue;
     const number = Number(text);
-    if (!text.trim() || !Number.isInteger(number) || number < minimums[field] || number > value[`${field}_max`]) {
+    if (!text.trim() || !Number.isInteger(number) || number < min || number > max) {
       invalid.add(field);
-    } else if (number !== value[field]) {
+    } else if (number !== current) {
       patch[field] = number;
     }
   }
-  const changed = thresholds.some((field) => patch[field] !== undefined);
-  const block = disabled || saving !== undefined;
+  const changed = Object.keys(patch).length > 0;
+  const allTriggersOff = triggers.every((field) => value[field] === 0);
+  const showThresholds = enabled || allTriggersOff;
+  const noTrigger = invalid.size === 0 && triggers.every((field) => (patch[field] ?? value[field]) === 0);
+  const controlsDisabled = disabled || saving !== undefined;
+  const canSave = !controlsDisabled && changed && invalid.size === 0 && (!enabled || !noTrigger);
 
   const save = async (next: SettingPatch) => {
-    if (block) return;
+    if (controlsDisabled) return;
     setResult(undefined);
     setSaving(next);
     try {
@@ -79,36 +91,40 @@ function AutoFreshSegmentControlForManager({ value, manager, disabled, onSaved }
   return (
     <CompactRowHints.Provider value={false}>
       <Row anchor="auto-fresh-segment" label={title} hint={<span id={id}>{t("settings-assistantsettings.fresh_section_hint")}</span>} wrapLabel wrapHint>
-        <Switch on={enabled} label={title} describedBy={id} disabled={block} onChange={(on) => void save({ enabled: on })} />
+        <Switch on={enabled} label={title} describedBy={id} disabled={controlsDisabled || (!enabled && allTriggersOff)} onChange={(on) => void save({ enabled: on })} />
       </Row>
-      {enabled && thresholds.map((field) => {
+      {showThresholds && fields.map(({ field, current, min, max }) => {
         const label = t(`settings-assistantsettings.fresh_section_${field}`);
-        const max = value[`${field}_max`];
         const hintId = `${id}-${field}`;
         const hint = invalid.has(field)
-          ? t("settings-assistantsettings.fresh_section_range", { min: minimums[field], max })
+          ? t("settings-assistantsettings.fresh_section_range", { min, max })
           : t(`settings-assistantsettings.fresh_section_${field}_hint`);
         return (
           <Row key={field} label={label} hint={<span id={hintId}>{hint}</span>} wrapLabel wrapHint>
             <input
-              type="number" inputMode="numeric" min={minimums[field]} max={max} step={1}
+              type="number" inputMode="numeric" min={min} max={max} step={1}
               aria-label={label} aria-describedby={hintId} aria-invalid={invalid.has(field) || undefined}
-              value={saving?.[field] ?? draft[field] ?? value[field]} disabled={block}
+              value={saving?.[field] ?? draft[field] ?? current} disabled={controlsDisabled}
               onChange={(e) => {
                 setResult(undefined);
                 setDraft({ ...draft, [field]: e.target.value });
               }}
-              onKeyDown={(e) => { if (e.key === "Enter" && changed && !invalid.size) void save(patch); }}
-              className={cx(settingsInputClass, "min-h-11 max-w-24 text-right tabular-nums")}
+              onKeyDown={(e) => { if (e.key === "Enter" && canSave) void save(patch); }}
+              className={cx(settingsInputClass, "min-h-11 text-right tabular-nums", field === "max_tokens" ? "max-w-32" : "max-w-24")}
             />
           </Row>
         );
       })}
-      {enabled && (
+      {showThresholds && noTrigger && (
+        <div role="alert" className="px-4 py-2.5 text-label text-ink-2">
+          {t("settings-assistantsettings.fresh_section_threshold_required")}
+        </div>
+      )}
+      {showThresholds && (
         <div className="flex flex-wrap justify-end gap-2 px-4 py-2.5">
-          <Button className="min-h-11 whitespace-nowrap" disabled={block || (!changed && !invalid.size && thresholds.every((field) => value[field] === defaults[field]))}
+          <Button className="min-h-11 whitespace-nowrap" disabled={controlsDisabled || (!changed && !invalid.size && fields.every(({ current, defaultValue }) => current === defaultValue))}
             onClick={() => void save(defaults)}>{t("settings-assistantsettings.restore_default")}</Button>
-          <Button tone="primary" className="min-h-11 whitespace-nowrap" disabled={block || !changed || invalid.size > 0}
+          <Button tone="primary" className="min-h-11 whitespace-nowrap" disabled={!canSave}
             onClick={() => void save(patch)}>{t("settings-configuration.save")}</Button>
         </div>
       )}

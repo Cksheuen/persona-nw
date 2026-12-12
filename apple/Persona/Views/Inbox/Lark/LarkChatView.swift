@@ -1747,6 +1747,7 @@ struct LarkMessageRow: View {
     @Environment(\.larkReply) private var reply
     @Environment(\.larkDisplay) private var display
     @Environment(\.larkManager) private var manager
+    @Environment(\.inboxQuotePlacement) private var quotePlacement
     @State private var showHistory = false
     @State private var showThread = false
     /// The thread sheet opens with its box focused (Reply on a topic group's thread).
@@ -1888,7 +1889,8 @@ struct LarkMessageRow: View {
     }
 
     private var menu: some View {
-        LarkMessageMenu(message: message, react: react, reply: replyAction, pickReaction: { picking = true }, addPin: addPin,
+        LarkMessageMenu(message: message, react: react, reply: quotePlacement == nil || quotePlacement == .more ? replyAction : nil,
+                        pickReaction: { picking = true }, addPin: addPin,
                         showProfile: openProfile == nil ? nil : { showProfile() }, manager: manager)
     }
 
@@ -1908,6 +1910,14 @@ struct LarkMessageRow: View {
 
     @ViewBuilder private var footer: some View {
         let m = message
+        if quotePlacement == .pinned, let replyAction {
+            Button(action: replyAction) {
+                Label("Quote in Reply", systemImage: Theme.Icon.reply)
+                    .font(Theme.Font.caption)
+            }
+            .buttonStyle(.plain)
+            .tapTargetOutset()
+        }
         let reactions = m.reactions ?? []
         if !reactions.isEmpty && !m.recalled {
             LarkFlowLayout(spacing: 6, lineSpacing: 6, trailing: LarkChatLayout.side(of: m) == .right) {

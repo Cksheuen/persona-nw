@@ -783,7 +783,7 @@ func TestResolveReadonlyCapabilityFiltersSelectBestPair(t *testing.T) {
 }
 
 // A named tier preset that selects a runtime unable to enforce the requested read-only capability must fail
-// closed with launch.runtime.readonly_unsupported and the machine's strong-read-only alternatives (G19), exactly
+// closed with launch.runtime.readonly_unsupported and the machine's strong-read-only alternatives, exactly
 // like an explicit launcher. The preset's pair is the caller's named selection, so the default-layer reroute
 // with a pair_switched_readonly notice must not apply to it.
 func TestResolvePresetNamedReadonlyIncompatiblePairFailsClosed(t *testing.T) {
@@ -935,7 +935,7 @@ func TestResolveUnhealthyPairExcludedFromDefaultCandidates(t *testing.T) {
 	t.Run("explicit unhealthy pair still proceeds for downstream recovery", func(t *testing.T) {
 		// A fully explicit runtime+channel that is unhealthy is intentionally not hard-refused in Resolve: the
 		// downstream launcher-health recovery / placement state machines probe recovery or detour to another
-		// machine (space R2 review round 1, P0). The catalog projection still hides the pair and implicit selection
+		// machine. The catalog projection still hides the pair and implicit selection
 		// switches away from it.
 		facts := factsWithDefaults(t, launch.CapabilityWorkspace(), launch.PromptReadonlyDenied(), emptyDefaults, emptyDefaults, unhealthyClaudeGW)
 		exec := domaintest.Ok(t, launch.NewExecutionDraftBuilder().
@@ -955,7 +955,7 @@ func TestResolveUnhealthyPairExcludedFromDefaultCandidates(t *testing.T) {
 	})
 }
 
-// X6: a native START sign-in / auth-refresh failure is projected by ExecDecl.factsSnapshot as a
+// A native START sign-in / auth-refresh failure is projected by ExecDecl.factsSnapshot as a
 // NotLoggedIn machine flag (models.foldNativeStartAuthFailure writes ExecDecl.channelNotLoggedIn), the same
 // fact an explicit sign-in check records. The existing channelReadyOnMachine / validatePairOnMachine path
 // must then (1) omit the dead channel from the catalog projection, (2) switch a non-pinned default away to a
@@ -963,7 +963,7 @@ func TestResolveUnhealthyPairExcludedFromDefaultCandidates(t *testing.T) {
 // channel with launch.channel.not_logged_in and the healthy alternatives list. Unlike the recoverable
 // unhealthyPairs path (the explicit pass-through subtest above, used by usage_limit / timeout /
 // not_in_terminal), a pinned dead-auth combo is hard-refused here instead of reaching downstream recovery.
-func TestResolveX6StartAuthNotLoggedInChannel(t *testing.T) {
+func TestResolveStartAuthNotLoggedInChannel(t *testing.T) {
 	emptyDefaults := domaintest.Ok(t, launch.NewDefaultsLayerBuilder().Build())
 	deadAgy := mustChannel(t, "native:agy")
 
@@ -1350,7 +1350,7 @@ func factsWithDefaults(
 			launch.NewChannelNameList([]launch.ChannelName{
 				mustChannel(t, "gw-alpha"), mustChannel(t, "native:codex"), mustChannel(t, "native:agy"),
 			}),
-			// X6 shape: a start-auth failure is projected as channelNotLoggedIn while the channel stays in the
+			// Authentication-failure shape: a start-auth failure is projected as channelNotLoggedIn while the channel stays in the
 			// machine's listed channels, exactly as ExecDecl.factsSnapshot emits it.
 			launch.NewChannelNameList(alphaNotLoggedIn),
 		)
@@ -1462,5 +1462,29 @@ func TestResolveExplicitModelLeavesTheDefaultPairOnlyForAPairThatListsIt(t *test
 		if code := domaintest.Fails(t, resolve("claude-opus", codexOffers...)); code != "conflict launch.model.ambiguous" {
 			t.Fatalf("an ambiguous name with Codex offering %d = %q, want conflict launch.model.ambiguous", len(codexOffers), code)
 		}
+	}
+}
+
+// When only runtime is explicit (e.g. runtime="agy") and the default channel is incompatible (e.g. native:codex),
+// a readonly request for a prompt-only runtime with PromptReadonlyDenied must surface readonly_unsupported rather
+// than the stale default channel's channel_unavailable (incompatible) error.
+func TestResolveExplicitNonReadonlyRuntimeWithDefaultChannelReturnsReadonlyUnsupported(t *testing.T) {
+	empty := domaintest.Ok(t, launch.NewDefaultsLayerBuilder().Build())
+	modelDef := domaintest.Ok(t, launch.NewDefaultsLayerBuilder().
+		WithExecution(opt.Some(mustRuntime(t, "codex")), opt.Some(mustChannel(t, "native:codex")), opt.None[launch.ModelQuery](), opt.None[launch.Effort]()).
+		Build())
+	facts := factsWithDefaults(t, launch.CapabilityFull(), launch.PromptReadonlyDenied(), empty, modelDef, nil)
+	exec := domaintest.Ok(t, launch.NewExecutionDraftBuilder().
+		WithRuntime(mustRuntime(t, "agy")).
+		Build())
+	draft := domaintest.Ok(t, launch.NewLaunchDraftBuilder().
+		WithPlacement(launch.NewPlacementMachine(mustMachine(t, "alpha"))).
+		WithExecution(exec).
+		WithCapability(launch.NewCapabilityDraft(opt.Some(launch.CapabilityReadonly()), opt.None[launch.Outbound](), opt.None[launch.Capability]())).
+		Build())
+	got := launch.Resolve(draft, facts)
+	code := domaintest.Fails(t, got)
+	if code != "refused launch.runtime.readonly_unsupported" {
+		t.Fatalf("explicit non-readonly runtime with default codex channel = %q, want refused launch.runtime.readonly_unsupported", code)
 	}
 }

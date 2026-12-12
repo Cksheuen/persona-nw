@@ -117,8 +117,8 @@ async function clickMenu(label: string) {
 }
 async function expectSessionWindow(s = first) {
   await clickMore();
-  expect(document.querySelector('[role="menuitem"]')?.textContent).toBe(t("assistant-taskpanel.open_in_new_window"));
-  await clickMenu(t("assistant-taskpanel.open_in_new_window"));
+  expect(document.querySelector('[role="menuitem"]')?.textContent).toBe(t("conversation-menu.open_in_new_tab"));
+  await clickMenu(t("conversation-menu.open_in_new_tab"));
   expect(newWindow).toHaveBeenLastCalledWith(href({ name: "session", mid: s.machine_id, sid: s.session_id }), "_blank", "noopener");
   expect(newWindow.mock.calls.at(-1)?.[0]).not.toContain("/todos");
 }
@@ -259,16 +259,45 @@ describe("Agent panel new-window destination", () => {
     await expectSessionWindow();
   });
 
+  it("says Open in new window in the desktop app, which has no tabs", async () => {
+    (window as { personaDesktop?: unknown }).personaDesktop = {};
+    try {
+      await open({ kind: "agent", mid: first.machine_id, sid: first.session_id });
+      await clickMore();
+      expect(document.querySelector('[role="menuitem"]')?.textContent).toBe(t("assistant-taskpanel.open_in_new_window"));
+    } finally {
+      delete (window as { personaDesktop?: unknown }).personaDesktop;
+    }
+  });
+
   it("keeps a single-Agent panel's window command first, with only one destructive action on top", async () => {
     const session: Session = { ...first, status: "idle", state: "idle" };
     await open({ kind: "agent", mid: session.machine_id, sid: session.session_id }, task(), [session]);
     await clickMore();
     const labels = () => [...document.querySelectorAll('[role="menuitem"]')].map((row) => row.querySelector("span")?.textContent);
-    const top = [t("assistant-taskpanel.open_in_new_window"), t("chat-chatview.rename"), t("chat-chatview.pin"), t("sidebar.more"), t("agentmenus.close")];
+    const top = [t("conversation-menu.open_in_new_tab"), t("chat-chatview.rename"), t("chat-chatview.pin"), t("sidebar.more"), t("agentmenus.close")];
     expect(labels()).toEqual(top);
     await clickMenu(t("sidebar.more"));
     expect(labels().slice(top.length)).toContain(t("chat-chatview.delete_chat"));
     expect(new Set(labels()).size).toBe(labels().length);
+  });
+
+  it("lists a task Agent's every action in sections, the window command first and Close… last (the user, 2026-12-11)", async () => {
+    await open({ kind: "task", todo: "example-task" }, task(), [first]);
+    await clickMore();
+    const rows = [...document.querySelectorAll<HTMLElement>('[role="menuitem"], [role="presentation"]')]
+      .filter((row) => row.closest('[role="menu"]'));
+    const labels = rows.filter((row) => row.getAttribute("role") === "menuitem").map((row) => row.querySelector("span")?.textContent);
+    const headings = rows.filter((row) => row.getAttribute("role") === "presentation").map((row) => row.textContent);
+    expect(labels[0]).toBe(t("conversation-menu.open_in_new_tab"));
+    expect(labels).not.toContain(t("sidebar.more"));
+    expect(labels.at(-1)).toBe(t("agentmenus.close"));
+    expect(labels.indexOf(t("chat-chatview.interrupt"))).toBeLessThan(labels.indexOf(t("chat-chatview.share")));
+    expect(labels.indexOf(t("chat-chatview.share"))).toBeLessThan(labels.indexOf(t("chat-chatview.export")));
+    expect(labels.indexOf(t("chat-chatview.export"))).toBeLessThan(labels.indexOf(t("chat-chatview.unlink_todo")));
+    expect(labels.indexOf(t("chat-chatview.copy_session_id"))).toBeGreaterThan(labels.indexOf(t("chat-chatview.mute")));
+    expect(headings).toEqual([t("agentmenus.section_conversation"), t("agentmenus.section_organize"), t("agentmenus.developer")]);
+    expect(new Set(labels).size).toBe(labels.length);
   });
 
   it("keeps the open conversation and its focused draft when another task Agent becomes more urgent", async () => {
@@ -329,7 +358,7 @@ describe("Agent panel new-window destination", () => {
   it("opens the task only while the panel has no unreleased Agent to show", async () => {
     await open({ kind: "task", todo: "example-task" }, task([]), []);
     await clickMore();
-    await clickMenu(t("assistant-taskpanel.open_in_new_window"));
+    await clickMenu(t("conversation-menu.open_in_new_tab"));
     expect(newWindow).toHaveBeenCalledExactlyOnceWith(href({ name: "todos", id: "example-task" }), "_blank", "noopener");
   });
 

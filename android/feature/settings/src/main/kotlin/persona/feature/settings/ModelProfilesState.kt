@@ -82,11 +82,14 @@ internal fun profilePickerEffortLevels(
     resolvedEfforts: List<String>?,
     currentEffort: String?,
     purposeKind: String? = null,
+    effortRule: String? = null,
 ): List<String> {
     val agent = profileEffortAgent(providerId, providers, purposeKind)
     val fallback = if (supportsCodexEfforts(agent, purposeKind)) ModelProfileRules.CODEX_EFFORT_LEVELS else ModelProfileRules.EFFORT_LEVELS
-    return filteredEffortLevels(modelId, models, resolvedEfforts, fallback, currentEffort)
-        .filter { acceptsProfileEffort(it, agent, purposeKind) }
+    val levels = filteredEffortLevels(modelId, models, resolvedEfforts, fallback, currentEffort, effortRule)
+    val matched = findAgentModel(modelId, models)
+    if (matched?.effortOptions != null || effortRule != null) return levels
+    return levels.filter { acceptsProfileEffort(it, agent, purposeKind) }
 }
 
 internal data class ModelProfilePurposeDraft(

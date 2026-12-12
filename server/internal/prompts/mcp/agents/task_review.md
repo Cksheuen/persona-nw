@@ -1,4 +1,4 @@
-Review criteria, findings and uncovered scope. Waits: evidence.wake_on or watch/timer. Rules: persona-work references/task-review.md.{{template "shared/proposal_follow_up" .}}{{template "shared/mcp_language" .}}
+Review criteria/findings/scope; evidence.wake_on for replies. Park CI, release, approval or batch waits with evidence.watch (hub checks without a model); use changed, match_any or match_regex. Avoid Monitor/sleep polling; Monitor only for <=10m with changes-only output. Rules: persona-work references/task-review.md.{{template "shared/proposal_follow_up" .}}{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -67,7 +67,7 @@ Review criteria, findings and uncovered scope. Waits: evidence.wake_on or watch/
         "type": "object",
         "required": ["met"],
         "properties": {
-          "criterion": {"type": "string", "description": "Exact text or unique prefix ending in … or ..."},
+          "criterion": {"type": "string", "description": "Exact text or unique prefix + …/..."},
           "index": {"type": "integer", "minimum": 1, "description": "1-based done_when index"},
           "met": {"type": "boolean"},
           "evidence": {"type": "string"},
@@ -77,7 +77,7 @@ Review criteria, findings and uncovered scope. Waits: evidence.wake_on or watch/
     },
     "note": {
       "type": "string",
-      "description": "{{if eq .Lang "en"}}rework: Agent instructions (English); else note{{else if eq .Lang `ja`}}rework は Agent への指示（日本語）、他はメモ{{else}}rework: Agent instructions (Chinese); else note{{end}}"
+      "description": "{{if eq .Lang "en"}}Rework instructions in English; else note{{else if eq .Lang `ja`}}rework は日本語の指示、他はメモ{{else}}Rework instructions in Chinese; else note{{end}}"
     },
     "outcome": {
       "type": "string",
@@ -98,7 +98,6 @@ Review criteria, findings and uncovered scope. Waits: evidence.wake_on or watch/
     },
     "visual_evidence": {
       "type": "object",
-      "description": "visual proof",
       "properties": {
         "screenshots": {"type": "array", "maxItems": 4, "items": {"type": "object"}},
         "metrics": {"type": "array", "maxItems": 8, "items": {"type": "object"}},
@@ -112,7 +111,11 @@ Review criteria, findings and uncovered scope. Waits: evidence.wake_on or watch/
     },
     "until": {
       "type": "string",
-      "description": "duration/RFC3339"
+      "description": "duration/RFC3339; default 2h for unobserved external URLs, otherwise 24h"
+    },
+    "recheck_url_if_approval_required": {
+      "type": "string",
+      "description": "Job URL for timed recheck if watch needs approval. Give until."
     },
     "link": {
       "type": "string"
@@ -134,6 +137,7 @@ Review criteria, findings and uncovered scope. Waits: evidence.wake_on or watch/
         "properties": {
           "label": {"type": "string"},
           "leads_to": {"type": "string", "maxLength": 80},
+          "grants_execute": {"type": "boolean", "description": "Owner card choice allows default writes."},
           "follow_up_message": {
             "type": "object",
             "required": ["channel", "identity", "target", "text"],
@@ -142,8 +146,7 @@ Review criteria, findings and uncovered scope. Waits: evidence.wake_on or watch/
               "identity": {"type": "string", "enum": ["bot"]},
               "target": {"type": "string"},
               "text": {"type": "string"}
-            },
-            "description": "bot send"
+            }
           }
         }
       },
@@ -154,8 +157,7 @@ Review criteria, findings and uncovered scope. Waits: evidence.wake_on or watch/
       "maxLength": 80
     },
     "question_quote": {
-      "type": "string",
-      "description": "Agent question"
+      "type": "string"
     },
     "can_wait": {
       "type": "boolean",
@@ -174,7 +176,7 @@ Review criteria, findings and uncovered scope. Waits: evidence.wake_on or watch/
       "type": "boolean",
       "description": "close silently"
     },
-    "delivery_review_key": { "type":"string", "description":"Latest changed-delivery review request key; preserves owner Pass" },
+    "delivery_review_key": { "type":"string", "description":"Latest changed-delivery key; keeps owner Pass" },
     "user_check": {
       "type": "boolean",
       "description": "owner Pass"
@@ -182,7 +184,7 @@ Review criteria, findings and uncovered scope. Waits: evidence.wake_on or watch/
     "deferred_scope": {
       "type": "string",
       "maxLength": 600,
-      "description": "Accepted only. No follow-up: keep open needs_user unless user_check; otherwise guided rejects, model-led advises."
+      "description": "Accepted only. No follow-up: leave needs_user unless user_check. Guided rejects; model-led advises."
     },
     "follow_up_todo_id": { "type": "string" },
     "reversible": {
@@ -190,7 +192,7 @@ Review criteria, findings and uncovered scope. Waits: evidence.wake_on or watch/
     },
     "evidence": {
       "type": "object",
-      "required": ["kind", "target", "wake", "next_actor"],
+      "required": ["kind", "next_actor"],
       "properties": {
         "kind": {
           "type": "string",
@@ -198,13 +200,12 @@ Review criteria, findings and uncovered scope. Waits: evidence.wake_on or watch/
         },
         "target": {"type": "string", "maxLength": 200},
         "wake": {"type": "string", "maxLength": 600},
-        "next_actor": {"type": "string", "enum": ["external", "internal", "owner"], "description": "internal date: consent; owner: needs_user"},
+        "next_actor": {"type": "string", "enum": ["external", "internal", "owner"], "description": "internal date needs consent; owner: link card by ID or use needs_user"},
         "url": {"type": "string", "maxLength": 2000},
         "interaction_id": {"type": "string", "maxLength": 200},
         "pr_event": {
           "type": "string",
-          "enum": ["merged", "terminal", "terminal_or_review"],
-          "description": "PR wake"
+          "enum": ["merged", "terminal", "terminal_or_review"]
         },
         "watch": {
           "type": "object",
@@ -214,15 +215,16 @@ Review criteria, findings and uncovered scope. Waits: evidence.wake_on or watch/
             "command": {"type": "string", "maxLength": 4096},
             "interval_s": {"type": "integer", "minimum": 60, "default": 300},
             "timeout_s": {"type": "integer", "minimum": 1, "maximum": 120, "default": 30},
-            "trigger": {"type": "string", "enum": ["exit_code", "changed", "match"]},
+            "trigger": {"type": "string", "enum": ["exit_code", "changed", "match", "match_any", "match_regex"]},
             "exit_code": {"type": "integer", "enum": [0, 1]},
-            "match": {"type": "string", "maxLength": 2048}
+            "match": {"type": "string", "maxLength": 2048, "description": "{{template "shared/watch_match" .}}"},
+            "match_any": {"type":"array","minItems":1,"maxItems":32,"items":{"type":"string","minLength":1,"maxLength":2048},"description":"Any literal substring"},
+            "match_regex": {"type":"string","minLength":1,"maxLength":2048,"description":"Go RE2; output <= 1 MiB"}
           },
           "description": "read-only check"
         },
         "deploy_contains": {
           "type": "object",
-          "description": "wake on deploy",
           "required": ["environment", "repository", "commit"],
           "properties": {
             "environment": {"type": "string", "enum": ["local_hub"]},
@@ -240,15 +242,14 @@ Review criteria, findings and uncovered scope. Waits: evidence.wake_on or watch/
             "sent_at": {"type": "string", "format": "date-time"},
             "request": {"type": "string", "maxLength": 600},
             "status": {"type": "string", "enum": ["sent"]}
-          },
-          "description": "sent"
+          }
         },
         "ready": {"type": "boolean", "enum": [true], "description": "PR ready"},
         "wake_on": {
           "type": "object",
           "required": ["source", "chat"],
           "properties": {
-            "source": {"type": "string", "enum": ["lark", "larkx", "larkcli"]},
+            "source": {"type": "string", "enum": ["lark", "larkx", "larkcli", "whatsapp"]},
             "chat": {"type": "string"},
             "thread": {"type": "string"},
             "from": {"type": "array", "items": {"type": "string"}}
@@ -271,7 +272,7 @@ Review criteria, findings and uncovered scope. Waits: evidence.wake_on or watch/
           "description": "exact lark-cli ids"
         }
       },
-      "description": "parked: watch polls; wake_on for replies"
+      "description": "watch, wake_on"
     }
   }
 }

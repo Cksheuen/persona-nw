@@ -2305,7 +2305,7 @@ func allSVGURLsAreLocalFragments(val string) bool {
 		if endRel < 0 {
 			return false
 		}
-		inner := strings.TrimSpace(val[start : start+endRel])
+		inner := strings.TrimSpace(lower[start : start+endRel])
 		if len(inner) >= 2 && ((inner[0] == '"' && inner[len(inner)-1] == '"') || (inner[0] == '\'' && inner[len(inner)-1] == '\'')) {
 			inner = strings.TrimSpace(inner[1 : len(inner)-1])
 		}

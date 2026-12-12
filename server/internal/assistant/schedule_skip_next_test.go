@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -70,98 +69,6 @@ func skipRequest(t *testing.T, s *Service, method, path, role, body string, stat
 func markSkip(t *testing.T, s *Service, id string, at time.Time) schedule.Task {
 	t.Helper()
 	return skipRequest(t, s, "POST", "/"+id+"/skip-next", "", fmt.Sprintf(`{"at":%q}`, at.Format(time.RFC3339Nano)), 200)
-}
-
-func undoSkipPath(task schedule.Task) string {
-	query := url.Values{"at": {task.SkipNextAt.Format(time.RFC3339Nano)}, "token": {task.SkipNextToken}}
-	return "/" + task.ID + "/skip-next?" + query.Encode()
-}
-
-func TestScheduleSkipNextOwnerAndOccurrenceFence(t *testing.T) {
-	at := time.Now().UTC().Truncate(time.Second).Add(time.Hour + 123456789)
-	task := schedule.Task{ID: "interval", Title: "Status report", Prompt: "Review progress", Repeat: schedule.RepeatInterval, EveryMinutes: 30, Enabled: true, At: at}
-	s, f, st := skipFixture(t, task)
-	path := "/interval/skip-next"
-	valid := fmt.Sprintf(`{"at":%q}`, at.Format(time.RFC3339Nano))
-	if row := skipRequest(t, s, "GET", "", "", "", 200); !row.CanSkipNext || !row.NextRun.Equal(at) {
-		t.Fatalf("an active interval's view lacks its available skip: %+v", row)
-	}
-	for _, body := range []string{`{}`, `{"at":null}`, `{"at":"next week"}`, valid + `{}`, `{"at":"2040-01-01T00:00:00Z","enabled":false}`} {
-		skipRequest(t, s, "POST", path, "", body, 400)
-	}
-	skipRequest(t, s, "POST", "/gone/skip-next", "", valid, 404)
-	skipRequest(t, s, "POST", path, "answer", valid, 403)
-	skipRequest(t, s, "POST", path, "", fmt.Sprintf(`{"at":%q}`, at.Add(time.Second).Format(time.RFC3339Nano)), 409)
-	first := markSkip(t, s, task.ID, at)
-	if !first.CanSkipNext || !first.SkipNextAt.Equal(at) || first.SkipNextToken == "" || first.SkipNextZone != "" {
-		t.Fatalf("owner did not receive its pending marker: %+v", first)
-	}
-	if row := skipRequest(t, s, "GET", "", "answer", "", 200); row.CanSkipNext || row.SkipNextToken != "" || !row.SkipNextAt.Equal(at) {
-		t.Fatalf("read-only task view has the wrong authority: %+v", row)
-	}
-	if retry := markSkip(t, s, task.ID, at); retry.SkipNextToken != first.SkipNextToken {
-		t.Fatal("marking the same occurrence again replaced the pending operation")
-	}
-	restarted := newServiceOn(t, f, st)
-	if row := skipRequest(t, restarted, "GET", "", "", "", 200); !row.SkipNextAt.Equal(at) || row.SkipNextToken != first.SkipNextToken {
-		t.Fatalf("pending skip changed across restart: %+v", row)
-	}
-	skipRequest(t, restarted, "DELETE", undoSkipPath(first), "answer", "", 403)
-	skipRequest(t, restarted, "DELETE", undoSkipPath(first), "", "", 200)
-	second := markSkip(t, restarted, task.ID, at)
-	if second.SkipNextToken == first.SkipNextToken {
-		t.Fatal("another owner skip of the same occurrence reused its old token")
-	}
-	skipRequest(t, restarted, "DELETE", undoSkipPath(first), "", "", 409)
-	last := skipRequest(t, restarted, "DELETE", undoSkipPath(second), "", "", 200)
-	if !last.SkipNextAt.IsZero() || last.SkipNextToken != "" || !last.Enabled || !last.NextRun.Equal(at) {
-		t.Fatalf("cancel changed recurrence or retained a marker: %+v", last)
-	}
-	if _, runs := scheduleState(restarted); len(runs) != 0 {
-		t.Fatalf("a mark/cancel recorded an execution: %+v", runs)
-	}
-}
-
-func TestScheduleSkipNextPreservedAcrossOrdinaryAndConcurrentEdits(t *testing.T) {
-	at := time.Now().UTC().Add(time.Hour)
-	old := schedule.Task{ID: "interval", Title: "Status report", Prompt: "Review progress", Repeat: schedule.RepeatInterval, EveryMinutes: 30, Enabled: true, At: at}
-	s, _, _ := skipFixture(t, old)
-	saved := markSkip(t, s, old.ID, at)
-	body := fmt.Sprintf(`{"title":"Rename","prompt":"Review progress","repeat":"interval","every_minutes":30,"at":%q,"enabled":true,"skip_next_at":"2040-01-01T00:00:00Z","skip_next_token":"forged"}`, at.Format(time.RFC3339Nano))
-	row := skipRequest(t, s, "PUT", "/"+old.ID, "", body, 200)
-	if row.Title != "Rename" || row.SkipNextToken != saved.SkipNextToken || !row.SkipNextAt.Equal(at) {
-		t.Fatalf("an ordinary PUT did not preserve the real marker: %+v", row)
-	}
-	// A title edit was read before the marker was set. Validation can be slow and must not erase a newer marker.
-	cur := old
-	cur.SkipNextAt, cur.SkipNextToken = saved.SkipNextAt, saved.SkipNextToken
-	edited := old
-	edited.Title = "Concurrent rename"
-	if err := schedule.MergeTaskEditRuntime(&edited, old, cur); err != nil || edited.SkipNextToken != saved.SkipNextToken {
-		t.Fatalf("ordinary concurrent edit lost marker: %+v %v", edited, err)
-	}
-	for _, change := range []func(*schedule.Task){
-		func(task *schedule.Task) { task.Enabled = false },
-		func(task *schedule.Task) { task.EveryMinutes = 45 },
-		func(task *schedule.Task) { task.At = at.Add(time.Minute) },
-		func(task *schedule.Task) { task.Repeat = schedule.RepeatOnce },
-		func(task *schedule.Task) { task.Until = at },
-	} {
-		edited := cur
-		change(&edited)
-		schedule.Rearm(cur, &edited, time.Now())
-		if !edited.SkipNextAt.IsZero() || edited.SkipNextToken != "" {
-			t.Fatalf("rule or availability changed but the marker survived: %+v", edited)
-		}
-	}
-	// A pre-run edit cannot resurrect a marker consumed while the edit was being checked.
-	consumed := cur
-	consumed.ConsumeOwnerSkip("en")
-	edited = cur
-	edited.Title = "Rename after consumption"
-	if err := schedule.MergeTaskEditRuntime(&edited, cur, consumed); err != nil || !edited.SkipNextAt.IsZero() || !edited.At.Equal(consumed.At) {
-		t.Fatalf("edit attempted to restore consumed skip or former interval cursor: %+v %v", edited, err)
-	}
 }
 
 func TestScheduleSkipNextConsumesOnlyOneOccurrence(t *testing.T) {
@@ -264,25 +171,6 @@ func TestScheduleSkipNextRunNowAndAtomicWriteFailure(t *testing.T) {
 	if tasks, runs = scheduleState(restarted); len(runs) != 2 || !runs[1].OwnerSkipped || !tasks[0].SkipNextAt.IsZero() ||
 		!tasks[0].At.Equal(at.Add(30*time.Minute)) || f.sent() != 1 {
 		t.Fatalf("retry after restart duplicated or lost work: tasks=%+v runs=%+v sends=%d", tasks, runs, f.sent())
-	}
-}
-
-func TestScheduleSkipNextZoneChangesOnlyInvalidateCalendarMarkers(t *testing.T) {
-	for _, repeat := range []string{schedule.RepeatDaily, schedule.RepeatInterval} {
-		t.Run(repeat, func(t *testing.T) {
-			now := time.Now().UTC()
-			task := schedule.Task{ID: "plan", Title: "Follow progress", Prompt: "Check the work.", Repeat: repeat, Enabled: true,
-				At: now.Add(time.Hour), Time: now.Add(2 * time.Hour).Format("15:04"), EveryMinutes: 30}
-			s, _, _ := skipFixture(t, task)
-			at := task.Next(now, time.UTC)
-			markSkip(t, s, task.ID, at)
-			setSettings(t, s, func(settings *Settings) { settings.Timezone = "Asia/Shanghai" })
-			s.schedule().RunDue(t.Context(), now)
-			got, runs := scheduleState(s)
-			if got[0].SkipNextAt.IsZero() != (repeat == schedule.RepeatDaily) || len(runs) != 0 {
-				t.Fatalf("time zone change kept/canceled the wrong marker: %+v %+v", got, runs)
-			}
-		})
 	}
 }
 

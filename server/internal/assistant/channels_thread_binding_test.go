@@ -179,7 +179,7 @@ func TestThreadBindingLookupPriorityAndExpiry(t *testing.T) {
 			}
 			var got string
 			if binding := s.lookupThreadBinding(ref); binding != nil {
-				got = binding.SessionID
+				got = string(binding.SessionID)
 			}
 			if got != tc.want {
 				t.Fatalf("binding = %q, want %q", got, tc.want)

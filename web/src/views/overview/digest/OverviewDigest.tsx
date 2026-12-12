@@ -2,8 +2,9 @@
 // server's stable reason labels and click-through to the to-do/decision/task, plus theme-cluster cards with a
 // switchable grouping axis (category/direction/project) and lazy ExtensionChart distributions. All scoring and
 // grouping is the Go overviewdigest package; this component only fetches, localizes and renders.
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { formatDate, t } from "../../../i18n";
+import { onHubEvent } from "../../../lib/store";
 import { href, onLinkClick } from "../../../lib/router";
 import { cx } from "../../../ui/atoms";
 import { Icon } from "../../../ui/icons";
@@ -21,6 +22,12 @@ import {
   reasonKey,
 } from "./digest-model";
 
+/** Trailing debounce for hub-event refetches, the cap on how long a continuous event stream may defer one, and the
+ *  visible-tab poll that re-scores ages. */
+const DIGEST_REFRESH_DEBOUNCE_MS = 250;
+const DIGEST_REFRESH_MAX_WAIT_MS = 2_000;
+const DIGEST_POLL_MS = 60_000;
+
 export function OverviewDigest() {
   const [axis, setAxis] = useState<DigestAxis>("category");
   const [reload, setReload] = useState(0);
@@ -29,26 +36,90 @@ export function OverviewDigest() {
   const [failed, setFailed] = useState(false);
   const [selectedKey, setSelectedKey] = useState<string>("");
   const [showHistory, setShowHistory] = useState(false);
+  // A background refresh (hub event, minute poll) keeps the last good digest of the same axis on screen: a failure
+  // then only marks it stale instead of replacing it with the blocking error. An axis switch still loads/fails loudly.
+  const [stale, setStale] = useState(false);
+  const loadedAxis = useRef<DigestAxis | null>(null);
+  const requestSeq = useRef(0);
 
   useEffect(() => {
+    const seq = ++requestSeq.current;
     let alive = true;
-    setLoading(true);
-    setFailed(false);
+    const background = loadedAxis.current === axis;
+    if (!background) {
+      setLoading(true);
+      setFailed(false);
+      setStale(false);
+    }
     fetchOverviewDigest(axis, 10)
       .then((d) => {
-        if (!alive) return;
+        if (!alive || seq !== requestSeq.current) return;
+        loadedAxis.current = axis;
         setDigest(d);
+        setFailed(false);
+        setStale(false);
       })
       .catch(() => {
-        if (alive) setFailed(true);
+        if (!alive || seq !== requestSeq.current) return;
+        if (background) setStale(true);
+        else setFailed(true);
       })
       .finally(() => {
-        if (alive) setLoading(false);
+        if (alive && seq === requestSeq.current) setLoading(false);
       });
     return () => {
       alive = false;
     };
   }, [axis, reload]);
+
+  useEffect(() => {
+    // Trailing debounce with a max wait, so a continuous event stream still refreshes at least every
+    // DIGEST_REFRESH_MAX_WAIT_MS. A hidden tab neither polls nor refetches; it catches up once when shown again.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let firstAt = 0;
+    let missedWhileHidden = false;
+    const hidden = () => typeof document !== "undefined" && document.visibilityState === "hidden";
+    const fire = () => {
+      timer = undefined;
+      firstAt = 0;
+      if (hidden()) {
+        missedWhileHidden = true;
+        return;
+      }
+      setReload((n) => n + 1);
+    };
+    const scheduleReload = () => {
+      if (hidden()) {
+        missedWhileHidden = true;
+        return;
+      }
+      const now = Date.now();
+      if (timer) clearTimeout(timer);
+      else firstAt = now;
+      timer = setTimeout(fire, Math.max(0, Math.min(DIGEST_REFRESH_DEBOUNCE_MS, firstAt + DIGEST_REFRESH_MAX_WAIT_MS - now)));
+    };
+    const onVisibility = () => {
+      if (!hidden() && missedWhileHidden) {
+        missedWhileHidden = false;
+        scheduleReload();
+      }
+    };
+    const unsubscribe = [
+      onHubEvent("todos", scheduleReload),
+      onHubEvent("interaction_resolved", scheduleReload),
+      onHubEvent("assistant_notifications", scheduleReload),
+      onHubEvent("assistant_schedule", scheduleReload),
+      onHubEvent("hello", scheduleReload),
+    ];
+    const ageTimer = setInterval(scheduleReload, DIGEST_POLL_MS);
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      if (timer) clearTimeout(timer);
+      clearInterval(ageTimer);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
+      unsubscribe.forEach((off) => off?.());
+    };
+  }, []);
 
   const topN = topNOf(digest);
   const allClusters = clustersOf(digest);
@@ -121,6 +192,19 @@ export function OverviewDigest() {
         </div>
       )}
 
+      {!loading && !failed && stale && (
+        <div data-overview-digest-stale className="flex items-center gap-2 pb-1 text-submeta text-ink-3">
+          <span>{t("overview-digest.error_load")}</span>
+          <button
+            type="button"
+            onClick={() => setReload((n) => n + 1)}
+            className="inline-flex items-center gap-1 rounded-control px-1.5 py-0.5 font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink"
+          >
+            <Icon name="retry" size={12} stroke={2.2} />
+            {t("overview-digest.retry")}
+          </button>
+        </div>
+      )}
       {!loading && !failed && (
         <>
           {topN.length === 0 ? (

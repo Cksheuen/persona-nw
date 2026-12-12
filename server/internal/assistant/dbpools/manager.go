@@ -1,4 +1,4 @@
-// Package dbpools configures PostgreSQL connection pools for a manager process.
+// Package dbpools configures PostgreSQL connection pools for a manager process, and reports on them (HealthDeep).
 //
 //persona:layer application
 package dbpools

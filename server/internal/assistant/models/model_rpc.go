@@ -59,8 +59,9 @@ func (c *Component) ExtensionPurposeDef(ctx context.Context, id string) (ModelPu
 	}
 	for _, x := range c.ModelExtensions(ctx) {
 		if x.StorageKey() == ext {
-			l := c.RequestCtxLang(ctx)
-			return ModelPurpose{ID: id, CategoryID: "kb", Name: x.Name, Group: Mc(l, "group_extensions"), Kind: "api", Parent: "kb"}, true
+			p := extensionModelPurpose(id)
+			p.Name, p.Group = x.Name, Mc(c.RequestCtxLang(ctx), "group_extensions")
+			return p, true
 		}
 	}
 	return ModelPurpose{}, false

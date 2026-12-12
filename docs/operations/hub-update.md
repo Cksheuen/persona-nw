@@ -66,7 +66,9 @@ Choosing **Latest version** and clicking **Update hub** posts `{"target":"latest
 up remote `main` and its commit time. It builds that exact revision, even if the branch
 moves again. A match with the running commit returns to idle. A lookup failure releases
 the reservation so the operator can retry. Older clients sending `{}` install the checked
-candidate. A selected backup still applies through its own endpoint.
+candidate. A selected backup starts through its own endpoint. If either selection needs client
+confirmation, retry through the update endpoint with the returned token. This resumes the checked
+artifact, not a new lookup of `main`.
 
 Development updates always use `https://github.com/nwverse/persona.git`, branch `main`.
 The Hub can pause its own writers for a snapshot of the Hub and built-in assistant.
@@ -656,7 +658,7 @@ releases retain their separate publishing workflow.
 ## Implementation progress
 
 - **Step 1 (one binary and a version manifest) done** (the "Current state" below this section describes things before work started):
-  - Skills out of the binary: `internal/assistantskills` only holds built-in skills (currently empty); node runs `Sync` every time it starts the assistant: it links the user's skills in `~/.persona/skills/`,
+  - User skills out of the binary; built-in skills stay embedded: `internal/assistantskills/builtin` holds the five redistributable built-in skills (`persona-work`, `persona-office`, `persona-settings`, `persona-views`, `persona-machine-ops`), embedded into every release binary; node runs `Sync` every time it starts the assistant: it links the user's skills in `~/.persona/skills/`,
     deletes broken links, and automatically moves skills an older version installed into the assistant directory (`TestSyncMovesTheOldCopy`); the gate command only appears when a skill that carries it exists (`TestGatedCommandOnlyWithTheSkill`);
     without it, the assistant's CLAUDE.md only covers MCP's `lark_*` (golden `assistant_claude_md.bare`); the hub asks node via `skills.list`;
     `GET /api/v1/skills` is the read-only list for the App. The copy of the Lark gateway skill was moved under the repo's `skills/` at the time (#1571 deleted that copy and its sync script; the skill is now provided by the Lark extension).
@@ -681,10 +683,10 @@ releases retain their separate publishing workflow.
 - hub:
   - `GET /api/v1/health` returns `{ok, version, features}`; the WebSocket `hello` carries `server_version`;
   - when a node's version differs from the hub's, the machine list marks it and offers **Redeploy** (`devices/deploy.go`, using binaries in `~/.persona/bin/nodes/` on the hub machine).
-- The **only difference** between the full build and the public build is `-tags public`:
-  - the full build embeds the Lark gateway skill into the binary with `go:embed` (`internal/assistantskills`, copied from upstream, not redistributable);
-  - when node starts the assistant process, it installs it into the assistant directory's `.claude/skills/` and puts its command on PATH (`node/larkgate_env.go`);
-  - the public build does not include it.
+- The full/public build difference described during the rollout no longer exists:
+  - the interim full build embedded the non-redistributable Lark gateway skill with `go:embed` (`internal/assistantskills`, copied from upstream) and installed it from `node/larkgate_env.go`;
+  - the public build did not include it;
+  - the embedding difference was removed when the full/public split was dropped (`files_public.go` / `files_bundled.go` merged into one embed); #1571 later deleted the interim Lark copy and its sync script, and the Lark skill is now provided by the Lark extension. One embed carries the five redistributable built-in skills in every build (`TestOneBuild`). The `public` build tag survives only as a marker for the privacy scan, not as a skill difference.
 - Publishing: `publish.sh` builds the public build for four platforms, gzips them and, together with `SHA256SUMS` and `VERSION`, uploads them with wrangler to `dl/` under `publish.site_url` (Cloudflare Workers static assets),
   keeping only the latest version. wrangler uses an OAuth login that expires after about an hour, so it cannot run unattended.
 - `install.sh` only installs the binary (`~/.persona/bin/personad`), not a service; the resulting hub machine has no `~/.persona/bin/nodes`, so tapping **Redeploy** on the public build fails.
@@ -696,7 +698,7 @@ releases retain their separate publishing workflow.
 
 ## Principles
 
-1. **Only one binary**: skills are not in the binary; every hub (ours included) runs the same release build and can update automatically.
+1. **Only one binary**: user and extension skills live outside the binary; the five registered redistributable built-in skills are embedded in the one release build, and every hub (ours included) runs the same build and can update automatically.
 2. The user's skills live in their own space, and updates never touch them.
 3. The publisher releases manually (`publish.sh`); each hub (ours included) updates itself when idle, then updates its own nodes only when `auto_update_nodes` is explicitly enabled. When a change on `main` is urgently needed, it can be deployed directly and will not be downgraded by an older public release.
 4. Check sha256 before installing and have the new binary self-test; if any step fails, the current binary is left alone.
@@ -714,15 +716,14 @@ releases retain their separate publishing workflow.
   1. For each skill under `~/.persona/skills/`, create a symlink at `<assistant dir>/.claude/skills/<name>`.
      When the user edits a skill, it takes effect the next time the assistant starts; Claude Code only reads skill files, so symlinks are fine.
   2. Delete links that point into `~/.persona/skills/` but whose target is gone; real directories the user placed directly in `.claude/skills/` are not touched.
-  3. Built-in skills shipped in the binary (only ones we may redistribute; currently none) are still copied in by version stamp; a same-named skill in the user space wins.
+  3. Built-in skills shipped in the binary (the five `Redistributable` skills listed above) are still copied in by version stamp; a same-named skill in the user space wins.
   4. The gate command is only put on PATH when a skill that carries it is installed; the section about it in the assistant's prompt (`prompts/assistant/claude_md.md`) is also only written in when it is installed.
 - **Migration**: two ways, each done only once.
   - **Automatic**: when node starts the assistant, each real directory under `<assistant dir>/.claude/skills/` installed by an old personad (with a `.persona-skills` version stamp next to it) that has no same-named entry in `~/.persona/skills/` yet
     is moved to `~/.persona/skills/<name>`, replaced in place with a symlink, and one log line is written; if a same-named user skill already exists, the user's wins.
   - **Manual** (on our hub, done by the main session): copy from the assistant directory's `.claude/skills/<name>` to `~/.persona/skills/<name>`.
     (Since #1571 such skills are provided by the Lark extension, see the top of `docs/extensions/lark-agent.md`; no more manual copying.)
-  - That way the assistant still has its original skills when the new version starts. The copy of the upstream skill was moved under the repo's `skills/` at the time (the upstream sync script stayed, now writing there), and does not go into any binary;
-    it does not matter that the public build lacks it: users put it (or their own skills) in `~/.persona/skills/`.
+  - That way the assistant still has its original skills when the new version starts. The interim copy of the upstream Lark skill and its sync script were deleted in #1571; the Lark skill is now provided by the Lark extension and never goes into the binary. Users put their own skills in `~/.persona/skills/`.
 - **Drop `-tags public`**: there is no difference between the two anymore; `files_public.go` / `files_bundled.go` merge into one embed holding only built-in skills.
   - The privacy scan before release stays, and also checks that every skill in the binary is registered as redistributable (`assistantskills.Redistributable`);
   - A test guards it: the built-in skills directory may only contain skills registered as redistributable.
@@ -1255,33 +1256,37 @@ the rollback files. Use the Hub update flow for a candidate that requires a cuto
 
 ### Opt-in Hub preflight
 
-These checks serve Hub operators and release contributors who are planning an incompatible change. An ordinary
-release keeps the declaration empty and uses the normal update and rollback paths.
+Every new release declares at least `{"format": 1}` so the candidate can prove database write compatibility.
+Release contributors set the Hub protocol and client floors in `server/internal/proto/proto.go` only. The release
+command writes both floors, including zero, and `release verify` checks the manifest against the compiled contract.
+`server/internal/upgrade/hub-preflight.json` accepts only non-client requirements. The candidate rejects a missing
+or mismatched declaration or Hub protocol before evaluating the snapshot.
 
-Release contributors declare checks in `server/internal/upgrade/hub-preflight.json`. The release manifest
-carries the declaration, and Web development takes it from the pinned checkout. After verifying the candidate
+Web development runs `personad hub preflight --export` on the locally built host binary. This read-only
+mode prints the compiled protocol, client floors and Hub declaration without opening a database or reading
+Hub settings. The build helper copies them into the manifest rather than interpreting source files. After verifying the candidate
 files, the updater runs the candidate Hub program with a bounded, read-only snapshot on stdin. The command
-receives no database URLs, paths, configuration values or device identities. The update status and
-`hub_update` carry only the shared categories, reasons, affected objects and action keys. The authorized
-status read includes guidance specific to the failed installation check.
+receives no database URLs, paths, configuration values or device identities. The running Hub uses the same
+compatibility check to identify affected apps locally. Only full-access HTTP responses include those details.
 
 | Declaration | Checks |
 | --- | --- |
 | `extensions: true` | Compare installed extensions' `engines.persona` build ranges and runtime protocol requirements against the candidate. Enabled conflicts block. Disabled conflicts warn. |
 | `extension_capabilities` | Map installed extension IDs to the candidate Hub capabilities they need. Missing capabilities use the same enabled and disabled verdicts. |
-| `client` | An explicit `min_app_build`, `min_client_protocol`, or `check_client_hub_floor` checks both directions of compatibility for native apps. A release manifest can also explicitly raise a floor. The initiating or online incompatible app blocks. An offline device warns. Hello and update requests continue to work. Older apps that do not announce a protocol have unknown support, which cannot satisfy an explicit positive protocol floor. |
+| `client` (generated) | A positive `min_app_build` or `min_client_protocol` enables checks in both directions. Two zero floors request no client inventory. An app without a protocol cannot satisfy a positive protocol floor. The candidate returns `blocking` even for offline apps so an older updater cannot install automatically. |
 | `retired` | Name an `api` path or `mcp` tool and a dot-separated `config_path`. The check matches the exact string or a member of a string list. An optional `extension` selects the settings of that enabled extension. A match blocks unless `warning` is true. |
 | `config` | Name a dot-separated Hub configuration `path`. A present key blocks by default. Set `min_version` to permit that numeric version and later ones, or `warning` to report without blocking. |
 
 The declaration version is `"format": 1`. The [reference consumer tests](../../server/internal/upgrade/hub_checks_test.go)
-show a declaration and representative input for each check. A Web development preview can only use declarations
-already known to the running Hub. A newly resolved candidate supplies its declaration with its pinned build
-and must pass preflight before the switch. Applying a retained program backup checks its saved declaration
-against the live installation.
+show a declaration and representative input for each check. When only the commit is known, `latest.notes`
+says compatibility will be checked after the build. A client warning releases the installation reservation
+but retains the verified packages for that commit. Confirmation rechecks those packages and live state
+without rebuilding. Applying a retained program backup checks its saved declaration against the live
+installation. Neither path can skip a required backup or the check after it.
 The updater checks each active track's read and write windows and required ordinary migration milestones at
 its expected startup generation. A selected track uses its predecessor plus one. Other active tracks use their
-current generations, including generation one. Generation-only callers retain the window check. An undeclared release
-uses the generation-one compatibility contract.
+current generations, including generation one. Generation-only callers retain the window check. Historical releases
+without a declaration use the generation-one compatibility contract.
 
 A transition can declare `hub_from_generation` or `manager_from_generation`. When the active database matches,
 the Hub refuses a legacy shared database, an Edge below the required controlled cutover protocol version, a local Node sharing the Hub's
@@ -1359,10 +1364,10 @@ scenario follows the Hub's rebuilt package index through a standalone Manager's 
 | GET | `/api/v1/hub/update` | `{version, build, channel, can_update, supports_preview, latest?{version, build, released, notes, bad}, state, progress, busy[]{machine, session, title}, error, auto, auto_update_nodes, auto_notice, last_check, update_url?, update_url_from?, update_proxy?, source_behind?, process}` (`update_url` to `source_behind`: "Update source"; `source_behind` only when true; `process`: "Running since and errors" below) |
 | GET | `/api/v1/hub/errors/summary` | Read-only error totals and redacted groups, with full credentials. See "Running since and errors" below. |
 | POST | `/api/v1/hub/update/check` | Check immediately. An optional `{"preview": true}` refreshes status without automatic installation. |
-| POST | `/api/v1/hub/update` | Start update. On Web development, `{"target": "latest"}` resolves the latest commit under reservation. `{"now": true}` is **Update Now** after the second confirmation, skipping the idle wait |
+| POST | `/api/v1/hub/update` | Start an update or confirm a client warning. On Web development, `{"target": "latest"}` resolves the latest commit under reservation. `{"now": true}` skips only the idle wait. |
 | PUT | `/api/v1/hub/update/settings` | `{auto}`; `{auto_notice_seen: true}`; `{auto_update_nodes: true\|false}` |
 | GET | `/api/v1/hub/update/history` | Update history, newest first |
-| GET | `/api/v1/skills` | Skills on the machine running the assistant: `[{name, description, source: user\|builtin}]` |
+| GET | `/api/v1/skills` | Skills on the machine running the assistant: `[{name, description, source: user\|builtin\|plugin}]` |
 | WS event | `hub_update` | Shared status with the public fields below, pushed to open clients when state or progress changes |
 
 `state`: `idle` / `checking` / `resolving` / `available` / `downloading` / `waiting_idle` / `restarting` / `confirming` / `updated` / `rolled_back` / `failed`.
@@ -1389,9 +1394,31 @@ first controlled result, and on older hubs, `upgrade` is absent.
 | `may_commit`, `confirming` | `confirming` |
 | `recovery_blocked` | `failed` |
 
-`can_update` continues to report whether the install channel supports self-update. `latest.held` remains a reason
-an update is held from automatic installation. An update check can report blockers independently of both fields.
-The phase mapping lets existing clients keep their progress and failure behavior.
+`can_update` means the owner can start an update, not that the Hub may skip a check. An unsupported installation
+keeps it false. With no `upgrade.risk`, the normal update rules apply, including `latest.held`. Only a `client`
+finding with code `client_incompatible` becomes a warning on the running Hub. `client_compat_warning` keeps the
+action available but pauses automatic installation and requires explicit confirmation. An unconfirmed request,
+including `now: true`, cannot proceed. Any other blocking check or blocked recovery takes precedence as
+`hard_block` and disables both manual and automatic updates.
+
+For a known client warning the start request returns HTTP 409 with the full-access status and a top-level
+`confirm_client_compat` token. After the owner reviews the affected apps, send
+`{"now":false,"confirm_client_compat":"<token>"}` to the same endpoint. The token lives only in the
+running Hub, expires after 15 minutes and is consumed when the installation is reserved. Changing the
+artifact, its policy or the newly affected apps invalidates the decision. Neither live nor replayed
+`hub_update` events carry the token. A restart or rollback requires a fresh decision.
+
+If a warning first appears after the start response, status returns to `available` without recording a
+failed installation. Fetch the full-access status to review and confirm. Automatic checks notify once for
+the same impact rather than on every poll. A hard block cannot be confirmed.
+
+For owners deciding which apps to update first, the full-access HTTP check and status responses list
+`upgrade.affected_clients`. Live reports take precedence over the last observed version in `hub.client_apps`
+(32 records, up to 180 days). Offline rows include `last_seen`; after 30 days `collapsed` suggests initially
+hiding the row, not ignoring the risk. Revoked or expired credentials and the Hub's bundled Web client are excluded.
+`newly_incompatible_count` counts devices that would lose access. `previously_incompatible_count` counts devices
+already incompatible with the running Hub; those devices alone do not pause a patch. Zero counts may be absent.
+Live and replayed events include the risk, counts and recommended actions, never the rows or credentials.
 
 The shared event carries known states, version identifiers, counts and approved action keys. On Docker it also
 carries validated image references so pinned installations can follow the tag change instructions. It gives generic

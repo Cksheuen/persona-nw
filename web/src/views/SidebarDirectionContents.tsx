@@ -7,7 +7,7 @@ import {
   filedSessionTitle,
   orderFiledSessions,
 } from "../lib/direction-sessions";
-import { directionTaskNode } from "../lib/direction-agent-tree";
+import { directionAgentNodes, directionTaskNode } from "../lib/direction-agent-tree";
 import type { Direction, DirectionFiledSession } from "../lib/direction-tree";
 import { href, type Route } from "../lib/router";
 import { stateName } from "../lib/state-labels";
@@ -17,11 +17,13 @@ import { cx } from "../ui/atoms";
 import { StatusMark } from "../ui/StatusMark";
 import type { GoFn, RegFn } from "./SidebarParts";
 import { SidebarFooterLink } from "./SidebarRows";
-import { TreeTodoRows } from "./SidebarTree";
+import { NAV_CONVERSATION_DIRECTION_DETAILS } from "./sidebar-placements";
+import { ConversationAgentRow, TreeTodoRows } from "./SidebarTree";
 
 interface SidebarDirectionFiledProps {
   directionId: string;
   hasTasks: boolean;
+  showDirectionDetails?: boolean;
   sessions: readonly DirectionFiledSession[];
   agentSessions: readonly Session[];
   reg: RegFn;
@@ -34,6 +36,7 @@ const NO_CONVERSATIONS: readonly Session[] = [];
 const SidebarDirectionFiled = memo(function SidebarDirectionFiled({
   directionId,
   hasTasks,
+  showDirectionDetails = true,
   sessions,
   agentSessions,
   reg,
@@ -91,29 +94,38 @@ const SidebarDirectionFiled = memo(function SidebarDirectionFiled({
           })}
         </div>
       )}
-      <SidebarFooterLink
-        ref={reg(viewAllKey)}
-        href={href(detailRoute)}
-        onClick={go(detailRoute)}
-        onMouseEnter={() => hover(viewAllKey)}
-        data-direction-view-all={directionId}
-        align="branch"
-        label={t("external-sources.direction_details")}
-      />
+      {showDirectionDetails && (
+        <SidebarFooterLink
+          ref={reg(viewAllKey)}
+          href={href(detailRoute)}
+          onClick={go(detailRoute)}
+          onMouseEnter={() => hover(viewAllKey)}
+          data-direction-view-all={directionId}
+          data-ui-placement={NAV_CONVERSATION_DIRECTION_DETAILS}
+          align="branch"
+          label={t("external-sources.direction_details")}
+        />
+      )}
     </>
   );
 });
 
-export default function SidebarDirectionContents({ node, agentSessions, showDetailLink, reg, hover, go, onNavigate }: Pick<SidebarDirectionFiledProps, "agentSessions" | "reg" | "hover" | "go"> & { node: Direction; showDetailLink: boolean; onNavigate?: () => void }) {
-  const todos = useMemo(() => {
+export default function SidebarDirectionContents({ node, mode, agentSessions, showDetailLink, showDirectionDetails = true, reg, hover, go, onNavigate }: Pick<SidebarDirectionFiledProps, "agentSessions" | "reg" | "hover" | "go"> & { node: Direction; mode: "pinned" | "main" | "conversation"; showDetailLink: boolean; showDirectionDetails?: boolean; onNavigate?: () => void }) {
+  const { todos, direct } = useMemo(() => {
     const sessions = new Map(agentSessions.map((s) => [`${s.machine_id}/${s.session_id}`, s]));
     const placed = new Set<string>();
-    return (node.tasks ?? []).map((td) => directionTaskNode(td, sessions, placed, { keyPrefix: "direction:task:", folded: true, standIns: true }));
-  }, [agentSessions, node.tasks]);
+    const todos = (node.tasks ?? []).map((td) => directionTaskNode(td, sessions, placed, { keyPrefix: "direction:task:", folded: true, standIns: true }));
+    const direct = mode === "pinned" ? [] : directionAgentNodes(orderFiledSessions(node.sessions ?? []), sessions, placed, true);
+    return { todos, direct };
+  }, [agentSessions, mode, node.sessions, node.tasks]);
+  const row = { keyPrefix: `d:${node.id}:`, reg, hover, go };
   return <>
-    {todos.map((td) => (
-      <TreeTodoRows key={td.key} td={td} alignDirectionEnd={!node.secretary} keyPrefix={`d:${node.id}:`} reg={reg} hover={hover} activeKey="" go={go} onNavigate={onNavigate} />
+    {todos.map((td) => mode === "conversation" && td.sessions.length === 1 && td.todoId ? (
+      <ConversationAgentRow key={td.key} session={td.sessions[0]} todo={{ id: td.todoId, title: td.name }} needsYou={td.taskState === "needs_you"} {...row} />
+    ) : (
+      <TreeTodoRows key={td.key} td={td} alignDirectionEnd={mode === "pinned"} activeKey="" onNavigate={onNavigate} {...row} />
     ))}
-    {showDetailLink && <SidebarDirectionFiled directionId={node.id} hasTasks={todos.length > 0} sessions={node.sessions ?? []} agentSessions={agentSessions} reg={reg} hover={hover} go={go} />}
+    {direct.map(({ key, session }) => <ConversationAgentRow key={key} session={session} {...row} />)}
+    {showDetailLink && <SidebarDirectionFiled directionId={node.id} hasTasks={todos.length > 0} showDirectionDetails={showDirectionDetails} sessions={node.sessions ?? []} agentSessions={agentSessions} reg={reg} hover={hover} go={go} />}
   </>;
 }

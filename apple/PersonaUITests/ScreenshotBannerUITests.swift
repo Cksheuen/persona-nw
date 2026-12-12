@@ -197,14 +197,14 @@ final class ScreenshotBannerUITests: XCTestCase {
         return (request.results ?? []).compactMap { o in o.topCandidates(1).first.map { ($0.string, o.boundingBox) } }
     }
 
-    /// Settings › Advanced › Appearance & Display has the switch (on: the UI tests pass it, a fresh install's default is
+    /// Settings › Appearance & Navigation has the switch (on: the UI tests pass it, a fresh install's default is
     /// `ScreenshotBannerPrefs.enabledByDefault`, ScreenshotBannerTests).
     @MainActor func testTheSwitch() throws {
         for scheme in ["light", "dark"] {
             let app = launch(["-ui.scheme", scheme, "-tab", "settings", "-app.tab", "settings"], banner: true)
             defer { app.terminate() }
-            XCTAssertTrue(app.openSettingsAdvancedPage(), "no Settings › Advanced")
-            let appearance = app.settingsAdvancedRow("settings-appearance")
+            let appearance = app.settingsEntry("settings-appearance")
+            XCTAssertTrue(appearance.exists, "no Appearance & Navigation on the Settings home")
             appearance.tap()
             let toggle = app.switches["settings-screenshot-banner"].firstMatch
             XCTAssertTrue(app.descendants(matching: .any)["settings-style"].firstMatch.waitForExistence(timeout: 15), "no Appearance & Display")

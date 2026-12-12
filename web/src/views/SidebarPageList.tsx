@@ -109,7 +109,7 @@ type OpenMenu = { at: MenuAt; items: MenuItem[]; header?: string };
 // Every sessions push re-renders the sidebar: memoized (its props are stable: the list is memoized on the pages and
 // the arrangement), and each row keeps one menu function for its life, so a push renders no page row again (NavRow's
 // sameProps) and a badge renders only its own row.
-export const SidebarPageList = memo(function SidebarPageList({ list, reg, hover, activeKey, go, notice }: { list: PageArrangement; reg: RegFn; hover: (k: string | null) => void; activeKey: string; go: GoFn; /** The hub's notice (an update, a problem), under the list and outside every fold: Settings, where it would sit, is in the assistant's menu. */ notice?: React.ReactNode }) {
+export const SidebarPageList = memo(function SidebarPageList({ list, reg, hover, activeKey, go }: { list: PageArrangement; reg: RegFn; hover: (k: string | null) => void; activeKey: string; go: GoFn }) {
   const [menu, setMenu] = useState<OpenMenu | null>(null);
   const [naming, setNaming] = useState<Naming | null>(null);
   const [drop, setDrop] = useState<PageDrop | null>(null);
@@ -229,7 +229,6 @@ export const SidebarPageList = memo(function SidebarPageList({ list, reg, hover,
         <PageFold key={g.id} id={g.id} title={g.title ?? g.id} pages={g.pages} activeKey={activeKey} onMenu={groupMenu(g)} drag={heading(g.id)}>{g.pages.map(row)}</PageFold>
       ))}
       {list.more.length > 0 && <PageFold id={MORE_GROUP} title={t("sidebar.more_pages")} pages={list.more} activeKey={activeKey} drag={heading(MORE_GROUP)}>{list.more.map(row)}</PageFold>}
-      {notice}
       {menu && <Menu anchor={menu.at.anchor ?? null} point={menu.at.point} onClose={() => setMenu(null)} width={208} header={menu.header} headerAsWritten items={menu.items} />}
       {naming && (
         <PageGroupNameDialog

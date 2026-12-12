@@ -34,6 +34,46 @@ func (l EffortList) Accept(v EffortListVisitor) {
 	}
 }
 
+// EffortModelMapping pairs a thinking effort level with the concrete wire model ID a runtime expects for it.
+// The zero EffortModelMapping is unset; only NewEffortModelMapping makes one.
+type EffortModelMapping struct {
+	effort Effort
+	model  ModelID
+}
+
+// NewEffortModelMapping builds an EffortModelMapping; a zero Effort or zero ModelID is a defect.
+func NewEffortModelMapping(effort Effort, model ModelID) EffortModelMapping {
+	if effort == (Effort{}) {
+		defect.Raise("launch.NewEffortModelMapping", "the zero Effort")
+	}
+	if model == (ModelID{}) {
+		defect.Raise("launch.NewEffortModelMapping", "the zero ModelID")
+	}
+	return EffortModelMapping{effort: effort, model: model}
+}
+
+// EffortModelList is an ordered collection of per-effort concrete wire model IDs. The zero EffortModelList is empty.
+type EffortModelList struct{ effortModelList []EffortModelMapping }
+
+// NewEffortModelList builds an EffortModelList; a zero EffortModelMapping in items is a defect.
+func NewEffortModelList(items []EffortModelMapping) EffortModelList {
+	for _, item := range items {
+		if item.effort == (Effort{}) || item.model == (ModelID{}) {
+			defect.Raise("launch.NewEffortModelList", "a zero EffortModelMapping")
+		}
+	}
+	return EffortModelList{effortModelList: slices.Clone(items)}
+}
+
+func (l EffortModelList) lookup(effort Effort) (ModelID, bool) {
+	for _, item := range l.effortModelList {
+		if item.effort == effort {
+			return item.model, true
+		}
+	}
+	return ModelID{}, false
+}
+
 // ProtocolList is an ordered collection of wire protocols. The zero ProtocolList is empty.
 type ProtocolList struct{ protocolList []Protocol }
 

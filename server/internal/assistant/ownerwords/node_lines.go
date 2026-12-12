@@ -86,7 +86,7 @@ func (w Words) NodeLines(ctx context.Context, machine, assistantMachine string, 
 		}
 		w.put(ctx, st, utteranceadapt.Record{At: l.At, Channel: string(modapi.OwnerUtteranceChannelTerminal),
 			Source: string(modapi.OwnerUtteranceSourceOwnerTyped), Machine: machine, Session: l.SessionID.String(),
-			Item: string(l.Item), TabTitle: l.Tab, Directory: l.Cwd, ConversationTitle: l.Title, Text: l.Text},
+			Item: string(l.Item), TabTitle: l.Tab, Directory: l.Cwd, ConversationTitle: l.Title, Text: l.Text, Reply: l.Reply},
 			modapi.OwnerUtteranceEvidence{Rule: modapi.OwnerUtteranceRuleNodeReport})
 	}
 	return assistantwire.OwnerLinesResponse{Taken: len(req.Lines)}, nil

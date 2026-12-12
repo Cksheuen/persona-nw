@@ -68,13 +68,19 @@ func (f routeFlags) any() bool {
 // a --proxy that is no URL (as persona-link proxy refuses --off and --env with --always), or with --ssh-always (only
 // one route can be the only one). saveProxy checks the rest against link.json.
 func (f routeFlags) check() error {
-	if !f.proxy.always || !f.proxy.alwaysSet {
+	if f.proxy.firstSet && f.proxy.alwaysSet {
+		return errUsage
+	}
+	if !f.proxy.first && !f.proxy.always {
 		return nil
 	}
 	if f.proxy.set && noProxyURL(f.proxy.value) {
 		return errUsage
 	}
 	if f.always && f.alwaysSet {
+		if f.proxy.first {
+			return link.ErrProxyFirstSSHAlways
+		}
 		return link.ErrSSHAlwaysProxyAlways
 	}
 	return nil
@@ -97,30 +103,11 @@ func (f routeFlags) saveProxy(e *env, ssh *link.SSH) error {
 	if err != nil {
 		return err
 	}
-	on := f.proxy.always && f.proxy.alwaysSet
-	cleared := f.proxy.set && noProxyURL(f.proxy.value) // SetProxy turns proxy-only mode off with it
 	sshAlways := saved.SSH != nil && saved.SSH.Always
-	switch {
-	case !f.proxy.alwaysSet && saved.ProxyAlways && !cleared && ssh != nil && ssh.Always:
-		return link.ErrSSHAlwaysProxyAlways // what the pairing or SetSSH says once the proxy is saved
-	case !on:
-	case !f.proxy.set && (saved.Proxy == "" || saved.Proxy == link.ProxyOff):
-		return link.ErrProxyAlwaysNeedsURL
-	case ssh == nil && sshAlways:
-		return link.ErrProxyAlwaysSSHAlways
-	case ssh != nil && ssh.Always: // a default: check refuses --ssh-always
-		return link.NewTextError("link-cli.proxy_always_ssh_default", nil)
+	if err := f.proxy.validate(saved, ssh); err != nil {
+		return err
 	}
-	if on {
-		raw := saved.Proxy
-		if f.proxy.set {
-			raw = f.proxy.value
-		}
-		if _, err := link.ParseProxy(raw); err != nil {
-			return err
-		}
-	}
-	if on && ssh != nil && sshAlways {
+	if (f.proxy.first || f.proxy.always) && ssh != nil && sshAlways {
 		if err := link.Update(e.configPath(), func(c *link.Config) error {
 			if c.SSH != nil {
 				c.SSH.Always = false

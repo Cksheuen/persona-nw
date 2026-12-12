@@ -7,6 +7,6 @@
   "categories": ["data"],
   "tier": "featured",
   "host_target": {"kind": "connector", "id": "github"},
-  "hot_reload": false,
+  "hot_reload": true,
   "feature": "module.github"
 }

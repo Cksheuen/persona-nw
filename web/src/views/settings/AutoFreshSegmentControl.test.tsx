@@ -12,10 +12,15 @@ vi.mock("../../lib/store", () => ({ refreshAssistant: async () => true }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const defaults = {
+const legacyDefaults = {
   enabled: false, idle_minutes: 30, min_compactions: 3,
   idle_minutes_default: 30, min_compactions_default: 3,
   idle_minutes_min: 1, idle_minutes_max: 10080, min_compactions_max: 1000,
+};
+const defaults = {
+  ...legacyDefaults,
+  max_items: 1000, max_items_default: 1000, max_items_max: 100000,
+  max_tokens: 0, max_tokens_default: 0, max_tokens_max: 10_000_000_000,
 };
 
 let saved: AutoFreshSegmentSettings;
@@ -28,16 +33,19 @@ function Settings({ initial }: { initial: AutoFreshSegmentSettings }) {
 }
 
 const toggle = () => host.querySelector<HTMLButtonElement>('[role="switch"]')!;
-const idle = () => host.querySelector<HTMLInputElement>('[aria-label="Idle time (minutes)"]');
+const field = (label: string) => host.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
+const idle = () => field("Idle time (minutes)");
+const items = () => field("History entries");
+const tokens = () => field("Reported tokens");
 const button = (name: string) => [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === name)!;
 const click = async (target: HTMLButtonElement) => { await act(async () => target.click()); };
-const enterIdle = async (text: string) => {
+const enter = async (input: HTMLInputElement, text: string) => {
   await act(async () => {
-    const input = idle()!;
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
 };
+const enterIdle = (text: string) => enter(idle()!, text);
 
 beforeEach(async () => {
   await initI18n("en");
@@ -95,6 +103,62 @@ it("keeps an edit available after a failed or unconfirmed save", async () => {
   await click(button("Save"));
   expect(host.querySelector('[role="status"]')?.textContent).toBe("Saved");
   expect(saved.idle_minutes).toBe(50);
+});
+
+it("reads the reported limits, validates whole numbers, and saves and restores the history and token thresholds", async () => {
+  saved = { ...defaults, enabled: true, max_items: 400, max_tokens: 250000 };
+  await act(async () => root.render(<Settings initial={saved} />));
+  expect(items()?.value).toBe("400");
+  expect(tokens()?.value).toBe("250000");
+
+  await enter(items()!, "100001");
+  expect(items()?.getAttribute("aria-invalid")).toBe("true");
+  await enter(items()!, "850");
+  await enter(tokens()!, "1.5");
+  expect(tokens()?.getAttribute("aria-invalid")).toBe("true");
+  expect(button("Save").disabled).toBe(true);
+  await enter(tokens()!, "10000000000");
+  await click(button("Save"));
+  expect(api.mock.lastCall?.[1].json).toEqual({ auto_fresh_segment: { max_items: 850, max_tokens: 10_000_000_000 } });
+  expect(saved).toMatchObject({ max_items: 850, max_tokens: 10_000_000_000 });
+
+  await click(button("Restore default"));
+  expect(api.mock.lastCall?.[1].json).toEqual({ auto_fresh_segment: { idle_minutes: 30, min_compactions: 3, max_items: 1000, max_tokens: 0 } });
+  expect(saved).toEqual({ ...defaults, enabled: true });
+});
+
+it("requires at least one trigger while enabled and allows an explicit zero for the other checks", async () => {
+  saved = { ...defaults, enabled: true, min_compactions: 0 };
+  await act(async () => root.render(<Settings initial={saved} />));
+  expect(items()).not.toBeNull();
+  await enter(items()!, "0");
+  expect(button("Save").disabled).toBe(true);
+  expect(host.querySelector('[role="alert"]')?.textContent).toBe("Set at least one threshold above 0.");
+  await enter(tokens()!, "250000");
+  await click(button("Save"));
+  expect(api.mock.lastCall?.[1].json).toEqual({ auto_fresh_segment: { max_items: 0, max_tokens: 250000 } });
+});
+
+it("lets an existing disabled policy with all checks at zero restore defaults before turning on", async () => {
+  saved = { ...defaults, min_compactions: 0, max_items: 0 };
+  await act(async () => root.render(<Settings initial={saved} />));
+  expect(items()?.value).toBe("0");
+  expect(toggle().disabled).toBe(true);
+  await click(button("Restore default"));
+  expect(saved).toEqual(defaults);
+  expect(toggle().disabled).toBe(false);
+  await click(toggle());
+  expect(saved.enabled).toBe(true);
+});
+
+it("keeps the old settings editable without sending unsupported fields during a rolling upgrade", async () => {
+  saved = { ...legacyDefaults, enabled: true, idle_minutes: 75 };
+  await act(async () => root.render(<Settings initial={saved} />));
+  expect(items()).toBeNull();
+  expect(tokens()).toBeNull();
+  await click(button("Restore default"));
+  expect(api.mock.lastCall?.[1].json).toEqual({ auto_fresh_segment: { idle_minutes: 30, min_compactions: 3 } });
+  expect(saved).toEqual({ ...legacyDefaults, enabled: true });
 });
 
 const showManager = async (manager: string, value: AutoFreshSegmentSettings, onSaved = vi.fn()) => {

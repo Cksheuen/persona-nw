@@ -72,8 +72,8 @@ func TestModelConfigurationPatchIsSparseAndVersioned(t *testing.T) {
 	if r := modelRequest(s, "PATCH", "kb", `{"revision":0,"model":"knowledge"}`); r.Code != 200 {
 		t.Fatal(r.Body.String())
 	}
-	if b, _ = s.ResolveModel(ctx, "inbox.triage"); b.Model != "original" {
-		t.Fatal("another purpose overwrote triage")
+	if b, _ = s.ResolveModel(ctx, "inbox.triage"); b.Model != "knowledge" || b.Effort != "high" {
+		t.Fatalf("triage should inherit KB's model and keep its own effort: %+v", b)
 	}
 	for _, body := range []string{`{"revision":3,"model":""}`, `{"revision":3,"temperature":0.1}`, `{"model":"x"}`} {
 		if r := modelRequest(s, "PATCH", "inbox.triage", body); r.Code != 400 {
@@ -123,10 +123,17 @@ func TestModelConfigurationPreservesLegacyBaselines(t *testing.T) {
 	f.hello.Assistant.Launcher = "conversation"
 	s := newTestService(t, f)
 	ctx := context.Background()
+	if err := s.MigrateTriageInheritance(ctx); err != nil {
+		t.Fatal(err)
+	}
 	for id, want := range map[string]string{"inbox.triage": "triage", "inbox.judge": "triage", "translate": "triage", "kb.compress": "knowledge", "assistant.title": "knowledge"} {
 		b, err := s.ResolveModel(ctx, id)
-		if err != nil || b.Model != want {
+		if err != nil {
 			t.Errorf("%s: %+v %v", id, b, err)
+			continue
+		}
+		if cfg, err := s.ApiConfig(ctx, b); err != nil || cfg.Model != want {
+			t.Errorf("%s resolves to %q, %v, want %q", id, cfg.Model, err, want)
 		}
 	}
 	for id, want := range map[string]string{"assistant": "conversation", "lark.agent": "conversation", "inbox.agent": "claude"} {
@@ -363,7 +370,7 @@ func TestAPIModelPurposesFallBackToAKeyedConnection(t *testing.T) {
 	if !triageUsableOf(t, s) {
 		t.Fatal("the keyed connection is usable")
 	}
-	if p := purposeOf(t, s, "kb"); p.InheritedFrom != "自动选择：claude-gw（hub 上能直接调用的接入）" {
+	if p := purposeOf(t, s, "kb"); p.InheritedFrom != "自动选择：claude-gw（Persona 服务器上能直接调用的接入）" {
 		t.Fatalf("fallback not labelled: %+v", p)
 	}
 	if p := purposeOf(t, s, "translate"); p.CategoryID != "translate" || p.Parent != "" {
@@ -388,7 +395,13 @@ func TestAPIModelPurposesFallBackToAKeyedConnection(t *testing.T) {
 		t.Fatalf("explicit choice lost: %+v", b)
 	}
 	f.hello.Models.AI = ai.Config{BaseURL: srv.URL, APIKeyFile: "/tmp/test-key", Model: "hub-json"}
-	if b, _ := s.ResolveModel(ctx, "inbox.triage"); b.Provider != "legacy.triage" || b.Model != "hub-json" {
+	if b, _ := s.ResolveModel(ctx, "inbox.triage"); b.Provider != "launcher.claude-gw" || b.Model != "picked" {
+		t.Fatalf("triage did not follow KB's explicit choice: %+v", b)
+	}
+	if r := modelRequest(s, "PATCH", "kb", `{"revision":1,"provider":null}`); r.Code != 200 {
+		t.Fatalf("clear KB: %d %s", r.Code, r.Body.String())
+	}
+	if b, _ := s.ResolveModel(ctx, "inbox.triage"); b.Provider != "legacy.kb" || b.Model != "hub-json" {
 		t.Fatalf("hub.json baseline replaced: %+v", b)
 	}
 }

@@ -1,5 +1,8 @@
 package persona.feature.agents
 
+import persona.core.moduleapi.SecondaryAction.HistoryResume
+import persona.core.moduleapi.SecondaryPlacementRegion
+import persona.core.moduleapi.rememberSecondaryPlacement
 import persona.core.contracts.clipped
 import persona.core.designsystem.dense
 import persona.core.designsystem.text
@@ -114,7 +117,11 @@ internal fun AgentsOverlaysHost(
     var allRequests by allRequestsState
     var requestDetail by requestDetailState
     if (menu) AgentsListSettingsMenu(overlays.menu, showArchivesState, searchVisibleState, allRequestsState, model,
-        navigator, onMachineSelected, terminalPanes, sidebar, page, archives, groupings, homeChrome, requestsInMenu)
+        navigator, onMachineSelected, terminalPanes, sidebar, page, archives, groupings, homeChrome, requestsInMenu,
+        onNewAgent = {
+            creationModel?.startIn(null)
+            newAgent = true
+        })
     archiveTarget?.let { target ->
         JDialog(onDismiss = { archiveTarget = null }, title = stringResource(R.string.agents_action_archive),
             text = stringResource(R.string.agents_archive_confirm, target.displayTitle),
@@ -192,18 +199,28 @@ internal fun AgentsOverlaysHost(
                                 // A Codex history thread or a runtime's session is not resumed in a terminal from the phone.
                                 val sourced = target?.takeIf { it.hasSource }
                                 if (sourced != null) Text(sourced.readOnlyNotice.text(), style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2)
-                                else JButton(stringResource(if (creation?.pending?.request?.resumeSessionId == historySession) R.string.agents_history_check_resume else R.string.agents_history_resume),
-                                    loading = creation?.starting == true,
-                                    enabled = creationModel != null && creation?.initialized == true && creation.starting != true &&
+                                else {
+                                    val placement = rememberSecondaryPlacement(SecondaryPlacementRegion.AgentHistory)
+                                    val label = stringResource(if (creation?.pending?.request?.resumeSessionId == historySession)
+                                        R.string.agents_history_check_resume else R.string.agents_history_resume)
+                                    val enabled = creationModel != null && creation?.initialized == true && creation.starting != true &&
                                         target != null && (creation.pending != null ||
-                                        (groups.stateFor(target.machineId, connection) == ConnectionState.Online && page.machines.any { it.id == target.machineId && it.online })),
-                                    onClick = { target?.let {
-                                        if (it.isLive && creation?.pending == null) {
-                                            historyMachine = null
-                                            historySession = null
-                                            open(it.key)
-                                        } else creationModel?.resume(it)
-                                    } }, modifier = Modifier.fillMaxWidth())
+                                        (groups.stateFor(target.machineId, connection) == ConnectionState.Online && page.machines.any { it.id == target.machineId && it.online }))
+                                    val resume: () -> Unit = {
+                                        target?.let {
+                                            if (it.isLive && creation?.pending == null) {
+                                                historyMachine = null
+                                                historySession = null
+                                                open(it.key)
+                                            } else creationModel?.resume(it)
+                                        }
+                                    }
+                                    if (placement.pinned(HistoryResume) || creation?.pending != null) {
+                                        JButton(label, resume, loading = creation?.starting == true, enabled = enabled, modifier = Modifier.fillMaxWidth())
+                                    } else if (placement.more(HistoryResume)) {
+                                        AgentPlacementMore(listOf(JAction(label, enabled = enabled, onClick = resume)))
+                                    }
+                                }
                             }
                         })
                     if (takeoverClient != null) CodexTakeoverDialogs(historyTakeoverCoordinator)

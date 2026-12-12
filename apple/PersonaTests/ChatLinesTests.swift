@@ -74,6 +74,28 @@ struct ChatLinesTests {
                 == ["user", "work", "answer"])
     }
 
+    @Test func assistantMinimalRepliesAreOffByDefault() {
+        #expect(!AssistantReplyPresentation.enabledByDefault)
+    }
+
+    @Test func minimalRunningSummaryUpdatesWhenAnotherToolStepArrives() throws {
+        let input = Array(oneTurn.dropLast()).map { $0(self) }
+        let renderer = ChatLines(openWork: [], minimalReplies: true)
+        func header(_ items: [Item]) throws -> WorkLine {
+            let lines = renderer.build(blocks(items), live: "1#0")
+            let head = try #require(lines.last)
+            guard case .work(_, let work, let live, let start, let end) = head.content else {
+                throw CocoaError(.coderInvalidValue)
+            }
+            return WorkLine(items: work, live: live, start: start, end: end, open: false,
+                            minimal: true, openTerminal: nil) {}
+        }
+        let oneStep = try header(Array(input.prefix(3)))
+        let twoSteps = try header(input)
+        // The equatable header must redraw for a new count even when both states have inspectable work.
+        #expect(oneStep != twoSteps)
+    }
+
     @Test func minimalRepliesShowProgressThenTheAnswerWithOneExpandableSummary() throws {
         let narration = item(5, .text, text: "Checking the records")
         let input = [item(1, .text, role: "user", text: "Summarize the sample records"),
@@ -699,7 +721,13 @@ struct ChatLinesTests {
         #expect(ModeChangeWords.label(modeChange(t0, from: nil), session: nil) == "Phone 把权限模式改成了「\(auto)」")
         #expect(ModeChangeWords.label(modeChange(t0, to: "bypassPermissions", applied: "restart"), session: nil)
                 == "Phone 选了「\(all)」，这一轮结束后会重启会话再切过去")
-        #expect(ModeChangeWords.label(modeChange(t0, who: nil), session: nil).hasPrefix("Persona 服务器 把权限模式"))
+        // A name ending in a Latin letter or a digit keeps a space before the Chinese; a Chinese one runs straight on.
+        #expect(ModeChangeWords.label(modeChange(t0, who: nil), session: nil).hasPrefix("Persona 服务器把权限模式"))
+        #expect(ModeChangeWords.label(modeChange(t0, who: ""), session: nil).hasPrefix("某台设备把权限模式"))
+        #expect(ModeChangeWords.label(modeChange(t0, who: "MacBook"), session: nil).hasPrefix("MacBook 把权限模式"))
+        #expect(ModeChangeWords.label(modeChange(t0, who: "iPhone 15"), session: nil).hasPrefix("iPhone 15 把权限模式"))
+        #expect(ModeChangeWords.spacedBeforeChinese("MacBook", language: "en") == "MacBook", "English words its own spacing")
+        #expect(ModeChangeWords.spacedBeforeChinese("MacBook", language: "ja") == "MacBook", "so does Japanese")
         func outcome(_ kind: String, _ reason: String?) -> String {
             ModeChangeWords.label(modeChange(t0, kind, to: "bypassPermissions", applied: nil, reason: reason, from: nil), session: nil)
         }
@@ -1307,9 +1335,34 @@ struct ChatLinesTests {
         ) == "newest")
     }
 
-    @Test func planLineVisibilityMatchesCallIDSuffix() {
-        #expect(ChatLines.isPlanLineVisible(planCallID: "call-42", visibleLines: ["row-1", "work-1/call-42"]))
-        #expect(!ChatLines.isPlanLineVisible(planCallID: "call-42", visibleLines: ["row-1", "work-1/call-99"]))
-        #expect(!ChatLines.isPlanLineVisible(planCallID: nil, visibleLines: ["work-1/call-42"]))
+    @Test(arguments: [false, true])
+    func onlyTheLatestPlanCallHasACardInOpenWork(chipRuns: Bool) {
+        let items = [item(1, .text, role: "user", text: "Check the layout"),
+                     item(2, .toolUse, tool: "TaskCreate", id: "a"),
+                     item(4, .toolUse, tool: "TaskUpdate", id: "b")]
+        let steps = [PlanSnapshotItem(id: .init("task:1"), subject: "Read the log", status: .completed),
+                     PlanSnapshotItem(id: .init("task:2"), subject: "Write a test", status: .inProgress)]
+        var first = item(3, .toolResult, role: "user", id: "a")
+        first.planSnapshot = PlanSnapshot(items: steps, done: 1, total: 2)
+        var latest = item(5, .toolResult, role: "user", id: "b")
+        latest.planSnapshot = PlanSnapshot(items: steps, done: 1, total: 2, current: "Writing a test")
+        let tail = item(7, .text, text: "The layout is ready")
+        let timeline = [items[0], items[1], first, items[2], latest, tail]
+        let closed = ChatLines(openWork: [], chipRuns: chipRuns).build(blocks(timeline), live: nil)
+        #expect(closed.allSatisfy { $0.plan == nil })
+        let opened = ChatLines(openWork: ["w-1#0"], chipRuns: chipRuns)
+        let cards = opened.build(blocks(timeline), live: nil).filter { $0.plan != nil }
+        #expect(cards.map(\.id) == ["w-1#0/4#0"])
+        #expect(cards.first?.plan?.current == "Writing a test")
+        let clear = PlanSnapshot(items: [], done: 0, total: 0)
+        var orphan = item(6, .toolResult, role: "user", id: "call-before-page")
+        orphan.planSnapshot = clear
+        let partial = opened.build(blocks(Array(timeline.dropLast()) + [orphan, tail]), live: nil)
+        #expect(partial.allSatisfy { $0.plan == nil && !$0.id.hasSuffix("/6#0") })
+        latest.planSnapshot = clear
+        #expect(opened.build(blocks(Array(timeline.dropLast(2)) + [latest, tail]), live: nil).allSatisfy { $0.plan == nil })
+        let historical = cards.first?.prefixed(by: "history/")
+        #expect(historical?.plan?.callID == "history/4#0")
+        #expect(historical?.plan?.todos == cards.first?.plan?.todos)
     }
 }

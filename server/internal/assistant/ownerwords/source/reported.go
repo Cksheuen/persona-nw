@@ -30,6 +30,8 @@ func ReportedLine(l assistantwire.OwnerLine) (source, why string, skip bool) {
 			return ownerSourceSystem, "Persona or the runtime wrote it (" + string(m) + ")", false
 		case assistantwire.OwnerLineMarkBot:
 			return ownerSourceAgent, "a bot host's trigger or bot message", false
+		case assistantwire.OwnerLineMarkProgram:
+			return ownerSourceAgent, "a program ran Claude Code's command line with it (claude -p)", false
 		}
 		if !m.Known() {
 			return ownerSourceUnverified, "a mark this build does not know (" + string(m) + ")", false

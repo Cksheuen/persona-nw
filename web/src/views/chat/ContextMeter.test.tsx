@@ -49,7 +49,7 @@ describe("ContextMeter", () => {
   });
   it("names both shares for assistive technology and in the tooltip", () => {
     const html = renderToStaticMarkup(<ContextMeter session={s} />);
-    expect(html).toMatch(/^<button type="button" aria-haspopup="dialog" aria-expanded="false"/);
+    expect(html).toMatch(/^<button type="button" data-ui-placement="core\/composer\.context-meter" aria-haspopup="dialog" aria-expanded="false"/);
     expect(html).toContain('aria-label="上下文已用 39%，剩余 61%"');
     expect(html).toContain('role="progressbar" aria-label="上下文已用 39%，剩余 61%" aria-valuenow="39"');
     expect(html).toMatch(/title="上下文已用 39%，剩余 61%\n上下文表示 Agent/);
@@ -58,7 +58,7 @@ describe("ContextMeter", () => {
   });
   it("keeps the labelled share and popover button in compact mode", () => {
     const html = renderToStaticMarkup(<ContextMeter session={s} compact />);
-    expect(html).toMatch(/^<button type="button" aria-haspopup="dialog"/);
+    expect(html).toMatch(/^<button type="button" data-ui-placement="core\/composer\.context-meter" aria-haspopup="dialog"/);
     expect(html).toContain(">上下文 78K · 39%<");
     expect(html).toContain('aria-label="上下文已用 39%，剩余 61%"');
     expect(html).not.toContain("progressbar");

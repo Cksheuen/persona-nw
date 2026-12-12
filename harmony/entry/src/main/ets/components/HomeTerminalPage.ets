@@ -1,3 +1,7 @@
+import { secondaryAction, secondaryActionKey, secondaryActions, secondaryPlacementLayout } from '../core/SecondaryPlacements';
+import type { SecondaryAction } from '../core/SecondaryPlacements';
+import type { NativePlacementActions, UIPlacementFormFactor } from '../core/UIPlacementProjection';
+import { SecondaryMore } from './SecondaryPlacementActions';
 import { LengthMetrics } from '@kit.ArkUI';
 import type { TabRenameTarget } from '../core/FleetTerminals';
 import {
@@ -53,6 +57,8 @@ const SAVED_COMMANDS_VIEW_KEY = 'home-terminal-saved-commands';
 @ComponentV2
 export struct HomeTerminalPage {
   @Require @Param model: ClientModel;
+  @Param placementFormFactor: UIPlacementFormFactor = 'compact';
+  @Local private shortcutsRevealed: boolean = false;
   @Param initialMachineId: string = '';
   @Event onOpenSession: (row: ResourceRow) => void = (_row: ResourceRow) => {};
   @Event onOpenAllTerminals: (machine?: ResourceRow) => void = (_machine?: ResourceRow) => {};
@@ -388,6 +394,73 @@ export struct HomeTerminalPage {
     Haptics.selection();
   }
 
+  @Computed get terminalLayout(): NativePlacementActions {
+    return secondaryPlacementLayout(this.model.publicPlacementRead, this.placementFormFactor, 'terminal');
+  }
+
+  @Computed get terminalMore(): SecondaryAction[] {
+    const items: SecondaryAction[] = [
+      secondaryAction('core/terminal.history', tr('home_terminal_all_terminals')),
+      secondaryAction('core/terminal.shortcuts', tr('home_terminal_saved_commands'), true, '', this.shortcutsRevealed),
+    ];
+    if (this.resolution?.space.canNewTab) items.unshift(secondaryAction('core/terminal.new', tr('home_terminal_new_shell'), !this.busy));
+    return secondaryActions(this.terminalLayout, 'more', items);
+  }
+
+  private openTerminalHistory(): void {
+    const chosen = this.model.machines.find((m: ResourceRow) => m.id === this.selectedMachineId);
+    this.onClose();
+    this.onOpenAllTerminals(chosen);
+  }
+
+  private runTerminalAction(item: SecondaryAction): void {
+    if (!this.terminalMore.some((current: SecondaryAction) => current.id === item.id && current.enabled)) return;
+    if (item.id === 'core/terminal.new') void this.openHomeShell(false);
+    else if (item.id === 'core/terminal.history') this.openTerminalHistory();
+    else this.shortcutsRevealed = !this.shortcutsRevealed;
+  }
+
+  private shellPlacementTarget(shell: HomeTerminalShell): string {
+    return this.model.scope() + ':' + String(this.model.connectionGeneration()) + ':' + this.selectedMachineId +
+      ':' + shell.id + ':' + shell.tabId + ':' + shell.paneId;
+  }
+
+  private shellActions(shell: HomeTerminalShell, position: 'pinned' | 'more'): SecondaryAction[] {
+    const items: SecondaryAction[] = [];
+    if (this.resolution?.space.canRenameTab && shell.tabId) {
+      items.push(secondaryAction('core/terminal.rename-tab', tr('terminals_rename_tab'), !this.busy, this.shellPlacementTarget(shell)));
+    }
+    if ((this.resolution?.space.canCloseTab && shell.tabId) ||
+      (this.resolution?.space.canClosePane && (shell.paneId || shell.id))) {
+      items.push(secondaryAction('core/terminal.close-tab', tr('terminals_close_tab'), !this.busy, this.shellPlacementTarget(shell), undefined, true));
+    }
+    return secondaryActions(this.terminalLayout, position, items);
+  }
+
+  private runShellAction(item: SecondaryAction, position: 'pinned' | 'more'): void {
+    const shell = this.resolution?.space.shells.find((entry: HomeTerminalShell) => this.shellPlacementTarget(entry) === item.identity);
+    if (!shell || this.busy || !this.shellActions(shell, position).some((entry: SecondaryAction) => entry.id === item.id)) return;
+    if (item.id === 'core/terminal.rename-tab') {
+      this.renameShell = shell;
+      this.renameDraft = shell.title;
+    } else this.confirmCloseShell(shell);
+  }
+
+  @Builder shellActionButtons(shell: HomeTerminalShell) {
+    ForEach(this.shellActions(shell, 'pinned'), (item: SecondaryAction) => {
+      Button({ type: ButtonType.Circle }) {
+        if (item.danger) SymbolGlyph($r('sys.symbol.xmark')).fontSize('14vp').fontColor([Colors.danger]).accessibilityLevel('no')
+        else SymbolGlyph(Symbols.edit).fontSize('15vp').fontColor([Colors.ink]).accessibilityLevel('no')
+      }
+      .attributeModifier(ButtonStyles.icon)
+      .width(Tokens.touch).height(Tokens.touch)
+      .accessibilityText(item.label).enabled(item.enabled)
+      .onClick(() => this.runShellAction(item, 'pinned'))
+      .id((item.danger ? 'home_terminal.close_shell.' : 'home_terminal.rename.') + shell.id)
+    }, (item: SecondaryAction) => secondaryActionKey(item))
+    SecondaryMore({ items: this.shellActions(shell, 'more'), run: (item: SecondaryAction) => this.runShellAction(item, 'more') })
+  }
+
   build() {
     Column({ space: Tokens.spaceM }) {
       PersonaSheetHeader({
@@ -449,7 +522,7 @@ export struct HomeTerminalPage {
             Column({ space: Tokens.spaceS }) {
               Row({ space: Tokens.spaceS }) {
                 PersonaSectionLabel({ text: tr('home_terminal_my_terminals') }).layoutWeight(1)
-                if (this.resolution?.space.canNewTab) {
+                if (this.resolution?.space.canNewTab && this.terminalLayout.visibility.get('core/terminal.new') === 'pinned') {
                   Button(tr('home_terminal_new_shell'), { type: ButtonType.Capsule })
                     .constraintSize({ minHeight: Tokens.controlBar })
                     .padding({ left: Tokens.spaceM, right: Tokens.spaceM })
@@ -473,6 +546,7 @@ export struct HomeTerminalPage {
                   .enabled(!this.busy)
                   .onClick(() => { void this.openHomeShell(true); })
                   .id('home_terminal.reopen_last')
+                SecondaryMore({ items: this.terminalMore, run: (item: SecondaryAction) => this.runTerminalAction(item) })
               }.width('100%')
 
               if ((this.resolution?.space.shells || []).length === 0) {
@@ -481,8 +555,8 @@ export struct HomeTerminalPage {
                   title: tr('home_terminal_empty_title'),
                   message: tr('home_terminal_empty_body'),
                   identity: 'home_terminal.empty',
-                  actionLabel: this.resolution?.space.canNewTab ? tr('home_terminal_new_shell') : '',
-                  onAction: () => { if (this.resolution?.space.canNewTab) void this.openHomeShell(false); }
+                  actionLabel: this.resolution?.space.canNewTab && this.terminalLayout.visibility.get('core/terminal.new') === 'pinned' ? tr('home_terminal_new_shell') : '',
+                  onAction: () => { if (this.resolution?.space.canNewTab && this.terminalLayout.visibility.get('core/terminal.new') === 'pinned') void this.openHomeShell(false); }
                 })
               } else {
                 ForEach((this.resolution?.space.shells || []).slice(), (shell: HomeTerminalShell) => {
@@ -521,40 +595,15 @@ export struct HomeTerminalPage {
                     .onClick(() => this.openShellRow(shell))
                     .id('home_terminal.shell.' + shell.id)
 
-                    if (this.resolution?.space.canRenameTab && shell.tabId) {
-                      Button({ type: ButtonType.Circle }) {
-                        SymbolGlyph(Symbols.edit).fontSize('15vp').fontColor([Colors.ink]).accessibilityLevel('no')
-                      }
-                      .attributeModifier(ButtonStyles.icon)
-                      .width(Tokens.touch)
-                      .height(Tokens.touch)
-                      .accessibilityText(tr('terminals_rename_tab'))
-                      .onClick(() => {
-                        this.renameShell = shell;
-                        this.renameDraft = shell.title;
-                      })
-                      .id('home_terminal.rename.' + shell.id)
-                    }
-
-                    if ((this.resolution?.space.canCloseTab && shell.tabId) ||
-                      (this.resolution?.space.canClosePane && (shell.paneId || shell.id))) {
-                      Button({ type: ButtonType.Circle }) {
-                        SymbolGlyph($r('sys.symbol.xmark')).fontSize('14vp').fontColor([Colors.danger]).accessibilityLevel('no')
-                      }
-                      .attributeModifier(ButtonStyles.icon)
-                      .width(Tokens.touch)
-                      .height(Tokens.touch)
-                      .accessibilityText(tr('terminals_close_tab'))
-                      .onClick(() => this.confirmCloseShell(shell))
-                      .id('home_terminal.close_shell.' + shell.id)
-                    }
+                    this.shellActionButtons(shell)
                   }
                   .width('100%')
                   .padding(Tokens.spaceXs)
                   .backgroundColor(Colors.surface)
                   .borderRadius(PhoneStyle.cardRadius)
                   .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: PhoneStyle.cardBorder(this.env.dark), radius: PhoneStyle.cardRadius })
-                }, (shell: HomeTerminalShell) => shell.id + ':' + shell.title + ':' + shell.status)
+                }, (shell: HomeTerminalShell) => shell.id + ':' + shell.title + ':' + shell.status + ':' +
+                  shell.workingDir + ':' + shell.command + ':' + shell.tabId + ':' + shell.paneId)
               }
             }.width('100%')
 
@@ -603,7 +652,8 @@ export struct HomeTerminalPage {
               .borderRadius(PhoneStyle.cardRadius)
             }
 
-            Column({ space: Tokens.spaceS }) {
+            if (this.terminalLayout.visibility.get('core/terminal.shortcuts') === 'pinned' ||
+              (this.terminalLayout.visibility.get('core/terminal.shortcuts') === 'more' && this.shortcutsRevealed)) Column({ space: Tokens.spaceS }) {
               Row({ space: Tokens.spaceS }) {
                 PersonaSectionLabel({ text: tr('home_terminal_saved_commands') }).layoutWeight(1)
                 Button(tr('add'), { type: ButtonType.Capsule })
@@ -703,7 +753,7 @@ export struct HomeTerminalPage {
               }.width('100%')
             }.width('100%')
 
-            Button(tr('home_terminal_all_terminals'), { type: ButtonType.Capsule })
+            if (this.terminalLayout.visibility.get('core/terminal.history') === 'pinned') Button(tr('home_terminal_all_terminals'), { type: ButtonType.Capsule })
               .fontSize(Tokens.typeSize('buttonSecondary', this.env.isCompactSlab))
               .minFontScale(Tokens.typeMinScale('buttonSecondary'))
               .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
@@ -712,11 +762,7 @@ export struct HomeTerminalPage {
               .backgroundColor(Colors.surface)
               .fontColor(Colors.link)
               .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: Colors.divider, radius: Tokens.radiusCapsule })
-              .onClick(() => {
-                const chosen = this.model.machines.find((m: ResourceRow) => m.id === this.selectedMachineId);
-                this.onClose();
-                this.onOpenAllTerminals(chosen);
-              })
+              .onClick(() => this.openTerminalHistory())
               .id('home_terminal.all_terminals')
           }
         }

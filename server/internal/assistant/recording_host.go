@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
+	"github.com/nwverse/persona/server/internal/assistant/meetingtools"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/extwire"
@@ -165,6 +166,12 @@ func (h recordingHost) MeetingGuard(ctx context.Context) (quiet, limit time.Dura
 	v := h.s.settings(ctx)
 	return time.Duration(meetingQuietMinutesOf(v)) * time.Minute, time.Duration(meetingLimitMinutesOf(v)) * time.Minute, meetingQuietAutoEndOf(v)
 }
+func (h recordingHost) MeetingRoomWebRead(ctx context.Context) bool {
+	return meetingRoomWebReadOf(h.s.settings(ctx))
+}
+func (h recordingHost) RoomWorkTools() []recordinghost.RoomWorkTool {
+	return meetingtools.RoomWorkTools()
+}
 
 func (h recordingHost) KB(ctx context.Context) (*kb.Engine, error) { return h.s.knowledge.Get(ctx) }
 func (h recordingHost) KBOff(err error) bool                       { return errors.Is(err, knowledge.ErrKBOff) }
@@ -309,8 +316,8 @@ func (h recordingHost) GuestOf(ctx context.Context, machine, session string) ([]
 func (h recordingHost) RoomOf(ctx context.Context, machine, session string) (string, bool, error) {
 	return h.s.roomOf(ctx, machine, session)
 }
-func (h recordingHost) GuestSetRoom(ctx context.Context, machine, id, recording string) error {
-	return h.s.guestSetRoom(ctx, machine, id, recording)
+func (h recordingHost) GuestSetRoom(ctx context.Context, machine, id, recording string, tools ...string) error {
+	return h.s.guestSetRoom(ctx, machine, id, recording, tools...)
 }
 func (h recordingHost) GuestDrop(ctx context.Context, id string) error { return h.s.guestDrop(ctx, id) }
 func (h recordingHost) IsRoom(session string) bool                     { return h.s.isRoom(session) }

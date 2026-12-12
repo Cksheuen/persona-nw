@@ -138,21 +138,9 @@ describe("Settings › Labs", () => {
     expect(localStorage.getItem(TERMINAL_LOCAL_OUTPUT_KEY)).toBeNull();
   });
 
-  it("offers the main chat's task disclosure as an opt-in browser setting", async () => {
+  it("keeps the sidebar conversation tree switch out of Labs", async () => {
     await render();
-    const row = host.querySelector('[data-configuration="sidebar-main-tasks"] [data-configuration-field="main_tasks"]');
-    const toggle = row?.querySelector<HTMLButtonElement>('[role="switch"]');
-    expect(row).not.toBeNull();
-    expect(row!.textContent).toContain(t("settings-labs.sidebar_main_tasks_title"));
-    expect([...row!.querySelectorAll("dd")].map((d) => d.textContent)).toEqual([
-      t("settings-labs.scope_browser"),
-      t("settings-labs.sidebar_main_tasks_activation"),
-      t("settings-labs.sidebar_main_tasks_rollback"),
-    ]);
-    expect(toggle?.getAttribute("aria-checked")).toBe("false");
-    await click(toggle!);
-    expect(toggle?.getAttribute("aria-checked")).toBe("true");
-    expect(localStorage.getItem("persona.labs.sidebar_main_tasks")).toBe("1");
+    expect(host.querySelector('[data-configuration="sidebar-main-tasks"]')).toBeNull();
   });
 
   it("shows WebGL for the WebGL switch saved before Labs", async () => {
@@ -344,6 +332,77 @@ describe("Settings › Labs", () => {
       ]);
     } finally {
       act(() => chooseManager(null));
+    }
+  });
+
+  it("syncs sidebar_derived_nav with the selected assistant when supported and reacts to assistant_settings", async () => {
+    let enabled = false;
+    const writes: unknown[] = [];
+    localStorage.setItem("persona.labs.sidebar_derived_nav", "1");
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/api/v1/managers")) return Response.json(EXAMPLE_ROSTER);
+      if (!url.endsWith("/api/v1/assistant")) return new Response("{}", { status: 404 });
+      if (init?.method === "PUT") {
+        const body = JSON.parse(String(init.body)) as { sidebar_derived_nav: boolean };
+        writes.push(body);
+        expect(new Headers(init.headers).get(MANAGER_HEADER)).toBe("example");
+        enabled = body.sidebar_derived_nav;
+      }
+      return Response.json({ manager: "example", sidebar_derived_nav: enabled });
+    });
+    chooseManager("example");
+    try {
+      await render();
+      const row = host.querySelector<HTMLElement>('[data-configuration-field="derived_nav"]')!;
+      expect(row.textContent).toContain(t("settings-labs.sidebar_derived_nav_title"));
+      expect([...row.querySelectorAll("dd")].map((d) => d.textContent)).toEqual([
+        t("settings-labs.sidebar_derived_nav_scope"),
+        t("settings-labs.sidebar_derived_nav_activation"),
+        t("settings-labs.sidebar_derived_nav_rollback"),
+      ]);
+      const toggle = row.querySelector<HTMLButtonElement>('[role="switch"]')!;
+      expect(toggle.getAttribute("aria-checked")).toBe("false");
+      await click(toggle);
+      expect(toggle.getAttribute("aria-checked")).toBe("true");
+      expect(row.textContent).toContain(t("settings-labs.sidebar_derived_nav_saved"));
+      expect(localStorage.getItem("persona.labs.sidebar_derived_nav")).toBeNull();
+      await click(toggle);
+      expect(toggle.getAttribute("aria-checked")).toBe("false");
+      expect(writes).toEqual([
+        { sidebar_derived_nav: true, expected_sidebar_derived_nav: false },
+        { sidebar_derived_nav: false, expected_sidebar_derived_nav: true },
+      ]);
+    } finally {
+      act(() => chooseManager(null));
+      localStorage.removeItem("persona.labs.sidebar_derived_nav");
+    }
+  });
+
+  it("falls back to browser localStorage for sidebar_derived_nav when an older manager omits it", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/api/v1/managers")) return Response.json(EXAMPLE_ROSTER);
+      if (url.endsWith("/api/v1/assistant")) return Response.json({ manager: "example" });
+      return new Response("{}", { status: 404 });
+    });
+    chooseManager("example");
+    try {
+      await render();
+      const row = host.querySelector<HTMLElement>('[data-configuration-field="derived_nav"]')!;
+      expect([...row.querySelectorAll("dd")].map((d) => d.textContent)).toEqual([
+        t("settings-labs.scope_browser"),
+        t("settings-labs.sidebar_derived_nav_activation"),
+        t("settings-labs.sidebar_derived_nav_rollback"),
+      ]);
+      const toggle = row.querySelector<HTMLButtonElement>('[role="switch"]')!;
+      expect(toggle.getAttribute("aria-checked")).toBe("false");
+      await click(toggle);
+      expect(toggle.getAttribute("aria-checked")).toBe("true");
+      expect(localStorage.getItem("persona.labs.sidebar_derived_nav")).toBe("1");
+    } finally {
+      act(() => chooseManager(null));
+      localStorage.removeItem("persona.labs.sidebar_derived_nav");
     }
   });
 });

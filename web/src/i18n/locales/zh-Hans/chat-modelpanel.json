@@ -22,6 +22,8 @@
   "switch_computer": "电脑",
   "switch_computer_current": "{name}（当前）",
   "switch_computer_offline": "{name}（离线）",
+  "computer_online": "在线",
+  "computer_offline": "离线",
   "switch_computer_explanation": "将基于最近的消息与摘要在 {computer} 的 {name} 上继续当前对话。对话记录及其任务仍保留在此处，部分细节可能会被概括，新连接会在你发送下一条消息时接管。",
   "switch_confirm": "切换连接",
   "switch_requested": "已发起切换请求，你可以继续在此对话中交流。",

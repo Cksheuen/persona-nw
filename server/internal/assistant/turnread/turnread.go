@@ -113,6 +113,29 @@ func SameRow(now, last proto.Session) bool {
 	return now.UpdatedAt.Equal(last.UpdatedAt)
 }
 
+// OwnerQueuedInput reports whether a stopped row's queue contains anything besides the assistant manager's own
+// relayed messages. Those messages wait for the turn to end and go behind an automatic continuation; the owner's
+// typed-ahead input takes over and cancels it. A mixed or inconsistent relayed count yields to cancellation.
+func OwnerQueuedInput(c proto.Session) bool {
+	if len(c.Queued) == 0 {
+		return false
+	}
+	return int(c.QueuedRelayed) != len(c.Queued)
+}
+
+// MechanicalWakeSurvivesIdle reports whether an idle row is only passive observation of a mechanical wait rather
+// than the owner taking over. An open task Agent's transient or usage-limit continuation survives; a protected
+// assistant conversation's usage-limit continuation survives without a linked to-do. Every other wake yields.
+func MechanicalWakeSurvivesIdle(w proto.WorkState, protectedQuota, openTodo bool) bool {
+	if !w.ResetsAt.IsZero() && protectedQuota {
+		return true
+	}
+	if w.On != proto.WaitTransient && w.ResetsAt.IsZero() {
+		return false
+	}
+	return openTodo
+}
+
 // LastOf returns only the ask and final reply, for callers that do not need the items.
 func LastOf(ctx context.Context, base platform.Base, machine, session string) (ask, answer string, err error) {
 	ask, answer, _, err = Last(ctx, base, machine, session)

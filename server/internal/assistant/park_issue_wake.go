@@ -24,7 +24,8 @@ type externalIssueObservation struct {
 
 // parkIssueURL is the GitHub issue park r waits on, "" when it waits on none.
 func parkIssueURL(r *TaskReview) string {
-	if r == nil || r.Handoff != nil || r.Evidence == nil || r.WaitingOn != parkExternalEvent && r.WaitingOn != parkSomeoneElse {
+	if r == nil || r.Handoff != nil || r.Evidence == nil || r.Evidence.isScheduledRecheck() ||
+		r.WaitingOn != parkExternalEvent && r.WaitingOn != parkSomeoneElse {
 		return ""
 	}
 	return githubIssueURL(r.Evidence.URL)

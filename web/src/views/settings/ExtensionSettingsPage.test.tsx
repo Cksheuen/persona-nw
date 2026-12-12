@@ -219,7 +219,7 @@ describe("host-owned extension settings", () => {
   it("explains network hosts and the agent-runtime socket in user terms", async () => {
     const html = renderToStaticMarkup(<Permissions permissions={[
       { key: "network", title: "访问网络", detail: "notes.example.com（在沙箱里时只能连这些）" },
-      { key: "agent_runtimes", title: "接入节点", detail: "在沙箱里只多一个通到节点 runtime.sock 的口子" },
+      { key: "agent_runtimes", title: "接入节点", detail: "在沙箱里只多一个通到 Persona 的 runtime.sock 的口子" },
     ]} />);
     expect(html).toContain("可访问的外部网站");
     expect(html).toContain("这些地址是扩展声明需要访问的外部服务");

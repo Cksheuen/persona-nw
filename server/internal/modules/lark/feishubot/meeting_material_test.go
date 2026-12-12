@@ -226,4 +226,41 @@ func TestReadSharedDocTypesAndGracefulDegradation(t *testing.T) {
 			t.Fatalf("expected zero outbound HTTP requests for unsupported/external URLs, got %d", hits.Load())
 		}
 	})
+
+	t.Run("ReadSharedDocAsUser uses bearer user token without tenant token", func(t *testing.T) {
+		var sawAuth string
+		var sawTenant atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal" {
+				sawTenant.Add(1)
+				okJSON(w, map[string]any{"code": 0, "tenant_access_token": "t-app", "expire": 7200})
+				return
+			}
+			sawAuth = r.Header.Get("Authorization")
+			switch r.URL.Path {
+			case "/open-apis/docx/v1/documents/doxcnUser1":
+				okJSON(w, map[string]any{"code": 0, "data": map[string]any{"document": map[string]any{"title": "Owner Doc"}}})
+			case "/open-apis/docx/v1/documents/doxcnUser1/raw_content":
+				okJSON(w, map[string]any{"code": 0, "data": map[string]any{"content": "Owner-readable milestone notes"}})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(srv.Close)
+		c := New("cli_x", "secret", srv.URL)
+
+		doc, err := c.ReadSharedDocAsUser(t.Context(), "u-owner-readonly", "https://tenant.feishu.cn/docx/doxcnUser1", "", "")
+		if err != nil {
+			t.Fatalf("ReadSharedDocAsUser: %v", err)
+		}
+		if doc.Title != "Owner Doc" || !strings.Contains(doc.Content, "Owner-readable milestone notes") {
+			t.Fatalf("doc = %+v", doc)
+		}
+		if sawAuth != "Bearer u-owner-readonly" {
+			t.Fatalf("Authorization = %q, want Bearer user token", sawAuth)
+		}
+		if sawTenant.Load() != 0 {
+			t.Fatalf("tenant token fetched %d times, want 0", sawTenant.Load())
+		}
+	})
 }

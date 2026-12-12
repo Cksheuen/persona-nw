@@ -120,23 +120,18 @@ func TestScheduleConsentCurrentTurnOwnerRequestDirect(t *testing.T) {
 		s := newStorelessService(t, f)
 		setTasks(s)
 		attestScheduleOwnerTurn(t, s, f, "server", "chat-1", "每天早上9点帮我发早报")
-
-		args, _ := json.Marshal(map[string]any{
-			"title":          "早报",
-			"prompt":         "汇总今天的日程和重点邮件",
-			"time":           "09:00",
-			"push":           "every",
-			"user_requested": true,
-		})
-		out, err := s.runTool(t.Context(), "server", "chat-1", "schedule_routine", args)
-		if err != nil || !strings.Contains(out, "Saved ") {
-			t.Fatalf("expected direct create, got out=%q err=%v", out, err)
+		// Push every needs no low-distraction card either: the call returns within seconds, never waiting on one.
+		res := awaitConsentResult(t, startConsentToolCall(t.Context(), s, "server", "chat-1", "schedule_routine", map[string]any{
+			"title": "早报", "prompt": "汇总今天的日程和重点邮件", "time": "09:00", "push": "every", "user_requested": true,
+		}))
+		if res.err != nil || !strings.Contains(res.out, "Saved ") {
+			t.Fatalf("expected direct create, got out=%q err=%v", res.out, res.err)
 		}
 		if pending := s.pendingInteractions(); len(pending) != 0 {
 			t.Fatalf("expected 0 pending cards, got %+v", pending)
 		}
 		tasks := s.schedule().TasksView(t.Context(), nil)
-		if len(tasks) != 1 || tasks[0].Title != "早报" || tasks[0].Time != "09:00" {
+		if len(tasks) != 1 || tasks[0].Title != "早报" || tasks[0].Time != "09:00" || tasks[0].NoticeGrant == "" {
 			t.Fatalf("saved tasks = %+v", tasks)
 		}
 	})

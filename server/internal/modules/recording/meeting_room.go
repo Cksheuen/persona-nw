@@ -226,11 +226,22 @@ func (s *Recordings) roomStart(ctx context.Context, e *kb.Engine, id string, now
 func (s *Recordings) roomCreate(ctx context.Context, machine, sid string, r recordingwire.Recording) (string, string, error) {
 	lang := cmp.Or(strings.TrimSpace(r.Language), string(s.lang(ctx)))
 	lean := r.Conv != nil && r.Conv.Room != nil && r.Conv.Room.Batching >= recordingwire.RoomBatchingLean // an older room keeps its own
-	md := prompts.RenderMeetingRoomClaudeMD(prompts.MeetingRoomClaudeMD{Owner: s.owner(ctx), Assistant: s.hello(ctx).AssistantName, Language: lang, Lean: lean})
+	wantWebRead := s.meetingRoomWebRead(ctx)
+	owner := s.owner(ctx)
+	assistantName := s.hello(ctx).AssistantName
+	renderMD := func(webSearch, webRead bool) string {
+		return prompts.RenderMeetingRoomClaudeMD(prompts.MeetingRoomClaudeMD{
+			Owner: owner, Assistant: assistantName, Language: lang, Lean: lean,
+			WebSearch: webSearch, WebRead: webRead,
+		})
+	}
+	md := renderMD(false, false)
 	var prep struct {
 		Cwd      string `json:"cwd"`
 		Kind     string `json:"kind"`
 		StartIDs bool   `json:"start_ids"`
+		MaxTools int    `json:"max_tools"`
+		WebRead  bool   `json:"web_read"`
 	}
 	dir := path.Join(meetingRoomDir, string(r.ID))
 	if err := s.call(ctx, machine, DeviceAssistantGuestPrepare, map[string]any{"dir": dir, "claude_md": md, "kind": guestKindMeeting}, &prep); err != nil {
@@ -245,14 +256,29 @@ func (s *Recordings) roomCreate(ctx context.Context, machine, sid string, r reco
 	if prep.Kind != guestKindMeeting || !prep.StartIDs || prep.Cwd == "" {
 		return "", recordingwire.RoomNodeTooOld, nil // an older node: it would start an ordinary guest, with the owner's setup
 	}
-	if err := s.guestSetRoom(ctx, machine, sid, string(r.ID)); err != nil {
+	allowWebRead := wantWebRead && prep.WebRead
+	if prep.WebRead {
+		var ignored struct{}
+		if err := s.call(ctx, machine, DeviceAssistantGuestPrepare, map[string]any{
+			"dir":       dir,
+			"claude_md": renderMD(prep.WebRead, allowWebRead),
+			"kind":      guestKindMeeting,
+		}, &ignored); err != nil {
+			if errors.Is(err, ErrNoDevice) || offlineErr(err) {
+				return "", recordingwire.RoomMachineOffline, nil
+			}
+			return "", "", err
+		}
+	}
+	roomTools := meetingRoomStartToolNames(prep.MaxTools, s.roomWorkTools())
+	if err := s.guestSetRoom(ctx, machine, sid, string(r.ID), roomTools...); err != nil {
 		return "", "", err // its tool calls could not be told from an ordinary guest's
 	}
 	s.originSet(ctx, machine, sid, OriginMeeting, string(r.ID), "")
 	s.titleFixed(machine, sid, r.StartedAt, titleMeeting, feedMeetingName(r, s.location(ctx)))
 	text := prompts.RenderMeetingRoomHeader(roomHeader(r, lang, s.location(ctx)))
 	params := map[string]any{"cwd": prep.Cwd, "text": text, "new_session_id": sid, "is_main": false,
-		"guest":          map[string]any{"tools": meetingRoomToolNames(), "kind": guestKindMeeting},
+		"guest":          map[string]any{"tools": roomTools, "kind": guestKindMeeting, "web_read": allowWebRead},
 		"message_source": &proto.MessageSource{Kind: proto.SourceMeeting, Title: feedMeetingName(r, s.location(ctx))},
 		"client_msg_id":  "meeting-" + r.ID}
 	// The In-meeting conversation's launcher and model (the main chat's while it follows it). A room keeps them until
@@ -288,7 +314,7 @@ func (s *Recordings) roomCreate(ctx context.Context, machine, sid string, r reco
 		}
 		// A verified guest-isolated runtime uses its own runtime-prefixed session ID; mirror room ownership onto it so
 		// follow-up turns, feeds, and teardown address the live runtime session directly (#20011).
-		if err := s.guestSetRoom(ctx, machine, res.SessionID, string(r.ID)); err != nil {
+		if err := s.guestSetRoom(ctx, machine, res.SessionID, string(r.ID), roomTools...); err != nil {
 			return "", "", err
 		}
 		s.originSet(ctx, machine, res.SessionID, OriginMeeting, string(r.ID), "")
@@ -370,8 +396,22 @@ func (s *Recordings) roomFeed(ctx context.Context, e *kb.Engine, id string, l re
 		return now.Add(feedBusyPoll) // an ask goes first; the batch after it
 	}
 	queued, withdraw := writersOf(e).PhotosForRoom(id)
+	artQueuedAll := writersOf(e).ArtifactsForRoom(id)
+	var artQueued []recordingwire.RoomArtifact
+	var artNext time.Time
 	if end {
 		queued = nil // none after the meeting's end
+	} else {
+		for _, a := range artQueuedAll {
+			if !a.NotBefore.IsZero() && now.Before(a.NotBefore) {
+				artNext = feedEarliest(artNext, a.NotBefore)
+				continue
+			}
+			artQueued = append(artQueued, a)
+		}
+	}
+	if !artNext.IsZero() {
+		defer func() { next = feedEarliest(next, artNext) }()
 	}
 	every, ln := feedBatchEvery, room.Lean
 	var rd *roomRead      // a lean room's row, read once for the look's checks
@@ -380,13 +420,13 @@ func (s *Recordings) roomFeed(ctx context.Context, e *kb.Engine, id string, l re
 		every = roomLeanEvery
 		read := s.roomRowRead(ctx, room)
 		var held bool
-		if compact, held, ln = s.roomCompaction(ctx, e, id, l, r, now, !end, len(queued) > 0 || len(withdraw) > 0, read); held {
-			return compact // the photos and the batch wait for the compaction, as for a turn
+		if compact, held, ln = s.roomCompaction(ctx, e, id, l, r, now, !end, len(queued) > 0 || len(withdraw) > 0 || len(artQueued) > 0, read); held {
+			return compact // the photos, artifacts and batch wait for the compaction, as for a turn
 		}
 		defer func() { next = feedEarliest(next, compact) }()
 		rd = &read
 	}
-	// A role changed since the room was last told goes first: the photos and the batch after its turn (#28665).
+	// A role changed since the room was last told goes first: the photos, artifacts and batch after its turn (#28665).
 	if at, held := s.roomRole(ctx, e, id, r, now, rd); held {
 		return at
 	}
@@ -396,7 +436,15 @@ func (s *Recordings) roomFeed(ctx context.Context, e *kb.Engine, id string, l re
 	}
 	defer func() { next = feedEarliest(next, photos) }() // a photo message failing: tried again first at the next look
 	if len(queued) > 0 || len(withdraw) > 0 {
-		rd = nil // a photo message may have gone: the batch reads the room's row again
+		rd = nil // a photo message may have gone: the next send reads the room's row again
+	}
+	artifacts, artHeld := s.roomArtifacts(ctx, e, id, r, now, artQueued, rd)
+	if artHeld {
+		return artifacts // the batch waits for the shared artifact's turn
+	}
+	defer func() { next = feedEarliest(next, artifacts) }()
+	if len(artQueued) > 0 {
+		rd = nil // an artifact message may have gone: the batch reads the room's row again
 	}
 	if !end && !l.FedAt.IsZero() && now.Before(l.FedAt.Add(every)) {
 		return l.FedAt.Add(every)

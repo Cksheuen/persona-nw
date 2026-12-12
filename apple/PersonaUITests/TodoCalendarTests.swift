@@ -652,8 +652,9 @@ final class TodoCalendarTests: XCTestCase {
             app.launchArguments = ["-pairURL", pair, "-tab", "settings", "-dev.openChat", "", "-calendarSampleEvents", "YES",
                                    "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
             app.launchPinned()
-            XCTAssertTrue(app.openSettingsAdvancedPage(), "no Settings › Advanced:\n\(app.debugDescription)")
-            app.settingsAdvancedRow("settings-phone-data").tap()
+            let row = app.settingsEntry("settings-phone-data")
+            XCTAssertTrue(row.exists, "no phone data row under Devices & Hub:\n\(app.debugDescription)")
+            row.tap()
             let toggle = app.switches["在待办日历里显示日程"]
             for _ in 0..<8 where !(toggle.exists && toggle.isHittable) { app.swipeUp() }
             XCTAssertTrue(toggle.waitForExistence(timeout: 10), "no switch:\n\(app.debugDescription)")

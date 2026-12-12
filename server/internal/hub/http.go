@@ -57,6 +57,7 @@ func (h *Hub) routes() http.Handler {
 	mux.HandleFunc("GET /api/v1/health", h.health)
 	mux.HandleFunc("GET /api/v1/ready", h.ready)
 	mux.HandleFunc("GET /api/v1/health/deep", h.healthDeep)
+	mux.HandleFunc("GET /healthz", h.healthz)
 	passwordAPI := h.passwordLoginHandler()
 	browserAPI := h.browserLoginHandler()
 	h.registerPasswordLoginRoutes(mux, passwordAPI)
@@ -100,7 +101,7 @@ func (h *Hub) routes() http.Handler {
 	register(h.pushRoutes, h.webPushRoutes, h.live.routes, h.metricsRoutesRelayed, h.lockTestRoutes)
 	register(h.assistantRoutes, h.readSettingsRoutes, h.pinRoutes, h.notifyRoutes, h.pushGradingRoutes, h.accountLanguageRoutes, h.fleetAutonomyRoutes)
 	register(h.personaRoutes, h.lookRoutes, h.lookUploadRoutes)
-	register(h.usageRoutesRelayed, h.transferRoutesRelayed, h.inboxRoutesRelayed, h.extensionRoutesRelayed)
+	register(h.usageRoutesRelayed, h.transferRoutesRelayed, h.inboxRoutesRelayed, h.extensionRoutesRelayed, h.contentSearchRouteRelayed)
 	api.HandleFunc("GET /api/v1/ws", h.serveWS)
 	register(h.tokenRoutes, h.readOnlySessionRoutes, h.portRoutes, h.previewRoutes, h.pairRoutes)
 	register(h.managerRoutes, h.linkRoutes, h.publicRoutes, h.androidAppRoutes, h.peerRoutes, h.runtimeCLIRoutes)
@@ -205,9 +206,17 @@ func (h *Hub) authFailed(r *http.Request, extension bool) int {
 // authFailure is what every failed credential from the internet goes through, once the credential has been checked
 // (#25557): a blocked source or proxy is refused 429 (refused true, the response written); otherwise the failure is
 // counted and failures is the source's count for the caller's refusal. Requests that are not public, and those a mesh
-// member forwarded (it counts them itself, peer_http.go memberForward), are neither refused nor counted here.
-func (h *Hub) authFailure(w http.ResponseWriter, r *http.Request, extension bool) (failures int, refused bool) {
-	if _, forwarded := forwardedOf(r); forwarded || h.sourceOf(r) != sourcePublic {
+// member forwarded (it counts them itself, peer_http.go memberForward), are neither refused nor counted here. presented:
+// the request carried a credential this hub read and refused (not a request without one); only then is the member
+// told to count it (peerAuthRefused).
+func (h *Hub) authFailure(w http.ResponseWriter, r *http.Request, extension, presented bool) (failures int, refused bool) {
+	if _, forwarded := forwardedOf(r); forwarded {
+		if presented {
+			notePeerAuthRefused(r.Context())
+		}
+		return 0, false
+	}
+	if h.sourceOf(r) != sourcePublic {
 		return 0, false
 	}
 	if h.authRateLimited(w, r, extension) {
@@ -302,7 +311,7 @@ func (h *Hub) auth(next http.Handler) http.Handler {
 			return
 		}
 		if !ok {
-			failures, refused := h.authFailure(w, r, ext)
+			failures, refused := h.authFailure(w, r, ext, tok != "" || signedAuth)
 			if refused {
 				return
 			}
@@ -342,7 +351,7 @@ func (h *Hub) auth(next http.Handler) http.Handler {
 					h.securityError(w, r, http.StatusTooManyRequests, codeProofBusy, 0)
 					return
 				default:
-					failures, refused := h.authFailure(w, r, ext)
+					failures, refused := h.authFailure(w, r, ext, true)
 					if refused {
 						return
 					}

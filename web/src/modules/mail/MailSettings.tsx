@@ -45,6 +45,15 @@ function MailAccounts({
   };
 
   const read = useRef(0);
+  const alive = useRef(true);
+  const deletingRef = useRef<string | null>(null);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      deletingRef.current = null;
+    };
+  }, []);
   const load = async () => {
     const n = ++read.current;
     try {
@@ -65,16 +74,23 @@ function MailAccounts({
   useEffect(() => onAccountsChange?.({ accounts, error }), [accounts, error, onAccountsChange]);
 
   const remove = async (a: MailAccount) => {
+    if (deletingRef.current) return;
+    deletingRef.current = a.id;
     setDeleting(a.id);
     try {
       await client.request(`/mail/accounts/${enc(a.id)}`, { method: "DELETE" });
+      if (!alive.current) return;
       toast(t("settings-connectors.mail_deleted", { email: a.email }), "ok");
       setConfirm(null);
       await load();
     } catch (e) {
+      if (!alive.current) return;
       toast(t("settings-connectors.delete_failed", { error: errorText(e) }), "error");
     } finally {
-      setDeleting(null);
+      if (alive.current && deletingRef.current === a.id) {
+        deletingRef.current = null;
+        setDeleting(null);
+      }
     }
   };
 
@@ -155,26 +171,41 @@ export function MailInboxSwitch({ manager, grouped }: ModuleMailboxInboxSwitchPr
   const { client } = useScopedAssistant(manager ? ownedAssistant(manager) : currentAssistant, "connector", "mail");
   const [mail, setMail] = useState<HubConnector | null>(null);
   const [busy, setBusy] = useState(false);
+  const epoch = useRef(0);
+  const busyRef = useRef(false);
   useEffect(() => {
-    let alive = true;
+    const gen = ++epoch.current;
+    busyRef.current = false;
+    setBusy(false);
     setMail(null);
     listConnectors(true, client).then(
-      (list) => alive && setMail(connectorOf(list, "mail", client.managerId) ?? null),
+      (list) => gen === epoch.current && setMail(connectorOf(list, "mail", client.managerId) ?? null),
       () => {}, // an older hub, or none to say: no switch
     );
-    return () => void (alive = false);
+    return () => {
+      epoch.current++;
+      busyRef.current = false;
+    };
   }, [client]);
   if (mail?.inbox == null) return null;
   const title = t("settings-hubconnector.to_inbox");
   const change = async (v: boolean) => {
+    if (busyRef.current) return;
+    const gen = epoch.current;
+    busyRef.current = true;
     setBusy(true);
     try {
       const c = await setConnector("mail", { inbox: v }, mail.manager, client);
+      if (gen !== epoch.current) return;
       setMail((current) => current === mail ? { ...mail, inbox: c.inbox ?? v } : current);
     } catch (e) {
+      if (gen !== epoch.current) return;
       toast(t("settings-connectors.mail_inbox_failed", { error: errorText(e) }), "error");
     } finally {
-      setBusy(false);
+      if (gen === epoch.current) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   };
   const row = (
@@ -200,15 +231,25 @@ function AddMail({ open, onClose, onAdded, client }: { client: ScopedAssistantCl
   // false: this hub has no Google OAuth client, so Gmail goes in with an app password. An older hub (no such route)
   // or a failed read: as before, Gmail on the phone.
   const [googleSignIn, setGoogleSignIn] = useState(true);
+  const epoch = useRef(0);
+  const busyRef = useRef(false);
   useEffect(() => {
+    const gen = ++epoch.current;
+    busyRef.current = false;
+    setBusy(false);
     if (open) {
       setF(EMPTY_MAIL_FORM);
       setTried(false);
       setError("");
+      setGoogleSignIn(true);
       client.request<{ configured: boolean }>("/mail/oauth/google/config")
-        .then((r) => setGoogleSignIn(r.configured !== false))
-        .catch(() => setGoogleSignIn(true));
+        .then((r) => { if (gen === epoch.current) setGoogleSignIn(r.configured !== false); })
+        .catch(() => { if (gen === epoch.current) setGoogleSignIn(true); });
     }
+    return () => {
+      epoch.current++;
+      busyRef.current = false;
+    };
   }, [client, open]);
 
   const gmailAppPassword = f.kind === "gmail" && !googleSignIn;
@@ -219,17 +260,25 @@ function AddMail({ open, onClose, onAdded, client }: { client: ScopedAssistantCl
   const set = (k: keyof MailForm) => (e: React.ChangeEvent<HTMLInputElement>) => setF((x) => ({ ...x, [k]: e.target.value }));
 
   const save = async () => {
+    if (busyRef.current) return;
     setTried(true);
     if (!req || Object.keys(errors).length) return;
+    const gen = epoch.current;
+    busyRef.current = true;
     setBusy(true);
     setError("");
     try {
       await client.request("/mail/accounts", { method: "POST", json: req });
+      if (gen !== epoch.current) return;
       onAdded(req.email);
     } catch (e) {
+      if (gen !== epoch.current) return;
       setError(errorText(e));
     } finally {
-      setBusy(false);
+      if (gen === epoch.current) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   };
 
@@ -368,6 +417,7 @@ const OUTLOOK_STEPS = [1, 2, 3, 4, 5, 6].map((n) => `settings-connectors.outlook
  * register and the field. The sign-in itself stays on the phone.
  */
 export function OutlookClient({ client }: { client?: ScopedAssistantClient } = {}) {
+  const clientKey = client?.key ?? "";
   const request = client?.request ?? api;
   const [config, setConfig] = useState<MicrosoftConfig | null>(null);
   const [failed, setFailed] = useState("");
@@ -377,25 +427,58 @@ export function OutlookClient({ client }: { client?: ScopedAssistantClient } = {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const problemId = useId();
+  const epoch = useRef(0);
+  const busyRef = useRef(false);
   useEffect(() => {
-    request<MicrosoftConfig>("/mail/oauth/microsoft/config").then(setConfig, (e) => setFailed(errorText(e)));
-  }, [request]);
+    const gen = ++epoch.current;
+    busyRef.current = false;
+    setConfig(null);
+    setFailed("");
+    setEditing(false);
+    setId("");
+    setTried(false);
+    setBusy(false);
+    setError("");
+    request<MicrosoftConfig>("/mail/oauth/microsoft/config").then(
+      (c) => {
+        if (gen !== epoch.current) return;
+        setConfig(c);
+        setFailed("");
+      },
+      (e) => {
+        if (gen !== epoch.current) return;
+        setFailed(errorText(e));
+      },
+    );
+    return () => {
+      epoch.current++;
+      busyRef.current = false;
+    };
+  }, [clientKey, request]);
 
   const problem = tried ? clientIDError(id) : "";
   const save = async () => {
+    if (busyRef.current) return;
     setTried(true);
     if (clientIDError(id)) return;
+    const gen = epoch.current;
+    busyRef.current = true;
     setBusy(true);
     setError("");
     try {
       const c = await request<MicrosoftConfig>("/mail/oauth/microsoft/config", { method: "PUT", json: { client_id: id.trim() } });
+      if (gen !== epoch.current) return;
       setConfig(c);
       setEditing(false);
       toast(t("settings-connectors.client_id_saved"), "ok");
     } catch (e) {
+      if (gen !== epoch.current) return;
       setError(t("settings-connectors.client_id_save_failed", { error: errorText(e) }));
     } finally {
-      setBusy(false);
+      if (gen === epoch.current) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   };
 

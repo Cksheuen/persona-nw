@@ -393,14 +393,15 @@ func RunBatch(
 	}
 	now := time.Now().UTC()
 	replacement := call.MachineID + "\x00" + call.SessionID + "\x00setting\x00" + plan.ReplacementKey()
+	footer := settingcard.Text(ctx, l, plan.FooterTitle(l), plan.FooterKeys(), plan.DecisionClass(), plan.Sensitive())
 	card := proto.Interaction{
 		ID:            cardID,
 		MachineID:     call.MachineID,
 		SessionID:     call.SessionID,
 		Kind:          proto.IxPermission,
 		ToolName:      ToolName,
-		Summary:       plan.Summary() + settingcard.Text(ctx, l, plan.FooterTitle(l), plan.FooterKeys(), plan.DecisionClass(), plan.Sensitive()),
-		ToolInput:     plan.ToolInput(),
+		Summary:       plan.Summary() + footer,
+		ToolInput:     batchCardToolInput(plan.entries, footer),
 		SessionTitle:  "Persona",
 		DecisionClass: plan.DecisionClass(),
 		CreatedAt:     now,
@@ -697,19 +698,45 @@ func BatchDigest(entries []BatchCardEntry, extraDigest string) string {
 
 // BatchCardToolInput builds the structured, redacted ToolInput payload for a batch persona_settings card.
 func BatchCardToolInput(entries []BatchCardEntry) json.RawMessage {
+	return batchCardToolInput(entries, "")
+}
+
+func batchCardToolInput(entries []BatchCardEntry, footer string) json.RawMessage {
 	if len(entries) == 1 {
 		e := entries[0]
-		return CardToolInput(ToolName, e.key, e.title, e.action, e.value, e.preview, e.sensitive)
+		p := e.preview
+		if p != nil && p.diff != nil && !e.sensitive {
+			p = WithCardDiff(p, p.diff, footer)
+		}
+		return CardToolInput(ToolName, e.key, e.title, e.action, e.value, p, e.sensitive)
 	}
+	var diff CardDiff
+	var sensitive bool
 	items := make([]map[string]any, 0, len(entries))
 	for _, e := range entries {
-		items = append(items, cardToolInputPayload(e.key, e.title, e.action, e.value, e.preview, e.sensitive))
+		sensitive = sensitive || e.sensitive
+		item := cardToolInputPayload(e.key, e.title, e.action, e.value, e.preview, e.sensitive)
+		delete(item, "settings_diff") // The preview covers the complete batch at the top level.
+		items = append(items, item)
+		if e.preview != nil && e.preview.diff != nil && !e.sensitive {
+			diff.Version, diff.Labels = e.preview.diff.Version, e.preview.diff.Labels
+			diff.Groups = append(diff.Groups, e.preview.diff.Groups...)
+		} else {
+			diff.Groups = append(diff.Groups, CardDiffGroup{Title: e.title, Note: e.summary})
+		}
 	}
-	shown, _ := json.Marshal(map[string]any{
+	payload := map[string]any{
 		"action":  BatchAction,
 		"count":   len(items),
 		"changes": items,
-	})
+	}
+	if !sensitive && diff.Version != 0 {
+		diff.Context = strings.TrimSpace(footer)
+		if data := cardDiffJSON(&diff); data != nil {
+			payload["settings_diff"] = data
+		}
+	}
+	shown, _ := json.Marshal(payload)
 	return shown
 }
 

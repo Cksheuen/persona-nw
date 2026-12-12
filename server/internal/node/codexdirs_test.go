@@ -15,6 +15,7 @@ import (
 func TestCodexDirsBlockedSkipsDiscoveryHooksSQLiteAndListing(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	clearPersonaHome(t)
 	t.Setenv("CODEX_HOME", "")
 	defaultCodex := filepath.Join(home, ".codex")
 	ephemeral := filepath.Join(home, "multica_workspaces_abc", "ws1", "issue-42", "codex-home")
@@ -47,11 +48,10 @@ func TestCodexDirsBlockedSkipsDiscoveryHooksSQLiteAndListing(t *testing.T) {
 	}
 	t.Cleanup(func() { codexNativeQueueQuery = origQuery })
 
-	n, err := New(filepath.Join(home, "node-data"))
+	n, err := New("test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	n.home = home
 	n.bin = "/usr/local/bin/personad"
 	n.codices.scan = func() []codexProcess {
 		return []codexProcess{
@@ -161,6 +161,7 @@ func TestCodexDirsBlockedSkipsDiscoveryHooksSQLiteAndListing(t *testing.T) {
 func TestNodeConfigureCodexDirsBlockedAndListRPC(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	clearPersonaHome(t)
 	t.Setenv("CODEX_HOME", "")
 	claudeWork := filepath.Join(home, ".claude-work")
 	ephemeral := filepath.Join(home, "multica_workspaces_x", "codex-home")
@@ -170,11 +171,10 @@ func TestNodeConfigureCodexDirsBlockedAndListRPC(t *testing.T) {
 	if err := os.MkdirAll(ephemeral, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	n, err := New(filepath.Join(home, "node-data"))
+	n, err := New("test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	n.home = home
 	n.setKnownClaudeDirs([]string{claudeWork})
 
 	// Initial configure with both codex_dirs_blocked and codex filters the blocked home before storing it.
@@ -208,14 +208,14 @@ func TestNodeConfigureCodexDirsBlockedAndListRPC(t *testing.T) {
 func TestBlockingCodexDirsReportsTheInventoryAtOnce(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	clearPersonaHome(t)
 	t.Setenv("CODEX_HOME", "")
 	ephemeral := filepath.Join(home, "multica_workspaces_abc", "ws1", "issue-42", "codex-home")
 	workCodex := filepath.Join(home, ".codex-work")
-	n, err := New(filepath.Join(home, "node-data"))
+	n, err := New("test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	n.home = home
 	n.codices.scan = func() []codexProcess { return nil }
 	var reported []proto.CodexConfig
 	n.codices.report = func(cfg proto.CodexConfig) { reported = append(reported, cfg) }

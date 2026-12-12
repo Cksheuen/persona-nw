@@ -47,7 +47,7 @@ func TestMainHandoffAsksToSkipTheBackgroundRounds(t *testing.T) {
 	}
 }
 
-// handoffItemsStore is a conversationHistoryStore with only stored items, for historyHandoff.
+// handoffItemsStore is a conversationHistoryStore with only stored items, for durable history Handoff.
 type handoffItemsStore struct {
 	conversationHistoryStore
 	rows []conversationlog.Item
@@ -84,7 +84,7 @@ func TestStoredHandoffCanLeaveTheBackgroundRoundsOut(t *testing.T) {
 	h := &db.ConversationHistory{MachineID: "server", SessionID: "conv1", History: "h1", TailSeq: &tail, SummaryKnown: true,
 		Summary: "the plan so far"}
 	recent := func(skip bool) string {
-		out, ok := s.historyHandoff(t.Context(), handoffItemsStore{rows: rows}, h, true, skip)
+		out, ok := s.durableHistory().Handoff(t.Context(), handoffItemsStore{rows: rows}, h, true, skip)
 		if !ok {
 			t.Fatalf("no handoff (skip %v)", skip)
 		}

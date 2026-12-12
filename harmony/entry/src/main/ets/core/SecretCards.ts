@@ -32,6 +32,7 @@ export interface SecretHandoffVariable {
 export interface SecretHandoffRequest {
   readonly storeOperation: string;
   readonly isStore: boolean;
+  readonly storeTargetReady: boolean;
   readonly variables: readonly SecretHandoffVariable[];
   readonly agent: string;
   readonly machineName: string;
@@ -206,7 +207,11 @@ export function parseSecretHandoffRequest(toolInput: Record<string, Object> | un
   const isFill = site.length > 0 || isAppFill;
   return {
     storeOperation,
-    isStore: storeOperation === 'create' || storeOperation === 'edit',
+    isStore: storeOperation !== '',
+    // The provider's localized title contains the confirmed operation, vault and item.
+    storeTargetReady: (storeOperation === 'create' || storeOperation === 'edit') &&
+      Array.isArray(input['variables']) && variables.length === (input['variables'] as Object[]).length &&
+      variables.length > 0 && variables.every((field: SecretHandoffVariable) => !!field.provider && !!field.title),
     variables,
     agent: trimmedText(input, 'agent'),
     machineName: trimmedText(input, 'machine_name'),

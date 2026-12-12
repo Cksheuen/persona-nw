@@ -137,6 +137,16 @@ func TestModeChangesAreRecorded(t *testing.T) {
 	if got := st.recorded(); len(got) != 3 || got[2].Applied != db.ModeAppliedResume {
 		t.Fatalf("resume-applied mode change not recorded: %+v", got)
 	}
+
+	mu.Lock()
+	refuse, answer = nil, map[string]any{"ok": true, "applied": "now", "permission_mode": "bypassPermissions"}
+	mu.Unlock()
+	if err := modesCall(d, `{"session_id":"s1","permission_mode":"auto"}`, phone); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.recorded(); len(got) != 4 || got[3].To != "bypassPermissions" || got[3].Applied != db.ModeAppliedNow {
+		t.Fatalf("degraded effective mode not recorded: %+v", got)
+	}
 }
 
 // A pick of the mode the session runs in already changed nothing: no set row, from a node that says how it took effect

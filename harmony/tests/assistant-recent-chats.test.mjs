@@ -52,6 +52,24 @@ test('Recent takes five newest, preserves a same-id conversation on another comp
   assert.deepEqual(ids(assistantSidebarChats(rows,'home','computer',{},new ScheduledChatOrigins([],[]),'group','assistant').recent),['home','y','x','a','b']);
 });
 
+test('opt-in Recent retains running conversations past the limit without changing order or reviving excluded rows', () => {
+  const highest = ['a', 'b', 'c', 'd', 'e'].map(id => chat(id));
+  const rows = [...highest, chat('running'), chat('direct', { state: 'working' }), chat('quiet'), chat('saved'),
+    chat('pinned'), chat('scheduled', { origin: 'task' }), chat('archived', { archived: true }),
+    chat('foreign', { manager: 'other' }), chat('main')];
+  const history = new ScheduledChatOrigins([], []);
+  const ordered = ['saved', ...ids(highest)];
+  const make = running => assistantSidebarChats(rows, 'main', 'computer', { leaders: ['pinned'] },
+    history, 'group', 'assistant', ordered, running);
+  const classic = make();
+  const expanded = make(new Set(['a', 'e', 'running', 'pinned', 'scheduled', 'archived', 'foreign', 'main']));
+  assert.deepEqual(ids(expanded.recent), ['saved', 'a', 'b', 'c', 'd', 'e', 'direct', 'running']);
+  assert.deepEqual(ids(make(new Set()).recent), ['saved', 'a', 'b', 'c', 'd', 'direct']);
+  assert.deepEqual(ids(classic.recent), ['saved', 'a', 'b', 'c', 'd']);
+  assert.deepEqual(ids(expanded.directions), ids(classic.directions));
+  assert.deepEqual(ids(make().recent), ids(classic.recent));
+});
+
 test('a drawer read is shared while visible and cannot apply to a retired assistant, and failures retain its last index',async()=>{
   const history=new SidebarTaskHistory();let scope='first',generation=1,blocked=true,fail=false;const order=[],gate=Promise.withResolvers();
   const repo={async call(path){order.push(path);if(blocked) await gate.promise;if(fail)throw Error('offline'); return path.endsWith('/tasks')?{tasks:[{last_session_id:'run'}]}:{runs:[]};}};

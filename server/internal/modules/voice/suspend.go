@@ -197,7 +197,8 @@ func (c *conversation) pause(now time.Time) {
 	c.closeAsst()
 	c.closeUser()
 	c.closeReply(true)
-	c.owed = owedAnswer{} // nothing is owed by a session that is gone after a minute's quiet (nudge.go)
+	c.avatarStopLocked(avatarPaused, false) // a service that bills by the minute bills nothing while paused; the wake builds it again
+	c.owed = owedAnswer{}                   // nothing is owed by a session that is gone after a minute's quiet (nudge.go)
 	c.sendApp(map[string]any{"type": "link", "state": linkPaused})
 	if s.onHold {
 		c.logf("paused the upstream (%d): session %d closed, the call is on hold", s.pauses, sessionNo(c.gen-1))
@@ -279,6 +280,7 @@ func (c *conversation) rouse(why string) {
 	s.state, s.at = linkWaking, time.Now()
 	c.sendApp(map[string]any{"type": "link", "state": linkWaking})
 	c.logf("waking the upstream: %s", why)
+	c.avatarBeginLocked() // in parallel with the wake (avatar_stage.go)
 	go c.wakeUp(s.wakeHold)
 }
 

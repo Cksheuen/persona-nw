@@ -416,3 +416,35 @@ func TestTranslationTags(t *testing.T) {
 		t.Fatalf("fallback canonical tags = %v", ix.Extensions[0].Tags)
 	}
 }
+
+func TestTranslationShortcuts(t *testing.T) {
+	en, err := ParseTranslation([]byte(`{"shortcuts": {"add": {"title": "Quick note", "description": "Save a short note"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ja, err := ParseTranslation([]byte(`{"shortcuts": {"add": {"title": "クイックメモ"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := Translations{i18n.En: en, i18n.Ja: ja}
+	own := ShortcutItem{ID: "add", Title: "记一笔", Description: "保存一条短笔记"}
+	if got := ts.Shortcut(i18n.En, own); got.Title != "Quick note" || got.Description != "Save a short note" {
+		t.Fatalf("en shortcut = %+v", got)
+	}
+	if got := ts.Shortcut(i18n.Ja, own); got.Title != "クイックメモ" || got.Description != "Save a short note" {
+		t.Fatalf("ja shortcut should fall back to en description = %+v", got)
+	}
+	if got := ts.Shortcut(i18n.ZhHans, own); got.Title != "记一笔" || got.Description != "保存一条短笔记" {
+		t.Fatalf("zh-Hans shortcut should keep manifest text = %+v", got)
+	}
+	if got := ts.Shortcut(i18n.En, ShortcutItem{ID: "other", Title: "其他", Description: "说明"}); got.Title != "其他" || got.Description != "说明" {
+		t.Fatalf("untranslated shortcut should keep manifest text = %+v", got)
+	}
+
+	if _, err := ParseTranslation([]byte(`{"shortcuts": {"add": {"title": "` + strings.Repeat("a", 41) + `"}}}`)); err == nil || !strings.Contains(err.Error(), "shortcuts.add.title: at most 40 characters") {
+		t.Fatalf("41-rune title must fail, got %v", err)
+	}
+	if _, err := ParseTranslation([]byte(`{"shortcuts": {"add": {"description": "` + strings.Repeat("a", 201) + `"}}}`)); err == nil || !strings.Contains(err.Error(), "shortcuts.add.description: at most 200 characters") {
+		t.Fatalf("201-rune description must fail, got %v", err)
+	}
+}

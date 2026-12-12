@@ -9,6 +9,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/durablehistory"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -29,6 +30,10 @@ func conversationSendToolResult(items []proto.Item, toolUseID string) (proto.Ite
 	return proto.Item{}, false
 }
 
+var conversationQueueReceipts = i18n.NewCatalogMatcher(func(key string) bool {
+	return key == "assistant-conversations.relay_queued_at_receiver" || key == "assistant-conversations.relay_kept_for_next_turn"
+})
+
 // parseConversationSendReceipt classifies a conversation_send tool_result text produced by toolConversationSend.
 // Only an explicit non-error "Sent to ..." receipt counts as delivered; queued, kept/Later, error, and unknown texts
 // never prove delivery.
@@ -40,7 +45,7 @@ func parseConversationSendReceipt(res proto.Item) (delivered, queued bool, targe
 	if text == "" {
 		return false, false, ""
 	}
-	if strings.HasPrefix(text, "Kept for ") || strings.HasPrefix(text, "Queued for ") || strings.Contains(text, "is queued (") {
+	if strings.HasPrefix(text, "Kept for ") || strings.HasPrefix(text, "Queued for ") || strings.Contains(text, "is queued (") || conversationQueueReceipts.Key(text) != "" {
 		return false, true, ""
 	}
 	if !strings.HasPrefix(text, "Sent to ") {

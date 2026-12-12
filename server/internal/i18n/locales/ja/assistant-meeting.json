@@ -40,8 +40,8 @@
   "photo_deleted": "この写真は削除されたため、もう一度追加できません。",
   "photo_id_reused": "この id はすでに別の写真に使われています。",
   "photos_full": "この会議にはすでに {max} 枚の写真があります。",
-  "hub_transcribes": "この会議はハブで文字起こし中です。リアルタイムの文ではなく音声を送信してください。",
-  "not_hub": "この会議はデバイス上で文字起こししています。ハブに音声を送信することはできません。",
+  "hub_transcribes": "この会議は Persona サーバーで文字起こし中です。リアルタイムの文ではなく音声を送信してください。",
+  "not_hub": "この会議はデバイス上で文字起こししています。Persona サーバーに音声を送信することはできません。",
   "transcription_final": "この会議の最終的な文字起こしが始まったため、音声はこれ以上追加できません。",
   "audio_full": "この会議の音声が上限に達しました。音声は追加できません。",
   "recording_stopped": "この会議は停止されたため、終了後の音声は追加できません。",
@@ -63,5 +63,6 @@
   "bad_speakers": "話者リクエストが正しくありません。",
   "speaker_run_reused": "この話者タイムラインの run id は別のタイムラインですでに使われています。",
   "too_many_speaker_turns": "1 回のインポートは最大 {max} 件の話者区間までです。",
-  "bad_attendance": "attendance は participant（参加）または listener（聴講）にしてください。"
+  "bad_attendance": "attendance は participant（参加）または listener（聴講）にしてください。",
+  "phone_confirm_sent": "オーナーのスマートフォンに確認を送りました。待たずに会議を続けてください（再送信しないでください）。"
 }

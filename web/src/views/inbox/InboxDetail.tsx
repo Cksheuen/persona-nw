@@ -55,8 +55,17 @@ import { hideInboxChat, showInboxChat } from "./chat-panel";
 import { chatOfItem, LarkThread } from "./LarkThread";
 import { useItemReadOnly } from "./item-write-gate";
 import { usePanel } from "../../lib/panel";
+import { usePublicUIPlacements } from "../../lib/ui-placements-client";
 import { lazyDialog } from "../LazyOverlay";
 import type { ExternalSourceBindingEditorProps } from "../../features/external-sources/ExternalSourceBindingEditor";
+import {
+  INBOX_CREATE_TODO,
+  INBOX_HAND_OFF,
+  INBOX_LINK_TASK,
+  INBOX_OPEN_SOURCE,
+  projectInboxDetailToolbar,
+  type InboxDetailHeaderEntryID,
+} from "./inbox-detail-toolbar-placements";
 
 const SameMatterDialog = lazyDialog(() => import("./InboxSameMatter").then((m) => m.InboxSameMatter));
 
@@ -114,6 +123,7 @@ function ChatItemSwitcher({ items, current }: { items: InboxItem[]; current: Inb
             );
           })}
         </nav>
+        {/* ui-placement-ok: completes all stacked messages in the active chat switcher */}
         <Button tone="quiet" size="sm" className="min-h-11" onClick={() => {
           void setAllDone(items, "done");
           backToInboxList();
@@ -175,6 +185,11 @@ function ItemDetail({ item, loaded, keys }: { item?: InboxItem; loaded: boolean;
   const kbPath = useKBChatPath(item);
   // on a phone the title comes first: Pin, Mute, Folder and Same matter fold into one ⋯ menu
   const phone = useMedia(PHONE);
+  const publicPlacements = usePublicUIPlacements();
+  const detailPlacement = useMemo(
+    () => projectInboxDetailToolbar(publicPlacements, phone ? "compact" : "regular"),
+    [publicPlacements, phone],
+  );
   const event = Boolean(item && (item.now || hasEvent(item)));
   // A chat item's event sits above its chat (#3262), and a mail event above its message (#5471), whether an extension
   // offers a page for the source or not. A chain entry focuses the chat or mail in place instead of switching the page.
@@ -267,6 +282,7 @@ function ItemDetail({ item, loaded, keys }: { item?: InboxItem; loaded: boolean;
   const ownOpen = chatAside ? chatShown : originalOpen;
   const viewOwn = chatAside ? t("inbox-inboxdetail.view_chat") : t("inbox-inboxdetail.view_source");
   const sourceToggle = event ? (
+    // ui-placement-ok: toggles between the Inbox event summary and original thread/message body
     <Button tone="quiet" size="sm" className="-my-1 ml-auto shrink-0" testId="inbox-original-toggle" expanded={embed ? ownOpen : undefined}
       icon={embed ? (ownOpen && !chatAside ? "list" : item.mail ? "mail" : "chat") : showEvent ? (item.mail ? "mail" : "chat") : "list"}
       onClick={embed ? toggleOriginal : () => setSource(showEvent ? {} : null)}>
@@ -288,26 +304,65 @@ function ItemDetail({ item, loaded, keys }: { item?: InboxItem; loaded: boolean;
   const draftChip = canDraft(item) && (!readOnly || hasDraft) ? { label: draft && !done ? t("inbox-inboxdetail.view_draft") : t("inbox-quick.draft_reply"), open: () => setDialog("draft") } : undefined;
   const openTarget = safeSystemURL(openURL(item));
   const larkOpen = item.source === "larkcli" && openTarget ? openTarget : undefined;
-  // ⋯: what is not one of the header buttons; on a phone task linking and to-dos fold in first
+  const openSourceLabel = larkOpen
+    ? (larkOpen.href.startsWith("https://applink.larksuite.com/") ? t("inbox-inboxdetail.open_in_lark") : t("inbox-inboxdetail.open_in_feishu"))
+    : openTitle(item);
+  const moreRowFor = (entryId: InboxDetailHeaderEntryID): MenuItem | null => {
+    switch (entryId) {
+      case INBOX_LINK_TASK:
+        return offerTaskLink
+          ? // ui-placement-ok: projected overflow entry for core/inbox.link-task
+            { key: "task-link", label: t("inbox-task-link.action_short"), icon: "link" as const, children: taskActionMenu([item]), onSelect: () => openLinkTaskDialog([item]) }
+          : null;
+      case INBOX_CREATE_TODO:
+        return offerTodo
+          ? // ui-placement-ok: projected overflow entry for core/inbox.create-todo
+            { key: "todo", label: t("inbox-inboxlist.todo_add_short"), icon: "todo" as const, children: dueMenu([item], { personalTodos: workScope.personalTodos }), onSelect: () => openTodoDialog([item]) }
+          : null;
+      case INBOX_OPEN_SOURCE:
+        // answered in the source's own app (a CI run has nothing to answer)
+        return openTarget
+          ? // ui-placement-ok: projected overflow entry for core/inbox.open-source
+            { key: "open", label: openSourceLabel, icon: "external" as const, onSelect: () => openSystem(openTarget.href) }
+          : null;
+      case INBOX_HAND_OFF:
+        return handOff
+          ? // ui-placement-ok: projected overflow entry for core/inbox.hand-off
+            { key: "handoff", label: t("inbox-quick.hand_to_ai_more"), icon: "spark" as const, onSelect: () => setDialog("handoff") }
+          : null;
+    }
+  };
+  // ⋯: projected overflow actions first, followed by module and item-local controls.
   const moreRows: MenuItem[] = [
-    ...(offerTaskLink && phone ? [{ key: "task-link", label: t("inbox-task-link.action_short"), icon: "link" as const, children: taskActionMenu([item]), onSelect: () => openLinkTaskDialog([item]) }] : []),
-    ...(offerTodo && phone ? [{ key: "todo", label: t("inbox-inboxlist.todo_add_short"), icon: "todo" as const, children: dueMenu([item], { personalTodos: workScope.personalTodos }), onSelect: () => openTodoDialog([item]) }] : []),
-    // answered in the source's own app (a CI run has nothing to answer)
-    ...(openTarget && !larkOpen ? [{ key: "open", label: openTitle(item), icon: "external" as const, onSelect: () => openSystem(openTarget.href) }] : []),
-    ...(larkOpen ? [{ key: "open", label: larkOpen.href.startsWith("https://applink.larksuite.com/") ? t("inbox-inboxdetail.open_in_lark") : t("inbox-inboxdetail.open_in_feishu"), icon: "external" as const, onSelect: () => openSystem(larkOpen.href) }] : []),
-    ...(handOff ? [{ key: "handoff", label: t("inbox-quick.hand_to_ai_more"), icon: "spark" as const, onSelect: () => setDialog("handoff") }] : []),
-    ...(kbPath ? [{ key: "kb", label: t("inbox-inboxdetail.open_kb_chat"), icon: "book" as const, onSelect: () => navigate(kbPath) }] : []),
-    ...(ref ? [{ key: "connect-source", label: t("external-sources.inbox_action"), icon: "target" as const, onSelect: connectSource }] : []),
-    ...(canPin ? [{ key: "pins", label: t("inbox-inboxdetail.pin_messages"), icon: "pin" as const, divider: true, onSelect: () => { setPins(true); if (chatAside) setOriginalOpen(true); } }] : []),
+    ...detailPlacement.moreHeader.map(moreRowFor).filter((row): row is MenuItem => row !== null),
+    ...(kbPath ? [
+      // ui-placement-ok: module-owned knowledge chat link (core/inbox.knowledge pending in module phase)
+      { key: "kb", label: t("inbox-inboxdetail.open_kb_chat"), icon: "book" as const, onSelect: () => navigate(kbPath) },
+    ] : []),
+    ...(ref ? [
+      // ui-placement-ok: binds the item's external source
+      { key: "connect-source", label: t("external-sources.inbox_action"), icon: "target" as const, onSelect: connectSource },
+    ] : []),
+    ...(canPin ? [
+      // ui-placement-ok: opens pinned messages in the Lark chat body
+      { key: "pins", label: t("inbox-inboxdetail.pin_messages"), icon: "pin" as const, divider: true, onSelect: () => { setPins(true); if (chatAside) setOriginalOpen(true); } },
+    ] : []),
     ...muteRows.map((r, i) => (i === 0 ? { ...r, divider: true } : r)),
-    ...(foldersShown ? [{ key: "folder", label: item.folder ? t("inbox-folders.move_from", { folder: item.folder }) : t("inbox-folders.move_menu"), icon: "folder" as const, divider: true, onSelect: () => openFolderDialog(item) }] : []),
+    ...(foldersShown ? [
+      // ui-placement-ok: moves this Inbox item to a folder
+      { key: "folder", label: item.folder ? t("inbox-folders.move_from", { folder: item.folder }) : t("inbox-folders.move_menu"), icon: "folder" as const, divider: true, onSelect: () => openFolderDialog(item) },
+    ] : []),
+    // ui-placement-ok: shows related items for the same matter
     { key: "same", label: t("inbox-inboxline.same"), icon: "link" as const, divider: !foldersShown, onSelect: () => setDialog("same") },
-    ...(!phone ? [{ key: "keys", label: t("inbox-quick.keys_title"), hint: "?", icon: "keyboard" as const, divider: true, onSelect: openInboxShortcuts }] : []),
+    ...(!phone ? [
+      // ui-placement-ok: opens the Inbox keyboard shortcuts dialog
+      { key: "keys", label: t("inbox-quick.keys_title"), hint: "?", icon: "keyboard" as const, divider: true, onSelect: openInboxShortcuts },
+    ] : []),
   ];
   const presets = handOff ? handOffPresets(page?.handoff) : [];
   keyActions.current = {
     done: done ? undefined : markDone,
-    todo: offerTodo ? () => (todoButton.current ? openTodoDropdown(todoButton.current) : openTodoDialog([item])) : undefined,
+    todo: offerTodo && detailPlacement.visibility[INBOX_CREATE_TODO] !== "hidden" ? () => (todoButton.current ? openTodoDropdown(todoButton.current) : openTodoDialog([item])) : undefined,
     background: handOff ? () => {
       const p = backgroundPreset(presets);
       if (p) bar.current?.ask(p);
@@ -356,38 +411,81 @@ function ItemDetail({ item, loaded, keys }: { item?: InboxItem; loaded: boolean;
                 </p>
               </div>
               <div className="ml-auto flex shrink-0 items-center gap-1.5" data-testid="inbox-detail-actions">
-                {offerTaskLink && !phone && (
-                  <Button
-                    ref={taskButton}
-                    tone="secondary"
-                    icon="link"
-                    expanded={Boolean(taskMenu.anchor)}
-                    testId="inbox-link-task-trigger"
-                    onClick={() => openTaskDropdown(taskMenu.anchor ? null : taskButton.current)}
-                  >
-                    {t("inbox-task-link.action_short")}
-                    <Icon name="chevron" size={11} className="-mr-0.5 text-ink-3" />
-                  </Button>
-                )}
+                {detailPlacement.pinnedHeader.map((entryId) => {
+                  if (entryId === INBOX_LINK_TASK && offerTaskLink) {
+                    return (
+                      <span key={entryId} data-ui-placement={INBOX_LINK_TASK} className="inline-flex">
+                        {/* ui-placement-ok: renders projected core/inbox.link-task button */}
+                        <Button
+                          ref={taskButton}
+                          tone="secondary"
+                          icon="link"
+                          expanded={Boolean(taskMenu.anchor)}
+                          testId="inbox-link-task-trigger"
+                          onClick={() => openTaskDropdown(taskMenu.anchor ? null : taskButton.current)}
+                        >
+                          {t("inbox-task-link.action_short")}
+                          <Icon name="chevron" size={11} className="-mr-0.5 text-ink-3" />
+                        </Button>
+                      </span>
+                    );
+                  }
+                  if (entryId === INBOX_CREATE_TODO && offerTodo) {
+                    return (
+                      <span key={entryId} data-ui-placement={INBOX_CREATE_TODO} className="inline-flex">
+                        {/* ui-placement-ok: renders projected core/inbox.create-todo button */}
+                        <Button ref={todoButton} tone="secondary" icon="todo" expanded={Boolean(todoMenu.anchor)} testId="inbox-add-todo-trigger" title={withKey(t("inbox-inboxlist.todo_add_short"), "T")} onClick={() => openTodoDropdown(todoMenu.anchor ? null : todoButton.current)}>
+                          {t("inbox-inboxlist.todo_add_short")}
+                          <Icon name="chevron" size={11} className="-mr-0.5 text-ink-3" />
+                        </Button>
+                      </span>
+                    );
+                  }
+                  if (entryId === INBOX_OPEN_SOURCE && openTarget) {
+                    return (
+                      <span key={entryId} data-ui-placement={INBOX_OPEN_SOURCE} className="inline-flex">
+                        {/* ui-placement-ok: renders projected core/inbox.open-source button */}
+                        <Button tone="secondary" icon="external" testId="inbox-open-source-trigger" onClick={() => openSystem(openTarget.href)}>
+                          {openSourceLabel}
+                        </Button>
+                      </span>
+                    );
+                  }
+                  if (entryId === INBOX_HAND_OFF && handOff) {
+                    return (
+                      <span key={entryId} data-ui-placement={INBOX_HAND_OFF} className="inline-flex">
+                        {/* ui-placement-ok: renders projected core/inbox.hand-off button */}
+                        <Button tone="secondary" icon="spark" testId="inbox-hand-off-trigger" onClick={() => setDialog("handoff")}>
+                          {t("inbox-quick.hand_to_ai_more")}
+                        </Button>
+                      </span>
+                    );
+                  }
+                  return null;
+                })}
                 {offerTaskLink && taskMenu.anchor && (
+                  // ui-placement-ok: task linking choices for the projected core/inbox.link-task button
                   <Menu anchor={taskMenu.anchor} onClose={taskMenu.close} align="right" width={200} items={taskActionMenu([item])} />
                 )}
-                {offerTodo && !phone && (
-                  <Button ref={todoButton} tone="secondary" icon="todo" expanded={Boolean(todoMenu.anchor)} testId="inbox-add-todo-trigger" title={withKey(t("inbox-inboxlist.todo_add_short"), "T")} onClick={() => openTodoDropdown(todoMenu.anchor ? null : todoButton.current)}>
-                    {t("inbox-inboxlist.todo_add_short")}
-                    <Icon name="chevron" size={11} className="-mr-0.5 text-ink-3" />
-                  </Button>
-                )}
-                {offerTodo && todoMenu.anchor && <Menu anchor={todoMenu.anchor} onClose={todoMenu.close} align="right" width={216} items={dueMenu([item], { personalTodos: workScope.personalTodos })} />}
-                {done ? (
-                  <Button tone="secondary" icon="inbox" onClick={() => void setDone(item, false)}>{t("inbox-inboxdetail.move_back")}</Button>
-                ) : (
-                  <Button tone="primary" icon="check" title={withKey(t("inbox-inboxdetail.done"), "E")} onClick={markDone}>
-                    {t("inbox-inboxdetail.done")}
-                  </Button>
-                )}
-                <IconButton icon="more" label={t("inbox-inboxdetail.more")} onClick={moreMenu.open} active={Boolean(moreMenu.anchor)} size={32} />
-                {moreMenu.anchor && <Menu anchor={moreMenu.anchor} onClose={moreMenu.close} align="right" width={240} items={moreRows} />}
+                {offerTodo && todoMenu.anchor &&
+                  // ui-placement-ok: due date choices for the projected core/inbox.create-todo button
+                  <Menu anchor={todoMenu.anchor} onClose={todoMenu.close} align="right" width={216} items={dueMenu([item], { personalTodos: workScope.personalTodos })} />}
+                <span className="inline-flex items-center gap-1.5" data-ui-protected="true" data-inbox-detail-protected>
+                  {done ? (
+                    // ui-placement-ok: host-protected primary Inbox item reopen action
+                    <Button tone="secondary" icon="inbox" onClick={() => void setDone(item, false)}>{t("inbox-inboxdetail.move_back")}</Button>
+                  ) : (
+                    // ui-placement-ok: host-protected primary Inbox item completion action
+                    <Button tone="primary" icon="check" title={withKey(t("inbox-inboxdetail.done"), "E")} onClick={markDone}>
+                      {t("inbox-inboxdetail.done")}
+                    </Button>
+                  )}
+                  {/* ui-placement-ok: host-protected overflow trigger holding tucked Inbox detail actions */}
+                  <IconButton icon="more" label={t("inbox-inboxdetail.more")} onClick={moreMenu.open} active={Boolean(moreMenu.anchor)} size={32} />
+                </span>
+                {moreMenu.anchor &&
+                  // ui-placement-ok: overflow menu rendering projected tucked actions and item-local controls
+                  <Menu anchor={moreMenu.anchor} onClose={moreMenu.close} align="right" width={240} items={moreRows} />}
               </div>
             </div>
             <InboxTaskLinks item={item} scope={workScope} onRouteClick={openTaskLinkFromInbox} />
@@ -407,6 +505,7 @@ function ItemDetail({ item, loaded, keys }: { item?: InboxItem; loaded: boolean;
             {!ownOpen && (
               <div className="shrink-0 border-b border-line px-4 py-1 sm:px-6">
                 <div className="mx-auto max-w-[760px]">
+                  {/* ui-placement-ok: expands the embedded original chat or mail body */}
                   <Button tone="quiet" size="sm" testId="inbox-original-row-toggle" expanded={false} icon={item.mail ? "mail" : "chat"} onClick={toggleOriginal}>
                     {viewOwn}
                   </Button>

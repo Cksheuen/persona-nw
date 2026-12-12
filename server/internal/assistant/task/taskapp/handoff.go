@@ -14,14 +14,18 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/inboxfollow"
+	"github.com/nwverse/persona/server/internal/assistant/inboxfollow/inboxfollowadapt"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/task/links"
+	taskprojection "github.com/nwverse/persona/server/internal/assistant/task/projection"
 	wire "github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/domainkit/instant"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/textfmt"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // HandoffTaskRef carries the minimal task snapshot needed for deterministic single-task handoff resolution.
@@ -186,24 +190,47 @@ func SupervisionProgressSummary(state, parkedReason, reviewHeadline, reviewReaso
 	}
 }
 
+func isTerminalSupervisionState(state string) bool {
+	switch strings.TrimSpace(state) {
+	case "accepted", "cancelled":
+		return true
+	default:
+		return false
+	}
+}
+
+func runtimeStateUnhealthy(hasBlock bool, waitOn wire.WaitKind, observed bool) bool {
+	if waitOn == wire.WaitUser || waitOn == wire.WaitDependency {
+		return true
+	}
+	if waitOn == wire.WaitExternal {
+		return !observed
+	}
+	return hasBlock
+}
+
 // SupervisionProgressEvent constructs an edge-triggered non-terminal progress event when a task enters
-// a blocked/parked/timed-out or needs_user/user_check supervision state from a different progress class.
+// a blocked/parked/timed-out or needs_user/user_check supervision state from a different progress class,
+// or a recovery event when it leaves such a state into a healthy non-terminal state.
 func SupervisionProgressEvent(
 	taskID, title, legacyInboxItem string,
 	beforeState, afterState, summary string,
 	updatedAt time.Time,
 ) TerminalEvent {
+	at := updatedAt.UTC()
+	if at.IsZero() {
+		at = time.Now().UTC()
+	}
 	afterKind, afterOK := SupervisionProgressKind(afterState)
 	if !afterOK {
+		if _, beforeOK := SupervisionProgressKind(beforeState); beforeOK && !isTerminalSupervisionState(afterState) {
+			return NewRecoveryEvent(taskID, title, legacyInboxItem, at)
+		}
 		return TerminalEvent{}
 	}
 	beforeKind, beforeOK := SupervisionProgressKind(beforeState)
 	if beforeOK && beforeKind == afterKind {
 		return TerminalEvent{}
-	}
-	at := updatedAt.UTC()
-	if at.IsZero() {
-		at = time.Now().UTC()
 	}
 	key := "sup:" + strings.TrimSpace(afterState) + ":" + strconv.FormatInt(at.UnixNano(), 10)
 	return NewProgressEvent(taskID, title, summary, legacyInboxItem, key, at, afterKind)
@@ -213,6 +240,7 @@ func SupervisionProgressEvent(
 //   - WaitUser edge -> needs_owner
 //   - Unobserved BlockedReport first appearance or reason change -> blocked
 //   - Unobserved WaitExternal / WaitDependency edge -> blocked
+//   - Transition from any unhealthy runtime state to a healthy state -> recovery
 //
 // Observed PR CI / deployment waits and repeated identical reports emit nothing.
 func RuntimeProgressEvent(
@@ -258,7 +286,231 @@ func RuntimeProgressEvent(
 		key := "wait:" + string(afterWaitOn) + ":" + runtimeStamp(at) + ":" + shortSummaryHash(summary)
 		return NewProgressEvent(taskID, title, summary, legacyInboxItem, key, at, inboxfollow.TaskProgressKindBlocked())
 	}
+	if !runtimeStateUnhealthy(afterHasBlock, afterWaitOn, afterObserved) && runtimeStateUnhealthy(beforeHasBlock, beforeWaitOn, beforeObserved) {
+		return NewRecoveryEvent(taskID, title, legacyInboxItem, at)
+	}
 	return TerminalEvent{}
+}
+
+// TaskIsHealthyForFollow reports whether an open eligible task is currently free of blockers and owner waits
+// so an expired follow_up_ask Inbox card targeting it may safely resume waiting.
+func TaskIsHealthyForFollow(
+	open, eligible bool,
+	startError string,
+	supState string,
+	hasOwnerWait bool,
+	hasRuntimeBlock bool,
+	waitingKind string,
+	waitOn wire.WaitKind,
+	observedWait bool,
+) bool {
+	if !open || !eligible || strings.TrimSpace(startError) != "" || hasOwnerWait {
+		return false
+	}
+	if _, blockedOrNeedsOwner := SupervisionProgressKind(supState); blockedOrNeedsOwner {
+		return false
+	}
+	switch strings.TrimSpace(waitingKind) {
+	case db.WaitingKindOwnerDecision, db.WaitingKindOwnerAction:
+		return false
+	}
+	if runtimeStateUnhealthy(hasRuntimeBlock, waitOn, observedWait) {
+		return false
+	}
+	return waitOn == "" || waitOn == wire.WaitDate || (waitOn == wire.WaitExternal && observedWait)
+}
+
+// TaskRecoverySnapshot carries the read-only task and live-agent facts needed to evaluate
+// periodic follow_up_ask catch-up recovery. Fields remain unexported so application packages
+// do not declare exported data records.
+type TaskRecoverySnapshot struct {
+	open            bool
+	eligible        bool
+	startError      string
+	supState        string
+	hasOwnerWait    bool
+	hasRuntimeBlock bool
+	waitingKind     string
+	phase           wire.TaskPhase
+	waitOn          wire.WaitKind
+	observedWait    bool
+	runtimeAt       time.Time
+	reopenedAt      *time.Time
+	restoredAt      *time.Time
+	deliveryAt      time.Time
+	externalRunAt   time.Time
+	supPendingSince *time.Time
+	supFollowedUpAt *time.Time
+	supProgressAt   time.Time
+	reviewTimes     []time.Time
+	agentLinkedAt   []time.Time
+	agents          []proto.Session
+	agentReadFailed bool
+	stallLimit      time.Duration
+}
+
+// MaxTime returns the later of a and b (zero when both are zero).
+func MaxTime(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}
+
+// AgentsHealthyForRecovery verifies live bound-agent sessions for real-time recovery events:
+// any non-archived/non-deleted session in StateNeedsYou or with PendingInteractions > 0 fails closed,
+// and an unreadable agent machine fails closed unless the task is in a verifiable healthy wait.
+func AgentsHealthyForRecovery(agents []proto.Session, agentReadFailed bool, waitOn wire.WaitKind, observedWait bool) bool {
+	for _, c := range agents {
+		if c.Archived || c.IsDeleted() {
+			continue
+		}
+		if c.State == proto.StateNeedsYou || c.PendingInteractions > 0 {
+			return false
+		}
+	}
+	healthyWait := waitOn == wire.WaitDate || (waitOn == wire.WaitExternal && observedWait)
+	return !agentReadFailed || healthyWait
+}
+
+// NewTaskRecoverySnapshot builds the base task health snapshot for follow_up_ask recovery checks.
+func NewTaskRecoverySnapshot(open, eligible bool, startError, waitingKind string) TaskRecoverySnapshot {
+	return TaskRecoverySnapshot{
+		open:        open,
+		eligible:    eligible,
+		startError:  startError,
+		waitingKind: waitingKind,
+	}
+}
+
+// WithRuntime attaches structured task runtime phase, wait state, block flag, and runtime timestamp.
+func (s TaskRecoverySnapshot) WithRuntime(phase wire.TaskPhase, waitOn wire.WaitKind, observedWait, hasRuntimeBlock bool, runtimeAt time.Time) TaskRecoverySnapshot {
+	s.phase = phase
+	s.waitOn = waitOn
+	s.observedWait = observedWait
+	s.hasRuntimeBlock = hasRuntimeBlock
+	s.runtimeAt = runtimeAt
+	return s
+}
+
+// WithSupervision attaches supervision state, owner-wait presence, and durable supervision progress timestamps
+// (excluding housekeeping Supervision.UpdatedAt such as CardlessToldAt).
+func (s TaskRecoverySnapshot) WithSupervision(state string, hasOwnerWait bool, pendingSince, followedUpAt *time.Time, progressAt time.Time, reviewTimes []time.Time) TaskRecoverySnapshot {
+	s.supState = state
+	s.hasOwnerWait = hasOwnerWait
+	s.supPendingSince = pendingSince
+	s.supFollowedUpAt = followedUpAt
+	s.supProgressAt = progressAt
+	s.reviewTimes = reviewTimes
+	return s
+}
+
+// WithDurableTimes attaches optional non-supervision durable lifecycle timestamps (excluding generic metadata UpdatedAt).
+func (s TaskRecoverySnapshot) WithDurableTimes(reopenedAt, restoredAt *time.Time, deliveryAt, externalRunAt time.Time) TaskRecoverySnapshot {
+	s.reopenedAt = reopenedAt
+	s.restoredAt = restoredAt
+	s.deliveryAt = deliveryAt
+	s.externalRunAt = externalRunAt
+	return s
+}
+
+// WithAgents attaches active linked-agent link times, live sessions, machine readability, and the stall threshold.
+func (s TaskRecoverySnapshot) WithAgents(agentLinkedAt []time.Time, agents []proto.Session, agentReadFailed bool, stallLimit time.Duration) TaskRecoverySnapshot {
+	s.agentLinkedAt = agentLinkedAt
+	s.agents = agents
+	s.agentReadFailed = agentReadFailed
+	s.stallLimit = stallLimit
+	return s
+}
+
+// EvaluateTaskFollowRecovery reports whether the task is currently healthy, whether it is actively advancing
+// or in a healthy wait (strictly excluding idle/not_started/stopped/errored/stalled tasks), and its latest durable
+// progress timestamp (excluding volatile StateSince, polling CheckedAt, housekeeping UpdatedAt, and non-advancing sessions).
+func EvaluateTaskFollowRecovery(s TaskRecoverySnapshot, now time.Time) (healthy, activelyAdvancing bool, progressAt time.Time) {
+	if !TaskIsHealthyForFollow(s.open, s.eligible, s.startError, s.supState, s.hasOwnerWait, s.hasRuntimeBlock, s.waitingKind, s.waitOn, s.observedWait) {
+		return false, false, time.Time{}
+	}
+	var best time.Time
+	advance := func(at time.Time) {
+		if !at.IsZero() && at.After(best) {
+			best = at
+		}
+	}
+	advancePtr := func(at *time.Time) {
+		if at != nil {
+			advance(*at)
+		}
+	}
+
+	healthyWait := s.waitOn == wire.WaitDate || (s.waitOn == wire.WaitExternal && s.observedWait)
+	hasActiveAgent := false
+	hasErroredAgent := false
+	liveAgents := 0
+	for _, c := range s.agents {
+		if c.Archived || c.IsDeleted() {
+			continue
+		}
+		liveAgents++
+		if c.State == proto.StateNeedsYou || c.PendingInteractions > 0 {
+			return false, false, time.Time{}
+		}
+		if c.TurnError != "" {
+			hasErroredAgent = true
+			continue
+		}
+		working := c.State == proto.StateWorking || c.Status == proto.StatusWorking
+		if !working || !taskprojection.ForegroundStallSince(&c, now).IsZero() {
+			continue
+		}
+		alive := taskprojection.AliveBackgroundWork(c, now)
+		moved := taskprojection.LastSessionProgress(c)
+		if !alive && (moved.IsZero() || (s.stallLimit > 0 && now.Sub(moved) >= s.stallLimit)) {
+			continue
+		}
+		hasActiveAgent = true
+		advance(c.UpdatedAt)
+		if c.ActivityAt != nil {
+			advance(*c.ActivityAt)
+		}
+		if c.Work != nil {
+			advance(c.Work.TurnAt)
+		}
+	}
+	if s.agentReadFailed && !healthyWait {
+		return false, false, time.Time{}
+	}
+	if hasErroredAgent && !hasActiveAgent {
+		return false, false, time.Time{}
+	}
+
+	advance(s.runtimeAt)
+	advancePtr(s.reopenedAt)
+	advancePtr(s.restoredAt)
+	advance(s.deliveryAt)
+	advance(s.externalRunAt)
+	advancePtr(s.supPendingSince)
+	advancePtr(s.supFollowedUpAt)
+	advance(s.supProgressAt)
+	for _, at := range s.reviewTimes {
+		advance(at)
+	}
+	for _, at := range s.agentLinkedAt {
+		advance(at)
+	}
+
+	activePhase := s.phase == wire.TaskPhaseWorking || s.phase == wire.TaskPhasePreparing || s.phase == wire.TaskPhaseReviewing
+	sup := strings.TrimSpace(s.supState)
+	if liveAgents > 0 && !hasActiveAgent {
+		// When bound live agents are present but none are actively advancing (e.g. stopped or stalled),
+		// do not let stale TaskPhaseWorking/Reviewing or Supervision "rework" fake active progress.
+		activelyAdvancing = healthyWait || sup == "pending_review"
+	} else {
+		activelyAdvancing = hasActiveAgent || activePhase || sup == "rework" || sup == "pending_review" || healthyWait
+	}
+	if !best.IsZero() {
+		best = best.UTC()
+	}
+	return true, activelyAdvancing, best
 }
 
 // TaskStillMatchesProgress verifies before asynchronous progress reconciliation that the live task is still
@@ -390,6 +642,64 @@ func HandoffTargetGone(err error, code string, coded bool) bool {
 		return true
 	}
 	return coded && (code == proto.CodeNotFound || code == "conversation_deleted")
+}
+
+// SelectPrimaryActiveAgent picks the preferred active task agent (leader first, then newest LinkedAt, then SessionID).
+func SelectPrimaryActiveAgent[T any](
+	agents []T,
+	inspect func(T) (ok, isLeader bool, linkedAt time.Time, machineID, sessionID string),
+) (wireids.MachineID, wireids.SessionID) {
+	var bestMachine, bestSession string
+	var bestLeader bool
+	var bestAt time.Time
+	has := false
+	for _, a := range agents {
+		ok, leader, at, mid, sid := inspect(a)
+		if !ok || mid == "" || sid == "" {
+			continue
+		}
+		if !has || leader && !bestLeader || leader == bestLeader && (at.After(bestAt) || at.Equal(bestAt) && sid > bestSession) {
+			bestMachine, bestSession, bestLeader, bestAt, has = mid, sid, leader, at, true
+		}
+	}
+	return wireids.MachineID(bestMachine), wireids.SessionID(bestSession)
+}
+
+// BuildInboxBacklinks converts matching legacy todos.inbox_item pointers into confirmed InboxTodoLink rows.
+func BuildInboxBacklinks[T any](ids []string, todos []T, fields func(T) (todoID, inboxItem string)) []db.InboxTodoLink {
+	wanted := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		wanted[id] = true
+	}
+	var out []db.InboxTodoLink
+	for _, t := range todos {
+		todoID, itemID := fields(t)
+		if wanted[itemID] {
+			out = append(out, db.InboxTodoLink{
+				InboxItem: itemID, Todo: todoID, Backlink: true,
+				State: db.TaskLinkStateConfirmed, SourceKind: db.TaskLinkSourcePlan,
+			})
+		}
+	}
+	return out
+}
+
+// HandoffTaskFollowPlan resolves the display labels and 72h follow plan for a confirmed task handoff,
+// preserving existing who/next when the item already follows todoID.
+func HandoffTaskFollowPlan(
+	todoID, taskTitle string,
+	sameExisting bool,
+	existingWho, existingNext string,
+	now time.Time,
+) (inboxfollowadapt.Record, error) {
+	who, next := taskTitle, ""
+	if sameExisting {
+		if who == "" {
+			who = existingWho
+		}
+		next = existingNext
+	}
+	return inboxfollowadapt.TaskFollowPlan(wire.TaskID(todoID), who, next, instant.At(now))
 }
 
 // HandoffRecoverableNotTaken reports whether a failed handoff send definitely did not deliver and can safely retry.

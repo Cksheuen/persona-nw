@@ -194,7 +194,7 @@ func TestAgentStartParamsKeepsExplicitPresetModelAndEffort(t *testing.T) {
 			setModel(t, s, "agent.new", ModelBinding{Provider: models.LauncherProvider(tc.launcher), Model: tc.model, Effort: "max"})
 			saveTier(t, s, tc.preset, models.ModelTier{Launcher: tc.launcher, Model: tc.model, Effort: tc.effort})
 
-			presets, err := s.machinePresets(t.Context(), "server", "")
+			presets, err := s.models().MachinePresets(t.Context(), "server", "")
 			if err != nil || len(presets) != 1 || presets[0].Name != tc.canonical || presets[0].Model != tc.model || presets[0].Effort != tc.effort {
 				t.Fatalf("launcher-list preset = %+v, %v", presets, err)
 			}

@@ -207,6 +207,9 @@ func (n *Node) notifyCall(ctx context.Context, req sockRequest, spoolID string) 
 	if nr.DeploymentOnly && nr.DeploymentFailure == nil {
 		return nodeclient.NotifyReply{Error: "deployment-only requires a failure report"}, nil
 	}
+	if nr.DeploymentFailure != nil && nr.DeploymentFailure.Skip != nil && !nr.DeploymentOnly {
+		return nodeclient.NotifyReply{Error: "deployment skips require deployment-only"}, nil
+	}
 	nr.Title, nr.Body = strings.TrimSpace(nr.Title), strings.TrimSpace(nr.Body)
 	if nr.Title == "" && nr.Body == "" {
 		return nodeclient.NotifyReply{Error: "the notification is empty"}, nil

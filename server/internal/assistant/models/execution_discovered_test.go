@@ -15,11 +15,15 @@ func TestClassifyDiscoveredEntry(t *testing.T) {
 		// Core: Persona-managed / live channel projections
 		{"managed claude", proto.Launcher{Name: "gw-primary", Source: "persona", Agent: "claude"}, entryClassCore},
 		{"managed agy", proto.Launcher{Name: "agy-gw", Source: "persona", Agent: "agy"}, entryClassCore},
-		// Core: official three native engines
+		// Core: official four native engines
 		{"builtin claude", proto.Launcher{Name: "claude", Source: "builtin"}, entryClassCore},
 		{"zshrc plain claude", proto.Launcher{Name: "claude", Source: "zshrc"}, entryClassCore},
 		{"path plain codex", proto.Launcher{Name: "codex", Agent: "codex", Source: "path"}, entryClassCore},
 		{"zshrc plain codex", proto.Launcher{Name: "codex", Agent: "codex", Source: "zshrc"}, entryClassCore},
+		{"builtin cursor", proto.Launcher{Name: "cursor", Agent: "cursor", Source: "builtin"}, entryClassCore},
+		{"path plain cursor", proto.Launcher{Name: "cursor", Agent: "cursor", Source: "path"}, entryClassCore},
+		{"zshrc plain cursor", proto.Launcher{Name: "cursor", Agent: "cursor", Source: "zshrc"}, entryClassCore},
+		{"empty source cursor", proto.Launcher{Name: "cursor", Agent: "cursor"}, entryClassCore},
 		{"builtin companion agy", proto.Launcher{Name: "agy", Agent: "agy", Source: "agy", BuiltinCompanion: true}, entryClassCore},
 		{"legacy antigravity agy", proto.Launcher{Name: "agy", Agent: "agy", Source: "antigravity"}, entryClassCore},
 		{"cli fallback agy", proto.Launcher{Name: "agy", Agent: "agy", Source: "zshrc"}, entryClassCore},
@@ -30,10 +34,11 @@ func TestClassifyDiscoveredEntry(t *testing.T) {
 		{"dsh sub-provider", proto.Launcher{Name: "provider-a", Agent: "dsh", Source: "dsh"}, entryClassDiscoveredExternal},
 		{"pi-web runtime", proto.Launcher{Name: "pi-web", Agent: "pi", Source: "pi-files"}, entryClassDiscoveredExternal},
 		{"paseo runtime", proto.Launcher{Name: "grok", Agent: "grok", Source: "paseo"}, entryClassDiscoveredExternal},
+		{"paseo cursor runtime", proto.Launcher{Name: "cursor", Agent: "paseo", Source: "paseo"}, entryClassDiscoveredExternal},
 		{"opencode runtime", proto.Launcher{Name: "opencode", Agent: "opencode", Source: "opencode"}, entryClassDiscoveredExternal},
+		{"external adapter named cursor", proto.Launcher{Name: "cursor", Agent: "cursor", Source: proto.ExternalLauncherSource}, entryClassDiscoveredExternal},
 		// Discovered External: non-core CLI probes
 		{"pi cli", proto.Launcher{Name: "pi", Agent: "pi", Source: "zshrc"}, entryClassDiscoveredExternal},
-		{"cursor cli", proto.Launcher{Name: "cursor", Agent: "cursor", Source: "zshrc"}, entryClassDiscoveredExternal},
 		{"omp cli", proto.Launcher{Name: "omp", Agent: "omp", Source: "zshrc"}, entryClassDiscoveredExternal},
 		{"traex cli", proto.Launcher{Name: "traex", Agent: "traex", Source: "zshrc"}, entryClassDiscoveredExternal},
 		// Discovered External: desktop apps
@@ -43,6 +48,8 @@ func TestClassifyDiscoveredEntry(t *testing.T) {
 		{"custom zshrc wrapper", proto.Launcher{Name: "work", Source: "zshrc"}, entryClassDiscoveredExternal},
 		{"custom path wrapper", proto.Launcher{Name: "cc-gw", Source: "path", BaseURL: "https://gw.example.com"}, entryClassDiscoveredExternal},
 		{"claude wrapper with base url", proto.Launcher{Name: "claude", Source: "zshrc", BaseURL: "https://gw.example.com"}, entryClassDiscoveredExternal},
+		{"cursor wrapper with base url", proto.Launcher{Name: "cursor", Agent: "cursor", Source: "zshrc", BaseURL: "https://gw.example.com"}, entryClassDiscoveredExternal},
+		{"cursor name with other agent", proto.Launcher{Name: "cursor", Agent: "dsh", Source: "zshrc"}, entryClassDiscoveredExternal},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

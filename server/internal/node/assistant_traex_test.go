@@ -14,6 +14,14 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+func TestTraexAssistantKeepsAppsDisabled(t *testing.T) {
+	n := codexTestNode(t)
+	args, _ := n.traexAssistantArgs("proc-test", "")
+	if !slices.Contains(args, "features.apps=false") {
+		t.Fatalf("TRAE Assistant args lack the Apps opt-out: %q", args)
+	}
+}
+
 func TestTraexAssistantCommandUsesShellFlag(t *testing.T) {
 	const shell = "/bin/zsh" // On macOS a login shell loads PATH from .zprofile.
 	n := codexTestNode(t)
@@ -202,7 +210,10 @@ func TestTraexAssistantResumeKeepsOriginalHarness(t *testing.T) {
 			t.Fatal(err)
 		}
 		n.setPath(testThread, path)
-		got, switched := n.assistantResumeLauncher(t.Context(), testThread, tc.requested, sessionState{})
+		got, switched, err := n.assistantResumeLauncher(t.Context(), testThread, tc.requested, sessionState{})
+		if err != nil {
+			t.Fatal(err)
+		}
 		if !switched || got != tc.want {
 			t.Fatalf("resume from %s: %q, changed=%v; want %s", tc.originator, got, switched, tc.want)
 		}

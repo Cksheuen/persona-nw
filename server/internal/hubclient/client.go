@@ -143,6 +143,22 @@ func (c *Client) JSON(ctx context.Context, method, path string, query url.Values
 	}
 	return int64(len(body)), err
 }
+
+// PutJSON sends a single settings change and decodes the server's read-back.
+func (c *Client) PutJSON(ctx context.Context, path string, payload []byte, limit int64, out any) error {
+	resp, body, err := c.exchange(ctx, http.MethodPut, path, nil, "", payload, limit)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return c.httpError(resp, body)
+	}
+	if json.Unmarshal(body, out) != nil {
+		return ErrResponse
+	}
+	return nil
+}
+
 func (c *Client) PostOperation(ctx context.Context, path, id string, payload []byte, limit int64) (int, []byte, error) {
 	resp, b, err := c.exchange(ctx, http.MethodPost, path, nil, id, payload, limit)
 	if err != nil {

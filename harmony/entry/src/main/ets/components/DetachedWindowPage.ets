@@ -354,7 +354,7 @@ export struct DetachedWindowContent {
         } else {
           Column() {
             SessionTools({
-              model: this.ownerModel,
+              model: this.ownerModel, placementFormFactor: 'regular',
               initialTab: this.tab,
               compactHeader: true,
               onOpenLink: (address: string): void => {

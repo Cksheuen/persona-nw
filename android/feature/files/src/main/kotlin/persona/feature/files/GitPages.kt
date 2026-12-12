@@ -29,7 +29,7 @@ import persona.core.designsystem.icons.PhIcons
 import java.time.Instant
 
 /** The Git half: the branch against its upstream, the working tree's changes, the history (all read-only). */
-internal fun LazyListScope.gitBrowser(state: FilesState, controller: FilesController) {
+internal fun LazyListScope.gitBrowser(state: FilesState, controller: FilesController, includeHistory: Boolean) {
     val git = state.git
     when {
         state.gitError && git == null -> item { RetryState(stringResource(R.string.files_git_failed), stringResource(R.string.files_error_connection), controller::refreshGit) }
@@ -69,18 +69,20 @@ internal fun LazyListScope.gitBrowser(state: FilesState, controller: FilesContro
                     }
                 }
             }
-            item("history") { JSectionHeader(stringResource(R.string.files_git_history)) }
-            val commits = git.commits + state.older
-            val remote = remoteOf(git.upstream)
-            itemsIndexed(commits, key = { _, it -> "commit:${it.hash}" }, contentType = { _, _ -> "commit" }) { index, commit ->
-                JGroupItem(GroupPosition.of(index, commits.size)) {
-                    CommitRow(commit, head = commit.hash == git.head?.hash, remote = remote) { controller.push(FileSelection.Commit(commit.hash)) }
+            if (includeHistory) {
+                item("history") { JSectionHeader(stringResource(R.string.files_git_history)) }
+                val commits = git.commits + state.older
+                val remote = remoteOf(git.upstream)
+                itemsIndexed(commits, key = { _, it -> "commit:${it.hash}" }, contentType = { _, _ -> "commit" }) { index, commit ->
+                    JGroupItem(GroupPosition.of(index, commits.size)) {
+                        CommitRow(commit, head = commit.hash == git.head?.hash, remote = remote) { controller.push(FileSelection.Commit(commit.hash)) }
+                    }
                 }
-            }
-            if (git.commits.isEmpty()) item { Notice(stringResource(R.string.files_git_no_commits), padded = false) }
-            if (!state.noMore) item {
-                JTextButton(when { state.moreLoading -> stringResource(R.string.files_git_loading); state.moreError -> stringResource(R.string.files_git_more_failed); else -> stringResource(R.string.files_git_more) },
-                    controller::more, Modifier.fillMaxWidth(), enabled = !state.moreLoading && !state.gitLoading)
+                if (git.commits.isEmpty()) item { Notice(stringResource(R.string.files_git_no_commits), padded = false) }
+                if (!state.noMore) item {
+                    JTextButton(when { state.moreLoading -> stringResource(R.string.files_git_loading); state.moreError -> stringResource(R.string.files_git_more_failed); else -> stringResource(R.string.files_git_more) },
+                        controller::more, Modifier.fillMaxWidth(), enabled = !state.moreLoading && !state.gitLoading)
+                }
             }
         }
     }

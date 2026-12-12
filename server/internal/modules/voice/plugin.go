@@ -47,15 +47,25 @@ type Plugin struct {
 	archN  int
 	nonce  string
 	open   sync.Map // *conversation
+	// avatarCalls are the calls that negotiated the avatar, by their video socket's token (avatar_stage.go), and
+	// avatarDial opens an avatar session (avatar_livekit.go; tests put a fake in its place).
+	avatarCalls sync.Map // string -> *conversation
+	avatarDial  avatarDialer
+	// posters is the avatar's poster (avatar_poster.go; nil without an avatar).
+	posters *avatarPosters
 }
 
 func New(cfg Config, hubURL, hubToken string, logger *log.Logger) *Plugin {
 	c := cfg
 	pl := &Plugin{cfg: c, cat: &catalog{cfg: &c, now: time.Now}, hub: newHubClient(hubURL, hubToken), logger: logger,
-		stop: context.Background(), nonce: randomNonce()}
+		stop: context.Background(), nonce: randomNonce(), avatarDial: dialLiveKitAvatar}
 	pl.link = newHubLink(pl.hub, pl.logf)
 	pl.link.endCalls = pl.endLiveCalls
 	pl.cat.logf = pl.logf
+	pl.posters = newAvatarPosters(c.Avatar(), avatarPosterHTTP, pl.logf, pl.posterChanged)
+	if pl.posters != nil {
+		pl.posters.base = func() context.Context { return pl.stop } // Run sets stop: a request ends with the extension
+	}
 	return pl
 }
 
@@ -91,7 +101,8 @@ func (pl *Plugin) forgoTools(id string) bool {
 	return !known
 }
 
-// Handler is the plugin's API (docs/extensions/extensions.md "Voice"): /health, /info, /models, /voices, /speak, /ws.
+// Handler is the plugin's API (docs/extensions/extensions.md "Voice"): /health, /info, /models, /voices, /speak, /ws,
+// /avatar/ws, /avatar/poster.
 func (pl *Plugin) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
@@ -147,7 +158,9 @@ func (pl *Plugin) Handler() http.Handler {
 		lang := i18n.Resolve(r.Header.Get(extwire.HeaderLang))
 		pl.converse(context.WithoutCancel(r.Context()), c, role, lang, r.Header.Get(extwire.HeaderDevice))
 	})
-	pl.transcriptionRoutes(mux) // meeting transcription (transcribe.go)
+	mux.HandleFunc("GET /avatar/ws", pl.serveAvatarVideo)      // a call's avatar video (avatar_stage.go)
+	mux.HandleFunc("GET /avatar/poster", pl.serveAvatarPoster) // the avatar's poster (avatar_poster.go)
+	pl.transcriptionRoutes(mux)                                // meeting transcription (transcribe.go)
 	return mux
 }
 
@@ -244,6 +257,10 @@ func Run(ctx context.Context) error {
 	if tts := cfg.TTS(); tts.Configured() {
 		logger.Printf("tts: enabled (model %s, key set: %t)", tts.Model(), tts.Key() != "")
 	}
+	if av := cfg.Avatar(); av.Configured() {
+		logger.Printf("avatar: enabled (%s dialect, %d@%d, key set: %t)", av.dialect, av.maxSide, av.fps, av.key != "")
+		pl.posters.refresh() // its poster, asked again from nothing each start: a settings change restarts the extension
+	}
 	if cfg.ArchiveMachine != "" {
 		logger.Printf("archive: every call's lines go to %s:%s when it ends", cfg.ArchiveMachine, firstNonEmpty(cfg.ArchiveDir, DefaultArchiveDir))
 	}
@@ -262,4 +279,47 @@ func Run(ctx context.Context) error {
 		return fmt.Errorf("serve: %w", err)
 	}
 	return nil
+}
+
+// avatarCallParam is the video socket's query parameter that names its call (GET /avatar/ws?call=<ready.avatar.token>).
+// Not "token": that one is the hub's credential in a query (a browser's WebSocket cannot send a header), and the hub
+// and the extension manager take it off before a request reaches the extension.
+const avatarCallParam = "call"
+
+// serveAvatarVideo is GET /avatar/ws?call=…: the video socket of the call whose ready.avatar.token it names
+// (docs/assistant/voice.md "Avatar"). The extension writes the avatar's H.264 access units to it; frames from the app
+// are read and dropped. A newer socket of the same call closes it, and so does the call's end. The call's token is a
+// capability: it is never logged.
+func (pl *Plugin) serveAvatarVideo(w http.ResponseWriter, r *http.Request) {
+	if _, ok := callerRole(r, roleFull, roleExtension); !ok {
+		writeHTTPJSON(w, http.StatusForbidden, map[string]any{"error": "caller role is not allowed for voice sessions", "code": codeForbidden})
+		return
+	}
+	call := r.URL.Query().Get(avatarCallParam)
+	v, ok := pl.avatarCalls.Load(call)
+	if call == "" || !ok {
+		writeHTTPJSON(w, http.StatusNotFound, map[string]any{"error": "no call with that avatar token", "code": codeAvatarNotFound})
+		return
+	}
+	c := v.(*conversation)
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	if err != nil {
+		return
+	}
+	conn.SetReadLimit(64 << 10)
+	ctx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
+	defer cancel()
+	out := newAvatarVideoOut(conn)
+	if !c.avatarAttach(out) {
+		_ = conn.Close(websocket.StatusNormalClosure, "voice session ended")
+		return
+	}
+	go out.run(ctx)
+	for {
+		if _, _, err := conn.Read(ctx); err != nil {
+			break
+		}
+	}
+	c.avatarDetach(out)
+	out.close(websocket.StatusNormalClosure, "")
 }

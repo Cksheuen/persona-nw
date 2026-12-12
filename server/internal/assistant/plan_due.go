@@ -13,7 +13,8 @@ import (
 // that already has one keeps it, and any other gets one from its estimate when it starts: twice the estimate, within
 // [autoDueMin, autoDueMax], counted from the start. Past the deadline and still open, the stuck watch treats the task
 // as stuck (overdueStuckOf): it wakes the task's supervisor and, when nobody acts within stuckEscalateAfter, the main
-// conversation (stuck_watch.go). A supervisor that moves the deadline (todo_update's due) restarts the clock.
+// conversation (stuck_watch.go). A supervisor that moves the deadline (todo_update's due) restarts the clock. A derived
+// deadline nobody moved holds back while the task's Agents still visibly move (taskprojection.MovingWithin).
 
 const (
 	dueExplicit = "explicit" // task_plan's due

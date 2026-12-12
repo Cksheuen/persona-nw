@@ -42,6 +42,7 @@ registerHooks({
 });
 
 const {TranscriptModel} = await import('../entry/src/main/ets/models/TranscriptModel.ets');
+const {chatTrace} = await import('../entry/src/main/ets/core/ChatDiagnostics.ts');
 const {projectTranscriptRows} = await import('../entry/src/main/ets/core/Domain.ts');
 
 function fixture() {
@@ -119,6 +120,49 @@ function historyFixture(call, toolsChanged = () => {}) {
     'history-test', (items, hasMore, ready) => visible.push({items, hasMore, ready}), error => errors.push(error.message), () => {}, toolsChanged);
   return {model, visible, snapshots, errors};
 }
+
+test('only the owning transcript records a hub error frame, and capture does no item reads when off', () => {
+  const {model} = historyFixture(async () => ({}));
+  const key = 'history-test';
+  const frame = {type:'error', machine_id:'machine-one', session_id:'session-one', error:'private message'};
+  let reads = 0;
+  const items = model.currentItems.bind(model);
+  model.currentItems = () => { reads++; return items(); };
+  model.receive(frame);
+  assert.equal(reads, 0);
+  chatTrace.setEnabled(key, true);
+  try {
+    model.receive({...frame, machine_id:'other'});
+    model.receive({...frame, session_id:'other'});
+    assert.equal(reads, 0);
+    model.receive(frame);
+    assert.equal(reads, 1);
+    assert.match(chatTrace.text(key, '{count} entries'), /hub error frame \(items 0, anchored 0\)$/);
+    assert.doesNotMatch(chatTrace.text(key, '{count} entries'), /private message/);
+    assert.equal(model.anchored, false);
+  } finally {
+    chatTrace.setEnabled(key, false);
+  }
+});
+
+test('an initial failure reports its scheduled retry and a first history anchor is not a reset', async () => {
+  const key = 'history-test';
+  const {model} = historyFixture(async () => { throw Object.assign(new Error('ignored'), {status:503, code:'service_unavailable'}); });
+  chatTrace.setEnabled(key, true);
+  try {
+    await model.latest();
+    assert.equal(model.hasPendingAutoRetryTimer, true);
+    assert.match(chatTrace.text(key, '{count} entries'), /items failed: hub status=503 code=service_unavailable \(auto retry\)/);
+    model.receive({type:'items_replace', machine_id:'machine-one', session_id:'session-one', ...historyPage('first', [1])});
+    assert.equal(model.anchored, true);
+    assert.doesNotMatch(chatTrace.text(key, '{count} entries'), /store emptied/);
+    model.receive({type:'items_replace', machine_id:'machine-one', session_id:'session-one', ...historyPage('second', [])});
+    assert.match(chatTrace.text(key, '{count} entries'), /store emptied by replace batch: items 1→0 resets 0→1 history changed/);
+  } finally {
+    chatTrace.setEnabled(key, false);
+    await model.close();
+  }
+});
 
 test('an older page from a rewritten transcript discards the superseded cache even if the latest read fails', async () => {
   const old = historyPage('old', [5, 6], true), replacement = historyPage('new', [1, 2, 3]);

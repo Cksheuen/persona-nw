@@ -2,10 +2,13 @@ package node
 
 import (
 	"context"
+	"crypto/md5"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -18,7 +21,6 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
-	"github.com/nwverse/persona/server/internal/shellcmd"
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
@@ -61,7 +63,7 @@ func (n *Node) launcherCheckRun(ctx context.Context, name string, o launcherChec
 	if model != "" && !proto.ValidModelID(model) {
 		return proto.LauncherCheck{Error: "invalid model"}
 	}
-	if name != "claude" && !shellcmd.NameRe.MatchString(name) {
+	if name != "claude" && !validNodeLauncherName(name) {
 		return proto.LauncherCheck{Error: fmt.Sprintf("invalid launcher %q", name)}
 	}
 	if isDesktopLauncher(name) { // nothing of its own to run: the app's session runs on the app's settings
@@ -71,6 +73,15 @@ func (n *Node) launcherCheckRun(ctx context.Context, name string, o launcherChec
 		return proto.LauncherCheck{Agent: "codex", Error: codexAppCheckMsg}
 	}
 	agent := n.launcherAgent(ctx, name)
+	id, profile := strings.CutPrefix(name, agyProfilePrefix)
+	if profile {
+		if _, err := n.agyChannelFor(ctx, name); err != nil {
+			return proto.LauncherCheck{Agent: agyAgent, Error: err.Error()}
+		}
+		if _, signedIn, err := readAgyProfileSignIn(n.home, id); err != nil || !signedIn {
+			return proto.LauncherCheck{Agent: agyAgent, NotLoggedIn: true, Error: "not logged in"}
+		}
+	}
 	if modelRunLauncherPurpose(ctx) && agent == agyAgent {
 		return n.agyModelRunCheck(ctx, name, model, prompts.RenderLauncherCheck())
 	}
@@ -98,20 +109,39 @@ func (n *Node) launcherCheckRun(ctx context.Context, name string, o launcherChec
 		// What Claude Code keeps of the run, the shell's or a runtime's (Paseo's probe agent runs it in dir too).
 		defer n.removeCheckProject(dir)
 	}
+	if agent == cursorAgent {
+		// Fallback -p --trust runs write to ~/.cursor/chats/<md5(cwd)> and ~/.cursor/projects/<slug>.
+		defer n.removeCursorCheckArtifacts(dir)
+	}
 	// A runtime's launcher, as a start in ctx's host runs it: where that host's engine runs only its own launchers, its
 	// provider of the name, whatever launcher of the shell's or of Persona's has it too (#8140).
 	h := n.runtimeOfIn(ctx, name)
-	if h == nil && !n.usesAgyPane(ctx, name, "") {
+	if h == nil && !profile && !n.usesAgyPane(ctx, name, "") {
 		if m, ok := n.managedLauncher(name); ok && m.AgentType() == agyAgent {
 			h = n.runtimes.launcherRuntime(agyAgent)
 		}
 	}
 	if h != nil {
 		if result, handled := n.runtimeLauncherCheck(ctx, h, name, dir, prompt, model, o.refreshQuota); handled {
+			if profile {
+				result.QuotaScope = agyProfileScope(id)
+				return result
+			}
 			h.mu.Lock()
 			runtime := h.hello.Runtime
 			h.mu.Unlock()
 			result.QuotaScope = runtimeQuotaScope(runtime, name)
+			return result
+		}
+	}
+	if profile {
+		return n.agyModelRunCheck(ctx, name, model, prompt)
+	}
+	if agent == cursorAgent && n.cursorACPEnabled() {
+		// Default Cursor health check: run `cursor-agent acp` initialize handshake and close immediately,
+		// avoiding session creation and ~/.cursor/chats residue. Falls back to `-p --trust` + cleanup when
+		// the installed cursor-agent lacks the `acp` subcommand.
+		if result, handled := n.cursorACPHealthCheck(ctx, dir, model); handled {
 			return result
 		}
 	}
@@ -273,8 +303,131 @@ func (n *Node) nativeLoginPrecheck(ctx context.Context, name string, o launcherC
 		if n.agyNativeNotLoggedIn() {
 			return proto.LauncherCheck{OK: false, Agent: agyAgent, NotLoggedIn: true, Error: "not logged in"}, true
 		}
+	case cursorAgent:
+		if n.cursorNativeNotLoggedIn(ctx) {
+			return proto.LauncherCheck{OK: false, Agent: cursorAgent, NotLoggedIn: true, Error: "not logged in"}, true
+		}
 	}
 	return proto.LauncherCheck{}, false
+}
+
+// cursorStatusTimeout bounds the zero-token `cursor-agent status` login pre-check.
+var cursorStatusTimeout = 5 * time.Second
+
+// cursorNativeNotLoggedIn runs `cursor-agent status` to check local sign-in state without spending tokens.
+// Only explicit signed-out output returns true; missing binary, timeout, or ambiguous output fail open (false).
+func (n *Node) cursorNativeNotLoggedIn(ctx context.Context) bool {
+	if strings.TrimSpace(os.Getenv("CURSOR_API_KEY")) != "" {
+		return false
+	}
+	bin, err := exec.LookPath(cursorProgram)
+	if err != nil {
+		return false
+	}
+	statusCtx, cancel := context.WithTimeout(ctx, cursorStatusTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(statusCtx, bin, "status")
+	if n.home != "" {
+		cmd.Env = append(os.Environ(), "HOME="+n.home)
+	}
+	killGroupOnCancel(cmd)
+	out, err := cmd.CombinedOutput()
+	if statusCtx.Err() != nil {
+		return false
+	}
+	text := strings.ToLower(textfmt.StripTerminalEscapes(string(out)))
+	// Explicit signed-in signals take precedence.
+	if strings.Contains(text, "logged in as") ||
+		strings.Contains(text, "signed in as") ||
+		strings.Contains(text, "authenticated as") {
+		return false
+	}
+	// Only short-circuit when output clearly indicates signed-out state.
+	if strings.Contains(text, "not logged in") ||
+		strings.Contains(text, "not signed in") ||
+		strings.Contains(text, "not authenticated") ||
+		strings.Contains(text, "authentication required") ||
+		strings.Contains(text, "cursor-agent login") ||
+		strings.Contains(text, "agent login") ||
+		strings.Contains(text, "please log in") {
+		return true
+	}
+	_ = err
+	return false
+}
+
+// cursorACPHealthCheck performs a zero-session `cursor-agent acp` initialize handshake and closes immediately.
+// Returns handled=false when ACP is unavailable (e.g. older cursor-agent without `acp` subcommand) so the caller
+// can fall back to `-p --trust` with artifact cleanup.
+func (n *Node) cursorACPHealthCheck(ctx context.Context, dir, model string) (proto.LauncherCheck, bool) {
+	checkCtx, cancel := context.WithTimeout(ctx, launcherCheckTimeout)
+	defer cancel()
+	start := time.Now()
+	extraEnv := map[string]string{}
+	if n.home != "" {
+		extraEnv["HOME"] = n.home
+	}
+	proc, initRes, err := startCursorACPProc(checkCtx, dir, model, n.Version, extraEnv, nil, nil, nil)
+	millis := int(time.Since(start).Milliseconds())
+	if err != nil {
+		if errors.Is(err, errCursorACPAuthRequired) {
+			return proto.LauncherCheck{
+				OK:          false,
+				Agent:       cursorAgent,
+				NotLoggedIn: true,
+				Millis:      millis,
+				Error:       "not logged in",
+			}, true
+		}
+		if errors.Is(err, errCursorACPUnavailable) {
+			return proto.LauncherCheck{}, false
+		}
+		return proto.LauncherCheck{
+			OK:     false,
+			Agent:  cursorAgent,
+			Millis: millis,
+			Error:  checkOutput(err.Error()),
+		}, true
+	}
+	proc.Close()
+	answer := strings.TrimSpace(strings.TrimSpace(initRes.AgentInfo.Name) + " " + strings.TrimSpace(initRes.AgentInfo.Version))
+	if answer == "" {
+		answer = "acp"
+	}
+	return proto.LauncherCheck{
+		OK:     true,
+		Agent:  cursorAgent,
+		Millis: millis,
+		Answer: clipText(answer, 200),
+	}, true
+}
+
+// removeCursorCheckArtifacts removes ~/.cursor/chats/<md5(cwd)> and ~/.cursor/projects/<slug> leftovers
+// produced by a fallback `cursor-agent -p --trust` health check in temp directory dir.
+func (n *Node) removeCursorCheckArtifacts(dir string) {
+	if dir == "" {
+		return
+	}
+	cursorRoot := strings.TrimSpace(os.Getenv("CURSOR_CONFIG_DIR"))
+	if cursorRoot == "" {
+		if n.home == "" {
+			return
+		}
+		cursorRoot = filepath.Join(n.home, ".cursor")
+	}
+	dirs := []string{dir}
+	if real, err := filepath.EvalSymlinks(dir); err == nil && real != "" && real != dir {
+		dirs = append(dirs, real)
+	}
+	for _, d := range dirs {
+		sum := md5.Sum([]byte(d))
+		_ = os.RemoveAll(filepath.Join(cursorRoot, "chats", hex.EncodeToString(sum[:])))
+		slug := nonAlnum.ReplaceAllString(d, "-")
+		_ = os.RemoveAll(filepath.Join(cursorRoot, "projects", slug))
+		if trimmed := strings.TrimLeft(slug, "-"); trimmed != "" && trimmed != slug {
+			_ = os.RemoveAll(filepath.Join(cursorRoot, "projects", trimmed))
+		}
+	}
 }
 
 // agyNativeNotLoggedIn reports whether Antigravity's native local credentials (antigravity-oauth-token file and, on
@@ -313,7 +466,9 @@ func (n *Node) agyModelRunCheck(ctx context.Context, name, model, prompt string)
 	rt := n.runtimeOf(name)
 	builtinAgyBacked := false
 	quotaScope := ""
-	if rt != nil && !managed {
+	if id, profile := strings.CutPrefix(name, agyProfilePrefix); profile {
+		quotaScope = agyProfileScope(id)
+	} else if rt != nil && !managed {
 		if !n.isBuiltinAgyRuntime(rt) {
 			return proto.LauncherCheck{
 				Agent: agyAgent,
@@ -389,6 +544,8 @@ func checkArgs(agent, prompt string) (before, noSave, after string) {
 		return ` exec`, "--ephemeral", ` --skip-git-repo-check ` + localShellQuote(prompt)
 	case piAgent:
 		return ` -p ` + localShellQuote(prompt), "--no-session", ""
+	case cursorAgent:
+		return ` -p ` + localShellQuote(prompt) + ` --trust`, "", ""
 	}
 	return ` -p ` + localShellQuote(prompt), "", ""
 }
@@ -412,6 +569,9 @@ func (n *Node) agyRemoteWrapperCheck(ctx context.Context, name string) proto.Lau
 }
 
 func (n *Node) launcherAgent(ctx context.Context, name string) string {
+	if strings.HasPrefix(name, agyProfilePrefix) {
+		return agyAgent
+	}
 	if m, managed := n.managedLauncher(name); managed {
 		return m.AgentType()
 	}
@@ -425,6 +585,9 @@ func (n *Node) launcherAgent(ctx context.Context, name string) string {
 			return res.Agent
 		} else if d := n.launcherProbeCached(ctx, name); d.Agent != "" {
 			return d.Agent
+		}
+		if launcherAgentType(name) == cursorAgent {
+			return cursorAgent
 		}
 	}
 	return "claude"

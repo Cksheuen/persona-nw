@@ -70,12 +70,18 @@ func (c *Component) modelProfileSwitchLocked(ctx context.Context, id string, by 
 	if err != nil {
 		return modelProfileSwitch{}, false, err
 	}
-	ctx = WithManagedSnapshot(ctx, stored)
-	if p.Purposes, err = c.normalizeProfilePurposes(ctx, p.Purposes, map[string]ModelRecord{}, stored); err != nil {
+	live := c.modelEvaluator(WithManagedSnapshot(WithSettingsMemo(ctx), stored))
+	snapshot := profileLauncherSnapshot(stored, p.Launchers)
+	next := live.prospective(p.Purposes, snapshot)
+	if p.Purposes, err = next.normalizeProfilePurposes(); err != nil {
 		return modelProfileSwitch{}, false, err
 	}
+	next.overlay = p.Purposes
 	// A live role edit can leave a historical supervise tier in the saved profile.
-	if err := c.checkModelProfile(ctx, &p, customTierCount(p.Tiers), stored); err != nil {
+	if err := next.checkModelProfile(&p, customTierCount(p.Tiers), snapshot); err != nil {
+		return modelProfileSwitch{}, false, err
+	}
+	if err := next.checkProfileTriage(live, len(p.Launchers) > 0); err != nil {
 		return modelProfileSwitch{}, false, err
 	}
 	state, err := c.ReadModelProfileState(ctx)
@@ -86,32 +92,31 @@ func (c *Component) modelProfileSwitchLocked(ctx context.Context, id string, by 
 	image := &ModelProfileImage{Profile: state.Active, At: now, Purposes: map[string]assistantwire.ModelBinding{}, Launchers: map[string]LauncherModels{}}
 	writes := map[string]any{}
 	sw := modelProfileSwitch{From: state.Active, To: id}
-	providers := c.ModelProviders(ctx)
+	providers := c.ModelProviders(next.ctx)
 	for _, cat := range ModelCategoryIDs {
 		b, ok := p.Purposes[cat]
 		if !ok {
 			continue
 		}
-		purpose, err := c.ModelPurpose(ctx, cat, providers)
+		r, err := live.record(cat)
 		if err != nil {
 			return sw, false, err
 		}
-		b.ConfigDir = purpose.Override.ConfigDir // where the main chat's new conversations start is not a profile's (#4633)
-		if b == purpose.Override {
+		b.ConfigDir = r.Binding.ConfigDir
+		if b == r.Binding {
 			continue
 		}
-		base, _, err := c.ModelBaseline(ctx, purpose)
+		purpose, err := next.definition(cat)
 		if err != nil {
 			return sw, false, err
 		}
-		effective := EffectiveModel(purpose, base, b)
-		if body, err := c.TriageInUse(ctx, cat, effective); err != nil {
+		result, err := next.evaluate(purpose, nil, nil)
+		if err != nil {
 			return sw, false, err
-		} else if body != nil {
-			return sw, false, i18n.Err("assistant-model_profiles.err_cannot_run", i18n.Args{"purpose": purpose.Name, "error": body["error"]})
 		}
+		effective := result.effective
 		if b.Effort != "" && purpose.Kind == "api" {
-			config, err := c.ApiConfig(ctx, effective)
+			config, err := c.ApiConfig(next.ctx, effective)
 			if err != nil {
 				return sw, false, err
 			}
@@ -119,72 +124,44 @@ func (c *Component) modelProfileSwitchLocked(ctx context.Context, id string, by 
 				return sw, false, i18n.Err("assistant-models.err_api_effort")
 			}
 		}
-		modelOnly := b
-		modelOnly.ConfigDir = ""
-		if modelOnly != (assistantwire.ModelBinding{}) {
-			if err := c.ValidateModel(ctx, purpose, effective, providers); err != nil {
+		if p.Purposes[cat] != (assistantwire.ModelBinding{}) {
+			if purpose.Kind == "api" {
+				purpose.MachineID = c.host.Settings(next.ctx).machineID
+			}
+			purpose.ProviderIDs = c.purposeProviderIDs(purpose, providers, snapshot, nil)
+			if err := c.ValidateModel(next.ctx, purpose, effective, providers); err != nil {
 				return sw, false, i18n.Err("assistant-model_profiles.err_cannot_run", i18n.Args{"purpose": purpose.Name, "error": err})
 			}
 		}
-		beforeBinding := purpose.Override
-		if beforeBinding.Provider == "" && beforeBinding.Model != "" {
-			if provider := c.migratableProvider(ctx, base.Provider); provider != "" {
-				beforeBinding.Provider = provider
-			}
+		before, err := live.normalizeLegacyBinding(cat, r.Binding)
+		if err != nil {
+			return sw, false, err
 		}
-		image.Purposes[cat] = beforeBinding
-		oldPool := purpose.Pool
-		if oldPool == "" && poolPurpose(cat) {
-			if rec, err := c.ModelRecord(ctx, cat); err == nil {
-				oldPool = rec.Pool
-			}
-		}
-		writes[ModelRecordKey(cat)] = ModelRecord{Revision: purpose.Revision + 1, Binding: b, Pool: oldPool}
+		image.Purposes[cat] = before
+		writes[ModelRecordKey(cat)] = ModelRecord{Revision: r.Revision + 1, Binding: b, Pool: r.Pool}
 		sw.Changed = append(sw.Changed, cat)
 	}
-	changedLaunchers := false
-	for _, name := range slices.Sorted(maps.Keys(p.Launchers)) {
-		li := slices.IndexFunc(stored, func(l StoredLauncher) bool { return l.Name == name })
-		if li < 0 {
-			return sw, false, i18n.Err("assistant-model_profiles.err_launcher_missing", i18n.Args{"launcher": name})
-		}
-		if stored[li].ChannelAlias != "" {
-			return sw, false, errChannelAlias(stored[li])
-		}
-		set := p.Launchers[name]
-		var before LauncherModels
-		was := LauncherModelFields(&before, &stored[li].ManagedLauncher)
-		for k, f := range LauncherModelFields(&set, &stored[li].ManagedLauncher) {
-			if *f.Set == nil || *f.Launcher == **f.Set {
-				continue
-			}
-			if stored[li].Kind == "api" && f.Name != "model" && **f.Set != "" {
-				return sw, false, i18n.Err("assistant-model_profiles.err_launcher_api", i18n.Args{"launcher": name, "field": f.Name})
-			}
-			*was[k].Set = ProfileValue(*f.Launcher)
-			*f.Launcher = **f.Set
-			sw.Changed = append(sw.Changed, name+"."+f.Name)
-			changedLaunchers = true
-		}
-		if before != (LauncherModels{}) {
-			image.Launchers[name] = before
-			stored[li].Updated = now
+	for _, l := range stored {
+		if _, ok := p.Launchers[l.Name]; ok && l.ChannelAlias != "" {
+			return sw, false, errChannelAlias(l)
 		}
 	}
+	launcherChanges := profileLauncherChangeImage(stored, snapshot, p.Launchers, image.Launchers, now)
+	sw.Changed = append(sw.Changed, launcherChanges...)
 	if len(sw.Changed) == 0 && state.Active == id {
 		// Already in use: keep the rollback from the switch that got here.
 		if preview != nil {
-			preview.Display = modelProfileApprovalDisplay("switch", "", sw, image, p.Purposes, stored)
+			preview.Display = modelProfileApprovalDisplay("switch", "", sw, image, p.Purposes, snapshot)
 			return sw, false, nil
 		}
 		return sw, false, nil
 	}
 	if preview != nil {
-		preview.Display = modelProfileApprovalDisplay("switch", "", sw, image, p.Purposes, stored)
+		preview.Display = modelProfileApprovalDisplay("switch", "", sw, image, p.Purposes, snapshot)
 		return sw, false, nil
 	}
-	if changedLaunchers {
-		writes[LaunchersManagedKey] = persistedLaunchers(stored)
+	if len(launcherChanges) > 0 {
+		writes[LaunchersManagedKey] = persistedLaunchers(snapshot)
 	}
 	state.Active, state.At, state.By = id, now, by
 	state.RoleRevision++
@@ -194,7 +171,7 @@ func (c *Component) modelProfileSwitchLocked(ctx context.Context, id string, by 
 	if err := c.putModelProfileSettings(ctx, writes); err != nil {
 		return sw, false, err
 	}
-	return sw, changedLaunchers, nil
+	return sw, len(launcherChanges) > 0, nil
 }
 
 // RollbackModelProfile undoes the most recent switch: what it replaced goes back, and the profile in use before it is
@@ -241,10 +218,15 @@ func (c *Component) modelProfileRollbackLocked(ctx context.Context, targetID str
 	if err != nil {
 		return modelProfileSwitch{}, false, err
 	}
-	ctx = WithManagedSnapshot(ctx, stored)
+	live := c.modelEvaluator(WithManagedSnapshot(WithSettingsMemo(ctx), stored))
 	prev := composeRollbackImage(stack, idx)
-	records := map[string]ModelRecord{}
-	if prev.Purposes, err = c.normalizeProfilePurposes(ctx, prev.Purposes, records, stored); err != nil {
+	snapshot := profileLauncherSnapshot(stored, prev.Launchers)
+	next := live.prospective(prev.Purposes, snapshot)
+	if prev.Purposes, err = next.normalizeProfilePurposes(); err != nil {
+		return modelProfileSwitch{}, false, err
+	}
+	next.overlay = prev.Purposes
+	if err := next.checkProfileTriage(live, len(prev.Launchers) > 0); err != nil {
 		return modelProfileSwitch{}, false, err
 	}
 	for name := range prev.Launchers {
@@ -259,7 +241,7 @@ func (c *Component) modelProfileRollbackLocked(ctx context.Context, targetID str
 			continue
 		}
 		if providers == nil {
-			providers = c.ModelProviders(ctx)
+			providers = c.ModelProviders(next.ctx)
 		}
 		if !slices.ContainsFunc(providers, func(p ModelProvider) bool { return p.ID == b.Provider }) {
 			return modelProfileSwitch{}, false, i18n.Err("assistant-model_profiles.err_launcher_missing", i18n.Args{"launcher": name})
@@ -275,22 +257,14 @@ func (c *Component) modelProfileRollbackLocked(ctx context.Context, targetID str
 			continue
 		}
 		// Restore model choices while preserving the new conversations' profile selected since the switch.
-		r, cached := records[cat]
-		if !cached {
-			r, err = c.ModelRecord(ctx, cat)
-			if err != nil {
-				return sw, false, err
-			}
-			records[cat] = r
+		r, err := live.record(cat)
+		if err != nil {
+			return sw, false, err
 		}
 		b.ConfigDir = r.Binding.ConfigDir
-		liveNormalized := r.Binding
-		if liveNormalized.Provider == "" && liveNormalized.Model != "" {
-			if provider, err := c.resolveLegacyModelProvider(ctx, cat, nil, records, stored); err != nil {
-				return sw, false, err
-			} else if provider != "" {
-				liveNormalized.Provider = provider
-			}
+		liveNormalized, err := live.normalizeLegacyBinding(cat, r.Binding)
+		if err != nil {
+			return sw, false, err
 		}
 		if b == liveNormalized {
 			continue
@@ -299,34 +273,13 @@ func (c *Component) modelProfileRollbackLocked(ctx context.Context, targetID str
 		writes[ModelRecordKey(cat)] = ModelRecord{Revision: r.Revision + 1, Binding: b, Pool: r.Pool}
 		sw.Changed = append(sw.Changed, cat)
 	}
-	changedLaunchers := false
-	for _, name := range slices.Sorted(maps.Keys(prev.Launchers)) {
-		li := slices.IndexFunc(stored, func(l StoredLauncher) bool { return l.Name == name })
-		if li < 0 || stored[li].ChannelAlias != "" {
-			continue // gone, or now a channel's alias: its channel keeps its models
-		}
-		set := prev.Launchers[name]
-		var before LauncherModels
-		was := LauncherModelFields(&before, &stored[li].ManagedLauncher)
-		for k, f := range LauncherModelFields(&set, &stored[li].ManagedLauncher) {
-			if *f.Set == nil || *f.Launcher == **f.Set {
-				continue
-			}
-			*was[k].Set = ProfileValue(*f.Launcher)
-			*f.Launcher = **f.Set
-			sw.Changed = append(sw.Changed, name+"."+f.Name)
-			changedLaunchers = true
-		}
-		if before != (LauncherModels{}) {
-			undo.Launchers[name] = before
-			stored[li].Updated = now
-		}
-	}
-	if changedLaunchers {
-		writes[LaunchersManagedKey] = persistedLaunchers(stored)
+	launcherChanges := profileLauncherChangeImage(stored, snapshot, prev.Launchers, undo.Launchers, now)
+	sw.Changed = append(sw.Changed, launcherChanges...)
+	if len(launcherChanges) > 0 {
+		writes[LaunchersManagedKey] = persistedLaunchers(snapshot)
 	}
 	if preview != nil {
-		preview.Display = modelProfileApprovalDisplay("rollback", rollbackEntryID(stack[idx]), sw, undo, prev.Purposes, stored)
+		preview.Display = modelProfileApprovalDisplay("rollback", rollbackEntryID(stack[idx]), sw, undo, prev.Purposes, snapshot)
 		return sw, false, nil
 	}
 	if len(sw.Changed) == 0 && state.Active == prev.Profile {
@@ -346,7 +299,33 @@ func (c *Component) modelProfileRollbackLocked(ctx context.Context, targetID str
 	if err := c.putModelProfileSettings(ctx, writes); err != nil {
 		return sw, false, err
 	}
-	return sw, changedLaunchers, nil
+	return sw, len(launcherChanges) > 0, nil
+}
+
+// profileLauncherChangeImage records the sparse pre-image in the profile's stable order and stamps the snapshot
+// that will be written. The snapshot and the live list have the same membership.
+func profileLauncherChangeImage(live, next []StoredLauncher, fields, before map[string]LauncherModels, now time.Time) []string {
+	var changes []string
+	for _, name := range slices.Sorted(maps.Keys(fields)) {
+		i := slices.IndexFunc(live, func(l StoredLauncher) bool { return l.Name == name })
+		if i < 0 {
+			continue
+		}
+		var prior LauncherModels
+		set := fields[name]
+		after := LauncherModelFields(&set, &next[i].ManagedLauncher)
+		for k, f := range LauncherModelFields(&prior, &live[i].ManagedLauncher) {
+			if *f.Launcher != *after[k].Launcher {
+				*f.Set = ProfileValue(*f.Launcher)
+				changes = append(changes, name+"."+f.Name)
+			}
+		}
+		if prior != (LauncherModels{}) {
+			before[name] = prior
+			next[i].Updated = now
+		}
+	}
+	return changes
 }
 
 func modelProfileApprovalDisplay(action, rollbackID string, sw modelProfileSwitch, before *ModelProfileImage, afterPurposes map[string]assistantwire.ModelBinding, stored []StoredLauncher) string {

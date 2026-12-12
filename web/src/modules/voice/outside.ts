@@ -24,12 +24,38 @@ export interface Outside {
 const ACTIONS = ["hangup", "togglemicrophone", "enterpictureinpicture"] as const;
 type Action = (typeof ACTIONS)[number];
 
+const PIP_AVATAR_SIZE = { width: 296, height: 356 } as const;
+const PIP_COMPACT_SIZE = { width: 340, height: 96 } as const;
+
 let shown: Outside | null = null;
 let tick: ReturnType<typeof setInterval> | null = null;
 let micActive: boolean | null = null;
 let pipWindow: Window | null = null;
+let pipAvatarMode: boolean | null = null;
 let pipOpening = false;
 let pipGen = 0;
+
+/** Whether the PiP window shows the avatar's square: the same rule as PipCall's frame (under Reduce Motion only with a
+ *  poster, which it shows still; docs/assistant/voice.md 5.13 "Poster"), so the window opens at, and resizes to, the
+ *  size of the layout it will hold. */
+function wantsPipAvatar(o: Outside): boolean {
+  const snap = o.call.getSnapshot();
+  const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const poster = snap.avatarPosterState === "ready" && Boolean(snap.avatarPoster);
+  return Boolean(snap.avatarNegotiated && snap.avatarEnabled && (!reduced || poster));
+}
+
+/** Asks Document PiP to resize when avatar mode changes after opening (safe no-op when the browser disallows resize). */
+function resizePipWindow(w: Window, withAvatar: boolean): void {
+  const target = withAvatar ? PIP_AVATAR_SIZE : PIP_COMPACT_SIZE;
+  const dw = typeof w.outerWidth === "number" && typeof w.innerWidth === "number" && w.outerWidth >= w.innerWidth ? w.outerWidth - w.innerWidth : 0;
+  const dh = typeof w.outerHeight === "number" && typeof w.innerHeight === "number" && w.outerHeight >= w.innerHeight ? w.outerHeight - w.innerHeight : 0;
+  try {
+    w.resizeTo?.(target.width + dw, target.height + dh);
+  } catch {
+    // Document PiP may ignore or refuse resize without user activation; PipCall adapts to actual window size.
+  }
+}
 
 /** Shows `o`, the live call, outside the tab; null takes it all away. Cheap to call on every change of the call. */
 export function showOutside(o: Outside | null): void {
@@ -56,6 +82,13 @@ export function showOutside(o: Outside | null): void {
     if (tick === null) tick = setInterval(lead, 1000);
   }
   syncMicrophone(!o.call.getSnapshot().muted);
+  if (pipWindow && !pipWindow.closed) {
+    const wantAvatar = wantsPipAvatar(o);
+    if (pipAvatarMode !== wantAvatar) {
+      pipAvatarMode = wantAvatar;
+      resizePipWindow(pipWindow, wantAvatar);
+    }
+  }
   lead();
 }
 
@@ -118,9 +151,12 @@ export function pipSupported(): boolean {
 export function openCallPip(): void {
   const o = shown;
   if (!o || !pipSupported() || pipOpening || (pipWindow && !pipWindow.closed)) return;
+  const withAvatar = wantsPipAvatar(o);
   let request: Promise<Window>;
   try {
-    request = (window as unknown as { documentPictureInPicture: PictureInPicture }).documentPictureInPicture.requestWindow({ width: 340, height: 96 });
+    request = (window as unknown as { documentPictureInPicture: PictureInPicture }).documentPictureInPicture.requestWindow(
+      withAvatar ? { ...PIP_AVATAR_SIZE } : { ...PIP_COMPACT_SIZE },
+    );
   } catch {
     return;
   }
@@ -147,17 +183,26 @@ export function openCallPip(): void {
           "pagehide",
           () => {
             unmount?.();
-            if (pipWindow === w) pipWindow = null;
+            if (pipWindow === w) {
+              pipWindow = null;
+              pipAvatarMode = null;
+            }
           },
           { once: true },
         );
         pipOpening = false;
         pipWindow = w;
+        const nowAvatar = wantsPipAvatar(o);
+        pipAvatarMode = nowAvatar;
+        if (nowAvatar !== withAvatar) resizePipWindow(w, nowAvatar);
       } catch {
         unmount?.();
         if (gen === pipGen) {
           pipOpening = false;
-          if (pipWindow === w) pipWindow = null;
+          if (pipWindow === w) {
+            pipWindow = null;
+            pipAvatarMode = null;
+          }
         }
         if (!w.closed) w.close();
       }
@@ -171,6 +216,7 @@ export function openCallPip(): void {
 function closeCallPip() {
   pipGen++;
   pipOpening = false;
+  pipAvatarMode = null;
   const w = pipWindow;
   pipWindow = null;
   if (w && !w.closed) w.close();

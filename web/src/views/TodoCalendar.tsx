@@ -9,7 +9,6 @@
 // the year: TodoCalendarMonth.tsx.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { currentLanguage, t } from "../i18n";
-import { repoGatePRLook } from "../features/tasks/repo-gate";
 import { useTodoPreference } from "../features/tasks/todo-preferences";
 import { lunarDay } from "../lib/calendar-lunar";
 import {
@@ -880,7 +879,6 @@ export function TodoCalendar({
   mode,
   anchor,
   showDone,
-  todosV2,
   selectedId,
   timedOnly,
   axisPlanRef,
@@ -900,7 +898,6 @@ export function TodoCalendar({
   mode: CalendarMode;
   anchor: number;
   showDone: boolean;
-  todosV2?: boolean;
   selectedId?: string;
   /** Day split: draw only timed to-dos on the axis; date-only and undated ones live in the list above it. */
   timedOnly?: boolean;
@@ -940,8 +937,8 @@ export function TodoCalendar({
   const [moves, setMoves] = useState<Record<string, DuePatch>>({});
   const shownTodos = useMemo(() => (Object.keys(moves).length ? todos.map((td) => (moves[td.id] ? movedTodo(td, moves[td.id]) : td)) : todos), [todos, moves]);
   const entries = useMemo(
-    () => calendarEntries(shownTodos, { lookup, showDone, from, to, now, repoGateLook: todosV2 ? repoGatePRLook : undefined }),
-    [shownTodos, lookup, showDone, from, to, now, todosV2],
+    () => calendarEntries(shownTodos, { lookup, showDone, from, to, now }),
+    [shownTodos, lookup, showDone, from, to, now],
   );
   const download = () => {
     const hub = getState().mesh.find(h => h.self)?.hub_id || here();

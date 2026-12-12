@@ -434,12 +434,4 @@ func TestAgyDeferredStartPreservesTaskInstructionsAndAttachments(t *testing.T) {
 		t.Fatalf("deferred activation dropped task_instructions: sent=%q instructions=%q", sent, instructions)
 	}
 
-	combined := deferredTaskPrompt("Task body.\n\n<attached_images>/tmp/1.png</attached_images>", map[string]any{
-		"task_instructions": "Leader rule.",
-		"task_attachments":  "Attachment note.",
-	})
-	want := "Task body.\n\nLeader rule.\n\nAttachment note.\n\n<attached_images>/tmp/1.png</attached_images>"
-	if combined != want {
-		t.Fatalf("deferredTaskPrompt = %q, want %q", combined, want)
-	}
 }

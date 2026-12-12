@@ -1,5 +1,6 @@
 import SwiftUI
 import PersonaWire
+import PersonaModuleAPI
 
 /// Route to the native Terminal page (My terminals home space, #24425).
 /// When `machine` is nil, `HomeTerminalView` reopens the most recently used computer and shell from
@@ -174,7 +175,14 @@ struct HomeTerminalView: View {
         shownID: String?,
         canAdd: Bool
     ) -> some View {
-        VStack(spacing: Theme.Space.flush) {
+        let link = if let currentRef { model.link(currentRef.group) } else { model.hub }
+        let layout = SecondaryLayout<TerminalPlacement>(link)
+        let create = {
+            guard let ref = currentRef, case .loaded(let panes) = listings[ref] else { return }
+            Haptics.tap()
+            Task { await openShell(on: ref, listing: panes, reuse: false, atTerminal: shownID) }
+        }
+        return VStack(spacing: Theme.Space.flush) {
             HStack(spacing: Theme.Space.s) {
                 computerSwitcher(computers: computers, currentRef: currentRef)
                 Divider()
@@ -211,24 +219,27 @@ struct HomeTerminalView: View {
                                 closeTab: space.host.abilities.closeTab && !shell.tabID.isEmpty
                             )
                         }
-                    }
+                    },
+                    tabLayout: layout
                 )
-                Button {
-                    guard let ref = currentRef, case .loaded(let panes) = listings[ref] else { return }
-                    Haptics.tap()
-                    Task { await openShell(on: ref, listing: panes, reuse: false, atTerminal: shownID) }
-                } label: {
-                    ThemedIcon(Theme.Icon.add)
-                        .font(Theme.Font.secondaryStrong)
-                        .foregroundStyle(canAdd ? Theme.accent : .secondary)
-                        .tapTargetFrame()
-                        .contentShape(.rect)
+                if layout.shows(.new) {
+                    Button(action: create) {
+                        ThemedIcon(Theme.Icon.add)
+                            .font(Theme.Font.secondaryStrong)
+                            .foregroundStyle(canAdd ? Theme.accent : .secondary)
+                            .tapTargetFrame()
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canAdd)
+                    .accessibilityLabel(String(localized: "homeTerminal.new", defaultValue: "New terminal",
+                                               comment: "Button to open a new shell tab in My terminals"))
+                    .accessibilityIdentifier("home-terminal.new")
+                } else if layout.choice(.new) == .more, canAdd {
+                    LayoutMore {
+                        Button(action: create) { Label("New Terminal", systemImage: Theme.Icon.add) }
+                    }
                 }
-                .buttonStyle(.plain)
-                .disabled(!canAdd)
-                .accessibilityLabel(String(localized: "homeTerminal.new", defaultValue: "New terminal",
-                                           comment: "Button to open a new shell tab in My terminals"))
-                .accessibilityIdentifier("home-terminal.new")
             }
             .padding(.horizontal, Theme.Space.m)
             .padding(.vertical, Theme.Space.xs)
@@ -695,55 +706,21 @@ struct MyTerminalsStrip: View {
     var onSelect: (HomeTerminal.Shell) -> Void
     var onRename: ((HomeTerminal.Shell) -> Void)? = nil
     var onClose: ((HomeTerminal.Shell) -> Void)? = nil
+    var tabLayout: SecondaryLayout<TerminalPlacement>? = nil
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: Theme.Space.xs) {
                 ForEach(shells) { shell in
                     let active = shell.id == selectedID
-                    Button {
-                        onSelect(shell)
-                    } label: {
-                        HStack(spacing: Theme.Space.xs) {
-                            if let number = shell.number {
-                                Text(verbatim: "\(number)")
-                                    .font(Theme.Font.label.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                            }
-                            Text(HomeTerminal.shellDisplayLabel(shell))
-                                .font(active ? Theme.Font.labelStrong : Theme.Font.label)
-                                .foregroundStyle(active ? Color.primary : .secondary)
-                                .lineLimit(1)
-                        }
-                        .padding(.horizontal, Theme.Space.m)
-                        .scaledFrame(minHeight: Theme.Size.wellS)
-                        .background(
-                            active ? Theme.card : Theme.Fill.chip,
-                            in: .rect(cornerRadius: Theme.Radius.control, style: .continuous)
-                        )
-                        .overlay {
-                            if active {
-                                RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
-                                    .stroke(Theme.accent.opacity(0.45), lineWidth: Theme.Size.line)
-                            }
-                        }
-                        .contentShape(.rect)
+                    shellButton(shell, active: active)
+                    if tabLayout?.choice(.renameTab) == .pinned, let onRename {
+                        Button { onRename(shell) } label: { ThemedIcon(Theme.Icon.edit).tapTargetFrame() }
+                            .buttonStyle(.plain).accessibilityLabel("Rename Tab")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(HomeTerminal.shellDisplayLabel(shell))
-                    .accessibilityAddTraits(active ? .isSelected : [])
-                    .accessibilityIdentifier("my-terminals.shell.\(shell.tabID)")
-                    .contextMenu {
-                        if let onRename {
-                            Button { onRename(shell) } label: {
-                                Label("Rename… [Assistant Sidebar ec4cd0]", systemImage: Theme.Icon.edit)
-                            }
-                        }
-                        if let onClose {
-                            Button(role: .destructive) { onClose(shell) } label: {
-                                Label("Close Terminal", systemImage: Theme.Icon.end)
-                            }
-                        }
+                    if tabLayout?.choice(.closeTab) == .pinned, let onClose {
+                        Button(role: .destructive) { onClose(shell) } label: { ThemedIcon(Theme.Icon.end).tapTargetFrame() }
+                            .buttonStyle(.plain).accessibilityLabel("Close Terminal")
                     }
                 }
                 if isOpening {
@@ -764,5 +741,52 @@ struct MyTerminalsStrip: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(String(localized: "My terminals", comment: "Name of the computer's space for personal shell terminals"))
         .accessibilityIdentifier("my-terminals.strip")
+    }
+
+    private func shellButton(_ shell: HomeTerminal.Shell, active: Bool) -> some View {
+        Button {
+            onSelect(shell)
+        } label: {
+            HStack(spacing: Theme.Space.xs) {
+                if let number = shell.number {
+                    Text(verbatim: "\(number)")
+                        .font(Theme.Font.label.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Text(HomeTerminal.shellDisplayLabel(shell))
+                    .font(active ? Theme.Font.labelStrong : Theme.Font.label)
+                    .foregroundStyle(active ? Color.primary : .secondary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, Theme.Space.m)
+            .scaledFrame(minHeight: Theme.Size.wellS)
+            .background(
+                active ? Theme.card : Theme.Fill.chip,
+                in: .rect(cornerRadius: Theme.Radius.control, style: .continuous)
+            )
+            .overlay {
+                if active {
+                    RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
+                        .stroke(Theme.accent.opacity(0.45), lineWidth: Theme.Size.line)
+                }
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(HomeTerminal.shellDisplayLabel(shell))
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .accessibilityIdentifier("my-terminals.shell.\(shell.tabID)")
+        .contextMenu {
+            if let onRename, tabLayout?.shows(.renameTab, at: .more, native: .more) != false {
+                Button { onRename(shell) } label: {
+                    Label("Rename… [Assistant Sidebar ec4cd0]", systemImage: Theme.Icon.edit)
+                }
+            }
+            if let onClose, tabLayout?.shows(.closeTab, at: .more, native: .more) != false {
+                Button(role: .destructive) { onClose(shell) } label: {
+                    Label("Close Terminal", systemImage: Theme.Icon.end)
+                }
+            }
+        }
     }
 }

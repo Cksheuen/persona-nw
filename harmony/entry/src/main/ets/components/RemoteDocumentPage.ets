@@ -1,3 +1,5 @@
+import { secondaryPlacementLayout } from '../core/SecondaryPlacements';
+import type { UIPlacementFormFactor } from '../core/UIPlacementProjection';
 import { common } from '@kit.AbilityKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
 import { IconActions } from '../design/IconActions';
@@ -72,6 +74,7 @@ function encodeUtf8ForResource(text: string): Uint8Array {
 @ComponentV2
 export struct RemoteDocumentPage {
   @Require @Param model: ClientModel;
+  @Param placementFormFactor: UIPlacementFormFactor = 'compact';
   @Require @Param row: ResourceRow;
   @Param active: boolean = true;
   @Event onLink: (address: string) => void = () => {};
@@ -280,7 +283,7 @@ export struct RemoteDocumentPage {
           filePath: this.row.path,
           fileName: this.row.title || archiveBaseName(this.row.path),
           cwd: '',
-          active: this.active,
+          active: this.active, placementFormFactor: this.placementFormFactor,
           isCompact: nativeEnvironment.isCompactSlab,
           downloadingWhole: this.archiveDownloading,
           onDownloadWhole: (): void => { void this.downloadWholeArchive(); },
@@ -305,6 +308,8 @@ export struct RemoteDocumentPage {
         RichFileContentView({
           fileName: this.document.name,
           filePath: this.row.path,
+          modePlacement: secondaryPlacementLayout(this.model.publicPlacementRead, this.placementFormFactor, 'filePreview')
+            .visibility.get('core/files.view-mode') ?? 'pinned',
           mime: this.document.mime,
           text: this.document.text,
           isText: !!this.document.text,

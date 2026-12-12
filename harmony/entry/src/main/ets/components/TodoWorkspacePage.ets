@@ -1,3 +1,4 @@
+import type { UIPlacementFormFactor } from '../core/UIPlacementProjection';
 import { phoneDueDate, phoneTodoPlanDate, phoneWhenText } from '../core/PhoneDate';
 import { nativeEnvironment, NativeEnvironment } from '../platform/NativeEnvironment';
 import { nativeSheetInset } from '../platform/NativeInsets';
@@ -111,6 +112,7 @@ class BoundTodoSection {
 @ComponentV2
 export struct TodoWorkspacePage {
   @Require @Param model: ClientModel;
+  @Param placementFormFactor: UIPlacementFormFactor = 'compact';
   @Param row: ResourceRow | undefined = undefined;
   @Param list: boolean = true;
   @Param phoneList: boolean = false;
@@ -4145,7 +4147,7 @@ export struct TodoWorkspacePage {
         }
         if (this.isCoreTasksTabActive()) {
           CoreTasksView({
-            model: this.model,
+            model: this.model, placementFormFactor: this.placementFormFactor,
             visible: this.visible,
             createRevision: this.coreTaskCreateRevision,
             initialTaskId: this.row?.id || '',

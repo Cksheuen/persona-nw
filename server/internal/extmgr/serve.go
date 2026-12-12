@@ -74,7 +74,7 @@ func (h *Manager) Run(ctx context.Context) error {
 	go h.inboxLoop(ctx)
 	go h.noLockLoop(ctx)
 	go h.extensionLeaseLoop(ctx)
-	h.extensions = newExtensionsWith(h.cfg.dir, h.cfg.extensionConfigs(h.logf), h.logf, h.modules())
+	h.extensions = newExtensionsWith(h.cfg.dir, h.cfg.extensionConfigs(h.logf), h.logf, h)
 	h.extensions.stats.redact = h.redactOwnSecrets
 	h.startTokenRecord(ctx) // before any extension starts with a token (extension_scopes.go)
 	h.startConnectors(ctx)  // the extensions' connectors join here (attachExtensions)
@@ -101,7 +101,12 @@ func (h *Manager) Run(ctx context.Context) error {
 	go h.larkMeetingStart(ctx) // the Lark meeting service (larkmeeting_host.go)
 	h.apiMux = http.NewServeMux()
 	h.registerRoutes(h.apiMux)
+	h.moduleUpdates.Lock()
+	// Reconcile choices published while the extension host was starting.
+	h.syncCacheMonitor()
+	h.syncGitHubConnector()
 	close(h.started)
+	h.moduleUpdates.Unlock()
 	h.sendReport()
 	go h.inboxManagerConnected() // the assistant is here: its inbox gets a full round now, as when it connected to the hub
 	<-ctx.Done()
@@ -166,6 +171,7 @@ func (h *Manager) ready(ctx context.Context) bool {
 // routes are the routes the hub relays here (extwire.Routes), as the hub had them.
 func (h *Manager) registerRoutes(api *http.ServeMux) {
 	h.botRoutes(api)
+	h.todoConfirmationRoutes(api)
 	h.agentRoutes(api)
 	h.connectorRoutes(api)
 	h.extensionRoutes(api)

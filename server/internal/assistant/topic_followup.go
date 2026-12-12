@@ -318,7 +318,7 @@ func (s *Service) topicFollowupDigestEntry(ctx context.Context, g superviseSigna
 		return prompts.SuperviseEntry{}, false, err != nil
 	}
 	return prompts.SuperviseEntry{
-		ID: t.ID, Title: t.Title, Kind: g.Kind, Detail: g.Detail, Link: todoLink(web, t.ID), Quiet: t.Quiet,
+		ID: t.ID, Title: t.Title, Kind: g.Kind, Audience: t.Audience, Detail: g.Detail, Link: todoLink(web, t.ID), Quiet: t.Quiet,
 	}, true, false
 }
 

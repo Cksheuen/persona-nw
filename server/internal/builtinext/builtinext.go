@@ -114,10 +114,6 @@ type Voice struct {
 	// State is what the extension lacks before a conversation can start ("" nothing) and the settings it does not
 	// take, merged as the extension merges them; an error when they do not merge (the extension says why itself).
 	State func(VoiceSources) (setup string, warnings []string, err error)
-	// FormURL is the address in the settings form config ("" none).
-	FormURL func(config json.RawMessage) string
-	// FormTTSURL is the streaming TTS endpoint address in the settings form config ("" none).
-	FormTTSURL func(config json.RawMessage) string
 	// Handler serves the extension's HTTP side in this process on a configuration as hub.json gives it, reaching
 	// the hub at hubURL with hubToken: the manager's end-to-end tests of meeting transcription run it so.
 	Handler func(config json.RawMessage, hubURL, hubToken string, logger *log.Logger) (http.Handler, error)
@@ -133,6 +129,8 @@ type VoiceSources struct {
 	Form   json.RawMessage
 	Key    string
 	TTSKey string
+	// AvatarKey, AvatarRoomAPIKey and AvatarRoomAPISecret are the avatar stage's secrets (#29340), "set" likewise.
+	AvatarKey, AvatarRoomAPIKey, AvatarRoomAPISecret string
 	// HubJSON is the config of the hub.json entry the extension took over; Gateway the upstream a quota gateway gives;
 	// Volc the upstream the Volcengine Speech extension's key gives.
 	HubJSON, Gateway, Volc json.RawMessage

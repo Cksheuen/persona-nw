@@ -28,6 +28,7 @@ type scanResult struct {
 	Starts                      []int64
 	Notif                       []notifSeed
 	Bash, Ultracode, Background []int
+	Plan                        []int
 	First                       []byte
 	LastNL                      int64
 }
@@ -45,13 +46,13 @@ func scanBoth(t *testing.T, p string) (cached, cold scanResult, read int64) {
 	}
 	before := scanRead.Load()
 	var r scanResult
-	r.Starts, r.Notif, r.Bash, r.Ultracode, r.Background, r.First, r.LastNL, err = scanLinesCached(p, fh, st)
+	r.Starts, r.Notif, r.Bash, r.Ultracode, r.Background, r.Plan, r.First, r.LastNL, err = scanLinesCached(p, fh, st)
 	if err != nil {
 		t.Fatal(err)
 	}
 	read = scanRead.Load() - before
 	var c scanResult
-	c.Starts, c.Notif, c.Bash, c.Ultracode, c.Background, c.First, c.LastNL, err = scanLines(fh, st.Size())
+	c.Starts, c.Notif, c.Bash, c.Ultracode, c.Background, c.Plan, c.First, c.LastNL, err = scanLines(fh, st.Size())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,7 +278,7 @@ func TestScanCacheHandles16LargeFilesWithoutColdRescan(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := scanRead.Load()
-		if _, _, _, _, _, _, _, err := scanLinesCached(p, fh, st); err != nil {
+		if _, _, _, _, _, _, _, _, err := scanLinesCached(p, fh, st); err != nil {
 			t.Fatal(err)
 		}
 		return scanRead.Load() - before, st.Size()
@@ -357,7 +358,7 @@ func TestScanBlocksBoundaryTaskIDsAndShortReadAt(t *testing.T) {
 			fh.Close()
 			t.Fatal(err)
 		}
-		if _, _, _, _, _, _, _, err := scanLinesCached(p, fh, st); err != nil {
+		if _, _, _, _, _, _, _, _, err := scanLinesCached(p, fh, st); err != nil {
 			fh.Close()
 			t.Fatal(err)
 		}
@@ -422,7 +423,7 @@ func TestScanBlocksBoundaryTaskIDsAndShortReadAt(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		starts, _, _, _, _, _, lastNL, err := scanLines(fh, staleStat.Size())
+		starts, _, _, _, _, _, _, lastNL, err := scanLines(fh, staleStat.Size())
 		if err != nil {
 			t.Fatalf("scanLines error: %v", err)
 		}
@@ -435,7 +436,7 @@ func TestScanBlocksBoundaryTaskIDsAndShortReadAt(t *testing.T) {
 			}
 		}
 
-		startsC, _, _, _, _, _, lastNLC, err := scanLinesCached(p, fh, staleStat)
+		startsC, _, _, _, _, _, _, lastNLC, err := scanLinesCached(p, fh, staleStat)
 		if err != nil {
 			t.Fatalf("scanLinesCached error: %v", err)
 		}

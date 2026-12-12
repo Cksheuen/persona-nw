@@ -77,16 +77,30 @@ struct SupervisionInputLine: View {
         return MessageSource.body(whole)
     }
 
+    /// A digest's words, without the markers written for the model; a stored digest's summary as its excerpt, never its
+    /// JSON (#29530). nil for any other input, which shows as `asked`.
+    private var digest: SupervisionActivity.Words? {
+        let words = SupervisionActivity.words(full ?? item.text ?? "")
+        return words.title == nil && !words.stored ? nil : words
+    }
+
     var body: some View {
+        let digest = digest
         VStack(alignment: .leading, spacing: Theme.Space.s) {
             Text("Supervision input")
                 .font(Theme.Font.caption)
                 .foregroundStyle(.secondary)
-            Text(asked)
+            Text(digest?.text ?? asked)
                 .font(Theme.Font.secondary)
                 .foregroundStyle(.primary)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
+            if digest?.stored == true {
+                Text("Only the start of this long supervision message is shown here. The full message is kept on the Persona server. [Supervision Activity]")
+                    .font(Theme.Font.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if item.fullSize != nil, full == nil {
                 // The whole text opens in a sheet, as a card's long text does (`CardFold`; 3.10.1 `.full`, #23900).
                 FoldToggle(open: false, prefix: "supervision-input") { showFull = true }

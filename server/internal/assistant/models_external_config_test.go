@@ -106,7 +106,7 @@ func TestExternalStoredConfigurationIsRejectedAtResolution(t *testing.T) {
 	f.hello.Assistant.Launcher = l.Name
 	f.mu.Unlock()
 	s.prefs.mu.Lock()
-	s.prefs.cached = &Settings{Main: "main", MachineID: "server", Launcher: l.Name}
+	s.prefs.cached = new(storedSettings{}.With(Settings{Main: "main", MachineID: "server", Launcher: l.Name}))
 	s.prefs.mu.Unlock()
 	_, err := s.models().ResolveModel(t.Context(), "assistant")
 	requireExternalError(t, err, "purpose_unsupported")
@@ -183,39 +183,5 @@ func TestExternalCodingAndResumeRequestsAreRefused(t *testing.T) {
 	}
 	if len(f.starts) != 0 || len(f.sends) != 0 {
 		t.Fatal("refused coding request ran")
-	}
-}
-
-func TestExternalNeverEntersAutomaticFallbackCandidates(t *testing.T) {
-	s, _, l := externalPickFixture(t)
-	fakeShell := l
-	fakeShell.Source = "path" // the reserved identity still wins over a stale/misclassified source
-	for _, list := range [][]proto.Launcher{{l}, {fakeShell}, {l, {Name: "ordinary", Source: "path"}}} {
-		if got := models.LauncherInstead(Device{}, list); proto.IsExternalLauncher(got) {
-			t.Fatalf("external launcher chosen as an Agent fallback: %s", got)
-		}
-	}
-	if got := s.models().MainChatInstead(t.Context(), Device{ID: "server"}, "missing", "claude", []ConfiguredLauncher{{Launcher: l, AgentType: "claude"}}, []string{l.Name}); got != "" {
-		t.Fatalf("external launcher chosen as main-chat fallback: %s", got)
-	}
-	withoutList, _ := s.models().LauncherWithoutInventory(t.Context(), "mac", l.Name)
-	if models.StartableLauncher(l) || models.StartableLauncher(fakeShell) || withoutList.Agent != "" {
-		t.Fatal("reserved external identity was treated as an ordinary automatic launcher")
-	}
-	if !models.StartableLauncher(proto.Launcher{Name: "external_example", Source: "path"}) {
-		t.Fatal("the reserved prefix accidentally captured an ordinary shell launcher")
-	}
-	// A corrupt old managed record cannot participate in an API fallback.
-	putLaunchers(t, s, models.StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: l.Name, BaseURL: "https://example.invalid", Model: "vendor/model-one"}, KeySealed: "sealed"})
-	if got := s.models().FallbackAPIProvider(t.Context()); got != "" {
-		t.Fatalf("external launcher chosen as API fallback: %s", got)
-	}
-	if names, _, err := s.models().HealthLaunchers(t.Context(), "server"); err != nil || slices.Contains(names, l.Name) {
-		t.Fatalf("reserved managed record became a health candidate: %v %v", names, err)
-	}
-	// The manual availability-test endpoint is not permission to execute this source.
-	r := request(s, "POST", "/api/v1/launchers/"+l.Name+"/check", "")
-	if r.Code != 400 {
-		t.Fatalf("external availability probe: %d %s", r.Code, r.Body.String())
 	}
 }

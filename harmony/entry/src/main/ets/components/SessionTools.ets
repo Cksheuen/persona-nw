@@ -1,3 +1,8 @@
+import { WorkspacePlacementTabs } from './WorkspacePlacementTabs';
+import { secondaryAction, secondaryActions, secondaryPlacementLayout } from '../core/SecondaryPlacements';
+import type { SecondaryAction } from '../core/SecondaryPlacements';
+import type { NativePlacementActions, UIPlacementFormFactor } from '../core/UIPlacementProjection';
+import { SecondaryMenuItems, SecondaryMore, SecondaryPinned } from './SecondaryPlacementActions';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { unifiedDataChannel } from '@kit.ArkData';
 import { i18n } from '@kit.LocalizationKit';
@@ -18,7 +23,7 @@ import { image } from '@kit.ImageKit';
 import { ClientModel } from '../models/ClientModel';
 import { SessionWorkspace, WorkspaceEntry, WorkspaceGitFile, WorkspacePreviewServer, WorkspaceBranch, WorkspaceTrashItem } from '../models/SessionWorkspace';
 import { FileTransferMachine, FileTransferRecord, FileTransferSetting } from '../models/FileTransfer';
-import { Wire } from '../models/Wire';
+import { ResourceRow, Wire } from '../models/Wire';
 import { BoundRow, reconcileBoundRows } from '../models/RowBinding';
 import { Tokens } from '../design/Tokens';
 import { PhoneStyle } from '../design/PhoneStyle';
@@ -29,8 +34,12 @@ import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironm
 import { Haptics } from '../platform/Haptics';
 import { toastCenter } from '../models/ToastCenter';
 import { readerLink } from '../platform/ReaderLink';
+import { speedOptionsForSession, buildServiceTierPayload, type SpeedOption } from '../core/ModelSpeed';
+import { sessionModeAvailable } from '../models/SessionModes';
+import { isMeaningfulTime } from '../core/TimeRule';
 import { phoneWhenText } from '../core/PhoneDate';
 import { gitMarkBadgeLabel, summarizeUnifiedDiff } from '../core/WorkPresentation';
+import { AgentCommunicationScopesCard } from './AgentCommunicationScopesCard';
 import { FileInfoSheet } from './FileInfoSheet';
 import { FileEditSheet } from './FileEditSheet';
 import { RichFileContentView } from './RichFileContentView';
@@ -75,6 +84,8 @@ class FilePreviewCopy {
 @ComponentV2
 export struct SessionTools {
   @Require @Param model: ClientModel;
+  @Param placementFormFactor: UIPlacementFormFactor = 'compact';
+  @Local private gitHistoryRevealed: boolean = false;
   @Param initialFile: string = '';
   @Param initialTab: number = 0;
   @Param phoneSheetHeight: number | SheetSize = SheetSize.LARGE;
@@ -103,6 +114,7 @@ export struct SessionTools {
   @Local terminalInput: string = '';
   @Local transferError: string = '';
   @Local fileOpen: boolean = false;
+  @Local private accessOpen: boolean = false;
   @Local fileInfoOpen: boolean = false;
   @Local fileInfoEntry: WorkspaceEntry | undefined = undefined;
   @Local transferOpen: boolean = false;
@@ -486,11 +498,11 @@ export struct SessionTools {
     }.accessibilityLevel('no')
   }
   @Computed get shownFileRows():BoundRow<WorkspaceEntry>[] {
-    return this.fileRowBindings.filter((binding:BoundRow<WorkspaceEntry>) => this.showHidden || !binding.value.name.startsWith('.'));
+    return this.fileRowBindings.filter((binding:BoundRow<WorkspaceEntry>) => (this.showHidden && this.browserPlacement.visibility.get('core/files.hidden-files') !== 'hidden') || !binding.value.name.startsWith('.'));
   }
   @Computed get findIndex():FileFindHit[] {
     const names=this.workspace.findError ? this.workspace.entries.map((v:WorkspaceEntry) => v.name+(v.directory ? '/' : '')) : this.workspace.findNames;
-    return indexWorkspaceFiles(names,this.showHidden,/^[A-Za-z]:[\\/]/.test(this.workspace.currentPath) || this.workspace.currentPath.startsWith('\\\\'));
+    return indexWorkspaceFiles(names,this.showHidden && this.browserPlacement.visibility.get('core/files.hidden-files') !== 'hidden',/^[A-Za-z]:[\\/]/.test(this.workspace.currentPath) || this.workspace.currentPath.startsWith('\\\\'));
   }
   @Computed get findRows():FileFindHit[] { return findWorkspaceFiles(this.findIndex,this.fileQuery); }
   private goFolder(path:string):void {
@@ -954,23 +966,98 @@ export struct SessionTools {
     });
   }
 
+  @Computed get browserPlacement(): NativePlacementActions {
+    return secondaryPlacementLayout(this.model.publicPlacementRead, this.placementFormFactor, 'fileBrowser');
+  }
+  @Computed get previewPlacement(): NativePlacementActions {
+    return secondaryPlacementLayout(this.model.publicPlacementRead, this.placementFormFactor, 'filePreview');
+  }
+  @Computed get workspacePlacement(): NativePlacementActions {
+    return secondaryPlacementLayout(this.model.publicPlacementRead, this.placementFormFactor, 'workspaceTabs');
+  }
+
+  private placementTarget(path: string): string {
+    return this.workspace.currentTarget() + ':' + String(this.workspace.currentRevision()) + ':' + path;
+  }
+
+  private fileToolbarActions(position: 'pinned' | 'more'): SecondaryAction[] {
+    const identity = this.placementTarget(this.workspace.currentPath);
+    const items: SecondaryAction[] = [
+      secondaryAction('core/files.copy-path', tr('project_copy_path'), true, identity),
+      secondaryAction('core/files.hidden-files', tr('session_show_hidden'), true, identity, this.showHidden),
+    ];
+    if (this.workspace.canWriteTextFiles()) items.push(secondaryAction('core/files.new-text', tr('file_edit_new_file'), true, identity));
+    if (this.workspace.canMkdirFiles()) items.push(secondaryAction('core/files.new-folder', tr('file_edit_new_folder'), true, identity));
+    if (this.workspace.canUploadFiles()) items.push(secondaryAction('core/files.upload', tr('upload'), !this.pickerBusy, identity));
+    return secondaryActions(this.browserPlacement, position, items);
+  }
+
+  private runFileToolbarAction(item: SecondaryAction, position: 'pinned' | 'more'): void {
+    if (!this.workspace.isCurrent() || !this.fileToolbarActions(position).some((current: SecondaryAction) =>
+      current.id === item.id && current.identity === item.identity && current.enabled)) return;
+    switch (item.id) {
+      case 'core/files.copy-path': void this.copyText(this.workspace.currentPath); break;
+      case 'core/files.hidden-files': this.showHidden = !this.showHidden; break;
+      case 'core/files.new-text': this.textEditMode = 'create'; this.textEditSheetOpen = true; break;
+      case 'core/files.new-folder': this.openFileActions('mkdir'); break;
+      case 'core/files.upload': void this.pickUpload(); break;
+    }
+  }
+
+  private fileEntryActions(binding: BoundRow<WorkspaceEntry>, position: 'pinned' | 'more'): SecondaryAction[] {
+    const identity = this.placementTarget(binding.value.path);
+    const items: SecondaryAction[] = [secondaryAction('core/files.open', tr('open'), true, identity)];
+    if (this.workspace.canCopyFiles()) items.push(secondaryAction('core/files.copy-to', tr('file_copy_to'), true, identity));
+    if (this.workspace.canZipFiles()) items.push(secondaryAction('core/files.download', tr('file_zip_download'), !this.pickerBusy, identity));
+    if (this.workspace.canEditFiles()) {
+      items.push(secondaryAction('core/files.rename', tr('rename'), true, identity));
+      items.push(secondaryAction('core/files.move', tr('session_tools_move'), true, identity));
+      items.push(secondaryAction('core/files.delete', tr('session_tools_move_to_trash'), true, identity));
+    }
+    return secondaryActions(this.browserPlacement, position, items);
+  }
+
+  private runFileEntryAction(binding: BoundRow<WorkspaceEntry>, item: SecondaryAction, position: 'pinned' | 'more'): void {
+    if (!this.workspace.isCurrent() || !this.fileRowBindings.includes(binding) ||
+      !this.fileEntryActions(binding, position).some((current: SecondaryAction) =>
+        current.id === item.id && current.identity === item.identity && current.enabled)) return;
+    switch (item.id) {
+      case 'core/files.open': this.openEntry(binding.value); break;
+      case 'core/files.copy-to': this.openFileActions('copy', binding.value); break;
+      case 'core/files.download': void this.saveDownloadZip([binding.value.path]); break;
+      case 'core/files.rename': this.openFileActions('rename', binding.value); break;
+      case 'core/files.move': this.openFileActions('move', binding.value); break;
+      case 'core/files.delete': this.confirmTrash(binding.value); break;
+    }
+  }
+
+  @Computed get folderMenuActions(): SecondaryAction[] { return this.fileToolbarActions('more'); }
+
+  private uploadMenuSlot(): boolean {
+    return this.folderMenuActions.length > 2 &&
+      this.folderMenuActions.some((item: SecondaryAction) => item.id === 'core/files.upload');
+  }
+
   @Builder fileMenu() {
     Menu() {
+      if (this.model.selected.kind === 'session' && this.model.selected.machine && (this.model.selected.session || this.model.selected.id)) {
+        MenuItem({ content: tr('wave44b_session_controls') })
+          .constraintSize({ minHeight: Tokens.touch }).accessibilityText(tr('wave44b_session_controls'))
+          .onClick(() => { this.accessOpen = true; })
+      }
       MenuItem({content:tr('session_enter_path')}).onClick(() => this.editFolder())
-      MenuItem({content:tr('project_copy_path')}).onClick(() => this.copyText(this.workspace.currentPath))
+      SecondaryMenuItems(this.folderMenuActions.slice(0, 1), (item: SecondaryAction) => this.runFileToolbarAction(item, 'more'))
       MenuItem({content:tr('session_project_folder')}).onClick(() => this.goFolder(this.workspace.cwd))
-      MenuItem({content:tr('session_show_hidden')}).selected(this.showHidden).selectIcon(true).onClick(() => this.showHidden=!this.showHidden)
+      SecondaryMenuItems(this.folderMenuActions.slice(1, 2), (item: SecondaryAction) => this.runFileToolbarAction(item, 'more'))
       MenuItem({ content: tr('refresh') }).onClick(() => this.refreshFolder())
-      if (this.workspace.canWriteTextFiles()) MenuItem({ content: tr('file_edit_new_file') }).onClick(() => {
-        this.textEditMode = 'create';
-        this.textEditSheetOpen = true;
-      }).id('session.files.menu.new_file')
-      if (this.workspace.canMkdirFiles()) MenuItem({ content: tr('file_edit_new_folder') }).onClick(() => this.openFileActions('mkdir')).id('session.files.menu.new_folder')
+      SecondaryMenuItems(this.folderMenuActions.slice(2, this.uploadMenuSlot() ? -1 : undefined),
+        (item: SecondaryAction) => this.runFileToolbarAction(item, 'more'))
       MenuItem({ content: tr('file_select_mode') }).selected(this.fileSelectMode).selectIcon(true).onClick(() => {
         this.fileSelectMode = !this.fileSelectMode;
         if (!this.fileSelectMode) this.selectedFilePaths = [];
       }).id('session.files.menu.select')
-      if (this.workspace.canUploadFiles()) MenuItem({ content: tr('upload') }).enabled(!this.pickerBusy).onClick(() => this.pickUpload())
+      if (this.uploadMenuSlot()) SecondaryMenuItems(this.folderMenuActions.slice(-1),
+        (item: SecondaryAction) => this.runFileToolbarAction(item, 'more'))
       if (this.workspace.trashUndo.length) MenuItem({ content: tr('session_tools_restore') }).enabled(this.workspace.canEditFiles())
         .onClick(() => this.restoreTrash())
       MenuItem({ content: tr('parent_folder') }).enabled(this.workspace.currentPath !== this.workspace.cwd)
@@ -980,29 +1067,45 @@ export struct SessionTools {
 
   @Builder fileEntryMenu(binding: BoundRow<WorkspaceEntry>) {
     Menu() {
-      MenuItem({ content: tr('open') }).onClick(() => this.openEntry(binding.value))
+      SecondaryMenuItems(this.fileEntryActions(binding, 'more').slice(0, 1),
+        (item: SecondaryAction) => this.runFileEntryAction(binding, item, 'more'))
       MenuItem({ content: tr('file_info') }).onClick(() => this.openFileInfo(binding.value)).id('session.files.menu.info.' + binding.value.path)
       if (this.workspace.canSendFile(binding.value)) MenuItem({ content: tr('file_transfer_send_to_computer') })
         .onClick(() => this.openFileTransfer(binding.value))
-      if (this.workspace.canCopyFiles()) {
-        MenuItem({ content: tr('file_copy_to') }).onClick(() => this.openFileActions('copy', binding.value)).id('session.files.menu.copy.' + binding.value.path)
-        MenuItem({ content: tr('file_duplicate') }).onClick(() => { void this.workspace.duplicateEntry(binding.value); }).id('session.files.menu.dup.' + binding.value.path)
-      }
-      if (this.workspace.canZipFiles()) {
-        MenuItem({ content: tr('file_zip_compress') }).onClick(() => { void this.compressPathsToCurrentFolder([binding.value.path]); }).id('session.files.menu.zip.' + binding.value.path)
-        MenuItem({ content: tr('file_zip_download') }).onClick(() => { void this.saveDownloadZip([binding.value.path]); }).id('session.files.menu.dl_zip.' + binding.value.path)
-      }
-      if (this.workspace.canEditFiles()) MenuItem({ content: tr('rename') }).onClick(() => this.openFileActions('rename', binding.value))
-      if (this.workspace.canEditFiles()) {
-        MenuItem({ content: tr('session_tools_move') }).onClick(() => this.openFileActions('move', binding.value))
-        MenuItem({ content: tr('session_tools_move_to_trash') }).onClick(() => this.confirmTrash(binding.value))
-      }
+      SecondaryMenuItems(this.fileEntryActions(binding, 'more').slice(1, 1 + Number(this.workspace.canCopyFiles())),
+        (item: SecondaryAction) => this.runFileEntryAction(binding, item, 'more'))
+      if (this.workspace.canCopyFiles()) MenuItem({ content: tr('file_duplicate') })
+        .onClick(() => { void this.workspace.duplicateEntry(binding.value); }).id('session.files.menu.dup.' + binding.value.path)
+      if (this.workspace.canZipFiles()) MenuItem({ content: tr('file_zip_compress') })
+        .onClick(() => { void this.compressPathsToCurrentFolder([binding.value.path]); }).id('session.files.menu.zip.' + binding.value.path)
+      SecondaryMenuItems(this.fileEntryActions(binding, 'more').slice(1 + Number(this.workspace.canCopyFiles())),
+        (item: SecondaryAction) => this.runFileEntryAction(binding, item, 'more'))
     }
+  }
+
+  private gitPlacementItems(position: 'pinned' | 'more'): SecondaryAction[] {
+    const identity = this.placementTarget(this.workspace.cwd);
+    const items = [secondaryAction('core/files.git-refresh', tr('refresh'), true, identity)];
+    if (this.workspace.gitCommits.length > 0) items.push(secondaryAction('core/files.git-history', tr('session_git_history'),
+      true, identity, this.gitHistoryRevealed));
+    return secondaryActions(this.workspacePlacement, position, items);
+  }
+
+  private runGitPlacement(item: SecondaryAction, position: 'pinned' | 'more'): void {
+    if (!this.workspace.isCurrent() || !this.gitPlacementItems(position).some((current: SecondaryAction) =>
+      current.id === item.id && current.identity === item.identity)) return;
+    if (item.id === 'core/files.git-refresh') void this.workspace.loadGit(true);
+    else this.gitHistoryRevealed = !this.gitHistoryRevealed;
+  }
+
+  @Computed get showGitHistory(): boolean {
+    const visibility = this.workspacePlacement.visibility.get('core/files.git-history');
+    return visibility === 'pinned' || visibility === 'more' && this.gitHistoryRevealed;
   }
 
   @Builder gitMenu() {
     Menu() {
-      MenuItem({ content: tr('refresh') }).onClick(() => this.workspace.loadGit(true))
+      SecondaryMenuItems(this.gitPlacementItems('more'), (item: SecondaryAction) => this.runGitPlacement(item, 'more'))
       ForEach(this.filterKeys(),(key:string) => {
         MenuItem({content:(key==='all' ? tr('all') : tr(key==='untracked' ? 'session_git_untracked' : 'session_tools_'+key))+' '+this.filterCount(key)})
           .selectIcon(true).selected(this.gitFilter===key).onClick(() => { this.gitFilter=key; this.collapseChanges=false; }).id('session.git.filter.'+key)
@@ -1066,74 +1169,78 @@ export struct SessionTools {
   }
 
   @Builder fileRow(binding:BoundRow<WorkspaceEntry>) {
-    Row({space:Tokens.inset}) {
-      Stack({ alignContent: Alignment.Center }) {
-        SymbolGlyph(binding.value.directory ? $r('sys.symbol.folder_fill') : this.isCodeFileName(binding.value.name) ? $r('sys.symbol.code') : Symbols.document)
-          .fontSize(Tokens.interfaceFontVp(16, this.env.fontScale))
-          .fontColor([binding.value.ignored ? Colors.secondary : binding.value.directory ? Colors.link : this.isCodeFileName(binding.value.name) ? Colors.ai : Colors.secondary])
-      }
-        .width(34 * Math.min(this.env.fontScale, Tokens.interfaceFontMaxScale))
-        .height(34 * Math.min(this.env.fontScale, Tokens.interfaceFontMaxScale))
-        .borderRadius(Tokens.radiusControl)
-        .backgroundColor(binding.value.ignored
-          ? Colors.subtle
-          : binding.value.directory
-            ? Colors.accentWell
-            : this.isCodeFileName(binding.value.name)
-              ? Colors.aiWash
-              : Colors.pressOverlay)
-        .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: PhoneStyle.cardBorder(this.env.dark), radius: Tokens.radiusControl })
-        .flexShrink(0)
-        .id('session.fileRow.icon.'+binding.value.path)
-      Column({space:2}) {
-        Text(binding.value.name).fontSize(Tokens.typeSize('bodyUi', this.isCompact)).minFontScale(Tokens.typeMinScale('bodyUi')).maxFontScale(Tokens.typeMaxScale('bodyUi')).fontWeight(binding.value.directory ? FontWeight.Medium : FontWeight.Normal)
-          .fontColor(binding.value.ignored ? Colors.secondary : Colors.ink)
-          .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).id('session.fileRow.name.'+binding.value.path)
-        if (this.fileSubtitle(binding.value)) Text(this.fileSubtitle(binding.value))
-          .fontSize(Tokens.typeSize('label', this.isCompact)).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label')).fontFeature(Tokens.tabularNumerals).fontColor(binding.value.linkBroken ? Colors.danger : Colors.secondary)
-          .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
-      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-      if (this.workspace.fileGitMark(binding.value)) {
-        Text(gitMarkBadgeLabel(this.workspace.fileGitMark(binding.value)))
-          .fontSize('11vp')
-          .minFontScale(1)
-          .maxFontScale(1)
-          .fontWeight(FontWeight.Bold)
-          .fontFamily('monospace')
-          .fontColor(this.gitMarkColor(this.workspace.fileGitMark(binding.value)))
-          .textAlign(TextAlign.Center)
-          .width(20)
-          .height(20)
-          .borderRadius(Tokens.radiusBadge)
-          .backgroundColor(this.gitMarkFill(this.workspace.fileGitMark(binding.value)))
-          .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: Colors.styleID === 'glass' ? Color.Transparent : this.gitMarkColor(this.workspace.fileGitMark(binding.value)), radius: Tokens.radiusBadge })
-          .id('session.files.git_mark.'+binding.value.path)
-      }
-      if (this.fileSelectMode) {
-        Row({ space: Tokens.gap }) {
-          Toggle({ type: ToggleType.Checkbox, isOn: this.selectedFilePaths.includes(binding.value.path) })
-            .onChange(() => this.toggleSelectedFilePath(binding.value.path))
-            .id('session.files.check.' + binding.value.path)
+    Column() {
+      Row({space:Tokens.inset}) {
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph(binding.value.directory ? $r('sys.symbol.folder_fill') : this.isCodeFileName(binding.value.name) ? $r('sys.symbol.code') : Symbols.document)
+            .fontSize(Tokens.interfaceFontVp(16, this.env.fontScale))
+            .fontColor([binding.value.ignored ? Colors.secondary : binding.value.directory ? Colors.link : this.isCodeFileName(binding.value.name) ? Colors.ai : Colors.secondary])
         }
-      }
-      if (binding.value.directory) SymbolGlyph(Symbols.expand).fontSize('12vp').fontColor([Colors.tertiary])
-      Button({ type: ButtonType.Circle }) {
-        SymbolGlyph($r('sys.symbol.info_circle'))
-          .fontSize(Tokens.interfaceFontVp(16, this.env.fontScale))
-          .fontColor([Colors.secondary])
-      }
-      .width(Tokens.controlCompact)
-      .height(Tokens.controlCompact)
-      .padding(0)
-      .backgroundColor(Color.Transparent)
-      .responseRegion(ButtonStyles.touchRegion(Tokens.controlCompact))
-      .accessibilityText(tr('file_info') + ' ' + binding.value.name)
-      .onClick(() => {
-        Haptics.tap();
-        this.openFileInfo(binding.value);
-      })
-      .id('session.files.info.' + binding.value.path)
-    }.width('100%').constraintSize({minHeight:56}).padding({top:12,bottom:12}).backgroundColor(this.phoneSheetHeight !== SheetSize.LARGE ? Colors.listBackground : Colors.canvas)
+          .width(34 * Math.min(this.env.fontScale, Tokens.interfaceFontMaxScale))
+          .height(34 * Math.min(this.env.fontScale, Tokens.interfaceFontMaxScale))
+          .borderRadius(Tokens.radiusControl)
+          .backgroundColor(binding.value.ignored
+            ? Colors.subtle
+            : binding.value.directory
+              ? Colors.accentWell
+              : this.isCodeFileName(binding.value.name)
+                ? Colors.aiWash
+                : Colors.pressOverlay)
+          .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: PhoneStyle.cardBorder(this.env.dark), radius: Tokens.radiusControl })
+          .flexShrink(0)
+          .id('session.fileRow.icon.'+binding.value.path)
+        Column({space:2}) {
+          Text(binding.value.name).fontSize(Tokens.typeSize('bodyUi', this.isCompact)).minFontScale(Tokens.typeMinScale('bodyUi')).maxFontScale(Tokens.typeMaxScale('bodyUi')).fontWeight(binding.value.directory ? FontWeight.Medium : FontWeight.Normal)
+            .fontColor(binding.value.ignored ? Colors.secondary : Colors.ink)
+            .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).id('session.fileRow.name.'+binding.value.path)
+          if (this.fileSubtitle(binding.value)) Text(this.fileSubtitle(binding.value))
+            .fontSize(Tokens.typeSize('label', this.isCompact)).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label')).fontFeature(Tokens.tabularNumerals).fontColor(binding.value.linkBroken ? Colors.danger : Colors.secondary)
+            .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        if (this.workspace.fileGitMark(binding.value)) {
+          Text(gitMarkBadgeLabel(this.workspace.fileGitMark(binding.value)))
+            .fontSize('11vp')
+            .minFontScale(1)
+            .maxFontScale(1)
+            .fontWeight(FontWeight.Bold)
+            .fontFamily('monospace')
+            .fontColor(this.gitMarkColor(this.workspace.fileGitMark(binding.value)))
+            .textAlign(TextAlign.Center)
+            .width(20)
+            .height(20)
+            .borderRadius(Tokens.radiusBadge)
+            .backgroundColor(this.gitMarkFill(this.workspace.fileGitMark(binding.value)))
+            .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: Colors.styleID === 'glass' ? Color.Transparent : this.gitMarkColor(this.workspace.fileGitMark(binding.value)), radius: Tokens.radiusBadge })
+            .id('session.files.git_mark.'+binding.value.path)
+        }
+        if (this.fileSelectMode) {
+          Row({ space: Tokens.gap }) {
+            Toggle({ type: ToggleType.Checkbox, isOn: this.selectedFilePaths.includes(binding.value.path) })
+              .onChange(() => this.toggleSelectedFilePath(binding.value.path))
+              .id('session.files.check.' + binding.value.path)
+          }
+        }
+        if (binding.value.directory) SymbolGlyph(Symbols.expand).fontSize('12vp').fontColor([Colors.tertiary])
+        Button({ type: ButtonType.Circle }) {
+          SymbolGlyph($r('sys.symbol.info_circle'))
+            .fontSize(Tokens.interfaceFontVp(16, this.env.fontScale))
+            .fontColor([Colors.secondary])
+        }
+        .width(Tokens.controlCompact)
+        .height(Tokens.controlCompact)
+        .padding(0)
+        .backgroundColor(Color.Transparent)
+        .responseRegion(ButtonStyles.touchRegion(Tokens.controlCompact))
+        .accessibilityText(tr('file_info') + ' ' + binding.value.name)
+        .onClick(() => {
+          Haptics.tap();
+          this.openFileInfo(binding.value);
+        })
+        .id('session.files.info.' + binding.value.path)
+      }.width('100%').constraintSize({minHeight:56}).padding({top:12,bottom:12}).backgroundColor(this.phoneSheetHeight !== SheetSize.LARGE ? Colors.listBackground : Colors.canvas)
+      if (!this.fileSelectMode) SecondaryPinned({ items: this.fileEntryActions(binding, 'pinned'),
+        run: (item: SecondaryAction) => this.runFileEntryAction(binding, item, 'pinned') })
+    }.width('100%')
   }
 
   @Builder pathMenu() {
@@ -1143,7 +1250,9 @@ export struct SessionTools {
       },(crumb:FolderCrumb) => crumb.path)
       MenuItem({content:tr('session_project_folder')}).onClick(() => this.goFolder(this.workspace.cwd))
       MenuItem({content:tr('session_enter_path')}).onClick(() => this.editFolder())
-      MenuItem({content:tr('project_copy_path')}).onClick(() => this.copyText(this.workspace.currentPath))
+      if (this.browserPlacement.visibility.get('core/files.copy-path') === 'more') {
+        MenuItem({content:tr('project_copy_path')}).onClick(() => this.copyText(this.workspace.currentPath))
+      }
     }
   }
   @Builder folderBreadcrumb(crumb:FolderCrumb, owner:string) {
@@ -1341,6 +1450,7 @@ export struct SessionTools {
             .bindSheet($$this.transferOpen,this.fileTransferForm(),{title:{title:tr('file_transfer_title')},height:SheetSize.LARGE,showClose:true})
         }
       }.width('100%').id('session.files.find')
+      SecondaryPinned({ items: this.fileToolbarActions('pinned'), run: (item: SecondaryAction) => this.runFileToolbarAction(item, 'pinned') })
     }.padding({left:this.paneHorizontalPadding(),right:this.paneHorizontalPadding(),top:this.paneTopPadding(5),bottom:this.isCompactPane ? 6 : 8}).width('100%')
   }
   private startFileDrag(event: DragEvent, path: string, name: string, directory: boolean): DragItemInfo {
@@ -1844,7 +1954,7 @@ export struct SessionTools {
           filePath: this.workspace.selectedFile,
           fileName: this.workspace.selectedFileName || this.workspace.selectedFile.split('/').pop() || 'archive',
           cwd: this.workspace.cwd,
-          active: this.fileOpen,
+          active: this.fileOpen, placementFormFactor: this.placementFormFactor,
           isCompact: this.isCompact,
           downloadingWhole: this.pickerBusy,
           onDownloadWhole: (): void => { void this.saveDownload(); },
@@ -1852,7 +1962,8 @@ export struct SessionTools {
         })
       } else {
       Row({ space: Tokens.gap }) {
-        if (this.workspace.canWriteTextFiles() && this.workspace.fileEditEligibility().editable) {
+        if (this.workspace.canWriteTextFiles() && this.workspace.fileEditEligibility().editable &&
+          this.previewPlacement.visibility.get('core/files.edit') === 'pinned') {
           Button(tr('file_edit')).attributeModifier(ButtonStyles.secondary)
             .onClick(() => {
               this.textEditMode = 'edit';
@@ -1865,6 +1976,24 @@ export struct SessionTools {
               this.textEditSheetOpen = true;
             })
             .id('session.files.viewer.cas_edit')
+        }
+        if (this.workspace.canWriteTextFiles() && this.workspace.fileEditEligibility().editable &&
+          this.previewPlacement.visibility.get('core/files.edit') === 'more') {
+          SecondaryMore({
+            items: [
+              secondaryAction('core/files.edit', tr('file_edit'), true, 'edit:' + this.placementTarget(this.workspace.selectedFile)),
+              secondaryAction('core/files.edit', tr('file_edit_cas_browser_save'), true, 'cas:' + this.placementTarget(this.workspace.selectedFile)),
+            ],
+            run: (item: SecondaryAction) => {
+              const target = this.placementTarget(this.workspace.selectedFile);
+              if (!this.fileOpen || !this.workspace.canWriteTextFiles() || !this.workspace.fileEditEligibility().editable ||
+                this.previewPlacement.visibility.get(item.id) !== 'more') return;
+              if (item.identity === 'edit:' + target) this.textEditMode = 'edit';
+              else if (item.identity === 'cas:' + target) this.textEditMode = 'cas';
+              else return;
+              this.textEditSheetOpen = true;
+            }
+          })
         }
         if (this.codeIntelStatus?.available && this.codeIntelStatus.capabilities.includes('symbols') && this.workspace.selectedFileIsText && this.workspace.selectedFile) {
           Button(tr('code_intel_symbols_action'), { type: ButtonType.Capsule })
@@ -1947,6 +2076,7 @@ export struct SessionTools {
       else {
         RichFileContentView({
           fileName: this.workspace.selectedFileName || this.workspace.selectedFile.split('/').pop() || 'file',
+          modePlacement: this.previewPlacement.visibility.get('core/files.view-mode') ?? 'pinned',
           filePath: this.workspace.selectedFile,
           mime: this.workspace.selectedFileMime,
           text: this.workspace.selectedFileText,
@@ -2049,7 +2179,7 @@ export struct SessionTools {
   }
   private gitDate(value:string):string {
     const date=new Date(value);
-    return Number.isFinite(date.getTime()) && date.getTime()>0 ? date.toLocaleDateString(this.model.language==='default' ? i18n.getSystemLanguage() : this.model.language) : '';
+    return isMeaningfulTime(value) ? date.toLocaleDateString(this.model.language==='default' ? i18n.getSystemLanguage() : this.model.language) : '';
   }
   private gitMetric(regular:number, largest:number, other:number):number {
     return this.phoneSheetHeight === SheetSize.LARGE ? other : PhoneStyle.formSize(regular,largest,this.env.fontScale);
@@ -2496,6 +2626,10 @@ export struct SessionTools {
 
   @Builder gitView() {
     Column() {
+      if (this.workspacePlacement.visibility.get('core/files.git-refresh') === 'pinned') {
+        SecondaryPinned({ items: this.gitPlacementItems('pinned').filter((item: SecondaryAction) => item.id === 'core/files.git-refresh'),
+          run: (item: SecondaryAction) => this.runGitPlacement(item, 'pinned') })
+      }
       if (this.workspace.gitError) Row() {
         Text(trError(this.workspace.gitError)).fontSize(Tokens.typeSize('secondary', this.isCompact)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).fontColor(Colors.danger).layoutWeight(1)
         Button(tr('retry'),{buttonStyle:ButtonStyleMode.TEXTUAL}).fontSize(Tokens.typeSize('buttonSecondary', this.isCompact)).minFontScale(Tokens.typeMinScale('buttonSecondary')).maxFontScale(Tokens.typeMaxScale('buttonSecondary')).constraintSize({minHeight:Tokens.controlBar}).onClick(() => this.workspace.loadGit())
@@ -2526,11 +2660,11 @@ export struct SessionTools {
                 .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: this.cardRim(), radius: Tokens.radiusCard })
             }
           }
-          if (this.workspace.gitCommits.length) ListItem() {
+          if (this.showGitHistory && this.workspace.gitCommits.length) ListItem() {
             Text(tr('session_git_history')).fontSize(Tokens.typeSize('cardTitle', this.isCompact)).minFontScale(Tokens.typeMinScale('cardTitle')).maxFontScale(Tokens.typeMaxScale('cardTitle')).fontWeight(FontWeight.Bold).fontColor(Colors.ink)
               .padding({left:5,top:14,bottom:7}).width('100%').id('session.git.history')
           }
-          if (this.workspace.gitCommits.length) ListItemGroup() {
+          if (this.showGitHistory && this.workspace.gitCommits.length) ListItemGroup() {
             ForEach(this.workspace.gitCommits,(commit:Record<string,Object>) => {
               ListItem() { this.commitRow(commit) }
             },(commit:Record<string,Object>) => Wire.text(commit,'hash')+'|'+Wire.text(commit,'refs'))
@@ -2538,12 +2672,12 @@ export struct SessionTools {
             .backgroundColor(Colors.surface).borderRadius(this.gitMetric(26,26,Tokens.card)).clip(true)
             .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: this.cardRim(), radius: this.gitMetric(26,26,Tokens.card) })
             .shadow(PhoneStyle.cardElevation(this.env.dark))
-          if (this.workspace.gitMoreCommits) ListItem() {
+          if ((this.showGitHistory || !!this.workspace.gitHistoryError) && this.workspace.gitMoreCommits) ListItem() {
             Button(tr(this.workspace.gitHistoryError ? 'retry' : 'session_git_earlier'),{buttonStyle:ButtonStyleMode.TEXTUAL})
               .constraintSize({minHeight:44}).width('100%').fontSize(Tokens.typeSize('buttonSecondary', this.isCompact)).minFontScale(Tokens.typeMinScale('buttonSecondary')).maxFontScale(Tokens.typeMaxScale('buttonSecondary')).fontColor(Colors.link).enabled(!this.workspace.gitHistoryBusy)
               .onClick(() => this.workspace.olderGitCommits()).id('session.git.older')
           }
-          if (this.workspace.gitHistoryBusy) ListItem() { LoadingProgress().width(25).height(25) }
+          if (this.showGitHistory && this.workspace.gitHistoryBusy) ListItem() { LoadingProgress().width(25).height(25) }
           if (this.workspace.gitHistoryError) ListItem() { Text(tr('session_git_history_error')).fontSize(Tokens.typeSize('secondary', this.isCompact)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).fontColor(Colors.danger).padding(9) }
         }.width('100%').layoutWeight(1).padding({left:this.paneHorizontalPadding(),right:this.paneHorizontalPadding(),top:this.phoneSheetHeight !== SheetSize.LARGE ? 35 : this.paneTopPadding(this.env.fontScale>=1.5 ? 10 : 27),bottom:12})
         if (this.workspace.gitFiles.length > 0 && this.workspace.canWriteGit()) Row() { this.stagedCommitBar() }
@@ -2946,6 +3080,13 @@ export struct SessionTools {
     }.width('100%').height('100%').padding({ left: this.paneHorizontalPadding(), right: this.paneHorizontalPadding(), top: this.paneTopPadding(10), bottom: 12 }).backgroundColor(Colors.grouped)
   }
 
+  private previewPortAction(server: WorkspacePreviewServer): SecondaryAction {
+    const listening = server.listening && server.port > 0;
+    return secondaryAction('core/files.preview-port', tr(listening ? 'session_tools_preview_open' : 'start'),
+      listening ? this.workspace.canUsePreview() : this.workspace.canStartPreview() && !server.problem,
+      this.placementTarget(server.name + ':' + String(server.port) + ':' + String(listening)));
+  }
+
   @Builder previewServerRow(binding: BoundRow<WorkspacePreviewServer>) {
     Column({ space: Tokens.gap }) {
       Row({ space: Tokens.gap }) {
@@ -2962,8 +3103,24 @@ export struct SessionTools {
       if (binding.value.command.length) Text(this.previewCommand(binding.value)).fontSize(Tokens.typeSize('codeBlock', this.isCompact)).minFontScale(Tokens.typeMinScale('codeBlock')).maxFontScale(Tokens.typeMaxScale('codeBlock')).lineHeight(Tokens.typeLineHeightVp('codeBlock', this.env.fontScale, this.isCompact)).fontFamily('monospace').fontColor(Colors.ink).maxLines(3)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
       Text(binding.value.cwd || this.workspace.cwd).fontSize(Tokens.typeSize('caption', this.isCompact)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).lineHeight(Tokens.typeLineHeightVp('caption', this.env.fontScale, this.isCompact)).fontColor(Colors.secondary).maxLines(2)
-      if (binding.value.listening && binding.value.port > 0) Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('session_tools_preview_open')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('session_tools_preview_open', false)]) }.attributeModifier(ButtonStyles.icon).accessibilityText(tr('session_tools_preview_open')).bindTips(tr('session_tools_preview_open')).enabled(this.workspace.canUsePreview()).onClick(() => { Haptics.tap(); this.openReadyPreview(binding.value); })
-      else if (binding.value.command.length) Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('start')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('start', true)]) }.attributeModifier(ButtonStyles.iconPrimary).accessibilityText(tr('start')).bindTips(tr('start')).enabled(this.workspace.canStartPreview() && !binding.value.problem).onClick(() => { Haptics.tap(); this.confirmStartPreview(binding.value); })
+      if (this.previewPlacement.visibility.get('core/files.preview-port') === 'pinned') {
+        if (binding.value.listening && binding.value.port > 0) Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('session_tools_preview_open')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('session_tools_preview_open', false)]) }.attributeModifier(ButtonStyles.icon).accessibilityText(tr('session_tools_preview_open')).bindTips(tr('session_tools_preview_open')).enabled(this.workspace.canUsePreview()).onClick(() => { Haptics.tap(); this.openReadyPreview(binding.value); })
+        else if (binding.value.command.length) Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('start')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('start', true)]) }.attributeModifier(ButtonStyles.iconPrimary).accessibilityText(tr('start')).bindTips(tr('start')).enabled(this.workspace.canStartPreview() && !binding.value.problem).onClick(() => { Haptics.tap(); this.confirmStartPreview(binding.value); })
+      }
+      if (this.previewPlacement.visibility.get('core/files.preview-port') === 'more' &&
+        (binding.value.listening && binding.value.port > 0 || binding.value.command.length > 0)) {
+        SecondaryMore({
+          items: [this.previewPortAction(binding.value)],
+          run: (item: SecondaryAction) => {
+            const current = this.previewPortAction(binding.value);
+            if (this.previewPlacement.visibility.get(item.id) !== 'more' || current.identity !== item.identity ||
+              !current.enabled || !this.previewRowBindings.includes(binding)) return;
+            Haptics.tap();
+            if (binding.value.listening && binding.value.port > 0) this.openReadyPreview(binding.value);
+            else this.confirmStartPreview(binding.value);
+          }
+        })
+      }
     }.alignItems(HorizontalAlign.Start).padding(Tokens.spaceL).width('100%')
       .backgroundColor(Colors.surface)
       .borderRadius(PhoneStyle.cardRadius)
@@ -3123,6 +3280,12 @@ export struct SessionTools {
     return (size / (1024 * 1024 * 1024)).toFixed(1) + ' GB';
   }
 
+  @Builder accessSheet() {
+    if (this.accessOpen && this.model.selected.kind === 'session') {
+      AgentSessionControls({ model: this.model, row: this.model.selected })
+    }
+  }
+
   @Monitor('workspace.tab') workspacePageChanged(): void {
     Haptics.selection();
     if (this.workspace.tab === 0 && this.fileQuery.trim()) this.workspace.loadFileIndex();
@@ -3131,16 +3294,107 @@ export struct SessionTools {
 
   build() {
     Column() {
+      if (!this.compactHeader && this.placementFormFactor === 'compact') WorkspacePlacementTabs({
+        model: this.model, formFactor: this.placementFormFactor, selectedTab: this.workspace.tab,
+        compact: this.isCompact, style: 'title', onSelect: (tab: number) => this.workspace.selectTab(tab)
+      })
       if (this.workspace.tab === 0) this.fileView()
       else if (this.workspace.tab === 1) this.gitView()
       else if (this.workspace.tab === 2) this.terminalView()
       else this.previewView()
     }.width('100%').height('100%')
+      .bindSheet($$this.accessOpen, this.accessSheet(), {
+        title: { title: tr('wave44b_session_controls') }, height: SheetSize.LARGE, showClose: true
+      })
       .onAreaChange((_old: Area, area: Area) => {
         const width = Number(area.width);
         if (Number.isFinite(width) && width > 0 && Math.abs(width - this.paneWidth) > 1) {
           this.paneWidth = width;
         }
       })
+  }
+}
+
+
+@ComponentV2
+export struct AgentSessionControls {
+  @Require @Param model: ClientModel;
+  @Require @Param row: ResourceRow;
+  @Local private saving: boolean = false;
+  @Local private error: string = '';
+  private mounted: boolean = false;
+  private epoch: number = 0;
+
+  aboutToAppear(): void { this.mounted = true; }
+  aboutToDisappear(): void { this.mounted = false; this.epoch++; }
+
+  @Computed get identity(): string { return this.row.key(); }
+  @Monitor('identity', 'model', 'model.profile', 'model.connected')
+  reset(): void { this.epoch++; this.saving = false; this.error = ''; }
+
+  @Computed get liveRow(): ResourceRow | undefined {
+    if (!this.row.machine || !(this.row.session || this.row.id) ||
+        (this.row.group && this.row.group !== this.model.profile.id) ||
+        (this.row.manager && this.row.manager !== this.model.profile.manager && this.row.manager !== this.model.rosterDefaultId)) return undefined;
+    return this.model.sessions.find((candidate: ResourceRow) => candidate.key() === this.identity) ||
+      (this.model.selected.key() === this.identity ? this.model.selected : undefined);
+  }
+
+  private async changeSpeed(tier: string): Promise<void> {
+    const owner = this.model, row = this.liveRow;
+    if (!row || this.saving || !owner.connected || !sessionModeAvailable(row, 'service_tier')) return;
+    const key = this.identity, epoch = this.epoch, modelName = Wire.text(row.data(), 'model');
+    const generation = owner.connectionGeneration(), scope = owner.scope();
+    const current = (): boolean => this.mounted && this.epoch === epoch && owner === this.model &&
+      this.identity === key && owner.owns(generation, scope);
+    const admitted = (): boolean => {
+      const latest = this.liveRow;
+      return current() && !!latest && Wire.text(latest.data(), 'model') === modelName &&
+        sessionModeAvailable(latest, 'service_tier') && speedOptionsForSession(latest.data()).some((opt: SpeedOption) => opt.id === tier);
+    };
+    if (!admitted() || Wire.text(row.data(), 'service_tier') === tier) return;
+    this.saving = true;
+    this.error = '';
+    try {
+      const path = '/api/v1/sessions/' + encodeURIComponent(row.machine) + '/' + encodeURIComponent(row.session || row.id) + '/modes';
+      await owner.repo().call(path, 'POST', buildServiceTierPayload(tier), '', admitted);
+      if (current()) await owner.refresh();
+    } catch (_) {
+      if (current()) this.error = 'failed';
+    } finally {
+      if (current()) this.saving = false;
+    }
+  }
+
+  build() {
+    Scroll() {
+      Column({ space: Tokens.spaceM }) {
+        if (this.liveRow && sessionModeAvailable(this.liveRow!, 'service_tier')) {
+          Text(tr('session_speed'))
+            .fontSize(Tokens.typeSize('sectionHeader', nativeEnvironment.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('sectionHeader')).maxFontScale(Tokens.typeMaxScale('sectionHeader'))
+            .fontColor(Colors.secondary)
+          ForEach(speedOptionsForSession(this.liveRow!.data()), (option: SpeedOption) => {
+            Button(tr(option.titleKey), { type: ButtonType.Capsule })
+              .fontSize(Tokens.typeSize('buttonSecondary', nativeEnvironment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('buttonSecondary')).maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
+              .fontColor(Colors.ink).backgroundColor(Colors.control).constraintSize({ minHeight: Tokens.touch })
+              .accessibilityText(tr(option.titleKey)).accessibilitySelected(Wire.text(this.liveRow!.data(), 'service_tier') === option.id)
+              .enabled(!this.saving && Wire.text(this.liveRow!.data(), 'service_tier') !== option.id)
+              .onClick(() => { void this.changeSpeed(option.id); })
+          }, (option: SpeedOption) => option.id)
+          if (this.error) {
+            Text(tr(this.error))
+              .fontSize(Tokens.typeSize('caption', nativeEnvironment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption'))
+              .fontColor(Colors.danger)
+          }
+        }
+        if (this.row.machine && (this.row.session || this.row.id)) {
+          AgentCommunicationScopesCard({ model: this.model, showSwitch: false, machineId: this.row.machine,
+            sessionId: this.row.session || this.row.id, managerOverride: this.row.manager })
+        }
+      }.width('100%').alignItems(HorizontalAlign.Start).padding(PhoneStyle.page)
+    }.width('100%').height('100%')
   }
 }

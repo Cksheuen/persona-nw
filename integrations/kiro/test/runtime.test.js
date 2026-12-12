@@ -307,7 +307,7 @@ test('an asynchronous pipe write failure rejects a call before worker exit', {
     await removeRoot(root)
   })
   await worker.initialize()
-  await assert.rejects(worker.call('session/list', {}), /Kiro ACP session\/list failed \(32601\)/)
+  await assert.rejects(worker.call('session/list', {}), /Kiro ACP session\/list failed \(-32601\)/)
   assert.equal(worker.child.stdin.writable, true)
   await assert.rejects(worker.call('session/list', {}, 0), /Kiro ACP disconnected/)
   assert.equal(worker.pending.size, 0)
@@ -634,6 +634,71 @@ test('KiroAcp handles repeated stdin errors and stdout/stderr stream errors with
   await worker.stop()
 })
 
+test('KiroAcp retires worker and fails pending calls when stdin.write throws synchronously', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'kiro-sync-write-'))
+  const worker = new KiroAcp({ bin: fixture, cwd: root, env: { ...process.env, KIRO_TEST_STATE: root } })
+  t.after(async () => {
+    await worker.stop()
+    await removeRoot(root)
+  })
+  await worker.initialize()
+
+  let writes = 0
+  worker.child.stdin.write = () => {
+    if (++writes === 1) return true
+    throw new Error('sync EPIPE')
+  }
+  const pending = worker.call('test/pending', {}, 10_000)
+  const failing = worker.call('test/failing', {}, 10_000)
+
+  await assert.rejects(failing, /Kiro ACP disconnected/)
+  await assert.rejects(pending, /Kiro ACP disconnected/)
+  assert.equal(worker.writable, false)
+  await worker.drained
+})
+
+test('KiroAcp retires worker and fails pending calls when stdin.write callback reports an error', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'kiro-cb-write-'))
+  const worker = new KiroAcp({ bin: fixture, cwd: root, env: { ...process.env, KIRO_TEST_STATE: root } })
+  t.after(async () => {
+    await worker.stop()
+    await removeRoot(root)
+  })
+  await worker.initialize()
+
+  let writes = 0
+  worker.child.stdin.write = (_line, cb) => {
+    if (++writes === 1) return true
+    queueMicrotask(() => cb?.(new Error('async EPIPE')))
+    return false
+  }
+  const pending = worker.call('test/pending', {}, 10_000)
+  const failing = worker.call('test/failing', {}, 10_000)
+
+  await assert.rejects(failing, /Kiro ACP disconnected/)
+  await assert.rejects(pending, /Kiro ACP disconnected/)
+  assert.equal(worker.writable, false)
+  await worker.drained
+})
+
+test('KiroAcp retires worker and fails pending calls on stdout error event', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'kiro-stdout-err-'))
+  const worker = new KiroAcp({ bin: fixture, cwd: root, env: { ...process.env, KIRO_TEST_STATE: root } })
+  t.after(async () => {
+    await worker.stop()
+    await removeRoot(root)
+  })
+  await worker.initialize()
+
+  worker.child.stdin.write = () => true
+  const pending = worker.call('test/pending', {}, 10_000)
+  worker.child.stdout.emit('error', Object.assign(new Error('stdout EIO'), { code: 'EIO' }))
+
+  assert.equal(worker.writable, false)
+  await assert.rejects(pending, /Kiro ACP disconnected/)
+  await worker.drained
+})
+
 test('failed initial prompt during session.start does not poison client_msg_id in startClients', async (t) => {
   const origCall = KiroAcp.prototype.call
   let failFirstNew = true
@@ -797,7 +862,9 @@ test('v3 sessions are not discovered and never appear in runtime sessions', asyn
       updates: [sessionText('user_message_chunk', sessionId)],
     }))
   }
-  const { rows } = await call('sessions.history', { since: new Date(0).toISOString() })
+  // The SDK's default until is now, exclusive, which leaves out a session updated in this very millisecond: pass an
+  // until just past now (the node always passes one).
+  const { rows } = await call('sessions.history', { since: new Date(0).toISOString(), until: new Date(Date.now() + 1).toISOString() })
   assert.deepEqual(rows.map((row) => row.session_id), ['kiro-native-v2'])
   await until('runtime sessions push', () =>
     (node.last('runtime.sessions')?.sessions ?? []).some((row) => row.session_id === 'kiro-native-v2'))

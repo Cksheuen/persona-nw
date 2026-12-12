@@ -17,7 +17,7 @@ struct AttachLayoutTests {
         #expect(actions.map(\.id) == [
             "composer-menu-mention", "attach-context-knowledge", "attach-context-todo", "attach-context-inbox",
         ])
-        let menu = AttachMenuSection.common(camera: nil, mention: {}, context: { _ in })
+        let menu = AttachMenuSection.common(camera: nil, mention: { _ in }, context: { _ in })
         #expect(menu.flatMap(\.rows).map(\.id) == actions.map(\.id))
     }
 

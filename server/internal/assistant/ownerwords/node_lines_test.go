@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -44,8 +45,10 @@ func TestNodeLinesKeepTheOwnersTypedLines(t *testing.T) {
 		return l
 	}
 	req, _ := json.Marshal(assistantwire.OwnerLinesRequest{Lines: []assistantwire.OwnerLine{
-		line("i1", "Rename the export button", nil),
-		line("i2", "Use token=abcd1234efgh5678 for it", nil),
+		line("i1", "Rename the export button", func(l *assistantwire.OwnerLine) {
+			l.Reply = "Which button? The export one or the share one?" // the reply it answers (#29254)
+		}),
+		line("i2", "Use token=abcd1234efgh5678 for it", func(l *assistantwire.OwnerLine) { l.Reply = "Paste token=zyxw9876vuts5432 here" }),
 		line("i3", "Report back to the lead", func(l *assistantwire.OwnerLine) {
 			l.Marks = []assistantwire.OwnerLineMark{assistantwire.OwnerLineMarkPeer}
 		}),
@@ -91,11 +94,12 @@ func TestNodeLinesKeepTheOwnersTypedLines(t *testing.T) {
 	r := rows[0]
 	if r.Channel != db.UtteranceChannelTerminal || r.Source != db.UtteranceSourceOwnerTyped || r.MachineID != "mac-1" ||
 		r.SessionID != "agent-1" || r.ItemID != "i1" || r.TabTitle != "web" || r.Directory != "/work/web" ||
-		r.ConversationTitle != "login fix" || !r.At.Equal(at) || evidence(t, r)["rule"] != "node_report" {
+		r.ConversationTitle != "login fix" || !r.At.Equal(at) || evidence(t, r)["rule"] != "node_report" ||
+		r.Reply != "Which button? The export one or the share one?" {
 		t.Fatalf("a typed line: %+v (%s)", r, r.Evidence)
 	}
-	if rows[1].ItemID != "i2" || rows[1].Text == "Use token=abcd1234efgh5678 for it" {
-		t.Fatalf("a line with a secret was kept as %q", rows[1].Text)
+	if rows[1].ItemID != "i2" || rows[1].Text == "Use token=abcd1234efgh5678 for it" || strings.Contains(rows[1].Reply, "zyxw9876vuts5432") {
+		t.Fatalf("a line with a secret was kept as %q, its reply as %q", rows[1].Text, rows[1].Reply)
 	}
 	if len(asked) != 6 { // the three typed lines, asked about on the assistant's computer, twice
 		t.Fatalf("asked the assistant's computer about %d lines, want 6", len(asked))

@@ -6,11 +6,14 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/quota"
 )
 
 // quotaTestService builds an assistant Service on the fake hub with machine "server" advertising the given raw
@@ -177,5 +180,79 @@ func TestLauncherQuotaUnknownNameStillNoLauncher(t *testing.T) {
 	body := quotaRecorderBody(t, rec)
 	if body["code"] != "internal" || body["error"] != "no such launcher" {
 		t.Fatalf("502 body = %s, want code internal error no such launcher", rec.Body.String())
+	}
+}
+
+// GET /api/v1/launchers/quotas (#29464): every launcher with a gateway read as its own quota route reads it, the ones
+// sharing a gateway and a key name as one entry naming them all, sorted by gateway and key; a launcher no extension
+// knows is left out, one whose gateway said no is an entry with why, after the gateways.
+func TestLauncherQuotasListsEveryGatewayOnce(t *testing.T) {
+	s, f := quotaTestService(t,
+		proto.Launcher{Name: "gw-team", Source: "zshrc", BaseURL: "https://gw.example.com"},
+		proto.Launcher{Name: "gw-team-codex", Source: "zshrc", BaseURL: "https://gw.example.com"},
+		proto.Launcher{Name: "gw-solo", Source: "zshrc", BaseURL: "https://gw.example.com"},
+		proto.Launcher{Name: "other", Source: "zshrc", BaseURL: "https://other.example.com"},
+		proto.Launcher{Name: "refused", Source: "zshrc", BaseURL: "https://refused.example.com"},
+		proto.Launcher{Name: "official", Source: "zshrc"},
+	)
+	f.mu.Lock()
+	f.nodes[assistantwire.DeviceLaunchersHTTP] = func(string, json.RawMessage) (any, error) {
+		return map[string]any{"base_url": "https://gw.example.com", "machine": "server", "has_key": true}, nil
+	}
+	used := 0.4
+	team := quota.Report{Gateway: "pool", GatewayName: "Pool", KeyName: "team", Budget: []quota.Window{{Label: "day", UsedRatio: &used}}}
+	f.quotas = map[string]any{
+		"gw-team":       team,
+		"gw-team-codex": team,
+		"gw-solo":       quota.Report{Gateway: "pool", GatewayName: "Pool", KeyName: "solo"},
+		"refused":       errors.New("the gateway refused the key"),
+		// "other": no extension knows it (unsupported); "official": no gateway, not read at all
+	}
+	f.mu.Unlock()
+
+	rec := request(s, http.MethodGet, "/api/v1/launchers/quotas", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("HTTP %d %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Gateways []struct {
+			Launchers []struct {
+				Name string `json:"name"`
+			} `json:"launchers"`
+			Quota *quota.Report `json:"quota"`
+			Error string        `json:"error"`
+		} `json:"gateways"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	type row struct{ key, launchers, err string }
+	var got []row
+	for _, g := range body.Gateways {
+		var names []string
+		for _, l := range g.Launchers {
+			names = append(names, l.Name)
+		}
+		r := row{launchers: strings.Join(names, ",")}
+		if g.Quota != nil {
+			r.key = g.Quota.GatewayName + "/" + g.Quota.KeyName
+		}
+		r.err = g.Error
+		got = append(got, r)
+	}
+	want := []row{
+		{key: "Pool/solo", launchers: "gw-solo"},
+		{key: "Pool/team", launchers: "gw-team,gw-team-codex"},
+		{launchers: "refused", err: "the gateway refused the key"},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("gateways = %+v, want %+v", got, want)
+	}
+
+	// none to read: an empty list, not null
+	s2, _ := quotaTestService(t, proto.Launcher{Name: "official", Source: "zshrc"})
+	rec = request(s2, http.MethodGet, "/api/v1/launchers/quotas", "")
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"gateways":[]}` {
+		t.Fatalf("no gateway: %d %s", rec.Code, rec.Body.String())
 	}
 }

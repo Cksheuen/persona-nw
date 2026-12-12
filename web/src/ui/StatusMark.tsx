@@ -55,6 +55,15 @@ export function StatusMark({ state, size = "md", label = true, awaiting = false,
   return <span {...a11y} className="status-mark" data-shape={shape} data-state={reply ? "awaits_reply" : done ? "just_finished" : state} data-size={size} style={style} />;
 }
 
+/** The working arc that orbits the main chat's 18px Persona avatar. */
+export function PersonaProgressOrbit() {
+  return (
+    <svg aria-hidden data-persona-orbit className={`status-mark sidebar-persona-orbit ${BUSY_MOTION}`} data-shape="arc" viewBox="0 0 22 22">
+      <circle cx="11" cy="11" r="10.25" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" pathLength={100} strokeDasharray="28 72" />
+    </svg>
+  );
+}
+
 /** What a folded group still shows of its agents: a mark and a monospace count for each of needs you, working and done,
  *  needs you first. Spoken as one phrase; the marks and numbers themselves are hidden from a screen reader. `chats`:
  *  the group holds Persona chats, not agents (the sidebar's Persona chats and Recent, #13425), and the phrase says so. */

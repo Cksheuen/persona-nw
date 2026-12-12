@@ -256,6 +256,9 @@ func normalizePoolConfig(in proto.ExecutionPoolConfig) proto.ExecutionPoolConfig
 	if out.Kind == "" {
 		out.Kind = proto.ExecutionPoolNode
 	}
+	out.Machines = cleanUniqueStrings(out.Machines)
+	out.Aliases = cleanUniqueStrings(out.Aliases)
+	out.Aliases = slices.DeleteFunc(out.Aliases, func(a string) bool { return a == out.ID.String() })
 	if out.Kind == proto.ExecutionPoolNode && out.MemberMode == "" {
 		if len(out.Machines) > 0 {
 			out.MemberMode = proto.PoolMembersExplicit
@@ -266,9 +269,6 @@ func normalizePoolConfig(in proto.ExecutionPoolConfig) proto.ExecutionPoolConfig
 	if out.Kind == proto.ExecutionPoolAPI {
 		out.MemberMode = ""
 	}
-	out.Machines = cleanUniqueStrings(out.Machines)
-	out.Aliases = cleanUniqueStrings(out.Aliases)
-	out.Aliases = slices.DeleteFunc(out.Aliases, func(a string) bool { return a == out.ID.String() })
 
 	out.Spec = out.Spec.Trimmed()
 	out.Launcher = strings.TrimSpace(out.Launcher)
@@ -711,7 +711,7 @@ func (s *Service) buildExecutionPoolView(ctx context.Context, ep effectivePool, 
 	ready := []string{}
 	if ep.config.Kind == proto.ExecutionPoolNode {
 		cands := poolCandidates(ep.config)
-		for _, mID := range poolCandidateMachines(ep.config, decl, nil) {
+		for _, mID := range s.poolCandidateMachines(ctx, ep.config, decl, nil) {
 			if !decl.MachineOnline(mID) {
 				continue
 			}

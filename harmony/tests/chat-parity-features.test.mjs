@@ -376,7 +376,7 @@ test('New sheets have zero hardcoded hex literals, P2 cleanup applied, and trili
 
   // Menu ordering check: export_chat and fork_continue_new_chat placed before stop in Index.ets
   const indexSrc = readEts('pages/Index.ets');
-  const showActionsBlock = indexSrc.slice(indexSrc.indexOf('private showChatActions('), indexSrc.indexOf('private syncConversationRows('));
+  const showActionsBlock = indexSrc.slice(indexSrc.indexOf('private collectChatActions('), indexSrc.indexOf('private showChatActions('));
   assert.ok(showActionsBlock.indexOf("tr('export_chat')") < showActionsBlock.indexOf("tr('stop')"));
   assert.ok(showActionsBlock.indexOf("tr('fork_continue_new_chat')") < showActionsBlock.indexOf("tr('stop')"));
 

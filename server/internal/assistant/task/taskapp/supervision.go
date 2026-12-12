@@ -167,6 +167,17 @@ func SupervisionEffectiveState(state string, done, hasParking bool) string {
 	return state
 }
 
+// OwnerActionHeld reports whether an owner decision or verification is the current action in an effective
+// supervision state: a pending review, an owner-only decision, or the owner's personal verification. Worker wait
+// and watch admissions must not install a competing park while one of these holds the task.
+func OwnerActionHeld(effectiveState string) bool {
+	switch effectiveState {
+	case reviewPendingState, "needs_user", UserCheckState:
+		return true
+	}
+	return false
+}
+
 // TaskHealthByState maps a task's effective supervision state to its prompt snapshot health label and rank.
 func TaskHealthByState(state string, triageNeedsUser bool, parkedHealth func() string) (label string, rank int, ok bool) {
 	switch state {

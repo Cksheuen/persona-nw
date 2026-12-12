@@ -96,12 +96,14 @@ fun JAgentFilterCapsule(
                     CapsuleChoice(bay, selected == index, Modifier.testTag("agents-status-$index")) { onSelect(index) }
                 }
             }
-            Box(Modifier.width(AgentFilterTokens.stroke).height(AgentFilterTokens.separatorHeight).background(palette.line))
-            Box(Modifier.width(AgentFilterTokens.groupWidth).heightIn(min = Tokens.MinTouch.android)
-                .testTag("agents-grouping").clickable(role = Role.Button) { menu = true }
-                .semantics { contentDescription = groupLabel }, contentAlignment = Alignment.Center) {
-                JIcon(PersonaIcons.filter, null, size = AgentFilterTokens.icon, tint = palette.ink, decorative = true)
-                JMenu(menu, { menu = false }, groupActions)
+            if (groupActions.isNotEmpty()) {
+                Box(Modifier.width(AgentFilterTokens.stroke).height(AgentFilterTokens.separatorHeight).background(palette.line))
+                Box(Modifier.width(AgentFilterTokens.groupWidth).heightIn(min = Tokens.MinTouch.android)
+                    .testTag("agents-grouping").clickable(role = Role.Button) { menu = true }
+                    .semantics { contentDescription = groupLabel }, contentAlignment = Alignment.Center) {
+                    JIcon(PersonaIcons.filter, null, size = AgentFilterTokens.icon, tint = palette.ink, decorative = true)
+                    JMenu(menu, { menu = false }, groupActions)
+                }
             }
         }
     }

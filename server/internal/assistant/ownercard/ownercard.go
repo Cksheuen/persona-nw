@@ -1,5 +1,5 @@
 // Package ownercard tells, from what a card says, whether it is the owner's own to decide rather than its
-// supervisor's or its custody chain's (the unified dispatch and supervision design, section 3.3.2, step 2): a form or a
+// supervisor's or its custody chain's: a form or a
 // secret, an owner action, and an approval or terminal dialog whose action goes out in the owner's name, spends money
 // or deletes, and the trusted decision class of such a card. Any rung may deny one; only the owner allows it.
 //
@@ -55,6 +55,9 @@ func Screen(ix proto.Interaction) string {
 	if d == nil {
 		return "is not a dialog a supervisor can read"
 	}
+	if d.Question == "Approaching rate limits" {
+		return "changes the model or future reminders, which only the user chooses"
+	}
 	for _, o := range d.Options {
 		label := strings.ToLower(strings.TrimSpace(o.Label))
 		trust := label == "yes, i trust this folder" || label == "yes, allow external imports"
@@ -89,7 +92,7 @@ func ScreenClass(ix proto.Interaction) proto.DecisionClass {
 		return ""
 	}
 	d := ix.Dialog
-	if d == nil {
+	if d == nil || d.Question == "Approaching rate limits" {
 		return proto.DecisionInPerson
 	}
 	for _, o := range d.Options {

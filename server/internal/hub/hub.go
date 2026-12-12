@@ -66,7 +66,7 @@ type Hub struct {
 	// development snapshot (quiesce.go).
 	quiesce       writeQuiescer
 	assistantProc assistantGate
-	healthMon     healthMonitor // readiness & four-threshold self-heal circuit (#18578 PR-3)
+	healthMon     healthMonitor // readiness & four-threshold self-heal circuit (#18578)
 	// deviceFinishes: device sessions that ended while a snapshot paused
 	// writes, written on resume (devicesessions.go).
 	deviceFinishesMu      sync.Mutex
@@ -396,6 +396,9 @@ func runHub(ctx context.Context, b update.Build, cfg *Config, budget *shutdownBu
 	}()
 	h.store = database
 	if err := h.validateDevicesOwner(ctx); err != nil {
+		return err
+	}
+	if err := h.validateFixedManager(ctx, "ui_placements_owner", h.cfg.UIPlacementsOwner); err != nil {
 		return err
 	}
 	h.startHelloWriters()

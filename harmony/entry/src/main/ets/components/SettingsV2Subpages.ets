@@ -1757,6 +1757,9 @@ export struct AutonomyAutomationSettingsSection {
 
   build() {
     Column({ space: Tokens.spaceXs }) {
+      if (this.model.connected && !this.model.demo) {
+        DiscoveredLaunchersSection({ model: this.model, elevated: this.elevated })
+      }
       PersonaSectionLabel({ text: tr('autonomy_audit_title') })
 
       Column({ space: 0 }) {
@@ -1841,5 +1844,194 @@ export struct AutonomyAutomationSettingsSection {
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
+  }
+}
+
+
+@ComponentV2
+export struct DiscoveredLaunchersSection {
+  @Require @Param model: ClientModel;
+  @Param elevated: boolean = false;
+  @Local private tools: Record<string, Object>[] = [];
+  @Local private loading: boolean = false;
+  @Local private saving: boolean = false;
+  @Local private unsupported: boolean = false;
+  @Local private error: string = '';
+  @Local private pendingChanges: Map<string, boolean> = new Map<string, boolean>();
+  private mounted: boolean = false;
+  private epoch: number = 0;
+  private readSeq: number = 0;
+
+  aboutToAppear(): void { this.mounted = true; this.reset(); }
+  aboutToDisappear(): void { this.mounted = false; this.epoch++; }
+
+  @Monitor('model', 'model.profile', 'model.connected', 'model.rosterDefaultId', 'model.demo')
+  reset(): void {
+    this.epoch++;
+    this.tools = [];
+    this.pendingChanges = new Map<string, boolean>();
+    this.error = '';
+    this.loading = false;
+    this.saving = false;
+    this.unsupported = false;
+    if (this.mounted && this.model.connected && !this.model.demo) void this.read();
+  }
+
+  private manager(): string { return this.model.profile.manager || this.model.rosterDefaultId || ''; }
+
+  private admission(): () => boolean {
+    const owner = this.model, manager = this.manager(), epoch = this.epoch;
+    const generation = owner.connectionGeneration(), scope = owner.scope();
+    return (): boolean => this.mounted && epoch === this.epoch && owner === this.model && owner.connected &&
+      !owner.demo && manager === this.manager() && owner.owns(generation, scope);
+  }
+
+  private toolKey(row: Record<string, Object>): string {
+    return [Wire.text(row, 'machine'), Wire.text(row, 'source'), Wire.text(row, 'launcher')]
+      .map((part: string) => encodeURIComponent(part)).join('|');
+  }
+
+  private title(row: Record<string, Object>): string {
+    const display = Wire.text(row, 'display_name');
+    const launcher = Wire.text(row, 'launcher');
+    return display && display !== launcher ? display + ' (' + launcher + ')' : launcher;
+  }
+
+  private location(row: Record<string, Object>): string {
+    const machine = Wire.text(row, 'machine_name');
+    const machineId = Wire.text(row, 'machine');
+    const source = Wire.text(row, 'source');
+    return (machine && machine !== machineId ? machine + ' (' + machineId + ')' : machineId) + ' · ' + source;
+  }
+
+  private applyInventory(result: Record<string, Object>): void {
+    if (!Array.isArray(result['tools'])) throw new Error('failed');
+    this.tools = Wire.rows(result, 'tools').filter((row: Record<string, Object>) =>
+      !!Wire.text(row, 'machine') && !!Wire.text(row, 'source') && !!Wire.text(row, 'launcher') &&
+      typeof row['enabled'] === 'boolean');
+    const unresolved = new Map<string, boolean>();
+    for (const row of this.tools) {
+      const key = this.toolKey(row), requested = this.pendingChanges.get(key);
+      if (requested !== undefined && Wire.bool(row, 'enabled') !== requested) unresolved.set(key, requested);
+    }
+    this.pendingChanges = unresolved;
+  }
+
+  private async read(): Promise<void> {
+    const current = this.admission(), seq = ++this.readSeq;
+    if (!current()) return;
+    this.loading = true;
+    this.error = '';
+    try {
+      const result = await this.model.repo().call('/api/v1/execution/discovered', 'GET', undefined, '', current,
+        false, undefined, false, undefined, managerHeader(this.manager()));
+      if (current() && seq === this.readSeq) this.applyInventory(result);
+    } catch (err) {
+      if (!current() || seq !== this.readSeq) return;
+      this.unsupported = err instanceof HttpFailure && err.status === 404;
+      if (!this.unsupported) this.error = 'failed';
+    } finally {
+      if (current() && seq === this.readSeq) this.loading = false;
+    }
+  }
+
+  private canChange(row: Record<string, Object>): boolean {
+    return !this.saving && !this.loading && !this.pendingChanges.has(this.toolKey(row)) &&
+      (!this.error || this.error === 'pending_action') && !Wire.bool(row, 'hidden');
+  }
+
+  private markPending(key: string, enabled: boolean): void {
+    const changes = new Map<string, boolean>(this.pendingChanges);
+    changes.set(key, enabled);
+    this.pendingChanges = changes;
+  }
+
+  private confirm(row: Record<string, Object>): void {
+    const current = this.admission(), next = !Wire.bool(row, 'enabled'), key = this.toolKey(row);
+    if (!current() || !this.canChange(row)) return;
+    this.getUIContext().showAlertDialog({
+      title: tr(next ? 'wave44b_enable_tool' : 'wave44b_disable_tool').replace('{tool}', this.title(row)),
+      message: this.location(row),
+      primaryButton: { value: tr('cancel'), action: () => {} },
+      secondaryButton: { value: tr('confirm'), action: () => {
+        if (current() && this.tools.some((tool: Record<string, Object>) =>
+          this.toolKey(tool) === key && this.canChange(tool) && Wire.bool(tool, 'enabled') !== next)) {
+          void this.save(row, next, current);
+        }
+      } }
+    });
+  }
+
+  private async save(row: Record<string, Object>, enabled: boolean, current: () => boolean): Promise<void> {
+    const key = this.toolKey(row);
+    this.saving = true;
+    this.error = '';
+    try {
+      const body = Wire.payload(['machine', 'source', 'launcher', 'enabled'],
+        [Wire.text(row, 'machine'), Wire.text(row, 'source'), Wire.text(row, 'launcher'), enabled]);
+      const result = await this.model.repo().call('/api/v1/execution/discovered', 'PUT', body, '', current,
+        false, undefined, false, undefined, managerHeader(this.manager()));
+      if (!current()) return;
+      this.markPending(key, enabled);
+      if (Array.isArray(result['tools'])) this.applyInventory(result);
+      if (this.pendingChanges.has(key)) await this.read();
+    } catch (err) {
+      if (!current()) return;
+      if (err instanceof HttpFailure && err.code === 'pending_action') {
+        // A previous PUT owns this path. No request was sent for this tool.
+        this.error = 'pending_action';
+      } else if (err instanceof HttpFailure && (err.status === 202 || err.resultUnknown)) {
+        this.markPending(key, enabled);
+        await this.read();
+      } else {
+        this.error = 'failed';
+      }
+    } finally {
+      if (current()) this.saving = false;
+    }
+  }
+
+  build() {
+    if (!this.unsupported) {
+      Column({ space: Tokens.spaceS }) {
+        PersonaSectionLabel({ text: tr('wave44b_discovered_title') })
+        if (this.loading || this.saving) LoadingProgress().width(Tokens.touch).height(Tokens.touch)
+        ForEach(this.tools, (row: Record<string, Object>) => {
+          Row({ space: Tokens.spaceS }) {
+            Column({ space: Tokens.spaceXxs }) {
+              Text(this.title(row))
+                .fontSize(Tokens.typeSize('bodyUi', nativeEnvironment.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('bodyUi')).maxFontScale(Tokens.typeMaxScale('bodyUi'))
+                .fontColor(Colors.ink)
+              Text(this.location(row))
+                .fontSize(Tokens.typeSize('caption', nativeEnvironment.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption'))
+                .fontColor(Colors.secondary)
+            }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+            Toggle({ type: ToggleType.Switch, isOn: Wire.bool(row, 'enabled') })
+              .selectedColor(Colors.action).hitTestBehavior(HitTestMode.None).focusable(false).accessibilityLevel('no')
+          }.width('100%').constraintSize({ minHeight: Tokens.touch }).focusable(true)
+            .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.SWITCH)
+            .accessibilityText(this.title(row) + ' · ' + this.location(row)).accessibilityChecked(Wire.bool(row, 'enabled'))
+            .enabled(this.canChange(row))
+            .onClick(() => this.confirm(row))
+        }, (row: Record<string, Object>) => [this.toolKey(row), this.title(row), this.location(row), String(row['hidden']), String(row['enabled'])].join('\u0000'))
+        if (this.error || this.pendingChanges.size > 0 || (!this.loading && !this.tools.length)) {
+          Text(tr(this.error || (this.pendingChanges.size > 0 ? 'wave44b_discovered_pending' : 'wave44b_discovered_empty')))
+            .fontSize(Tokens.typeSize('caption', nativeEnvironment.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption'))
+            .fontColor(this.error ? Colors.danger : Colors.secondary)
+        }
+        if (this.error || this.pendingChanges.size > 0) {
+          Button(tr('agent_comm_pending_retry'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+            .fontSize(Tokens.typeSize('buttonSecondary', nativeEnvironment.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('buttonSecondary')).maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
+            .constraintSize({ minHeight: Tokens.touch }).accessibilityText(tr('agent_comm_pending_retry'))
+            .enabled(!this.loading && !this.saving).onClick(() => { void this.read(); })
+        }
+      }.width('100%').alignItems(HorizontalAlign.Start).padding(Tokens.spaceM)
+        .backgroundColor(Colors.card(this.elevated)).borderRadius(PhoneStyle.cardRadius)
+        .id('settings.discovered_launchers')
+    }
   }
 }

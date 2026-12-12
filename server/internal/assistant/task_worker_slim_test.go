@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/knowledge"
+	"github.com/nwverse/persona/server/internal/assistant/supervisionrole"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -138,7 +140,7 @@ func TestPromptWorkerSlimSettings(t *testing.T) {
 					t.Fatalf("profile: status=%d prompt_worker_slim=%t, want %t", response.Code, view.PromptWorkerSlim, want)
 				}
 				out := tool(`{"action":"get","key":"assistant.prompt_worker_slim"}`)
-				if out.IsError || out.Content[0].Text != map[bool]string{false: "false", true: "true"}[want] {
+				if word := map[bool]string{false: "false", true: "true"}[want]; out.IsError || !strings.HasPrefix(out.Content[0].Text, word+" (effective: "+word+",") {
 					t.Fatalf("read setting: %+v", out)
 				}
 			}
@@ -218,5 +220,134 @@ func TestPromptWorkerSlimAgentStart(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// slimOutputs renders what the three prompt-slimming switches shape (effective = stored || autonomous): the main
+// conversation's prepared instructions and supervision policy, a supervision wakeup, a worker's first instruction and
+// compaction recovery.
+func slimOutputs(t *testing.T, policy string, runtime, dedup, worker *bool) [4]string {
+	t.Helper()
+	set := func(v *Settings) {
+		v.OrchestrationPolicy, v.PromptRuntimeSlim, v.PromptContextDedup, v.PromptWorkerSlim = policy, runtime, dedup, worker
+	}
+	f := claudeMDHub(Device{ID: "server", Name: "Server", Kind: "local"})
+	s := newTestService(t, f)
+	s.knowledge = newKnowledge(s, &knowledge.Options{Dir: "<hub>/data"})
+	f.setSessions("server", proto.Session{SessionID: "main-1", MachineID: "server", Assistant: true})
+	setSettings(t, s, func(v *Settings) { v.Main, v.MachineID = "main-1", "server"; set(v) })
+	if _, err := s.prepare(t.Context(), "server"); err != nil {
+		t.Fatal(err)
+	}
+	main, _ := json.Marshal([]any{f.prepared[len(f.prepared)-1], s.settings(t.Context()).supervisionPolicyFor(supervisionrole.RoleMain())})
+	entry := prompts.SuperviseEntry{ID: "todo_one", Title: "Update the build", Kind: sigIdle, Detail: "The worker left a checkpoint",
+		DoneWhen: []string{"Build passes"}, Asked: "Use the updated build inputs.", Last: "Latest worker answer", LastAt: time.Unix(200, 0)}
+	digest := s.renderQueuedDigest(t.Context(), "main-1", []prompts.SuperviseEntry{entry, entry})
+	ws, wf, _ := taskHandoffTestFixture(t, "codex")
+	wf.hello.Locale = "en"
+	setSettings(t, ws, set)
+	args, _ := json.Marshal(map[string]any{"tasks": []any{PlanTask{Title: "Inspect", Machine: "box", Cwd: "/code/app", Role: "worker",
+		UserRequested: true, Permission: "bypassPermissions", Prompt: "Investigate the example.", DoneWhen: []string{"Explain the regression."}}}})
+	rs, _ := notesEnv(t)
+	setSettings(t, rs, func(v *Settings) { v.Notes = new("Use my local time."); set(v) })
+	recovery := rs.compactRecoveryContext(t.Context(), ContextParams{MachineID: "server", SessionID: "conv_lead", RecoveryID: "checkpoint"}).Recovery
+	return [4]string{string(main), digest, taskHandoffTestCall(t, ws, wf, "task_plan", args), recovery}
+}
+
+// Under guided (and a stored retired model_led) with the switches unset or false every output is byte for byte the
+// default; a switch stored true takes effect alone; autonomous turns all three on whatever is stored.
+func TestPromptSlimTierByteParityAndOr(t *testing.T) {
+	off, on := new(false), new(true)
+	pristine := slimOutputs(t, "", nil, nil, nil)
+	for _, policy := range []string{orchestrationGuided, " MODEL_LED "} {
+		if slimOutputs(t, policy, nil, nil, nil) != pristine || slimOutputs(t, policy, off, off, off) != pristine {
+			t.Errorf("%q with the switches unset or false differs from the default", policy)
+		}
+	}
+	changed := func(o [4]string) (d [4]bool) {
+		for i := range o {
+			d[i] = o[i] != pristine[i]
+		}
+		return d
+	}
+	for _, tc := range []struct {
+		name                 string
+		runtime, dedup, slim *bool
+		want                 [4]bool
+	}{
+		{"runtime", on, nil, nil, [4]bool{true, false, false, false}},
+		{"dedup", nil, on, nil, [4]bool{false, true, false, true}},
+		{"worker", nil, nil, on, [4]bool{false, false, true, false}},
+	} {
+		if got := changed(slimOutputs(t, orchestrationGuided, tc.runtime, tc.dedup, tc.slim)); got != tc.want {
+			t.Errorf("%s stored true under guided changed %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	// Autonomous also changes its own policy text, so the main and worker outputs are compared by size.
+	all := slimOutputs(t, orchestrationGuided, on, on, on)
+	for _, saved := range []*bool{nil, off} {
+		if got := slimOutputs(t, orchestrationAutonomous, saved, saved, saved); got[1] != all[1] || got[3] != all[3] ||
+			got[0] == pristine[0] || len(got[2])*2 > len(pristine[2]) {
+			t.Errorf("autonomous with the switches stored %v did not turn all three on", saved)
+		}
+	}
+}
+
+// persona_settings get reports effective, source and stored; switching the tier never rewrites what is stored.
+func TestPromptSlimPersonaSettingsAndStoredValues(t *testing.T) {
+	store := &memStore{}
+	s := newServiceOn(t, newFakeHub().withMachine(), store)
+	off, on := new(false), new(true)
+	get := func(key string) string {
+		out := s.Tool(t.Context(), ToolCall{Name: "persona_settings", Arguments: json.RawMessage(`{"action":"get","key":"` + key + `"}`), MachineID: "server", SessionID: "c1"})
+		return out.Content[0].Text
+	}
+	for _, tc := range []struct {
+		policy string
+		saved  *bool
+		want   string
+	}{
+		{orchestrationAutonomous, nil, "true (effective: true, source: orchestration_policy=autonomous, stored: unset)"},
+		{orchestrationAutonomous, off, "true (effective: true, source: orchestration_policy=autonomous, stored: false)"},
+		{orchestrationAutonomous, on, "true (effective: true, source: setting+orchestration_policy=autonomous, stored: true)"},
+		{orchestrationGuided, on, "true (effective: true, source: setting, stored: true)"},
+		{orchestrationGuided, off, "false (effective: false, source: setting, stored: false)"},
+		{orchestrationGuided, nil, "false (effective: false, source: default, stored: unset)"},
+	} {
+		setSettings(t, s, func(v *Settings) {
+			v.OrchestrationPolicy, v.PromptRuntimeSlim, v.PromptContextDedup, v.PromptWorkerSlim = tc.policy, tc.saved, tc.saved, tc.saved
+		})
+		for _, key := range []string{"assistant.prompt_runtime_slim", "assistant.prompt_context_dedup", "assistant.prompt_worker_slim"} {
+			if got := get(key); got != tc.want {
+				t.Fatalf("%s under %s stored %v = %q, want %q", key, tc.policy, tc.saved, got, tc.want)
+			}
+		}
+	}
+	// Under autonomous a set still writes the stored value, and the reply says the switch stays on.
+	setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy, v.PromptWorkerSlim = orchestrationAutonomous, on })
+	done := make(chan proto.ToolResult, 1)
+	go func() {
+		done <- s.Tool(t.Context(), ToolCall{Name: "persona_settings", Arguments: json.RawMessage(`{"action":"set","key":"assistant.prompt_worker_slim","value":false}`), MachineID: "server", SessionID: "c1"})
+	}()
+	if card, ok := awaitCard(s); !ok {
+		t.Fatal("no approval card")
+	} else if _, err := s.Action(t.Context(), Action{Op: "answer", InteractionID: card.ID, Answer: json.RawMessage(`{"allow":true}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if out := <-done; out.IsError || !strings.Contains(out.Content[0].Text, "stays in effect") || *s.settings(t.Context()).PromptWorkerSlim {
+		t.Fatalf("set false under autonomous = %+v", out)
+	}
+	setSettings(t, s, func(v *Settings) {
+		v.OrchestrationPolicy, v.PromptRuntimeSlim, v.PromptContextDedup, v.PromptWorkerSlim = "", off, on, nil
+	})
+	for _, body := range []string{`{"orchestration_policy":"autonomous","confirm_autonomous":true}`, `{"orchestration_policy":"guided"}`} {
+		res, v := permissionSettingsRequest(t, s, http.MethodPut, "/api/v1/assistant", s.managerIdentity(), "full", body)
+		auto := strings.Contains(body, "autonomous")
+		var raw map[string]any
+		_, _ = store.Setting(t.Context(), settingsKey, &raw)
+		if res.Code != http.StatusOK || v.PromptRuntimeSlim != auto || !v.PromptContextDedup || v.PromptWorkerSlim != auto ||
+			raw["prompt_runtime_slim"] != false || raw["prompt_context_dedup"] != true || raw["prompt_worker_slim"] != nil {
+			t.Fatalf("PUT %s = %d view %v/%v/%v stored %v", body, res.Code, v.PromptRuntimeSlim, v.PromptContextDedup, v.PromptWorkerSlim, raw)
+		}
 	}
 }

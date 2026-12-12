@@ -14,6 +14,9 @@ type InboxMention = connector.InboxMention
 // InboxMentionUserID is the verified external user ID an InboxMention binds.
 type InboxMentionUserID = connector.MentionUserID
 
+// InboxSuggestionLink is one structured external artifact link shown on a suggestion card.
+type InboxSuggestionLink = assistantwire.InboxSuggestionLink
+
 // The processing conversation bound to an event (InboxItem.Handling) and the manager's suggestion on it
 // (InboxItem.Suggestion), docs/assistant/inbox.md "Events and handling chain".
 
@@ -52,13 +55,23 @@ type InboxSuggestion struct {
 	// Due is when a to-do suggestion is due: a day (2006-01-02, all day) or a moment (RFC 3339); "" none.
 	Due       string `json:"due,omitempty"`
 	MachineID string `json:"machine_id,omitempty"`
-	// SessionID and TargetTitle name the existing conversation a handoff suggestion targets (#13562).
+	// SessionID and TargetTitle name the existing conversation a handoff suggestion targets (#13562),
+	// or the existing ChainAgent session an agent suggestion proposes continuing.
 	// Conversation remains the author conversation that submitted a write-back suggestion.
-	SessionID   string         `json:"session_id,omitempty"`
-	TargetTitle string         `json:"target_title,omitempty"`
-	Mentions    []InboxMention `json:"mentions,omitempty"`
-	Changes     []DocChange    `json:"changes,omitempty"`
-	At          time.Time      `json:"at"`
+	SessionID   string `json:"session_id,omitempty"`
+	TargetTitle string `json:"target_title,omitempty"`
+	// Tier, Model, and Readonly are optional launch routing metadata for a new kind="agent" suggestion.
+	Tier     string                `json:"tier,omitempty"`
+	Model    string                `json:"model,omitempty"`
+	Readonly bool                  `json:"readonly,omitempty"`
+	Mentions []InboxMention        `json:"mentions,omitempty"`
+	Changes  []DocChange           `json:"changes,omitempty"`
+	Links    []InboxSuggestionLink `json:"links,omitempty"`
+	At       time.Time             `json:"at"`
+	// AutoStartAt is when the server will automatically start a kind="agent" suggestion if the owner does not act first.
+	AutoStartAt *time.Time `json:"auto_start_at,omitempty"`
+	// AutoStartPaused explains why auto-start did not schedule ("work_hours" or "manual").
+	AutoStartPaused string `json:"auto_start_paused,omitempty"`
 	// TargetStale is set on the listed copy when this non-mail reply answers an earlier source position or destination.
 	TargetStale bool `json:"target_stale,omitempty"`
 	// Cwd is where an agent suggestion's Agent starts (the tool's cwd; "" home): kept, not listed.
@@ -93,6 +106,7 @@ type InboxSuggestion struct {
 	// LintReport holds deterministic outbound voice-gate diagnostics for reply suggestions when non-empty.
 	LintReport          *proto.VoiceLintReport `json:"lint_report,omitempty"`
 	TelemetryLintReport *proto.VoiceLintReport `json:"telemetry_lint_report,omitempty"` // raw diagnostics; persisted, never listed
+	ToneCard            proto.ToneCardRef      `json:"tone_card,omitzero"`              // the card its text was written with (#28985); persisted, never listed
 	// InboxSuggestionOffers are the card's buttons (actions, inbox_offers.go, #19151): listed only, written by listed().
 	assistantwire.InboxSuggestionOffers
 }

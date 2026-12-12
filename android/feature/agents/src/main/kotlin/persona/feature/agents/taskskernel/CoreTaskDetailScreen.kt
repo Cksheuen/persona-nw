@@ -28,6 +28,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
+import persona.core.moduleapi.SecondaryAction.TaskDelete
+import persona.core.moduleapi.SecondaryAction.TaskDoneCheck
+import persona.core.moduleapi.SecondaryAction.TaskQuiet
+import persona.core.moduleapi.SecondaryPlacement
+import persona.core.moduleapi.SecondaryPlacementRegion
+import persona.core.moduleapi.rememberSecondaryPlacement
 import persona.core.contracts.SessionKey
 import persona.core.contracts.TodoAsk
 import persona.core.contracts.api.CoreTaskAccept
@@ -129,6 +135,11 @@ fun CoreTaskDetailScreen(
     val blockerRemovedToast = stringResource(R.string.agents_tasks_kernel_blocker_removed_toast)
     val blockerAddedToast = stringResource(R.string.agents_tasks_kernel_blocker_added_toast)
     val deletedToast = stringResource(R.string.agents_tasks_kernel_deleted_toast)
+    val placement = rememberSecondaryPlacement(SecondaryPlacementRegion.TaskDetail)
+    val onToggleQuiet: (Boolean) -> Unit = { quiet ->
+        runAction(if (quiet) mutedToast else unmutedToast) { controller.setQuiet(address, quiet) }
+    }
+    val onDelete = { deleteOpen = true }
 
     JListPage(
         title = title,
@@ -150,18 +161,17 @@ fun CoreTaskDetailScreen(
                     CoreTaskDetailMenu(
                         expanded = menuOpen,
                         detail = detail,
+                        placement = placement,
                         onDismiss = { menuOpen = false },
                         onEdit = { editOpen = true },
                         onToggleSeen = { seen ->
                             runAction(if (seen) seenToast else unseenToast) { controller.setSeen(address, seen) }
                         },
-                        onToggleQuiet = { quiet ->
-                            runAction(if (quiet) mutedToast else unmutedToast) { controller.setQuiet(address, quiet) }
-                        },
+                        onToggleQuiet = onToggleQuiet,
                         onDoneCheck = { runAction { controller.doneCheck(address, apply = false) } },
                         onRetry = { runAction(retriedToast) { controller.retry(address) } },
                         onAddBlocker = { addBlockerOpen = true },
-                        onDelete = { deleteOpen = true },
+                        onDelete = onDelete,
                     )
                 }
             }
@@ -184,6 +194,9 @@ fun CoreTaskDetailScreen(
                 detail = detail,
                 canWrite = canWrite,
                 busy = busy,
+                placement = placement,
+                onToggleQuiet = onToggleQuiet,
+                onDelete = onDelete,
                 onToggleDone = { done ->
                     runAction(if (done) completedToast else reopenedToast) {
                         controller.patchTask(address, CoreTaskPatch(done = done))
@@ -300,6 +313,7 @@ fun CoreTaskDetailScreen(
 private fun CoreTaskDetailMenu(
     expanded: Boolean,
     detail: CoreTaskDetail,
+    placement: SecondaryPlacement,
     onDismiss: () -> Unit,
     onEdit: () -> Unit,
     onToggleSeen: (Boolean) -> Unit,
@@ -313,29 +327,29 @@ private fun CoreTaskDetailMenu(
     val isSeen = content.seenAt != null
     val isQuiet = content.quiet
     val terminal = TasksKernelFormat.isTerminal(detail.task.summary.phase)
-    val actions = buildList {
-        add(JAction(stringResource(R.string.agents_tasks_kernel_edit_action), PersonaIcons.edit, onClick = onEdit))
+    val actions = placement.menu(buildList {
+        add(null to JAction(stringResource(R.string.agents_tasks_kernel_edit_action), PersonaIcons.edit, onClick = onEdit))
         add(
-            JAction(
+            null to JAction(
                 label = stringResource(if (isSeen) R.string.agents_tasks_kernel_mark_unseen else R.string.agents_tasks_kernel_mark_seen),
                 icon = PersonaIcons.view,
                 onClick = { onToggleSeen(!isSeen) },
             ),
         )
-        add(
-            JAction(
+        if (placement.more(TaskQuiet)) add(
+            TaskQuiet to JAction(
                 label = stringResource(if (isQuiet) R.string.agents_tasks_kernel_unmute else R.string.agents_tasks_kernel_mute),
                 icon = if (isQuiet) PersonaIcons.unmute else PersonaIcons.muted,
                 onClick = { onToggleQuiet(!isQuiet) },
             ),
         )
         if (!terminal) {
-            add(JAction(stringResource(R.string.agents_tasks_kernel_done_check_action), PersonaIcons.success, onClick = onDoneCheck))
-            add(JAction(stringResource(R.string.agents_tasks_kernel_retry_action), PersonaIcons.retry, onClick = onRetry))
-            add(JAction(stringResource(R.string.agents_tasks_kernel_add_blocker), PersonaIcons.add, onClick = onAddBlocker))
+            add(TaskDoneCheck to JAction(stringResource(R.string.agents_tasks_kernel_done_check_action), PersonaIcons.success, onClick = onDoneCheck))
+            add(null to JAction(stringResource(R.string.agents_tasks_kernel_retry_action), PersonaIcons.retry, onClick = onRetry))
+            add(null to JAction(stringResource(R.string.agents_tasks_kernel_add_blocker), PersonaIcons.add, onClick = onAddBlocker))
         }
-        add(
-            JAction(
+        if (placement.more(TaskDelete)) add(
+            TaskDelete to JAction(
                 label = stringResource(R.string.agents_tasks_kernel_delete_title),
                 icon = PersonaIcons.delete,
                 destructive = true,
@@ -343,7 +357,7 @@ private fun CoreTaskDetailMenu(
                 onClick = onDelete,
             ),
         )
-    }
+    })
     JMenu(expanded = expanded, onDismiss = onDismiss, actions = actions)
 }
 
@@ -390,6 +404,9 @@ private fun CoreTaskDetailHeaderCard(
     detail: CoreTaskDetail,
     canWrite: Boolean,
     busy: Boolean,
+    placement: SecondaryPlacement,
+    onToggleQuiet: (Boolean) -> Unit,
+    onDelete: () -> Unit,
     onToggleDone: (Boolean) -> Unit,
     onEdit: () -> Unit,
     onDoneCheck: () -> Unit,
@@ -442,15 +459,30 @@ private fun CoreTaskDetailHeaderCard(
                         enabled = !busy,
                         modifier = Modifier.testTag("core-detail-toggle-done"),
                     )
-                    if (!isDone) {
-                        JButton(
-                            text = stringResource(R.string.agents_tasks_kernel_done_check_action),
-                            onClick = onDoneCheck,
-                            kind = JButtonKind.Secondary,
-                            size = JButtonSize.Medium,
-                            enabled = !busy,
-                            modifier = Modifier.testTag("core-detail-done-check"),
-                        )
+                    for (action in placement.order(listOf(TaskDoneCheck, TaskQuiet, TaskDelete)).filter(placement::pinned)) {
+                        when (action) {
+                            TaskDoneCheck -> if (!isDone) JButton(
+                                text = stringResource(R.string.agents_tasks_kernel_done_check_action),
+                                onClick = onDoneCheck,
+                                kind = JButtonKind.Secondary,
+                                size = JButtonSize.Medium,
+                                enabled = !busy,
+                                modifier = Modifier.testTag("core-detail-done-check"),
+                            )
+                            TaskQuiet -> JButton(
+                                text = stringResource(if (content.quiet) R.string.agents_tasks_kernel_unmute else R.string.agents_tasks_kernel_mute),
+                                onClick = { onToggleQuiet(!content.quiet) },
+                                kind = JButtonKind.Secondary,
+                                enabled = !busy,
+                            )
+                            TaskDelete -> JButton(
+                                text = stringResource(R.string.agents_tasks_kernel_delete_title),
+                                onClick = onDelete,
+                                kind = JButtonKind.Destructive,
+                                enabled = !busy,
+                            )
+                            else -> Unit
+                        }
                     }
                     if (showRetry) {
                         JButton(

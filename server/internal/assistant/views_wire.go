@@ -12,9 +12,9 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/infotag"
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/models"
-	"github.com/nwverse/persona/server/internal/assistant/navprefs"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/saved"
 	"github.com/nwverse/persona/server/internal/assistant/scheduledrun"
@@ -61,7 +61,7 @@ func (h viewsHost) AgentCallerSpace(ctx context.Context, machine string, self st
 }
 
 func (h viewsHost) ArmPageRoutine(ctx context.Context, id string, routineID string, now time.Time) {
-	h.s.armPageRoutine(ctx, id, routineID, now)
+	h.s.pageRoutine().Arm(ctx, id, routineID, now)
 }
 
 func (h viewsHost) AssistantID() string { return h.s.id }
@@ -71,7 +71,7 @@ func (h viewsHost) BroadcastFeedItem(ctx context.Context, conversation string, i
 }
 
 func (h viewsHost) BusyTaskRun(ctx context.Context, id string, err error) (proto.Session, bool) {
-	return h.s.busyTaskRun(ctx, id, err)
+	return h.s.pageRoutine().BusyRun(ctx, id, err)
 }
 
 func (h viewsHost) CanonicalMachine(machine string) string { return h.s.canonicalMachine(machine) }
@@ -147,31 +147,31 @@ func (h viewsHost) OwnerWordsProgress() modapi.OwnerWordsProgressPort {
 }
 
 func (h viewsHost) PageRoutineDeleted(ctx context.Context, id string, routineID string) {
-	h.s.pageRoutineDeleted(ctx, id, routineID)
+	h.s.pageRoutine().Deleted(ctx, id, routineID)
 }
 
 func (h viewsHost) PageRoutineGrant(ctx context.Context, machine string, session string, id string, routinePage string, action string, pageID string, listing bool) (*db.AssistantPageRow, string, string, error) {
-	return h.s.pageRoutineGrant(ctx, machine, session, id, routinePage, action, pageID, listing)
+	return h.s.pageRoutine().Grant(ctx, machine, session, id, routinePage, action, pageID, listing)
 }
 
 func (h viewsHost) PageRoutineOf(ctx context.Context, machine string, session string) (string, string, bool, error) {
-	return h.s.pageRoutineOf(ctx, machine, session)
+	return h.s.pageRoutine().Of(ctx, machine, session)
 }
 
 func (h viewsHost) PageRoutineRemoved(ctx context.Context, id string, routineID string) {
-	h.s.pageRoutineRemoved(ctx, id, routineID)
+	h.s.pageRoutine().Removed(ctx, id, routineID)
 }
 
 func (h viewsHost) PageRoutineRestored(ctx context.Context, id string, routineID string) {
-	h.s.pageRoutineRestored(ctx, id, routineID)
+	h.s.pageRoutine().Restored(ctx, id, routineID)
 }
 
 func (h viewsHost) PageRoutineRule(ctx context.Context, id string, l i18n.Lang) string {
-	return h.s.pageRoutineRule(ctx, id, l)
+	return h.s.pageRoutine().Rule(ctx, id, l)
 }
 
 func (h viewsHost) PageRoutineTimes(ctx context.Context, id string) (time.Time, time.Time, time.Time, bool) {
-	return h.s.pageRoutineTimes(ctx, id)
+	return h.s.pageRoutine().Times(ctx, id)
 }
 
 func (h viewsHost) PendingInteractionsForSession(machine string, session string) []proto.Interaction {
@@ -189,7 +189,7 @@ func (h viewsHost) RedactedNotice(ctx context.Context, l i18n.Lang, space string
 }
 
 func (h viewsHost) RoutineConversation(ctx context.Context, machine string, session string) (bool, error) {
-	return h.s.routineConversation(ctx, machine, session)
+	return h.s.pageRoutine().RoutineConversation(ctx, machine, session)
 }
 
 func (h viewsHost) RunTaskNow(ctx context.Context, id string, now time.Time) (proto.Session, error) {
@@ -236,14 +236,22 @@ func (h viewsHost) ZoneName(ctx context.Context) string { return h.s.zoneName(ct
 
 // The root's rules the views apply as the rest of the assistant does (views/host.go).
 
-func (h viewsHost) InfoTagFailure(err error) string { return infoTagFailure(err) }
+func (h viewsHost) InfoTagFailure(err error) string { return infotag.Failure(err) }
 
 func (h viewsHost) ModelPaused(err error) (paused, quota bool) { return modelPaused(err) }
 
-func (h viewsHost) ScrubViewError(e string) string { return scrubViewError(e) }
-
 func (h viewsHost) ViewActionRetryable(l i18n.Lang, err error) (bool, string) {
 	return viewActionRetryable(l, err)
+}
+
+// viewErrors and ackViewErrors are the views' ViewErrors and AckViewErrors (views/view_errors.go): the view errors
+// Context tells a conversation's next message, and their ack once it is delivered.
+func (s *Service) viewErrors(ctx context.Context, p ContextParams) (string, []assistantwire.ViewErrorReceipt) {
+	return s.viewsComp().ViewErrors(ctx, p)
+}
+
+func (s *Service) ackViewErrors(ctx context.Context, p ContextParams) {
+	s.viewsComp().AckViewErrors(ctx, p)
 }
 
 // mainChat is the main conversation and the computer it is routed to, as the settings name them.
@@ -296,52 +304,6 @@ func (s *Service) canonicalMachine(machine string) string {
 		return s.devs.Canonical(machine)
 	}
 	return machine
-}
-
-// showInSidebar puts keys in the navigation record's shown (and takes them out of hidden), and tells the apps
-// (views/pages_events.go's showPagesInSidebar). Keys there already change nothing; the owner's later arrangement is
-// theirs.
-func (s *Service) showInSidebar(ctx context.Context, keys []string) error {
-	st := s.store()
-	if st == nil {
-		return errors.New("the sidebar's arrangement needs a database")
-	}
-	s.navMu.Lock()
-	defer s.navMu.Unlock()
-	var n navprefs.Record
-	if _, err := st.Setting(ctx, navigationKey, &n); err != nil {
-		return err
-	}
-	pages := navprefs.Pages{Order: []string{}, Shown: []string{}, Hidden: []string{}}
-	if n.Pages != nil {
-		pages = *n.Pages
-	}
-	shown := slices.Clone(pages.Shown)
-	for _, k := range keys {
-		if !slices.Contains(shown, k) {
-			shown = append(shown, k)
-		}
-	}
-	hidden := slices.DeleteFunc(slices.Clone(pages.Hidden), func(k string) bool { return slices.Contains(keys, k) })
-	if len(shown) == len(pages.Shown) && len(hidden) == len(pages.Hidden) {
-		return nil
-	}
-	pages.Shown, pages.Hidden = shown, hidden
-	if pages.Order == nil {
-		pages.Order = []string{}
-	}
-	if pages.Hidden == nil {
-		pages.Hidden = []string{}
-	}
-	if err := pages.Check(); err != nil {
-		return err
-	}
-	n.Pages = &pages
-	if err := st.PutSetting(ctx, navigationKey, n); err != nil {
-		return err
-	}
-	s.event(ctx, map[string]any{"type": "navigation", "pages": n.Pages})
-	return nil
 }
 
 // viewActionRetryable reports whether a failed view-action send was refused before anything was typed and should stay

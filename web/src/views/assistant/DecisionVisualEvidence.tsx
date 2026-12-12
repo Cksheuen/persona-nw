@@ -12,6 +12,8 @@ const ImageViewer = lazyPage(() => import("../chat/ImageViewer").then((m) => m.I
 export function DecisionVisualEvidence({ ask, todo }: { ask: TodoAsk; todo: Pick<Todo, "id" | "manager"> }) {
   const [open, setOpen] = useState<string>();
   const [files, setFiles] = useState<Record<string, string>>({});
+  // Image URLs the hub could not serve (deterministic rejection or a transient read failure).
+  const [failed, setFailed] = useState<Record<string, boolean>>({});
   const manager = todo.manager ?? defaultManager();
   const owner = credentialOwner();
   const prefix = `/api/v1/todos/${encodeURIComponent(todo.id)}/images/decision-`;
@@ -20,9 +22,11 @@ export function DecisionVisualEvidence({ ask, todo }: { ask: TodoAsk; todo: Pick
     const controller = new AbortController();
     const urls: string[] = [];
     setFiles({});
+    setFailed({});
     for (const shot of shots?.slice(0, 4) ?? []) {
       const path = shot.image_url;
-      if (!path?.startsWith(prefix) || !/^[-0-9T:.Z]+$/.test(path.slice(prefix.length))) continue;
+      // The server marks deterministically rejected images unavailable and sends no URL for them.
+      if (shot.unavailable || !path?.startsWith(prefix) || !/^[-0-9T:.Z]+$/.test(path.slice(prefix.length))) continue;
       void apiBlob(path.slice("/api/v1".length), {
         signal: controller.signal,
         tokenOwner: owner,
@@ -32,7 +36,11 @@ export function DecisionVisualEvidence({ ask, todo }: { ask: TodoAsk; todo: Pick
         const url = URL.createObjectURL(blob);
         urls.push(url);
         setFiles((previous) => ({ ...previous, [path]: url }));
-      }).catch(() => {});
+      }).catch(() => {
+        if (controller.signal.aborted || credentialOwner() !== owner) return;
+        // A rejected path or a vanished file must leave an explicit marker, not just a bare label (#28548).
+        setFailed((previous) => ({ ...previous, [path]: true }));
+      });
     }
     return () => {
       controller.abort();
@@ -48,6 +56,8 @@ export function DecisionVisualEvidence({ ask, todo }: { ask: TodoAsk; todo: Pick
   });
   if (!screenshots.length) return null;
   const start = images.findIndex((image) => image.id === open);
+  const isUnavailable = (shot: (typeof screenshots)[number]) =>
+    shot.unavailable === true || (!!shot.image_url && failed[shot.image_url] === true);
   return (
     <section data-decision-visual-evidence aria-label={t("todos.images_section", { count: screenshots.length })} className="flex min-w-0 flex-col gap-1.5 pt-1">
       <span className="text-submeta font-medium text-ink-3">{t("todos.images_section", { count: screenshots.length })}</span>
@@ -60,9 +70,22 @@ export function DecisionVisualEvidence({ ask, todo }: { ask: TodoAsk; todo: Pick
           </button>
         ))}
       </div>
-      {screenshots.map((shot, index) => !images.some((image) => image.id === `decision-visual-${index}`) && (
-        <span key={`missing-${index}`} className="text-submeta text-ink-3">{shot.label?.trim() || t("todos.image_label", { n: index + 1 })}</span>
-      ))}
+      {screenshots.map((shot, index) => {
+        if (images.some((image) => image.id === `decision-visual-${index}`)) return null;
+        const name = shot.label?.trim() || t("todos.image_label", { n: index + 1 });
+        return (
+          <span
+            key={`missing-${index}`}
+            data-image-unavailable={isUnavailable(shot) ? "true" : undefined}
+            className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 text-submeta text-ink-3"
+          >
+            <span className="truncate">{name}</span>
+            {isUnavailable(shot) && (
+              <span className="shrink-0 font-medium text-ink-3">{t("todos.image_unavailable")}</span>
+            )}
+          </span>
+        );
+      })}
       {start >= 0 && (
         <Suspense fallback={null}>
           <ImageViewer images={images.map((image) => ({ id: image.id, src: image.url, label: image.name, name: image.name }))} start={start} onClose={() => setOpen(undefined)} />

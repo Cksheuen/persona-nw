@@ -163,3 +163,23 @@ test('the <timestamp> prompt envelope supplies ts when the record has none', asy
   assert.deepEqual(page.items.map(item => item.text), ['envelope time'])
   assert.equal(page.items[0].ts, '2026-01-15T10:30:00.000Z')
 })
+
+test('opt-in includeIde lists editor transcripts read-only without changing default behavior', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'persona-cursor-ide-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const transcripts = join(root, 'projects', 'project', 'agent-transcripts')
+  await mkdir(transcripts, { recursive: true })
+  await writeFile(join(transcripts, editor + '.jsonl'), line('user', 'IDE chat') + '\n')
+
+  const defaultStore = cursorStore(root)
+  await defaultStore.refresh()
+  assert.deepEqual(defaultStore.rows(), [])
+
+  const ideStore = cursorStore(root, { includeIde: true })
+  await ideStore.refresh()
+  const rows = ideStore.rows()
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].title, 'IDE chat')
+  assert.deepEqual(rows[0].capabilities, { read: true, send: false })
+  assert.equal(rows[0].read_only_reason, 'cursor_ide_read_only')
+})

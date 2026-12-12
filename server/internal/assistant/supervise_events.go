@@ -23,8 +23,7 @@ func (s *Service) taskNotice(ctx context.Context, t Todo, machine, state, ask, t
 	s.taskNoticeOf(ctx, t, machine, state, ask, text, 0, nil)
 }
 
-// A rate-limit stop with a launcher recovery path calls for a decision even
-// during an outage. Other interrupted notices keep their usual outage hold.
+// A stop with launcher recovery guidance goes straight to supervision.
 func (s *Service) taskInterruptedNotice(ctx context.Context, t Todo, machine string, body receiptBody, launcherRecovery bool) {
 	if !launcherRecovery {
 		s.taskNotice(ctx, t, machine, "interrupted", "", body.Error)
@@ -171,7 +170,7 @@ func (s *Service) superviseJudged(ctx context.Context, t Todo, work time.Time, c
 	if err == nil && c.sentinelTurn && s.noteSentinelTurn(ctx, t, work) {
 		return
 	}
-	if err == nil && c.Verdict == verdictDone {
+	if err == nil && c.Verdict == verdictDone && st != reviewNeedsUser {
 		detail := c.Reason
 		guard := db.TodoSupervisionGuard{Run: c.run}
 		var unavailReason string
@@ -205,7 +204,7 @@ func (s *Service) superviseJudged(ctx context.Context, t Todo, work time.Time, c
 			if closed = s.closedSince(t.ID, work) || reviewClosedSince(v, work); closed {
 				return false // accepted or cancelled meanwhile: with the ledger's lock, so no review is undone
 			}
-			if v.State == reviewUserCheck {
+			if v.State == reviewUserCheck || v.State == reviewNeedsUser {
 				reviewHeld = true
 				return false // An owner check may have started while evaluating review eligibility.
 			}
@@ -233,6 +232,7 @@ func (s *Service) superviseJudged(ctx context.Context, t Todo, work time.Time, c
 			s.logf("task %s: closed while judged done: no review asked", t.ID)
 			return
 		}
+		bindDeliveryEvidence(ctx, s, t.ID, c.DeliveryVerification, reviewKey(&v))
 		s.logf("task %s: waits for review: %s", t.ID, detail)
 		s.signal(superviseSignal{Todo: t.ID, Kind: sigReview, Key: reviewKey(&v), Detail: detail})
 		return
@@ -278,6 +278,7 @@ func (s *Service) superviseJudged(ctx context.Context, t Todo, work time.Time, c
 		if ai.IsNotConfigured(err) {
 			detail = "判定模型未配置" // i18n-ignore: the supervision message is the assistant's prompt
 		}
+		detail += "。请根据现有报告和证据复核。当前回合仍有效时，Persona 会自动补判。" // i18n-ignore: supervisor prompt
 		g := superviseSignal{Todo: t.ID, Kind: sigUnjudged, Key: key, Detail: detail, JudgeDown: true}
 		s.signalOutageAware(ctx, t, g, err, outageUnjudged)
 		return
@@ -288,7 +289,7 @@ func (s *Service) superviseJudged(ctx context.Context, t Todo, work time.Time, c
 		detail += "：" + c.Reason
 	}
 	if c.Verdict == verdictUnsure { // no word on it either way: not "stopped short" (#3111)
-		if len(c.unlinked) != 0 {
+		if c.reasonKey == checkReasonNoReply || len(c.unlinked) != 0 {
 			detail = c.Reason
 		}
 		g := superviseSignal{Todo: t.ID, Kind: sigUnjudged, Key: key, Detail: detail, Unlinked: c.unlinked}
@@ -366,13 +367,13 @@ func (s *Service) noteOwnerWait(ctx context.Context, t Todo, work time.Time, rea
 		// task_review writes its terminal ledger before closing the todo. Check both at this single write boundary:
 		// otherwise a late judgment can recreate Waits after acceptance and then be closed with that wait still live.
 		closed = current.DoneAt != nil || reviewClosedSince(current.Supervision, work)
-		return !closed
+		return !closed && (current.Supervision.state(current) != reviewNeedsUser || !s.currentDecisionCardPending(current))
 	}, func(v *Supervision) bool {
-		if v.Waits != nil && v.Waits.Work.Equal(work) {
+		if v.State == reviewUserCheck || v.Waits != nil && v.Waits.Work.Equal(work) {
 			return false
 		}
 		v.Waits = &OwnerWait{Work: work.UTC(), At: time.Now().UTC(), Reason: clip(oneLine(reason), 200)}
-		if v.State != reviewNeedsUser { // a decision the supervisor already passed to the owner stays theirs
+		if v.State != reviewNeedsUser {
 			v.State = ""
 			if v.Round > 0 {
 				v.State = reviewRework
@@ -389,7 +390,10 @@ func (s *Service) noteOwnerWait(ctx context.Context, t Todo, work time.Time, rea
 		return false
 	}
 	if changed {
-		s.signal(superviseSignal{Todo: t.ID, Kind: sigIdle, Key: work.UTC().Format(time.RFC3339Nano), Detail: ownerWaitDetail(reason)})
+		g := superviseSignal{Todo: t.ID, Kind: sigIdle, Key: work.UTC().Format(time.RFC3339Nano), Detail: ownerWaitDetail(reason)}
+		if current, ok := s.todoNow(t.ID); ok && !s.ownerCardSuppressesIdle(current, g) {
+			s.signal(g)
+		}
 	}
 	return true
 }

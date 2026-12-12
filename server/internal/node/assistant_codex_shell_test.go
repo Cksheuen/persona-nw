@@ -118,12 +118,19 @@ func TestManagedCodexAssistantCommandUsesAppServer(t *testing.T) {
 	f := cliTest(t)
 	n := f.n
 	n.managed.mu.Lock()
-	n.managed.byID = map[string]proto.ManagedLauncher{"provider": {Name: "provider", Agent: "codex", BaseURL: "https://models.example/v1", APIKey: "fake-key", Model: "sample-model"}}
+	n.managed.byID = map[string]proto.ManagedLauncher{"provider": {
+		Name: "provider", Agent: "codex", BaseURL: "https://models.example/v1", APIKey: "fake-key", Model: "sample-model",
+		Args: []string{"-c", "features.apps=false"},
+	}}
 	n.managed.mu.Unlock()
-	cmd := n.codexAssistantCommand("/bin/bash", "provider", []string{"-c", `mcp_servers.persona.command="sample"`})
+	assistantArgs, _ := n.codexAssistantArgs("proc-test", n.dir, "")
+	cmd := n.codexAssistantCommand("/bin/bash", "provider", assistantArgs)
 	args := strings.Join(cmd.Args, " ")
 	if strings.Contains(args, " launch ") || !strings.Contains(args, "app-server") || !strings.Contains(args, "mcp_servers.persona") || !strings.Contains(args, "model_providers") {
 		t.Fatalf("wrong assistant process: %v", cmd.Args)
+	}
+	if strings.Count(args, "features.apps=") != 1 || !strings.Contains(args, "features.apps=false") {
+		t.Fatal("managed launcher's explicit Apps opt-out must be the only Apps override")
 	}
 	if strings.Contains(args, "fake-key") {
 		t.Fatal("secret leaked into process arguments")

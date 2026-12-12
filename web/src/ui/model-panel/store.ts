@@ -168,3 +168,61 @@ export function saveModelGroupRules(next: readonly ModelGroupRule[]): void {
 export function useModelGroupRules(): readonly ModelGroupRule[] {
   return useSyncExternalStore(subscribe, modelGroupRules, () => NO_RULES);
 }
+
+// ── hidden launchers in this browser for one machine (display-only, never deletes config) ──
+
+/** Storage key for launcher IDs hidden in this browser on one machine. */
+export const hiddenLaunchersKey = (scope: PanelScope, machineId: string, base = BASE) =>
+  `persona.modelPanel.${base}.${scope}.hiddenLaunchers.${encodeURIComponent(machineId)}`;
+
+const NO_HIDDEN: readonly string[] = [];
+
+function parseHiddenLaunchers(v: unknown): readonly string[] {
+  if (!Array.isArray(v)) return NO_HIDDEN;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of v) {
+    if (!str(item) || seen.has(item)) continue;
+    seen.add(item);
+    out.push(item);
+  }
+  return out.length ? out : NO_HIDDEN;
+}
+
+export function hiddenLaunchers(scope: PanelScope, machineId: string): readonly string[] {
+  if (!machineId) return NO_HIDDEN;
+  return readKey(hiddenLaunchersKey(scope, machineId), parseHiddenLaunchers, NO_HIDDEN) as readonly string[];
+}
+
+function saveHiddenLaunchers(scope: PanelScope, machineId: string, next: readonly string[]): void {
+  if (!machineId) return;
+  const clean = parseHiddenLaunchers(next);
+  writeKey(hiddenLaunchersKey(scope, machineId), clean.length ? JSON.stringify(clean) : null);
+}
+
+/** Browser- and machine-scoped hidden launcher IDs for the chat model picker (display-only, restorable). */
+export function useHiddenLaunchers(scope: PanelScope, machineId?: string) {
+  const id = machineId?.trim() ?? "";
+  const hidden = useSyncExternalStore(
+    subscribe,
+    () => (id ? hiddenLaunchers(scope, id) : NO_HIDDEN),
+    () => NO_HIDDEN,
+  );
+  return useMemo(() => ({
+    hidden,
+    hide: (providerId: string) => {
+      if (!id || !providerId) return;
+      const now = hiddenLaunchers(scope, id);
+      if (!now.includes(providerId)) saveHiddenLaunchers(scope, id, [...now, providerId]);
+    },
+    restore: (providerId: string) => {
+      if (!id || !providerId) return;
+      const now = hiddenLaunchers(scope, id);
+      if (now.includes(providerId)) saveHiddenLaunchers(scope, id, now.filter((x) => x !== providerId));
+    },
+    restoreAll: () => {
+      if (!id) return;
+      if (hiddenLaunchers(scope, id).length) saveHiddenLaunchers(scope, id, NO_HIDDEN);
+    },
+  }), [hidden, scope, id]);
+}

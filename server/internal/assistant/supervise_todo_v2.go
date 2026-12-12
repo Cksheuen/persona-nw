@@ -37,6 +37,6 @@ func (s *Service) todoV2WakeDigestEntry(ctx context.Context, g superviseSignal, 
 	if t.Supervision != nil {
 		e.DoneWhen = t.Supervision.DoneWhen
 	}
-	s.setEntryOrigin(ctx, t, web, &e)
+	s.setEntryTaskContext(ctx, t, web, &e)
 	return e, true, false
 }

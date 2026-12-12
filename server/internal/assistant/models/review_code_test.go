@@ -38,6 +38,13 @@ func newReviewCodeComponent(t *testing.T) (*Component, *reviewCodeHost) {
 	h.base.SetDevices(assistantwire.Device{ID: "server", Name: "Server", Online: true})
 	c := New(h)
 	c.SetModelsSecret(secretkey.New(filepath.Join(t.TempDir(), "key"))) // as the manager sets it: reading providers can open keys
+	// Listing providers starts background catalog reads that can write the key file: wait for them before the
+	// temporary directory above is removed (cleanups run last-registered first), as newComponentOn does.
+	liveComponents.add(c)
+	t.Cleanup(func() {
+		waitGatewayRefreshes(c)
+		liveComponents.remove(c)
+	})
 	c.discoveredAllowAll = true
 	c.ModelConfigRoutes()
 	return c, h

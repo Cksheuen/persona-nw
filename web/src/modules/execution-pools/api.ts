@@ -120,7 +120,8 @@ export interface ExecutionTopologyView {
   project_routes: ProjectRoute[];
 }
 
-export const executionPools = () => api<ExecutionPoolCatalogView>("/execution/pools");
+export const executionPools = (opts?: { dedupe?: boolean }) =>
+  api<ExecutionPoolCatalogView>("/execution/pools", opts?.dedupe === false ? { dedupe: false } : undefined);
 
 export const saveExecutionPool = (pool: ExecutionPoolConfig, revision?: number) =>
   api<{ ok: boolean; pool: ExecutionPoolConfig; revision: number }>(`/execution/pools/${enc(pool.id)}`, {

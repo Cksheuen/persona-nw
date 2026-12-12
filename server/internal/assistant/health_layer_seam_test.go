@@ -83,18 +83,18 @@ func TestHealthClaudeMDItemFlagsFollowSeam(t *testing.T) {
 	ctx := context.Background()
 
 	s.healthMod = nil
-	if got := s.healthClaudeMD(ctx, "server"); strings.Contains(got, "`health_intake`") || strings.Contains(got, "`health_strength`") {
+	if got := s.healthPrompt(ctx, "server").Render(); strings.Contains(got, "`health_intake`") || strings.Contains(got, "`health_strength`") {
 		t.Fatal("absent layer advertised a Health module tool in the health space prompt")
 	}
 
 	s.healthMod = &fakeHealthLayer{items: []string{"water", "strength"}}
-	got := s.healthClaudeMD(ctx, "server")
+	got := s.healthPrompt(ctx, "server").Render()
 	if !strings.Contains(got, "`health_intake`") || !strings.Contains(got, "`health_strength`") {
 		t.Fatalf("present layer's tools missing from the health space prompt: %s", got)
 	}
 
 	s.healthMod = &fakeHealthLayer{itemsErr: errors.New("read failed")}
-	if got := s.healthClaudeMD(ctx, "server"); strings.Contains(got, "`health_intake`") || strings.Contains(got, "`health_strength`") {
+	if got := s.healthPrompt(ctx, "server").Render(); strings.Contains(got, "`health_intake`") || strings.Contains(got, "`health_strength`") {
 		t.Fatal("an Items read failure left the module's tools in the health space prompt")
 	}
 }

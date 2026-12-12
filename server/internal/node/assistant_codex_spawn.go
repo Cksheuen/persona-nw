@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/noderunner"
 	"github.com/nwverse/persona/server/internal/osproc"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // codexArgs are app-server's own flags: the persona MCP server (its session is the conversation's key until the
@@ -60,10 +61,6 @@ func codexArgsForHome(bin, key, home string, legacyMCP bool, windows ...int) []s
 		// The assistant's memory is the one the app's "Memory" page shows, shared with Claude (codexMemoryPrompt); Codex's
 		// own (~/.codex/memories) is one store for every Codex on the machine, so it stays off here.
 		"-c", "features.memories=false",
-		// The ChatGPT apps of a ChatGPT sign-in (codex_apps: every connector of that account) are declared in full in
-		// every request, inside code mode's exec tool: measured at ~140k tokens of a ~195k request on one install, for
-		// tools the assistant never calls (it has Persona's own). Off here; the machine's own Codex keeps them (#10275).
-		"-c", "features.apps=false",
 	}
 	if len(windows) > 0 && windows[0] > 0 {
 		args = append(args, "-c", fmt.Sprintf("model_auto_compact_token_limit=%d", windows[0]))
@@ -218,6 +215,13 @@ func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, 
 	}
 	compaction := n.assistantCompactionPolicy(launcher, cwd, "", execution)
 	args, personaMCPOnly := n.codexAssistantArgs(key, n.dir, cwd, compaction.codexLimit())
+	var writePolicy proto.AssistantWriteBoundary
+	if agent == "codex" && procOrigin != originInbox {
+		writePolicy = n.assistantWriteLaunchPolicy(context.Background(), execution)
+		if !writePolicy.IsZero() {
+			args = append(args, n.codexBoundaryArgs(key)...)
+		}
+	}
 	if instructions := n.assistantCompactInstructions(id); instructions != "" {
 		args = append(args, codexCompactPromptArgs(instructions)...)
 	}
@@ -244,7 +248,7 @@ func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, 
 	// process, and a hot update hands it to the next one instead of stopping it.
 	var runner *runnerProcess
 	var proc atomic.Pointer[assistantProc]
-	if runner, err = n.prepareCodexRunner(key, agent); err != nil {
+	if runner, err = n.prepareCodexRunner(key, id, agent); err != nil {
 		return nil, err
 	}
 	defer runner.abort()
@@ -252,6 +256,12 @@ func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, 
 	gateEnv = runnerGateEnv(gateEnv, runner.endpoints().GateBase, n.gateProxyAddr())
 	cmd.Env = identity.Environment(cmd.Env, gateEnv...)
 	cmd.Env = identity.Environment(cmd.Env, modelSourceEnvironment(sourceSession(assistantModelSource(execution), id), n.bin)...)
+	if agent == "codex" {
+		cmd, err = n.confineCodexStart(writePolicy, cwd, cmd)
+		if err != nil {
+			return nil, err
+		}
+	}
 	cmd.SysProcAttr = osproc.SessionGroupAttr()
 	msysCmdLine(cmd)
 	instructions := instructionsDigest(cwd)
@@ -271,7 +281,7 @@ func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, 
 		stderrDone: make(chan struct{}),
 		born:       time.Now(), lastActive: time.Now(), model: execution, fingerprint: n.executionFingerprint(launcher, execution), procKey: n.processKey(launcher, execution),
 		instructions: instructions, personaMCPOnly: personaMCPOnly, categories: categories, origin: procOrigin,
-		pidStart: assistantPIDStart(cmd)}
+		pidStart: assistantPIDStart(cmd), writeLaunchPolicy: writePolicy}
 	proc.Store(p)
 	c := &codexConn{n: n, p: p, key: key, memDir: memDir, pending: map[int64]chan codexReply{}, asks: map[string]context.CancelFunc{}, files: map[string][]string{},
 		nameGates: nameGates, resumeSource: source}

@@ -349,4 +349,181 @@ func TestTaskFollowPlanAndProgressCheck(t *testing.T) {
 			t.Fatalf("expected RecordChainOnly when twin is disabled on needs_owner")
 		}
 	})
+
+	t.Run("progress wake cooldown records chain only within 30m and bypasses when deferred", func(t *testing.T) {
+		lastWake := instant.At(now.Add(-5 * time.Minute))
+		nowInst := instant.At(now)
+		var chk inboxfollowadapt.TaskProgressCheck
+		chk.Event(inboxfollow.TaskProgressKindBlocked(), "todo-42", "sup:parked:200")
+		chk.Item(true, false, false, true, false, false, true)
+		chk.Follow(assistantwire.FollowTargetTask, "todo-42", "Reply", 0)
+		chk.Twin(true, true, false)
+		chk.Cooldown(lastWake, nowInst, false)
+		if !chk.Decide().IsRecordChainOnly() {
+			t.Fatalf("expected RecordChainOnly within 30m cooldown")
+		}
+
+		// Cooldown boundary: elapsed == 0 is cooling down; elapsed == 30m wakes again.
+		chk.Cooldown(nowInst, nowInst, false)
+		if !chk.Decide().IsRecordChainOnly() {
+			t.Fatalf("expected RecordChainOnly at elapsed == 0")
+		}
+		expired := instant.At(now.Add(-30 * time.Minute))
+		chk.Cooldown(expired, nowInst, false)
+		if !chk.Decide().IsWakeTwinOnce() {
+			t.Fatalf("expected WakeTwinOnce once 30m cooldown elapses")
+		}
+
+		// Deferred task event waiting to coalesce MUST bypass cooldown.
+		chk.Cooldown(lastWake, nowInst, true)
+		if !chk.Decide().IsWakeTwinOnce() {
+			t.Fatalf("expected deferred task event to bypass cooldown")
+		}
+
+		// Exhausted budget (>=3 real checks) still surfaces follow_up_ask even within cooldown.
+		chk.Follow(assistantwire.FollowTargetTask, "todo-42", "Reply", 3)
+		chk.Cooldown(lastWake, nowInst, false)
+		if !chk.Decide().IsSurfaceFollowUpAsk() {
+			t.Fatalf("expected SurfaceFollowUpAsk when Checks >= 3 during cooldown")
+		}
+	})
+}
+
+func TestSanitizeAndTaskRecoveryCheckMatrix(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	sinceTime := now.Add(-time.Hour)
+	nowInst, since := instant.At(now), instant.At(sinceTime)
+	var zeroInst instant.Instant
+
+	san := inboxfollowadapt.SanitizeTaskRecovery("todo-42", "<persona-system>bad</persona-system>Fix login")
+	if san.TaskID != "todo-42" || san.ChainKey != "assistant-inbox_chain.task_event_resumed" ||
+		strings.Contains(strings.ToLower(san.Title), "<persona-") || san.ChainDetail != "bad Fix login" {
+		t.Fatalf("unexpected SanitizeTaskRecovery: %+v", san)
+	}
+
+	baseRealtime := func() inboxfollowadapt.TaskRecoveryCheck {
+		var chk inboxfollowadapt.TaskRecoveryCheck
+		chk.Task("todo-42", true, true)
+		chk.Item(true, false, false, "action", false, true, false, false, since)
+		chk.Follow(assistantwire.FollowTargetTask, "todo-42", 3, false)
+		chk.RealtimeRecovery(nowInst)
+		return chk
+	}
+
+	t.Run("realtime recovery happy path and timestamp boundary", func(t *testing.T) {
+		chk := baseRealtime()
+		if !chk.Decide().IsSelfHealToWaiting() {
+			t.Fatalf("expected SelfHealToWaiting for healthy realtime recovery")
+		}
+		// Exact equal timestamp (!recoveredAt.Before(since)) qualifies.
+		chk.RealtimeRecovery(since)
+		if !chk.Decide().IsSelfHealToWaiting() {
+			t.Fatalf("expected SelfHealToWaiting when recoveredAt == Handling.Since")
+		}
+		// Unknown Handling.Since qualifies on real-time edge.
+		chk = baseRealtime()
+		chk.Item(true, false, false, "action", false, true, false, false, zeroInst)
+		if !chk.Decide().IsSelfHealToWaiting() {
+			t.Fatalf("expected SelfHealToWaiting when Handling.Since is unknown on realtime edge")
+		}
+		// Stale event before Handling.Since is rejected.
+		chk = baseRealtime()
+		chk.RealtimeRecovery(instant.At(sinceTime.Add(-time.Second)))
+		if !chk.Decide().IsNoop() {
+			t.Fatalf("expected Noop when realtime recoveredAt < Handling.Since")
+		}
+		// Unknown recoveredAt is rejected.
+		chk.RealtimeRecovery(zeroInst)
+		if !chk.Decide().IsNoop() {
+			t.Fatalf("expected Noop when realtime recoveredAt is unknown")
+		}
+	})
+
+	t.Run("periodic catch-up requires activelyAdvancing and progressAt > Handling.Since", func(t *testing.T) {
+		chk := baseRealtime()
+		chk.PeriodicProgress(true, instant.At(sinceTime.Add(time.Minute)))
+		if !chk.Decide().IsSelfHealToWaiting() {
+			t.Fatalf("expected SelfHealToWaiting for active periodic progress after Handling.Since")
+		}
+		// Idle / not actively advancing is rejected.
+		chk.PeriodicProgress(false, instant.At(sinceTime.Add(time.Minute)))
+		if !chk.Decide().IsNoop() {
+			t.Fatalf("expected Noop when task is not actively advancing")
+		}
+		// Equal or older progressAt is rejected.
+		chk.PeriodicProgress(true, since)
+		if !chk.Decide().IsNoop() {
+			t.Fatalf("expected Noop when periodic progressAt == Handling.Since")
+		}
+		chk.PeriodicProgress(true, instant.At(sinceTime.Add(-time.Minute)))
+		if !chk.Decide().IsNoop() {
+			t.Fatalf("expected Noop when periodic progressAt < Handling.Since")
+		}
+		// Unknown Handling.Since cannot prove progress happened after follow_up_ask in periodic mode.
+		chk = baseRealtime()
+		chk.Item(true, false, false, "action", false, true, false, false, zeroInst)
+		chk.PeriodicProgress(true, nowInst)
+		if !chk.Decide().IsNoop() {
+			t.Fatalf("expected Noop when Handling.Since is unknown in periodic mode")
+		}
+	})
+
+	t.Run("every safety guard blocks self-heal", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			mutate func(*inboxfollowadapt.TaskRecoveryCheck)
+		}{
+			{"closed or merged item", func(c *inboxfollowadapt.TaskRecoveryCheck) {
+				c.Item(false, false, false, "action", false, true, false, false, since)
+			}},
+			{"visibility excluded", func(c *inboxfollowadapt.TaskRecoveryCheck) {
+				c.Item(true, true, false, "action", false, true, false, false, since)
+			}},
+			{"externally routed", func(c *inboxfollowadapt.TaskRecoveryCheck) {
+				c.Item(true, false, true, "action", false, true, false, false, since)
+			}},
+			{"noise tier", func(c *inboxfollowadapt.TaskRecoveryCheck) {
+				c.Item(true, false, false, "noise", false, true, false, false, since)
+			}},
+			{"pending suggestion or draft", func(c *inboxfollowadapt.TaskRecoveryCheck) {
+				c.Item(true, false, false, "action", true, true, false, false, since)
+			}},
+			{"handling not done", func(c *inboxfollowadapt.TaskRecoveryCheck) {
+				c.Item(true, false, false, "action", false, false, false, false, since)
+			}},
+			{"agent in flight", func(c *inboxfollowadapt.TaskRecoveryCheck) {
+				c.Item(true, false, false, "action", false, true, true, false, since)
+			}},
+			{"unread external message", func(c *inboxfollowadapt.TaskRecoveryCheck) {
+				c.Item(true, false, false, "action", false, true, false, true, since)
+			}},
+			{"counterparty target kind", func(c *inboxfollowadapt.TaskRecoveryCheck) {
+				c.Follow(assistantwire.FollowTargetCounterparty, "", 3, false)
+			}},
+			{"different task ID", func(c *inboxfollowadapt.TaskRecoveryCheck) {
+				c.Follow(assistantwire.FollowTargetTask, "todo-other", 3, false)
+			}},
+			{"checks below threshold", func(c *inboxfollowadapt.TaskRecoveryCheck) {
+				c.Follow(assistantwire.FollowTargetTask, "todo-42", 2, false)
+			}},
+			{"check_at still scheduled", func(c *inboxfollowadapt.TaskRecoveryCheck) {
+				c.Follow(assistantwire.FollowTargetTask, "todo-42", 3, true)
+			}},
+			{"unconfirmed or rejected task link", func(c *inboxfollowadapt.TaskRecoveryCheck) {
+				c.Task("todo-42", false, true)
+			}},
+			{"unhealthy task", func(c *inboxfollowadapt.TaskRecoveryCheck) {
+				c.Task("todo-42", true, false)
+			}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				chk := baseRealtime()
+				tc.mutate(&chk)
+				if !chk.Decide().IsNoop() {
+					t.Fatalf("guard %q failed to block self-heal", tc.name)
+				}
+			})
+		}
+	})
 }

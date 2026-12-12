@@ -1,4 +1,5 @@
 {
+  "condition_cleared": "Condition cleared; owner review is still required.",
   "acceptance_recheck_stale": "Read the latest supervisor review request and include its delivery_review_key before accepting.",
   "manual_terminal_resume": "Open the Agent’s terminal and use Resume there. The decision is still open.",
   "title": "Task progress: {n}",
@@ -97,10 +98,10 @@
   "live_held_off": "deployed, off by default",
   "goal_summary": "{title}: {tasks}",
   "pr_checks_pending": "Pull request checks are running",
-  "deploy_gate_out": "Waiting for deploy: the running hub ({hub}) does not contain merge {merge} yet",
+  "deploy_gate_out": "Waiting for deploy: the running Persona server ({hub}) does not contain merge {merge} yet",
   "deploy_gate_unmerged": "The PR is not merged, so it is not deployed",
-  "deploy_gate_unknown": "Deploy not confirmed: cannot tell whether the running hub has this merge",
-  "deploy_gate_not_in": "Waiting for deploy: the running hub ({hub}) does not have this PR's merge yet",
+  "deploy_gate_unknown": "Deploy not confirmed: cannot tell whether the running Persona server has this merge",
+  "deploy_gate_not_in": "Waiting for deploy: the running Persona server ({hub}) does not have this PR's merge yet",
   "leader_reached": "Reached: {task}",
   "leader_decision": "Needs your decision: {task}",
   "leader_decision_why": "Needs your decision: {task}. {why}",
@@ -120,6 +121,7 @@
   "decision_from_hub": "Started by Persona itself on {date}, in {where}",
   "decision_stands": "Now: {stands}",
   "decision_option": "{n}. {label}: {leads_to}",
+  "decision_executes": "Authorizes continuing with write access in default mode.",
   "decision_option_short": "{n}. {label}",
   "decision_option_recommended": "{n}. Recommended: {label} — {leads_to}",
   "decision_option_recommended_short": "{n}. Recommended: {label}",
@@ -144,6 +146,7 @@
   "decision_visual_screenshot_default": "Screenshot {n}",
   "decision_visual_screenshot_fallback_link": "Image preview unavailable in card — open link: {link}",
   "decision_visual_screenshot_unavailable": "Image preview unavailable (open task to inspect)",
+  "decision_visual_screenshot_unavailable_badge": "Image unavailable",
   "decision_visual_links_heading": "**Previews & recordings**",
   "decision_visual_link_kind_preview": "Preview",
   "decision_visual_link_kind_recording": "Recording",
@@ -173,6 +176,8 @@
   "park_delay_now": "Do it now",
   "park_delay_now_leads": "No park is recorded and the supervisor is woken immediately to continue the task.",
   "park_delay_cost": "Waiting can delay work the supervisor or its Agent could still advance.",
+  "park_delay_reason_past_due": "The supervisor wants to postpone it until {when}. Reason: {reason}. That is after the task's due time ({due}). Without your answer it is not parked.",
+  "park_delay_agree_cost": "Until you answer, the task is neither parked nor continued.",
   "decision_response_decide_yourself": "You decide",
   "decision_response_not_what_i_asked": "This isn't what I asked for",
   "decision_response_explain_first": "Tell me the background first",
@@ -244,5 +249,5 @@
   "accept_delivery_changed": "The delivery record changed after review. Pass is paused for supervisor re-review; see the card for request status.",
   "accept_round_changed": "This verification round changed. Refresh the task and use its latest Pass button.",
   "answer_recorded": "Your answer “{answer}” is already recorded; only it can be sent again.",
-  "accept_store_unavailable": "Your approval could not be saved. Please try again shortly; if it keeps failing, share the task with the hub administrator."
+  "accept_store_unavailable": "Your approval could not be saved. Please try again shortly; if it keeps failing, share the task with the person who manages this Persona server."
 }

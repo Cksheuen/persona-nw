@@ -8,18 +8,68 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 const fullReport = "Super Relay 新空间加模型做完了：PR https://github.com/o/r/pull/77 已合并，已部署，接口实测返回新模型列表。"
+
+func TestSupervisedProviderFailureNotifiesSupervisorOnce(t *testing.T) {
+	s, f, todo := newSupervisedService(t)
+	const failure = "Please run /login · API Error: 403 Forbidden"
+	f.setItems(text("assistant", failure))
+	agentTurn(s, f, proto.StatusWorking, "", 0)
+	waitFor(t, "the worker starts", func() bool { return !workMark(s, todo.ID).IsZero() })
+	s.fleet.rep.mu.Lock()
+	if s.fleet.rep.links == nil {
+		s.fleet.rep.links = map[[2]string]assistantwire.TodoLink{}
+	}
+	s.fleet.rep.links[[2]string{"box", "s1"}] = assistantwire.TodoLink{TodoID: todo.ID, Supervised: true}
+	s.fleet.rep.mu.Unlock()
+	rows := s.decorateInventory("box", []proto.Session{{SessionID: "s1", Status: proto.StatusBlocked,
+		LastText: failure, UpdatedAt: time.Now()}}, false)
+	if row := rows[0]; row.State == proto.StateNeedsYou || row.AwaitsReply || row.TurnError == "" || row.Status != proto.StatusDone {
+		t.Fatalf("provider failure projected as user action: %+v", row)
+	}
+	f.setSessions("box", rows...)
+	s.taskTurnEnded(t.Context(), "box", "s1")
+	waitFor(t, "the supervisor's failure signal", func() bool {
+		return signalled(s, f, todo.ID, sigInterrupted, "403 Forbidden")
+	})
+	sweeps(t, s, todo.ID, 2)
+	if signalled(s, f, todo.ID, sigNeedsYou, "") {
+		t.Fatal("provider failure requested user input")
+	}
+	waitFor(t, "one supervisor notice", func() bool { return len(f.notices()) == 1 })
+	feed, err := s.rawFeed(t.Context(), todo.Origin, todo.CreatedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var receipts int
+	for _, item := range feed {
+		if body, ok := interruptedBody(item); ok {
+			receipts++
+			if body.Summary == "" || strings.Contains(body.Summary, "/login") {
+				t.Fatalf("unexpected user-facing summary: %q", body.Summary)
+			}
+		}
+	}
+	if receipts != 1 {
+		t.Fatalf("interruption receipts = %d, want 1", receipts)
+	}
+	if f.judged != 0 {
+		t.Fatalf("model errors must not be judged as task replies: %d calls", f.judged)
+	}
+}
 
 // A replay of #3111's first case: the task's agent reported the work done; the user then asked it in its terminal
 // "好了吗？" and it answered "好了，全部完成。" and stopped. The judge is given the earlier report with the short
@@ -112,7 +162,7 @@ func TestSupervisedUnjudgedSaysTheJudgeHasNoModel(t *testing.T) {
 	agentTurn(s, f, proto.StatusDone, fullReport, 0)
 	waitFor(t, "the supervisor's message", func() bool { return len(f.notices()) == 1 })
 	n := entryLine(f.notices()[0])
-	if !strings.Contains(n, "signal=unjudged") || !strings.Contains(n, "（判定模型未配置）") || strings.Contains(n, "判定模型出错") {
+	if !strings.Contains(n, "signal=unjudged") || !strings.Contains(n, "判定模型未配置") || strings.Contains(n, "判定模型出错") {
 		t.Fatalf("no model for the judge:\n%s", n)
 	}
 }
@@ -219,19 +269,6 @@ func stopSignals(s *Service, id string) string {
 	return ""
 }
 
-func TestSplitLastTurn(t *testing.T) {
-	q := text("user", "排队的")
-	q.Queued = true
-	items := []proto.Item{text("user", "做 A"), text("assistant", "A 做完了"), text("user", "好了吗？"), q, text("assistant", "好了")}
-	earlier, last := splitLastTurn(items)
-	if len(earlier) != 2 || len(last) != 3 {
-		t.Fatalf("earlier %d, last %d", len(earlier), len(last))
-	}
-	if earlier, last := splitLastTurn(items[:2]); earlier != nil || len(last) != 2 {
-		t.Fatalf("one turn: %v / %v", earlier, last)
-	}
-}
-
 // A side turn (a peer's message, another conversation) never brings the earlier report along: only the user's own
 // follow-up in the task's session does (#3111).
 func TestEarlierReportNotForSideTurns(t *testing.T) {
@@ -316,6 +353,10 @@ func TestSupervisedJudgeServiceErrorRetriesThenReportsOnce(t *testing.T) {
 	s, f, todo := newSupervisedService(t)
 	f.judge = "not-json" // a 200 reply that cannot be parsed as a judgment
 	startJudgeRecovery(t, s, f, todo, "the work is finished")
+	if !s.noteProgress(t.Context(), todo.ID, TaskProgress{Kind: upReportDone, At: time.Now(), Text: "Saved completion report",
+		Evidence: []string{"Test suite passed"}}) {
+		t.Fatal("completion report was not saved")
+	}
 	if got := f.judged; got != 2 {
 		t.Fatalf("the initial pass made %d calls, want the existing immediate retry (2)", got)
 	}
@@ -333,10 +374,105 @@ func TestSupervisedJudgeServiceErrorRetriesThenReportsOnce(t *testing.T) {
 	if !strings.Contains(n, "signal=unjudged") || !strings.Contains(n, "判定服务出错（自动重判 4 次仍失败）") {
 		t.Fatalf("the exhausted signal does not name the service failure and retries:\n%s", n)
 	}
+	if notice := f.notices()[0]; !strings.Contains(notice, "Saved completion report") || !strings.Contains(notice, "Test suite passed") {
+		t.Fatalf("fallback omitted the saved report or evidence:\n%s", notice)
+	}
 	before := f.judged
 	stillTurns(t, "no duplicate after exhaustion", turnCounts{receipts: 1, judgments: 6, messages: 1}, s, todo.ID, f)
 	if f.judged != before {
 		t.Fatalf("the exhausted turn was judged again: %d → %d", before, f.judged)
+	}
+}
+
+func TestSupervisedJudgeRecoversAfterFallback(t *testing.T) {
+	fastJudgeRetry(t)
+	shortTurnRetries(t, 0)
+	s, f, todo := newSupervisedService(t)
+	f.judge = "not-json"
+	startJudgeRecovery(t, s, f, todo, "the work is finished")
+	sweeps(t, s, todo.ID, taskDoneDeferredRetries)
+	waitFor(t, "the fallback was told", func() bool { return len(f.notices()) == 1 })
+	e, ok := s.turnOf(t.Context(), todo.ID)
+	if !ok || e.Judged == nil || e.Judged.RetryAt.IsZero() {
+		t.Fatalf("missing recovery schedule: %+v", e.Judged)
+	}
+	// A failed background probe preserves the fallback and schedules the next probe.
+	advanceJudgeRecovery(t, s, todo)
+	e, _ = s.turnOf(t.Context(), todo.ID)
+	if e.Judged == nil || e.Judged.Err == "" || e.Signal == nil || e.Signal.Told == nil || len(f.notices()) != 1 {
+		t.Fatalf("probe replaced the fallback: %+v", e)
+	}
+	f.mu.Lock()
+	f.judge = `{"verdict":"done","reason":"verified"}`
+	f.mu.Unlock()
+	advanceJudgeRecovery(t, s, todo)
+	waitFor(t, "recovered judgment", func() bool { return todoNow(s, todo.ID).Supervision.State == reviewPending })
+	e, _ = s.turnOf(t.Context(), todo.ID)
+	if e.Judged == nil || !e.Judged.RetryAt.IsZero() || e.Judged.Check.Verdict != verdictDone {
+		t.Fatalf("recovery did not replace the failed judgment: %+v", e.Judged)
+	}
+}
+
+func advanceJudgeRecovery(t *testing.T, s *Service, todo Todo) {
+	t.Helper()
+	b := &s.tasks.turns
+	b.mu.Lock()
+	e := b.doc.Turns[todo.ID]
+	j := *e.Judged
+	j.RetryAt = time.Now().Add(-time.Minute)
+	e.Judged = &j
+	b.doc.Turns[todo.ID] = e
+	b.mu.Unlock()
+	sweeps(t, s, todo.ID, 1)
+}
+
+func TestMissingReplyKeepsSavedCompletionEvidence(t *testing.T) {
+	s, _, todo := newSupervisedService(t)
+	ctx := t.Context()
+	work := time.Now().Add(-time.Minute)
+	if !s.noteProgress(ctx, todo.ID, TaskProgress{Kind: upReportDone, At: time.Now(), Text: "Saved completion report",
+		Evidence: []string{"Test suite passed"}}) {
+		t.Fatal("completion report was not saved")
+	}
+	check, _ := taskDoneWithoutModel(nil, false, false, false)
+	s.superviseJudged(ctx, todo, work, check, nil)
+	g := superviseSignal{Todo: todo.ID, Kind: sigUnjudged, Key: work.UTC().Format(time.RFC3339Nano)}
+	entry, ok := s.digestEntry(ctx, g, "")
+	if !ok || entry.Said != "Saved completion report" || !slices.Contains(entry.Evidence, "Test suite passed") {
+		t.Fatalf("missing evidence in supervisor entry: %+v", entry)
+	}
+	if check.reasonKey != checkReasonNoReply {
+		t.Fatalf("missing reply got %q", check.reasonKey)
+	}
+	if _, err := s.appendFeed(ctx, todo.Supervision.Supervisor, feedReport, todo.ID,
+		reportBody{Kind: upReportDone, Text: "Durable completion report", Evidence: []string{"Persisted artifact"}}); err != nil {
+		t.Fatal(err)
+	}
+	s.clearDoneProgress(ctx, todo.ID)
+	entry, ok = s.digestEntry(ctx, g, "")
+	if !ok || entry.Said != "Durable completion report" || !slices.Contains(entry.Evidence, "Persisted artifact") {
+		t.Fatalf("missing durable report in supervisor entry: %+v", entry)
+	}
+}
+
+func TestFailedJudgmentRecoveryRespectsSupervisorReview(t *testing.T) {
+	fastJudgeRetry(t)
+	shortTurnRetries(t, 0)
+	s, f, todo := newSupervisedService(t)
+	f.judge = "not-json"
+	startJudgeRecovery(t, s, f, todo, "the work is finished")
+	sweeps(t, s, todo.ID, taskDoneDeferredRetries)
+	waitFor(t, "the fallback was told", func() bool { return len(f.notices()) == 1 })
+	if _, _, err := s.updateSupervision(t.Context(), todo.ID, func(v *Supervision) bool {
+		v.State = reviewUserCheck
+		v.Reviews = append(v.Reviews, TaskReview{At: time.Now(), Verdict: reviewAccepted, UserCheck: true})
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	advanceJudgeRecovery(t, s, todo)
+	if f.judged != 2+taskDoneDeferredRetries || todoNow(s, todo.ID).Supervision.State != reviewUserCheck {
+		t.Fatalf("recovery interfered with manual review: calls=%d", f.judged)
 	}
 }
 

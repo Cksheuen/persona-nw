@@ -179,6 +179,9 @@ export function ProgressTaskRow({ card, conversation, activity, countsOpen, supe
   const blocked = ["needs_you", "interrupted", "usage_limit", "failed"].includes(state) || (!finished && todo?.supervision?.progress?.kind === "blocked");
   const childSteps = steps?.steps;
   const ownMeter = taskMeter(todo, task?.lead);
+  // a report says the step its Agent is on; without one, the count is its Agent's checklist, which counts the items done
+  // (docs/integrations/agent-goal.md "Plan"): each is worded for what it counts
+  const checklistMeter = !!ownMeter && !taskMeter(todo);
   const meter: TaskMeter | undefined = childSteps?.length
     ? { source: "children", value: childSteps.filter((step) => step.state === "done").length, total: childSteps.length }
     : ownMeter ?? (todo && steps ? taskSubtaskMeter(todo, []) : undefined);
@@ -258,13 +261,19 @@ export function ProgressTaskRow({ card, conversation, activity, countsOpen, supe
   const shownMeter = !finished && state !== "cancelled" ? meter : undefined;
   // the count is said once, on this line (#24551): a report that already leads with its step ("Step 2/4 · …",
   // lib/supervision reportLine) keeps its own; otherwise the count leads what the line says
-  const meterLabel = shownMeter ? taskMeterLabel(shownMeter.source, shownMeter.value, shownMeter.total) : undefined;
+  const countsChecklist = checklistMeter && shownMeter === ownMeter;
+  const meterLabel = shownMeter ? taskMeterLabel(countsChecklist ? "checklist" : shownMeter.source, shownMeter.value, shownMeter.total) : undefined;
   const lineHasCount = shownMeter?.source === "steps" && detail === progressText && !!progress?.step && !!progress?.steps;
-  const line = meterLabel && !lineHasCount ? [meterLabel, detail].filter(Boolean).join(" · ") : detail;
+  // after a checklist's count, the item under way (the hub's line for it, `plan.current`) says which step the work is
+  // at, before what the line says; it is the line's part that is cut when the row is narrow
+  const current = countsChecklist && !lineHasCount ? task?.lead?.plan?.current?.trim() || undefined : undefined;
+  const rest = current && detail === current ? undefined : detail;
+  const line = meterLabel && !lineHasCount ? [meterLabel, current, rest].filter(Boolean).join(" · ") : detail;
+  const stepLine = meterLabel && current ? { count: meterLabel, title: current, rest } : undefined;
   const lineNamesPR = inFinished && pr && prNumber && line && lineNamesPullRequest(line, pr, prNumber);
   const prLabel = prNumber && !lineNamesPR ? t("assistant-tasks.progress_pr", { number: prNumber }) : undefined;
   const sourceTodo = todo && taskSourceId(todo, conversation) ? todo : undefined;
-  const subtitle = !reporting && (todo?.wait == null || liveWork || activeSubtask) && <Suspense fallback={null}><TaskActivityDetail activity={liveWork} detail={line} pr={prLabel} todo={todo?.wait == null && active && todo?.supervision?.parked?.waiting_on === "date" ? todo : undefined} /></Suspense>;
+  const subtitle = !reporting && (todo?.wait == null || liveWork || activeSubtask) && <Suspense fallback={null}><TaskActivityDetail activity={liveWork} detail={line} step={stepLine} pr={prLabel} todo={todo?.wait == null && active && todo?.supervision?.parked?.waiting_on === "date" ? todo : undefined} /></Suspense>;
   const stateLabel = isNew ? stateName("just_finished") : rowIsFinished
     ? accepted ? t("assistant-tasks.review_accepted") : state === "cancelled" ? t("assistant-tasks.review_cancelled") : stateName("done")
     : reporting ? stateName("waiting") : reviewing ? t("assistant-tasks.review_supervisor") : task?.supervisorLabel ??
@@ -303,7 +312,7 @@ export function ProgressTaskRow({ card, conversation, activity, countsOpen, supe
         <Suspense fallback={null}><TaskSourceLabel todo={sourceTodo} conversation={conversation} className={SOURCE_NARROW} /></Suspense>
         <div className="min-w-0 flex-1">{subtitle}</div>
       </div> : subtitle}
-      below={shownMeter && <TaskProgressMeter meter={shownMeter} blocked={blocked} title={title} labelled={!subtitle} />}
+      below={shownMeter && meterLabel && <TaskProgressMeter meter={shownMeter} label={meterLabel} blocked={blocked} title={title} labelled={!subtitle} />}
       stateAttrs={{ "data-task-status": isNew ? "just_finished" : rowIsFinished ? "done" : reviewing ? "review" : agentKey, "data-task-wait": !isNew && agentKey === "waiting" ? task?.wait ?? "unknown" : undefined }}
       stateClass={isNew ? "text-green" : rowIsFinished || reviewing ? "text-ink-2" : agentRowTone(agentKey, task?.wait)}
       state={stateLabel}
@@ -335,16 +344,18 @@ export function ProgressTaskRow({ card, conversation, activity, countsOpen, supe
   );
 }
 
-export function taskMeterLabel(source: TaskMeter["source"], value: number, total: number): string {
-  return source === "children"
-    ? t("assistant-tasks.progress_subtasks", { value, total })
+/** A row's count in words: its subtasks done ("Subtasks 1/3"), the step its Agent's report says it is on ("Step 2/4"),
+ *  or the items its Agent's checklist has done ("1/8 done"). */
+export function taskMeterLabel(source: TaskMeter["source"] | "checklist", value: number, total: number): string {
+  return source === "children" ? t("assistant-tasks.progress_subtasks", { value, total })
+    : source === "checklist" ? t("assistant-tasks.progress_done", { value, total })
     : t("assistant-tasks.progress_steps", { value, total });
 }
 
 /** The task row's bar, with a larger hover target. Its count is said once, on the row's line above it (#24551), so
- *  the bar keeps it for hover and screen readers; `labelled`: a row with no such line says it beside the bar. */
-function TaskProgressMeter({ meter: { value, total, source }, blocked, title, labelled }: { meter: TaskMeter; blocked: boolean | undefined; title: string; labelled: boolean }) {
-  const label = taskMeterLabel(source, value, total);
+ *  the bar keeps it (`label`, as the line words it) for hover and screen readers; `labelled`: a row with no such line
+ *  says it beside the bar. */
+function TaskProgressMeter({ meter: { value, total }, label, blocked, title, labelled }: { meter: TaskMeter; label: string; blocked: boolean | undefined; title: string; labelled: boolean }) {
   return (
     <div className="mt-1.5 flex items-center gap-2" title={label}>
       <div role="progressbar" aria-label={title} aria-valuemin={0} aria-valuemax={total} aria-valuenow={value} aria-valuetext={label} className="task-count-meter min-w-0 flex-1 overflow-hidden rounded-full bg-field">

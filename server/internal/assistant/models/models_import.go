@@ -753,7 +753,7 @@ func (c *Component) PickerDefault(ctx context.Context, r *http.Request, picker [
 		purpose = "agent.new"
 	}
 	if purpose == "task" && r.PathValue("mid") != "" {
-		if b, err := c.host.TaskModelBaseline(ctx, r.PathValue("mid")); err == nil {
+		if b, err := c.modelEvaluator(ctx).taskBaseline(r.PathValue("mid"), nil); err == nil {
 			return launcherPickerBinding(b)
 		}
 	}

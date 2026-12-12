@@ -31,7 +31,7 @@ var guidedHardLines = []string{"购买域名", "付费升级", "续费服务器"
 var plainPhrases = []string{"refactor the parser", "整理笔记", "add unit tests for autopull", "fix the flaky test"} // i18n-ignore: classifier fixtures
 
 func TestRiskPhraseForPolicyKeepsGuidedAndModelLed(t *testing.T) {
-	for _, policy := range []string{"", settings.OrchestrationGuided, settings.OrchestrationModelLed, "unknown_future_value"} {
+	for _, policy := range []string{"", settings.OrchestrationGuided, settings.LegacyOrchestrationModelLed, "unknown_future_value"} {
 		if RiskPhraseForPolicy(policy) != ExternalOrRiskPhrase {
 			t.Fatalf("%q does not use ExternalOrRiskPhrase", policy)
 		}
@@ -97,7 +97,7 @@ func TestAutonomousRiskPhraseEnglishMoneyVerbs(t *testing.T) {
 			t.Errorf("autonomous stopped routine %q", text)
 		}
 	}
-	for _, policy := range []string{settings.OrchestrationGuided, settings.OrchestrationModelLed} {
+	for _, policy := range []string{settings.OrchestrationGuided, settings.LegacyOrchestrationModelLed} {
 		for _, text := range append(append([]string{}, money...), "topic branch cleanup", "fix the payload parser") {
 			if MatchesRiskPhrase(policy, text) != ExternalOrRiskPhrase.MatchString(text) {
 				t.Errorf("%q no longer follows ExternalOrRiskPhrase on %q", policy, text)

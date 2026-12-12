@@ -34,6 +34,7 @@ import (
 	"github.com/nwverse/persona/server/internal/runtimepkg"
 	"github.com/nwverse/persona/server/internal/scriptcli"
 	"github.com/nwverse/persona/server/internal/toolcli"
+	"github.com/nwverse/persona/server/internal/writeboundary/ossandbox"
 )
 
 // Build is what the program was built as (its -X flags).
@@ -95,6 +96,9 @@ func Run(ctx context.Context, stop func(), args []string, b Build) (handled bool
 		return true, resourceCommand(ctx, rest)
 	case "gate":
 		os.Exit(gateCommand(ctx, rest, os.Stdin, os.Stdout, os.Stderr))
+	case ossandbox.Command:
+		stop()
+		return true, ossandbox.Run(rest)
 	case sandbox.AgentExecCommand:
 		stop()
 		return true, sandbox.RunAgentExec(rest)
@@ -108,6 +112,8 @@ func Run(ctx context.Context, stop func(), args []string, b Build) (handled bool
 		nodeclient.RunHook(ctx, rest, os.Stdin, os.Stdout)
 	case "agy": // agy with a language-server token the node can read, for a terminal no engine runs (agy.go)
 		return true, runAgy(stop, rest)
+	case nodeclient.CodexBoundaryCommand:
+		nodeclient.RunCodexBoundary(ctx, rest, os.Stdin, os.Stdout)
 	case node.CodexHookCommand:
 		node.RunCodexHook(ctx, rest, os.Stdin, os.Getenv)
 	case "launch": // a launcher kept in Settings › Models: its settings from the local node, then claude (docs/integrations/launchers.md)
@@ -211,8 +217,12 @@ func runNode(ctx context.Context, args []string, b Build) error {
 			return err
 		case "agy-hooks": // Persona's entries in the Antigravity CLI's hooks file (node/agyhooks.go)
 			return node.AgyHooksCommand(args[1:], os.Stdout)
+		case "agy-profile":
+			return runAgyProfile(ctx, args[1:], os.Stdin, os.Stdout)
 		case "agy-desktop-mcp": // Persona's scoped MCP entry in Antigravity's mcp_config.json (node/agy_desktop_mcp.go)
 			return node.AgyDesktopMCPCommand(args[1:], os.Stdout)
+		case "cursor-hooks": // Persona's entries in the Cursor CLI's hooks file (node/cursorhooks.go)
+			return node.CursorHooksCommand(args[1:], os.Stdout)
 		case "reset-uid":
 			if err := noExtraArgs("reset-uid", args[1:]); err != nil {
 				exitNodeUsage(err)

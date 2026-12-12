@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
 	"time"
 
@@ -15,11 +16,8 @@ import (
 // It is a var so tests can shorten the bounded wait.
 var runnerRetireWait = 15 * time.Second
 
-// runnerSlotTable is the single per-conversation launch gate for runner-hosted processes in this node process. It
-// replaces the old ownedRunners sync.Map that only stored a presence marker: the slot now names the live
-// *runnerProcess so a replacement can wait for its retirement instead of racing it and returning the uncoded
-// "runner conversation still running" sentinel. Every stop/reap/retire-cache path reaches a replacement through
-// acquireRunnerSlot, so the wait cannot be bypassed by a call-site patch.
+// runnerSlotTable tracks the runner that owns each launch slot in this process.
+// An app-server's slot follows its session even when the hosted runner name changes.
 type runnerSlotTable struct {
 	mu    sync.Mutex
 	slots map[string]*runnerProcess
@@ -60,6 +58,7 @@ func (t *runnerSlotTable) waitBound(ctx context.Context) time.Duration {
 //     delivery-unknown.
 //   - The bounded wait expires: the same structured refusal with reason runner_retire_timeout.
 func (t *runnerSlotTable) acquireRunnerSlot(ctx context.Context, id string, candidate *runnerProcess) error {
+	deadline := time.Now().Add(t.waitBound(ctx))
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -67,6 +66,12 @@ func (t *runnerSlotTable) acquireRunnerSlot(ctx context.Context, id string, cand
 		t.mu.Lock()
 		prev := t.slots[id]
 		if prev == nil || prev == candidate {
+			// A competing launch can check these channels as soon as the slot is visible.
+			if candidate.done == nil {
+				candidate.done = make(chan struct{})
+				candidate.childDone = make(chan struct{})
+			}
+			candidate.slot = id
 			t.slots[id] = candidate
 			t.mu.Unlock()
 			return nil
@@ -84,7 +89,7 @@ func (t *runnerSlotTable) acquireRunnerSlot(ctx context.Context, id string, cand
 			// host to close so the loop reaps and releases the slot.
 			prev.closeCacheControl()
 		}
-		timer := time.NewTimer(t.waitBound(ctx))
+		timer := time.NewTimer(time.Until(deadline))
 		select {
 		case <-prev.done:
 			timer.Stop()
@@ -97,13 +102,29 @@ func (t *runnerSlotTable) acquireRunnerSlot(ctx context.Context, id string, cand
 	}
 }
 
-// release removes id's slot only when it still names r, so an old runner's late cleanup cannot free a newer
-// owner's slot.
-func (t *runnerSlotTable) release(id string, r *runnerProcess) {
+// bindSession moves a starting app-server's slot to its assigned session.
+// Startup can race an exit, so it may move an existing claim only.
+func (t *runnerSlotTable) bindSession(r *runnerProcess, id string) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.slots[id] == r {
-		delete(t.slots, id)
+	if t.slots[r.slot] != r || r.retiring.Load() {
+		return errors.New("runner exited during startup")
+	}
+	if prev := t.slots[id]; prev != nil && prev != r {
+		return runnerSlotBusy(id, "runner_still_running")
+	}
+	delete(t.slots, r.slot)
+	r.slot = id
+	t.slots[id] = r
+	return nil
+}
+
+// release frees the slot only while it names r.
+func (t *runnerSlotTable) release(r *runnerProcess) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.slots[r.slot] == r {
+		delete(t.slots, r.slot)
 	}
 }
 

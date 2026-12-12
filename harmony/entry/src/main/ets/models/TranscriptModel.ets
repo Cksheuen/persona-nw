@@ -13,6 +13,7 @@ import { HubRepository, segment } from './HubRepository';
 import { ResourceRow, Wire } from './Wire';
 import { LocalStore } from '../platform/LocalStore';
 import { boundedTranscriptCache } from '../core/TranscriptCache';
+import { chatTrace, SnapshotIndexCache } from '../core/ChatDiagnostics';
 import { DELTA_PACER_WINDOW_MS, DeltaPacer } from '../core/DeltaPacer';
 import type { ItemsLoadFailure } from '../core/ItemsLoadRecovery';
 import {
@@ -75,6 +76,12 @@ interface OlderPage {
   before: number;
   request: Promise<Record<string, Object>>;
   turnStartedAt?: number;
+}
+
+interface BatchTraceSnapshot {
+  count: number;
+  history: string | null;
+  resets: number;
 }
 
 interface EffectWaiter {
@@ -175,6 +182,8 @@ export class TranscriptModel {
   private _autoRetryPending: boolean = false;
   private autoRetryAttempts: number = 0;
   private autoRetryTimer: number = -1;
+  private traceResets: number = 0;
+  private readonly foldItemsCache: SnapshotIndexCache<TranscriptItem> = new SnapshotIndexCache<TranscriptItem>();
 
   get anchored(): boolean { return this._anchored; }
   get partial(): boolean { return this._partial; }
@@ -518,7 +527,10 @@ export class TranscriptModel {
   private observeHistory(history?: string | null): boolean {
     const current = this.effectiveHistory();
     if (!history || history === current) return false;
-    if (current) this.clearLive();
+    if (current) {
+      this.clearLive();
+      this.traceResets++;
+    }
     this.pendingHistory = history;
     this.pendingAuthoritativeHistory = null;
     this.publishedVersion = -1; this.cachedStamp = ''; this.publishedItems = []; this.bufferedOlder = undefined; this.warmedBefore = -1;
@@ -654,6 +666,8 @@ export class TranscriptModel {
         if (classified.retryable) {
           this.scheduleAutoRetry();
         }
+        chatTrace.noteReadFailure(this.key, this._anchored ? 'reload' : 'items', error as Object,
+          this.currentCovered(), this._autoRetryPending);
       } else {
         this.refreshAgain = this.active;
       }
@@ -686,20 +700,33 @@ export class TranscriptModel {
       }
     }
   }
+  private noteBatchTrace(kind: string, before: BatchTraceSnapshot | undefined): void {
+    if (!before || !chatTrace.isEnabled(this.key)) return;
+    const afterCount = this.currentItems().length;
+    if (this.traceResets !== before.resets || (before.count > 0 && afterCount === 0)) {
+      chatTrace.noteStoreEmptied(this.key, kind, before.count, afterCount, before.resets,
+        this.traceResets, this.currentHistory() !== before.history);
+    }
+  }
   receive(data: Record<string, Object>): void {
     if (!this.active || Wire.text(data, 'machine_id') !== this.row.machine || Wire.text(data, 'session_id') !== (this.row.session || this.row.id)) return;
-    if (Wire.text(data, 'type') === 'live_tools') {
+    const msgType = Wire.text(data, 'type');
+    if (msgType === 'error') {
+      if (chatTrace.isEnabled(this.key)) chatTrace.noteHubErrorFrame(this.key, this.currentItems().length, this._anchored);
+      return;
+    }
+    if (msgType === 'live_tools') {
       if (!Array.isArray(data['tools'])) return;
       const frame = ToolActivityFrame.read(data);
       this.replaceLiveTools(frame, this.paneThinking && frame.hasActivity(), this.paneCompacting && frame.hasActivity());
       return;
     }
-    if (Wire.text(data, 'type') === 'live') {
+    if (msgType === 'live') {
       const pane = Wire.object(data, 'live');
       this.replaceLiveTools(this.toolActivity, pane['thinking'] === true, /^compact/i.test(Wire.text(pane, 'verb')));
       return;
     }
-    if (Wire.text(data, 'type') === 'delta') {
+    if (msgType === 'delta') {
       if (typeof data['text'] === 'string') this.receivePreview(Wire.text(data, 'text'));
       return;
     }
@@ -715,7 +742,7 @@ export class TranscriptModel {
       this.scheduleAutoRetry();
       return;
     }
-    const isReplace = Wire.text(data, 'type') === 'items_replace';
+    const isReplace = msgType === 'items_replace';
     const authoritativeReplay = isReplace || ((batch.backlog === true || batch.fromSeq === 0) && batch.moreAfter !== true);
     const followsInFlightReplay = !authoritativeReplay && !this._anchored &&
       this.pendingAuthoritativeHistory !== null &&
@@ -730,6 +757,8 @@ export class TranscriptModel {
       else this.emit(false);
       return;
     }
+    const before: BatchTraceSnapshot | undefined = chatTrace.isEnabled(this.key)
+      ? { count: this.currentItems().length, history: this.currentHistory(), resets: this.traceResets } : undefined;
     this.clearUnanchoredOverlay();
     const wasAnchored = this._anchored;
     const rewritten = this.observeHistory(batch.history);
@@ -756,6 +785,7 @@ export class TranscriptModel {
             this.fillRequested = true;
           }
           this.markAuthoritativeAnchored();
+          this.noteBatchTrace('replace', before);
           this.clearLiveToolsIfTurnEnded(batch.items, batch.backlog === true, previouslyCovered);
           this.emit(true);
           if (this.fillRequested && !this.fillRunning) {
@@ -767,6 +797,7 @@ export class TranscriptModel {
         this.pendingHistory = null;
         this.pendingAuthoritativeHistory = null;
         this.markAuthoritativeAnchored();
+        this.noteBatchTrace('replace', before);
         this.clearLiveToolsIfTurnEnded(batch.items, batch.backlog === true, previouslyCovered);
         this.emit(true);
       }
@@ -787,6 +818,7 @@ export class TranscriptModel {
           this.pendingAuthoritativeHistory = null;
           this.markAuthoritativeAnchored();
         }
+        this.noteBatchTrace('after', before);
         this.clearLiveToolsIfTurnEnded(batch.items, batch.backlog === true, previouslyCovered);
         if (this.historyReaders > 0 && !rewritten) this.pendingItems = true;
         else this.emit(rewritten);
@@ -798,6 +830,7 @@ export class TranscriptModel {
         this.pendingAuthoritativeHistory = null;
         this.markAuthoritativeAnchored();
       }
+      this.noteBatchTrace('after', before);
       this.clearLiveToolsIfTurnEnded(batch.items, batch.backlog === true, previouslyCovered);
       if (this.historyReaders > 0 && !rewritten) this.pendingItems = true;
       else this.emit(rewritten);
@@ -911,9 +944,8 @@ export class TranscriptModel {
     if (existing && existing.epoch === epoch && existing.gen === gen) {
       return existing.promise;
     }
-    const hasFold = this.currentItems().some(
-      (item: TranscriptItem) => item.id === id && item.kind === 'fold' && item.fold !== undefined
-    );
+    const hasFold = this.foldItemsCache.has(this.currentItems(), id,
+      (item: TranscriptItem): string => item.kind === 'fold' && item.fold !== undefined ? item.id : '');
     if (!hasFold) return;
     const waiter = this.createEffectWaiter(epoch, gen);
     this.activeFoldWaiters.set(key, waiter);
@@ -1001,12 +1033,13 @@ export class TranscriptModel {
   }
   private async runFetchAfterEffect(afterSeq: number, epoch: number, gen: number, fillId: number): Promise<void> {
     const owner = this.sync;
+    let effectiveAfter = afterSeq;
     try {
       if (this.refreshing) {
         await this.pendingFetches;
       }
       if (!this.currentRead(epoch, gen)) return;
-      const effectiveAfter = Math.max(afterSeq, this.driver.covered);
+      effectiveAfter = Math.max(afterSeq, this.driver.covered);
       const data = await this.repository.call(this.path('after_seq=' + effectiveAfter + '&lazy_images=1'));
       if (!this.currentRead(epoch, gen)) return;
       const batch = this.batch(data);
@@ -1028,6 +1061,7 @@ export class TranscriptModel {
       }
     } catch (error) {
       if (!this.currentRead(epoch, gen)) return;
+      chatTrace.noteReadFailure(this.key, 'fill', error as Object, effectiveAfter);
       this.rewritingAnchoredHistory = false; owner.finishFill();
       await this.driver.fillFailed().catch(() => {});
       throw error instanceof Error ? error : new Error('failed');
@@ -1058,6 +1092,7 @@ export class TranscriptModel {
       }
     } catch (error) {
       if (!this.currentRead(epoch, gen)) return;
+      chatTrace.noteReadFailure(this.key, 'reload', error as Object, beforeSeq);
       await this.driver.olderFailed().catch(() => {});
       throw error instanceof Error ? error : new Error('failed');
     }

@@ -598,8 +598,10 @@ func (h *Hub) busAccept(ctx context.Context, c *busConn, p busPresence) error {
 	}
 	old := h.bus.current[c.ident.ID]
 	var prevPresence busPresence
+	if old != nil {
+		prevPresence = old.presence
+	}
 	if old == c {
-		prevPresence = c.presence
 		p.Since = prevPresence.Since
 		p.tasksKernel = prevPresence.tasksKernel
 	}
@@ -610,6 +612,9 @@ func (h *Hub) busAccept(ctx context.Context, c *busConn, p busPresence) error {
 		old.replaced = true
 	}
 	h.bus.mu.Unlock()
+	if p.Role == bus.RoleManager && !slices.Equal(disabledNodeModules(prevPresence.Features), disabledNodeModules(p.Features)) {
+		go h.pushNodeFeatures(p.ID)
+	}
 	c.once.Do(func() { close(c.helloed) })
 	if old != nil && old != c {
 		old.close(bus.CloseReplaced, "replaced by a newer connection")
@@ -675,7 +680,11 @@ func (h *Hub) busEnded(c *busConn) {
 	if current {
 		delete(h.bus.current, c.ident.ID)
 	}
+	features := c.presence.Features
 	h.bus.mu.Unlock()
+	if current && c.ident.Role == bus.RoleManager && len(disabledNodeModules(features)) != 0 {
+		go h.pushNodeFeatures(c.ident.ID)
+	}
 	// Each of its connections, a replaced one too: a token its manager dropped while this one went could not be told.
 	if c.ident.Role != bus.RoleComponent {
 		h.dropLeftManager(c.ident.ID)
@@ -1095,13 +1104,24 @@ func (h *Hub) callHTTP(ctx context.Context, id string, req assistantwire.HTTPReq
 	return h.callBufferedHTTP(ctx, id, "", req, nil, res)
 }
 
+type managerHTTPConnectionKey struct{}
+
+type managerHTTPConnection struct {
+	conn       *busConn
+	bodyStream bool
+}
+
+func withManagerHTTPConnection(r *http.Request, target managerHTTPConnection) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), managerHTTPConnectionKey{}, target))
+}
+
 func (h *Hub) callBufferedHTTP(ctx context.Context, id, route string, req assistantwire.HTTPRequest, blocks *inlineRelayBody, res *assistantwire.HTTPResponse) error {
 	size := len(req.Body)
 	if blocks != nil {
 		size = blocks.size
 	}
 	caller, stream := h.httpCaller(ctx, id, size >= bodyStreamMin)
-	if _, pinned := ctx.Value(taskConnectionKey{}).(taskConnection); !pinned {
+	if _, pinned := ctx.Value(managerHTTPConnectionKey{}).(managerHTTPConnection); !pinned {
 		caller = h.managerCaller(id) // ordinary buffered calls get the default per-attempt timeout
 	}
 	if stream {
@@ -1130,7 +1150,7 @@ func (h *Hub) callBufferedHTTP(ctx context.Context, id, route string, req assist
 }
 
 func (h *Hub) httpCaller(ctx context.Context, id string, large bool) (buswire.Caller, bool) {
-	if target, ok := ctx.Value(taskConnectionKey{}).(taskConnection); ok {
+	if target, ok := ctx.Value(managerHTTPConnectionKey{}).(managerHTTPConnection); ok {
 		return target.conn, large && target.bodyStream
 	}
 	return managerBusCaller{id: id, call: h.callBusAsIs}, large && h.managerCan(id, assistantwire.CapabilityHTTPBodyStream)

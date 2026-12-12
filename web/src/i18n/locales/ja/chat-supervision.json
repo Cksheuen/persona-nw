@@ -42,5 +42,8 @@
   "signal_todo_ready": "開始できます",
   "signal_unjudged": "Agent が停止、結果は未確認",
   "signal_unknown": "タスクの更新",
-  "source": "元の会話"
+  "source": "元の会話",
+  "stored_more_other": "ほかに {count} 件のタスクがあります（ここには表示していません）。",
+  "stored_note": "この進捗チェックのメッセージは長いため、ここには冒頭だけを表示しています。全文は Persona サーバーに保存されています。タスク名を選ぶとタスクが開き、最新の進捗を確認できます。",
+  "stored_note_plain": "この進捗チェックのメッセージは長いため、ここには冒頭だけを表示しています。全文は Persona サーバーに保存されています。"
 }

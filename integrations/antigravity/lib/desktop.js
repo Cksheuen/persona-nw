@@ -271,23 +271,36 @@ async function refreshWaiting(hub, cascadeId, traj, listed, active, hubCascadeId
       asks.delete(index)
     }
     for (const [stepIndex, step] of observed) {
-      if (!waitingStep(step) || asks.has(stepIndex) || !Number.isSafeInteger(stepIndex) || stepIndex < 0) continue
+      const existing = asks.get(stepIndex)
+      if (!rt.hubConnected || !waitingStep(step) || (existing && !existing.retry) || !Number.isSafeInteger(stepIndex) || stepIndex < 0) continue
       const prompt = desktopCard(step)
       if (!prompt) continue
       const controller = new AbortController(), { signal } = controller
-      const session_id = prefix + cascadeId, id = `${interactionId(runtimeId, session_id, prompt.card.kind, `${trajectoryId}:${stepIndex}`)}-${++askAttempt}`
-      asks.set(stepIndex, { controller, trajectoryId, fromLocal: !native })
+      const session_id = prefix + cascadeId
+      const id = existing?.retry && existing.trajectoryId === trajectoryId && existing.kind === prompt.card.kind
+        ? existing.id
+        : `${interactionId(runtimeId, session_id, prompt.card.kind, `${trajectoryId}:${stepIndex}`)}-${++askAttempt}`
+      const clearAsk = () => {
+        if (asks.get(stepIndex)?.controller === controller) {
+          asks.delete(stepIndex)
+          if (!asks.size && waitingAsks.get(cascadeId) === asks) waitingAsks.delete(cascadeId)
+        }
+      }
+      asks.set(stepIndex, { controller, trajectoryId, fromLocal: !native, id, kind: prompt.card.kind, retry: false })
       void rt.ask({ id, session_id, ...prompt.card }, { signal }).then(reply => {
-        if (signal.aborted || !reply || reply.dismiss || reply.pending) return
+        if (signal.aborted) return
+        if (reply?.unavailable) {
+          const current = asks.get(stepIndex)
+          if (current?.controller === controller) current.retry = true
+          return
+        }
+        if (!reply || reply.dismiss || reply.pending) return
         const answer = prompt.answer(reply)
         if (answer) return withHub(hub => signal.aborted ? undefined : call(hub, "HandleCascadeUserInteraction", {
           cascadeId: hubCascadeId, interaction: { trajectoryId, stepIndex, [prompt.key]: answer },
         }))
       }).catch(error => {
-        if (asks.get(stepIndex)?.controller === controller) {
-          asks.delete(stepIndex)
-          if (!asks.size && waitingAsks.get(cascadeId) === asks) waitingAsks.delete(cascadeId)
-        }
+        clearAsk()
         if (!signal.aborted) log?.(error.message)
       })
     }
@@ -447,4 +460,4 @@ async resolveCall(params) {
     await rt.listNow();
     return { session_id: prefix + winner.id, matches: 1 };
   }, { allowOffline: true }) ?? { session_id: "", matches: 0 };
-}},{runtime:runtimeId,agent:agentId,name:displayName,launcher:launcherName,...instance?{instance}:{},...initialLauncher.model?{launcherModel:initialLauncher.model}:{},launchers:[initialLauncher],socketPath,log,...refreshMs!==void 0?{refreshMs}:{}});const baseStop=rt.stop.bind(rt);return rt.stop=()=>{stopped=!0,lastReportedHostPid=0,verifiedActive.clear(),convIds.clear(),stopWorkingPoll();clearAllWaiting();summaryStore.close();listedTranscriptCache.clear();convExcludeCache.clear();for(const id of[...watched.keys()])clearWatched(id);return baseStop()},rt}export{findHub,conversationRpc,createDesktopRuntime,extractModelEntries,resolveModel,rpc};
+}},{runtime:runtimeId,agent:agentId,name:displayName,launcher:launcherName,...instance?{instance}:{},...initialLauncher.model?{launcherModel:initialLauncher.model}:{},launchers:[initialLauncher],socketPath,log,onHub(connected){connected&&!stopped&&rt.sessionsChanged(0)},...refreshMs!==void 0?{refreshMs}:{}});const baseStop=rt.stop.bind(rt);return rt.stop=()=>{stopped=!0,lastReportedHostPid=0,verifiedActive.clear(),convIds.clear(),stopWorkingPoll();clearAllWaiting();summaryStore.close();listedTranscriptCache.clear();convExcludeCache.clear();for(const id of[...watched.keys()])clearWatched(id);return baseStop()},rt}export{findHub,conversationRpc,createDesktopRuntime,extractModelEntries,resolveModel,rpc};

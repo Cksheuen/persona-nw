@@ -9,9 +9,19 @@ import {
   useSidebarRowDisplay,
 } from "../lib/sidebar-display";
 import { Menu, toast, type MenuItem } from "../ui/atoms";
+import { DEFAULT_SIDEBAR_CONVERSATIONS, effectiveSidebarRowDisplay, type ProjectedSidebarConversations } from "./sidebar-placements";
 
-export function SidebarRowDisplayMenu({ anchor, onClose }: { anchor: HTMLElement; onClose: () => void }) {
+export function SidebarRowDisplayMenu({
+  anchor,
+  onClose,
+  convPlacement = DEFAULT_SIDEBAR_CONVERSATIONS,
+}: {
+  anchor: HTMLElement;
+  onClose: () => void;
+  convPlacement?: ProjectedSidebarConversations;
+}) {
   const prefs = useSidebarRowDisplay();
+  const effective = effectiveSidebarRowDisplay(prefs, convPlacement);
   const isDefault = isDefaultRowDisplay(prefs);
   const reset = () => {
     const before = resetSidebarRowDisplay();
@@ -26,7 +36,8 @@ export function SidebarRowDisplayMenu({ anchor, onClose }: { anchor: HTMLElement
       label: t("sidebar-display.machine_badge"),
       icon: "machine",
       checkbox: true,
-      checked: prefs.machineBadge,
+      checked: effective.machineBadge,
+      disabled: !convPlacement.showRowMachine,
       keepOpen: true,
       onSelect: () => toggleSidebarRowDisplayOption("machineBadge"),
     },
@@ -35,7 +46,8 @@ export function SidebarRowDisplayMenu({ anchor, onClose }: { anchor: HTMLElement
       label: t("sidebar-display.origin_mark"),
       icon: "fork",
       checkbox: true,
-      checked: prefs.originMark,
+      checked: effective.originMark,
+      disabled: !convPlacement.showRowOrigin,
       keepOpen: true,
       onSelect: () => toggleSidebarRowDisplayOption("originMark"),
     },
@@ -44,7 +56,8 @@ export function SidebarRowDisplayMenu({ anchor, onClose }: { anchor: HTMLElement
       label: t("sidebar-display.timestamp"),
       icon: "clock",
       checkbox: true,
-      checked: prefs.timestamp,
+      checked: effective.timestamp,
+      disabled: !convPlacement.showRowTimestamp,
       keepOpen: true,
       onSelect: () => toggleSidebarRowDisplayOption("timestamp"),
     },
@@ -53,7 +66,8 @@ export function SidebarRowDisplayMenu({ anchor, onClose }: { anchor: HTMLElement
       label: t("sidebar-display.secondary_hints"),
       icon: "info",
       checkbox: true,
-      checked: prefs.secondaryHints,
+      checked: effective.secondaryHints,
+      disabled: !convPlacement.showRowSecondaryHints,
       keepOpen: true,
       onSelect: () => toggleSidebarRowDisplayOption("secondaryHints"),
     },

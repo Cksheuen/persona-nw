@@ -773,7 +773,7 @@ func TestConversationBranchesOperationalKillSwitch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hDefault := own.over(Hello{})
+	hDefault := own.Over(Hello{})
 	if hDefault.Assistant.AssistantRewindOff {
 		t.Fatal("expected assistant_rewind_enabled default true (AssistantRewindOff=false)")
 	}
@@ -786,7 +786,7 @@ func TestConversationBranchesOperationalKillSwitch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hOff := ownOff.over(Hello{})
+	hOff := ownOff.Over(Hello{})
 	if !hOff.Assistant.AssistantRewindOff {
 		t.Fatal("expected assistant_rewind_enabled=false to set AssistantRewindOff=true")
 	}

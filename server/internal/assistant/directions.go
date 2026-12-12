@@ -364,31 +364,6 @@ func (s *Service) assistantMachines(ctx context.Context, cfg Settings) []string 
 	return out
 }
 
-// hasExtraViewMachines reports whether this manager has any computer besides v.MachineID that may hold
-// assistant conversations, avoiding extra allocations on single-computer setups.
-func (s *Service) hasExtraViewMachines(ctx context.Context, v Settings) bool {
-	if v.MainMachineID != "" && !s.sameMachine(v.MainMachineID, v.MachineID) {
-		return true
-	}
-	if len(v.Leaders) > 0 {
-		return true
-	}
-	if s.devs != nil {
-		for _, m := range s.strictFleetMachines() {
-			if m.ID != "" && !s.sameMachine(m.ID, v.MachineID) {
-				return true
-			}
-		}
-		return false
-	}
-	for _, d := range s.devices(ctx) {
-		if d.ID != "" && !s.sameMachine(d.ID, v.MachineID) {
-			return true
-		}
-	}
-	return false
-}
-
 // directionsSync brings the records up to assistant.leaders and tells the extensions what changed: a leader without a
 // record gets one; one that left the list is ended; one made a leader again is no longer ended. Each leader's title and
 // project are compared with what was last told; a difference is told once and remembered.

@@ -64,6 +64,7 @@ internal fun GlassInboxFilterStrip(
     onSelectKind: (String) -> Unit,
     onClearAll: () -> Unit,
     modifier: Modifier = Modifier,
+    kindsFirst: Boolean = false,
 ) {
     val palette = PersonaTheme.palette
     val allActive = activeSource.isEmpty() && activeKind.isEmpty()
@@ -82,19 +83,32 @@ internal fun GlassInboxFilterStrip(
             icon = null,
             onClick = onClearAll,
         )
-        sources.forEach { option ->
-            val icon = when (option.sourceType) {
-                "lark" -> PersonaIcons.feishuChats
-                "mail" -> PersonaIcons.mail
-                else -> null
+        val sourceChips: @Composable () -> Unit = {
+            sources.forEach { option ->
+                val icon = when (option.sourceType) {
+                    "lark" -> PersonaIcons.feishuChats
+                    "mail" -> PersonaIcons.mail
+                    else -> null
+                }
+                GlassInboxFilterPill(
+                    label = option.label,
+                    active = activeSource == option.id,
+                    icon = icon,
+                    onClick = { onSelectSource(if (activeSource == option.id) "" else option.id) },
+                )
             }
-            GlassInboxFilterPill(
-                label = option.label,
-                active = activeSource == option.id,
-                icon = icon,
-                onClick = { onSelectSource(if (activeSource == option.id) "" else option.id) },
-            )
         }
+        val kindChips: @Composable () -> Unit = {
+            kinds.forEach { (kindId, label) ->
+                GlassInboxFilterPill(
+                    label = label,
+                    active = activeKind == kindId,
+                    icon = null,
+                    onClick = { onSelectKind(if (activeKind == kindId) "" else kindId) },
+                )
+            }
+        }
+        if (kindsFirst) kindChips() else sourceChips()
         if (sources.isNotEmpty()) {
             Box(
                 Modifier
@@ -103,14 +117,8 @@ internal fun GlassInboxFilterStrip(
                     .background(palette.line),
             )
         }
-        kinds.forEach { (kindId, label) ->
-            GlassInboxFilterPill(
-                label = label,
-                active = activeKind == kindId,
-                icon = null,
-                onClick = { onSelectKind(if (activeKind == kindId) "" else kindId) },
-            )
-        }
+        if (kindsFirst) sourceChips() else kindChips()
+
     }
 }
 

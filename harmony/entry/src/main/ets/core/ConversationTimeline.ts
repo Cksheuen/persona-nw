@@ -33,6 +33,47 @@ export function mergeConversationTimeline(messages: readonly TimelineMessage[], 
 
 export interface TimelineRowIdentity { readonly id: string; }
 
+interface MessageIdentity { readonly id: string; readonly itemId?: string; }
+
+interface IndexedTimelineRow extends TimelineRowIdentity {
+  readonly readingId: string;
+  readonly message?: MessageIdentity;
+}
+
+type PositionKind = 'line' | 'reading' | 'message';
+
+/** First visible row for each form of a navigation target in the reconciled list. */
+export class TimelinePositionIndex {
+  private rows?: readonly IndexedTimelineRow[];
+  private revision: number = -1;
+  private count: number = -1;
+  private positions: Map<string, number> = new Map<string, number>();
+
+  private remember(kind: PositionKind, id: string | undefined, index: number): void {
+    if (!id) return;
+    const key = kind + ':' + id;
+    if (!this.positions.has(key)) this.positions.set(key, index);
+  }
+
+  get(rows: readonly IndexedTimelineRow[], revision: number, kind: PositionKind, id: string): number {
+    if (!id) return -1;
+    if (rows !== this.rows || revision !== this.revision || rows.length !== this.count) {
+      this.positions.clear();
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        this.remember('line', row.id, i);
+        this.remember('reading', row.readingId, i);
+        this.remember('message', row.message?.itemId, i);
+        this.remember('message', row.message?.id, i);
+      }
+      this.rows = rows;
+      this.revision = revision;
+      this.count = rows.length;
+    }
+    return this.positions.get(kind + ':' + id) ?? -1;
+  }
+}
+
 // Limit positional arguments when a long cached history is opened in one pass.
 function insertTimelineRange<T>(current: T[], at: number, next: readonly T[], start: number, end: number): void {
   const chunk = 2048;
@@ -41,48 +82,70 @@ function insertTimelineRange<T>(current: T[], at: number, next: readonly T[], st
   }
 }
 
-/** Keep one observed array and describe insertion positions to native Repeat/List. */
-export function reconcileTimelineRows<T extends TimelineRowIdentity>(current: T[], next: readonly T[], same: (a: T, b: T) => boolean = (a, b) => a === b): void {
-  let start = 0, oldEnd = current.length, newEnd = next.length;
-  while (start < oldEnd && start < newEnd && current[start].id === next[start].id) {
-    if (!same(current[start], next[start])) current[start] = next[start];
+// Reuse overlapping slots, then resize once at the edge of the range. In a
+// bulk reorder that edge is the array tail, so no retained suffix moves twice.
+function replaceTimelineRange<T>(current: T[], at: number, remove: number, rows: readonly T[], start: number, end: number): void {
+  const count = end - start;
+  const overlap = Math.min(remove, count);
+  for (let i = 0; i < overlap; i++) {
+    if (current[at + i] !== rows[start + i]) current[at + i] = rows[start + i];
+  }
+  if (remove > count) current.splice(at + count, remove - count);
+  else if (count > remove) insertTimelineRange(current, at + remove, rows, start + remove, end);
+}
+
+/** Update native Repeat/List in place; return whether its rows changed. */
+export function reconcileTimelineRows<T extends TimelineRowIdentity>(current: T[], next: readonly T[], same: (a: T, b: T) => boolean = (a, b) => a === b): boolean {
+  let changed = false;
+  let start = 0;
+  while (start < current.length && start < next.length && current[start].id === next[start].id) {
+    if (!same(current[start], next[start])) { current[start] = next[start]; changed = true; }
     start++;
   }
-  while (oldEnd > start && newEnd > start && current[oldEnd - 1].id === next[newEnd - 1].id) {
-    oldEnd--; newEnd--;
-    if (!same(current[oldEnd], next[newEnd])) current[oldEnd] = next[newEnd];
-  }
-  if (oldEnd === start || newEnd === start) {
-    if (oldEnd > start) current.splice(start, oldEnd - start);
-    if (newEnd > start) insertTimelineRange(current, start, next, start, newEnd);
-    return;
+  if (start === current.length || start === next.length) {
+    if (current.length === next.length) return changed;
+    replaceTimelineRange(current, start, current.length - start, next, start, next.length);
+    return true;
   }
 
-  const wanted = new Set<string>();
-  for (let i = start; i < newEnd; i++) wanted.add(next[i].id);
-  const retained = new Set<string>();
-  for (let end = oldEnd; end > start;) {
-    if (wanted.has(current[end - 1].id)) {
-      retained.add(current[--end].id);
-    } else {
-      let begin = end - 1;
-      while (begin > start && !wanted.has(current[begin - 1].id)) begin--;
-      current.splice(begin, end - begin);
-      end = begin;
-    }
+  // Index from the tail so pop() consumes duplicate IDs in original display order.
+  const byId = new Map<string, number[]>();
+  for (let i = current.length - 1; i >= start; i--) {
+    const id = current[i].id;
+    const positions = byId.get(id);
+    if (positions) positions.push(i);
+    else byId.set(id, [i]);
   }
-  for (let index = start; index < newEnd;) {
-    if (current[index]?.id === next[index].id) {
-      if (!same(current[index], next[index])) current[index] = next[index];
-      index++;
-    } else if (retained.has(next[index].id)) {
-      const previous = current.findIndex((row: T, i: number) => i > index && row.id === next[index].id);
-      current.splice(previous, 1); current.splice(index, 0, next[index]); index++;
-    } else {
-      let end = index + 1;
-      while (end < newEnd && !retained.has(next[end].id)) end++;
-      insertTimelineRange(current, index, next, index, end);
-      index = end;
+
+  const ordered: T[] = [];
+  let firstOld = -1, firstNew = -1, retained = 0;
+  let contiguous = true;
+  for (let i = start; i < next.length; i++) {
+    const row = next[i];
+    const old = byId.get(row.id)?.pop();
+    if (old === undefined) {
+      ordered.push(row);
+      continue;
     }
+    if (retained === 0) { firstOld = old; firstNew = i; }
+    else if (old !== firstOld + retained || i !== firstNew + retained) contiguous = false;
+    retained++;
+    ordered.push(same(current[old], row) ? current[old] : row);
   }
+
+  const oldLength = current.length;
+  if (contiguous && retained > 0) {
+    // Keep the native anchor for a history prepend, live append or pruning at
+    // either end of a retained run. Its rows only rebind for content changes.
+    const before = firstNew - start;
+    replaceTimelineRange(current, start, firstOld - start, ordered, 0, before);
+    for (let i = 0; i < retained; i++) {
+      if (current[firstNew + i] !== ordered[before + i]) current[firstNew + i] = ordered[before + i];
+    }
+    replaceTimelineRange(current, firstNew + retained, oldLength - firstOld - retained,
+      ordered, before + retained, ordered.length);
+  } else {
+    replaceTimelineRange(current, start, oldLength - start, ordered, 0, ordered.length);
+  }
+  return true;
 }

@@ -112,7 +112,8 @@ struct AssistantTextPart: View, Equatable {
         .markdownSoftBreakMode(.lineBreak)
         .lookUpFiles(whole.map { PathRefs.unique(text.asked + $0.chips, limit: 40) } ?? text.asked)
         .task(id: item.id) { if last { await AssistantText.preloadLinks(item) } }
-        .messageActionBar(id: item.id, text: item.text ?? "", isUser: false, date: item.ts, starItem: item, showsStar: index == 0)
+        .messageActionBar(id: item.id, text: item.text ?? "", isUser: false, date: item.ts, starItem: item, showsStar: index == 0,
+                          showsShortcuts: last)
         // The list puts its own spacing between rows; the part sits where the answer's next block would.
         .padding(.top, index == 0 ? 0 : part.gap - Theme.Space.l)
     }

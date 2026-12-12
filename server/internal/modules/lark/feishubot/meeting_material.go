@@ -277,10 +277,31 @@ type postLangBody struct {
 	Content [][]postNode `json:"content"`
 }
 
+type sharedDocGetFunc func(ctx context.Context, name, path string, out any) error
+
 // ReadSharedDoc attempts to read a shared Feishu / Lark cloud document using the bot's tenant token.
 // External (non-Feishu) URLs are never fetched. Missing scopes, document permission denials, and unsupported
 // document types degrade cleanly into SharedDoc.UnreadableReason with a nil error so a meeting is never disrupted.
 func (c *Client) ReadSharedDoc(ctx context.Context, rawURL string, objType larkmeetingwire.DocObjType, token larkmeetingwire.DocToken) (larkmeetingwire.SharedDoc, error) {
+	return c.readSharedDocWith(ctx, func(ctx context.Context, name, path string, out any) error {
+		return c.call(ctx, name, http.MethodGet, path, nil, out)
+	}, rawURL, objType, token)
+}
+
+// ReadSharedDocAsUser is ReadSharedDoc using a user access token (read-only GET only) when the bot's app identity
+// lacks access to a shared document that the meeting owner can read. Never logs or embeds the token in errors.
+func (c *Client) ReadSharedDocAsUser(ctx context.Context, userToken, rawURL string, objType larkmeetingwire.DocObjType, token larkmeetingwire.DocToken) (larkmeetingwire.SharedDoc, error) {
+	userToken = strings.TrimSpace(userToken)
+	if userToken == "" {
+		return larkmeetingwire.SharedDoc{URL: strings.TrimSpace(rawURL), ObjType: objType, Token: token}, errors.New("feishu shared doc: user token is required")
+	}
+	tokFn := func(context.Context, bool) (string, error) { return userToken, nil }
+	return c.readSharedDocWith(ctx, func(ctx context.Context, name, path string, out any) error {
+		return c.callBodyAs(ctx, tokFn, false, name, http.MethodGet, path, nil, "", out, true)
+	}, rawURL, objType, token)
+}
+
+func (c *Client) readSharedDocWith(ctx context.Context, callGet sharedDocGetFunc, rawURL string, objType larkmeetingwire.DocObjType, token larkmeetingwire.DocToken) (larkmeetingwire.SharedDoc, error) {
 	rawURL = strings.TrimSpace(rawURL)
 	objType = larkmeetingwire.DocObjType(strings.ToLower(strings.TrimSpace(string(objType))))
 	token = larkmeetingwire.DocToken(strings.TrimSpace(string(token)))
@@ -306,7 +327,7 @@ func (c *Client) ReadSharedDoc(ctx context.Context, rawURL string, objType larkm
 	}
 
 	if objType == "wiki" {
-		nodeTitle, resolvedType, resolvedToken, err := c.readWikiNode(ctx, string(token))
+		nodeTitle, resolvedType, resolvedToken, err := readWikiNodeWith(ctx, callGet, string(token))
 		if err != nil {
 			out.UnreadableReason = ClassifyMaterialError("wiki", err)
 			return out, nil
@@ -326,7 +347,7 @@ func (c *Client) ReadSharedDoc(ctx context.Context, rawURL string, objType larkm
 
 	switch objType {
 	case "docx":
-		title, content, err := c.readDocxContent(ctx, string(token))
+		title, content, err := readDocxContentWith(ctx, callGet, string(token))
 		if title != "" {
 			out.Title = title
 		}
@@ -338,7 +359,7 @@ func (c *Client) ReadSharedDoc(ctx context.Context, rawURL string, objType larkm
 		return out, nil
 
 	case "sheet":
-		title, content, err := c.readSheetContent(ctx, string(token))
+		title, content, err := readSheetContentWith(ctx, callGet, string(token))
 		if title != "" {
 			out.Title = title
 		}
@@ -350,7 +371,7 @@ func (c *Client) ReadSharedDoc(ctx context.Context, rawURL string, objType larkm
 		return out, nil
 
 	case "bitable":
-		title, content, err := c.readBitableContent(ctx, string(token))
+		title, content, err := readBitableContentWith(ctx, callGet, string(token))
 		if title != "" {
 			out.Title = title
 		}
@@ -362,7 +383,7 @@ func (c *Client) ReadSharedDoc(ctx context.Context, rawURL string, objType larkm
 		return out, nil
 
 	case "doc":
-		content, err := c.readLegacyDocContent(ctx, string(token))
+		content, err := readLegacyDocContentWith(ctx, callGet, string(token))
 		if err != nil {
 			out.UnreadableReason = ClassifyMaterialError("doc", err)
 			return out, nil
@@ -376,7 +397,7 @@ func (c *Client) ReadSharedDoc(ctx context.Context, rawURL string, objType larkm
 	}
 }
 
-func (c *Client) readWikiNode(ctx context.Context, nodeToken string) (title string, objType larkmeetingwire.DocObjType, objToken larkmeetingwire.DocToken, err error) {
+func readWikiNodeWith(ctx context.Context, callGet sharedDocGetFunc, nodeToken string) (title string, objType larkmeetingwire.DocObjType, objToken larkmeetingwire.DocToken, err error) {
 	var data struct {
 		Node struct {
 			Title    string                     `json:"title"`
@@ -384,7 +405,7 @@ func (c *Client) readWikiNode(ctx context.Context, nodeToken string) (title stri
 			ObjToken larkmeetingwire.DocToken   `json:"obj_token"`
 		} `json:"node"`
 	}
-	err = c.call(ctx, "wiki_node", http.MethodGet, "/open-apis/wiki/v2/spaces/get_node?token="+url.QueryEscape(nodeToken), nil, &data)
+	err = callGet(ctx, "wiki_node", "/open-apis/wiki/v2/spaces/get_node?token="+url.QueryEscape(nodeToken), &data)
 	if err != nil {
 		return "", "", "", err
 	}
@@ -394,19 +415,19 @@ func (c *Client) readWikiNode(ctx context.Context, nodeToken string) (title stri
 		nil
 }
 
-func (c *Client) readDocxContent(ctx context.Context, docToken string) (title, content string, err error) {
+func readDocxContentWith(ctx context.Context, callGet sharedDocGetFunc, docToken string) (title, content string, err error) {
 	var meta struct {
 		Document struct {
 			Title string `json:"title"`
 		} `json:"document"`
 	}
-	metaErr := c.call(ctx, "docx_meta", http.MethodGet, "/open-apis/docx/v1/documents/"+url.PathEscape(docToken), nil, &meta)
+	metaErr := callGet(ctx, "docx_meta", "/open-apis/docx/v1/documents/"+url.PathEscape(docToken), &meta)
 	title = strings.TrimSpace(meta.Document.Title)
 
 	var raw struct {
 		Content string `json:"content"`
 	}
-	rawErr := c.call(ctx, "docx_raw_content", http.MethodGet, "/open-apis/docx/v1/documents/"+url.PathEscape(docToken)+"/raw_content", nil, &raw)
+	rawErr := callGet(ctx, "docx_raw_content", "/open-apis/docx/v1/documents/"+url.PathEscape(docToken)+"/raw_content", &raw)
 	if rawErr != nil {
 		return title, "", rawErr
 	}
@@ -416,23 +437,23 @@ func (c *Client) readDocxContent(ctx context.Context, docToken string) (title, c
 	return title, raw.Content, nil
 }
 
-func (c *Client) readLegacyDocContent(ctx context.Context, docToken string) (string, error) {
+func readLegacyDocContentWith(ctx context.Context, callGet sharedDocGetFunc, docToken string) (string, error) {
 	var raw struct {
 		Content string `json:"content"`
 	}
-	if err := c.call(ctx, "doc_raw_content", http.MethodGet, "/open-apis/doc/v2/"+url.PathEscape(docToken)+"/raw_content", nil, &raw); err != nil {
+	if err := callGet(ctx, "doc_raw_content", "/open-apis/doc/v2/"+url.PathEscape(docToken)+"/raw_content", &raw); err != nil {
 		return "", err
 	}
 	return raw.Content, nil
 }
 
-func (c *Client) readSheetContent(ctx context.Context, token string) (string, string, error) {
+func readSheetContentWith(ctx context.Context, callGet sharedDocGetFunc, token string) (string, string, error) {
 	var meta struct {
 		Spreadsheet struct {
 			Title string `json:"title"`
 		} `json:"spreadsheet"`
 	}
-	_ = c.call(ctx, "sheet_meta", http.MethodGet, "/open-apis/sheets/v3/spreadsheets/"+url.PathEscape(token), nil, &meta)
+	_ = callGet(ctx, "sheet_meta", "/open-apis/sheets/v3/spreadsheets/"+url.PathEscape(token), &meta)
 	title := strings.TrimSpace(meta.Spreadsheet.Title)
 
 	var list struct {
@@ -442,7 +463,7 @@ func (c *Client) readSheetContent(ctx context.Context, token string) (string, st
 			ResourceType larkmeetingwire.DocObjType `json:"resource_type"`
 		} `json:"sheets"`
 	}
-	if err := c.call(ctx, "sheet_list", http.MethodGet, "/open-apis/sheets/v3/spreadsheets/"+url.PathEscape(token)+"/sheets/query", nil, &list); err != nil {
+	if err := callGet(ctx, "sheet_list", "/open-apis/sheets/v3/spreadsheets/"+url.PathEscape(token)+"/sheets/query", &list); err != nil {
 		return title, "", err
 	}
 	var b strings.Builder
@@ -461,7 +482,7 @@ func (c *Client) readSheetContent(ctx context.Context, token string) (string, st
 			} `json:"valueRange"`
 		}
 		path := "/open-apis/sheets/v2/spreadsheets/" + url.PathEscape(token) + "/values/" + url.PathEscape(string(sh.SheetID)) + "!" + sharedSheetRange + "?valueRenderOption=ToString"
-		if err := c.call(ctx, "sheet_values", http.MethodGet, path, nil, &vals); err != nil {
+		if err := callGet(ctx, "sheet_values", path, &vals); err != nil {
 			return title, "", err
 		}
 		if b.Len() > 0 {
@@ -490,13 +511,13 @@ func (c *Client) readSheetContent(ctx context.Context, token string) (string, st
 	return title, b.String(), nil
 }
 
-func (c *Client) readBitableContent(ctx context.Context, token string) (string, string, error) {
+func readBitableContentWith(ctx context.Context, callGet sharedDocGetFunc, token string) (string, string, error) {
 	var appMeta struct {
 		App struct {
 			Name string `json:"name"`
 		} `json:"app"`
 	}
-	_ = c.call(ctx, "bitable_meta", http.MethodGet, "/open-apis/bitable/v1/apps/"+url.PathEscape(token), nil, &appMeta)
+	_ = callGet(ctx, "bitable_meta", "/open-apis/bitable/v1/apps/"+url.PathEscape(token), &appMeta)
 	title := strings.TrimSpace(appMeta.App.Name)
 
 	var tables struct {
@@ -506,7 +527,7 @@ func (c *Client) readBitableContent(ctx context.Context, token string) (string, 
 		} `json:"items"`
 	}
 	base := "/open-apis/bitable/v1/apps/" + url.PathEscape(token) + "/tables"
-	if err := c.call(ctx, "bitable_tables", http.MethodGet, base+"?page_size=20", nil, &tables); err != nil {
+	if err := callGet(ctx, "bitable_tables", base+"?page_size=20", &tables); err != nil {
 		return title, "", err
 	}
 	var b strings.Builder
@@ -520,7 +541,7 @@ func (c *Client) readBitableContent(ctx context.Context, token string) (string, 
 			} `json:"items"`
 		}
 		path := fmt.Sprintf("%s/%s/records?page_size=%d", base, url.PathEscape(string(tbl.TableID)), maxSharedRows)
-		if err := c.call(ctx, "bitable_records", http.MethodGet, path, nil, &recs); err != nil {
+		if err := callGet(ctx, "bitable_records", path, &recs); err != nil {
 			return title, "", err
 		}
 		if b.Len() > 0 {

@@ -247,5 +247,76 @@ class SiriCallsSigningTests(unittest.TestCase):
                                         check_only=False, group=None)
 
 
+class PruneCiDevelopmentCertificatesTests(unittest.TestCase):
+    """#29873: only the exact Xcode/API-minted DEVELOPMENT certificates are ever revoked."""
+
+    def cert(self, cid, ctype, name, expires):
+        return {"id": cid, "attributes": {"certificateType": ctype, "name": name, "expirationDate": expires}}
+
+    def signing(self):
+        bid = 'com.example.persona'
+        return SigningProfileTests.signing(self, {'app': {'bundle_id': bid}})
+
+    def test_revokes_only_old_exact_ci_development_certs_and_keeps_newest_n(self):
+        signing, _, asc = self.signing()
+        ci_name = 'Apple Development: Created via API'
+        certs = [
+            self.cert('ci-oldest', 'DEVELOPMENT', ci_name, '2026-12-11T09:13:46.000+00:00'),
+            self.cert('ci-mid', 'DEVELOPMENT', ci_name, '2026-12-11T13:18:37.000+00:00'),
+            self.cert('ci-newest', 'DEVELOPMENT', ci_name, '2026-12-11T19:00:17.000+00:00'),
+            # Never match: owner development, distribution, Mac installer, Developer ID.
+            self.cert('owner-dev', 'DEVELOPMENT', 'Apple Development: chyroc chen', '2027-09-05T00:00:00.000+00:00'),
+            self.cert('dist', 'DISTRIBUTION', 'Apple Distribution: chyroc chen', '2027-11-21T00:00:00.000+00:00'),
+            self.cert('mac', 'MAC_INSTALLER_DISTRIBUTION', 'Mac Installer Distribution: chyroc chen',
+                      '2027-10-07T00:00:00.000+00:00'),
+            self.cert('devid', 'DEVELOPER_ID_APPLICATION_G2', 'Developer ID Application: chyroc chen',
+                      '2031-09-17T00:00:00.000+00:00'),
+            # Prefix/lookalike names must not match either.
+            self.cert('ci-extra', 'DEVELOPMENT', ci_name + ' (old key)', '2026-12-01T00:00:00.000+00:00'),
+        ]
+        deleted = []
+        with patch.object(signing, 'get_all', return_value=certs), \
+                patch.object(signing, 'request',
+                             side_effect=lambda method, path: deleted.append((method, path)) or {}) as request, \
+                contextlib.redirect_stdout(io.StringIO()):
+            stale = signing.prune_ci_development_certificates(keep=2)
+        self.assertEqual(stale, ['ci-oldest'])
+        self.assertEqual(deleted, [('DELETE', '/v1/certificates/ci-oldest')])
+        request.assert_called_once()
+        asc.create.assert_not_called()
+
+    def test_keeps_all_when_at_or_below_keep(self):
+        signing, _, _ = self.signing()
+        ci_name = 'Apple Development: Created via API'
+        certs = [self.cert('a', 'DEVELOPMENT', ci_name, '2027-12-11T09:00:00.000+00:00'),
+                 self.cert('b', 'DEVELOPMENT', ci_name, '2027-12-11T19:00:00.000+00:00')]
+        with patch.object(signing, 'get_all', return_value=certs), \
+                patch.object(signing, 'request', side_effect=AssertionError('no delete expected')):
+            stale = signing.prune_ci_development_certificates(keep=2)
+        self.assertEqual(stale, [])
+
+    def test_check_only_lists_without_deleting(self):
+        signing, _, _ = self.signing()
+        ci_name = 'Apple Development: Created via API'
+        certs = [self.cert('old1', 'DEVELOPMENT', ci_name, '2026-01-01T00:00:00.000+00:00'),
+                 self.cert('new1', 'DEVELOPMENT', ci_name, '2027-12-11T19:00:00.000+00:00')]
+        with patch.object(signing, 'get_all', return_value=certs), \
+                patch.object(signing, 'request', side_effect=AssertionError('check must not delete')):
+            stale = signing.prune_ci_development_certificates(keep=1, check_only=True)
+        self.assertEqual(stale, ['old1'])
+
+    def test_cli_prune_flag_runs_standalone_without_profile_writes(self):
+        signing, _, asc = self.signing()
+        with patch.object(signing, 'prune_ci_development_certificates') as prune, \
+                patch.object(signing, 'certificate') as cert, \
+                patch.object(sys, 'argv', ['asc_signing.py', '--prune-ci-dev-certificates', '--check']), \
+                contextlib.redirect_stdout(io.StringIO()):
+            signing.main()
+        prune.assert_called_once_with(keep=signing.KEEP_CI_DEVELOPMENT_CERTIFICATES, check_only=True)
+        cert.assert_not_called()
+        asc.create.assert_not_called()
+        asc.request.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()

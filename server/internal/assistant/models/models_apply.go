@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
@@ -28,7 +29,7 @@ func (c *Component) ApplyModelBinding(ctx context.Context, id string, params map
 		return err
 	}
 	var record *ModelRecord
-	if id == PurposeSupervise {
+	if id == PurposeSupervise || id == kb.PurposeMeetingRoom {
 		read, err := c.ModelRecord(ctx, id)
 		if err != nil {
 			return err
@@ -239,6 +240,27 @@ func (c *Component) FinishModel(ctx context.Context, id string, params map[strin
 	}
 	if err := CheckModelID(b.Model); err != nil {
 		return err
+	}
+	if b.Model != "" && b.Effort != "" && !ExternalProvider(b.Provider) {
+		runtime := ""
+		if turn, ok := params["exec"].(proto.ExecTurn); ok {
+			runtime = turn.Spec.Runtime
+		}
+		machine, _ := params["machine_id"].(string)
+		nextModel, nextEffort := c.normalizeAgyVariantOn(ctx, machine, name, runtime, b.Model, b.Effort, false)
+		if nextModel != b.Model {
+			b.Model, b.Effort = nextModel, nextEffort
+			if b.Effort == "" {
+				delete(params, "effort")
+			}
+			if turn, ok := params["exec"].(proto.ExecTurn); ok {
+				turn.WireModel = b.Model
+				turn.WireEffort = b.Effort
+				turn.Spec.Model = b.Model
+				turn.Spec.Effort = b.Effort
+				params["exec"] = turn
+			}
+		}
 	}
 	for _, provider := range c.StoredLaunchers(ctx) {
 		// A direct API provider speaking Messages starts Claude on its gateway (node, contract #2455 §2);

@@ -8,7 +8,7 @@ import SwiftUI
 struct InboxActionBar: View {
     var item: InboxItem
     var draft: () -> Void
-    var handOff: () -> Void
+    var handOff: (() -> Void)?
     @Environment(\.openURL) private var openURL
     @State private var line: InboxTree?
 
@@ -37,7 +37,7 @@ struct InboxActionBar: View {
                         openURL(url)
                     }
                 }
-                if !item.isAssistantRow { // the row already is the assistant's own chat
+                if let handOff, !item.isAssistantRow { // the row already is the assistant's own chat
                     action(String(localized: "Hand to AI"), symbol: Theme.Icon.handToAI, prominent: false, perform: handOff)
                 }
             }

@@ -25,6 +25,7 @@
     <string name="inbox_jump_to">移動</string>
     <string name="inbox_fold_all">すべて折りたたむ</string>
     <string name="inbox_unfold_all">すべて展開</string>
+    <string name="inbox_select_items">項目を選択</string>
     <string name="inbox_select_all">すべて選択</string>
     <string name="inbox_deselect_all">選択を解除</string>
     <string name="inbox_end_selection">選択を終了</string>

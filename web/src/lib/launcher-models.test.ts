@@ -2,8 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { codexDefaultModels } from "./launcher-model-binding.fixture";
 import { exactModelMatch } from "./launcher-model-binding";
 import {
-  customModel, defaultDetail, defaultLabel, effortChoices, effortRule, fitEffort, followedBinding, forgetCustomModel, launcherAgent, launcherModels, listedModel, listedModes, modelDetail,
-  modelName, modelRows, nativeOmpStart, pickerLauncher, machineLaunchers, providerModels, startPicks, takesEffort, takesTypedModel, tierLeftOut, typedModelOffered, withoutCustom,
+  customModel, defaultDetail, defaultLabel, effortChoices, effortModelId, effortOfModel, effortRule, fitEffort, followedBinding, forgetCustomModel, launcherAgent, launcherModels, listedModel, listedModes, modelDetail,
+  modelEffortIds, modelName, modelRows, nativeOmpStart, pickerLauncher, machineLaunchers, providerModels, startPicks, takesEffort, takesTypedModel, tierLeftOut, typedModelOffered, withoutCustom,
   type AgentModel, type LauncherModels,
 } from "./launcher-models";
 
@@ -232,6 +232,69 @@ describe("思考强度", () => {
     expect(startPicks({ agent: "codex", list: codexRich, model: "gpt-5.5-ultra", effort: "ultra" })).toEqual({ model: "gpt-5.5-ultra", effort: "ultra" });
     expect(startPicks({ agent: "codex", list: codexRich, model: "gpt-5.5-plain", effort: "high" })).toEqual({ model: "gpt-5.5-plain" });
     expect(startPicks({ agent: "codex", list: codexRich, model: "unlisted-codex", effort: "high" })).toEqual({ model: "unlisted-codex" });
+  });
+
+  it("renders server-supplied effort_rule and effort_options directly without agent-specific derivation", () => {
+    const cursorCatalog: LauncherModels = {
+      agent: "cursor",
+      effort_rule: "listed",
+      models: [
+        { id: "auto", name: "Auto", default: true },
+        {
+          id: "gpt-5.3-codex",
+          name: "Codex 5.3",
+          default_effort: "high",
+          effort_options: [
+            { id: "minimal", model: "gpt-5.3-codex-minimal" },
+            { id: "low", model: "gpt-5.3-codex-low" },
+            { id: "medium", model: "gpt-5.3-codex" },
+            { id: "high", model: "gpt-5.3-codex-high" },
+            { id: "xhigh", model: "gpt-5.3-codex-xhigh" },
+          ],
+          efforts: ["minimal", "low", "medium", "high", "xhigh"],
+          effort_models: {
+            minimal: "gpt-5.3-codex-minimal",
+            low: "gpt-5.3-codex-low",
+            medium: "gpt-5.3-codex",
+            high: "gpt-5.3-codex-high",
+            xhigh: "gpt-5.3-codex-xhigh",
+          },
+        },
+        {
+          id: "custom-model",
+          name: "Custom",
+          effort_options: [
+            { id: "low", model: "custom-model-low" },
+            { id: "max", model: "custom-model-max" },
+          ],
+        },
+      ],
+    };
+    expect(effortRule("cursor", undefined, cursorCatalog)).toBe("listed");
+    expect(takesEffort("cursor", undefined, cursorCatalog)).toBe(true);
+    // Without server-supplied effort_rule (older server), cursor does not get client-derived effort rules.
+    expect(effortRule("cursor")).toBe("none");
+    expect(takesEffort("cursor")).toBe(false);
+
+    expect(effortChoices(cursorCatalog, "")).toEqual([]);
+    expect(effortChoices(cursorCatalog, "gpt-5.3-codex")).toEqual(["minimal", "low", "medium", "high", "xhigh"]);
+    // Server-supplied effort_options are preserved verbatim (not filtered through Codex levels).
+    expect(effortChoices(cursorCatalog, "custom-model")).toEqual(["low", "max"]);
+    expect(effortChoices(cursorCatalog, "typed-unlisted")).toEqual([]);
+
+    const codexRow = cursorCatalog.models[1];
+    expect(modelEffortIds(codexRow)).toEqual(["minimal", "low", "medium", "high", "xhigh"]);
+    expect(effortModelId(codexRow, "medium")).toBe("gpt-5.3-codex");
+    expect(effortModelId(codexRow, "xhigh")).toBe("gpt-5.3-codex-xhigh");
+    expect(effortOfModel(codexRow, "gpt-5.3-codex-xhigh")).toBe("xhigh");
+    expect(effortOfModel(codexRow, "GPT-5.3-CODEX-MINIMAL")).toBe("minimal");
+
+    expect(startPicks({ agent: "cursor", list: cursorCatalog, model: "gpt-5.3-codex", effort: "xhigh" }))
+      .toEqual({ model: "gpt-5.3-codex", effort: "xhigh" });
+    expect(startPicks({ agent: "cursor", list: cursorCatalog, model: "gpt-5.3-codex", effort: "max" }))
+      .toEqual({ model: "gpt-5.3-codex" });
+    expect(startPicks({ agent: "cursor", list: cursorCatalog, model: "auto", effort: "high" }))
+      .toEqual({ model: "auto" });
   });
 });
 

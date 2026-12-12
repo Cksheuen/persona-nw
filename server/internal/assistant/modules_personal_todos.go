@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/modapi"
 )
@@ -129,6 +130,11 @@ func (p personalTodoPort) project(ctx context.Context, rows []Todo) ([]modapi.Pe
 					return nil, err
 				}
 			}
+			receipts, err := taskapp.PersonalTodoMaterials(t.Title, t.Notes, fields.MaterialReceipts)
+			if err != nil {
+				return nil, err
+			}
+			item.MaterialReceipts = receipts
 			out = append(out, item)
 		}
 	}
@@ -232,6 +238,11 @@ func personalTodoDetailsEdit(plan modapi.PersonalTodoPlan) (db.PersonalTodoField
 		}
 		edit.Section = &section
 	}
+	materials, err := taskapp.PersonalTodoMaterialsEdit(plan.MaterialReceipts)
+	if err != nil {
+		return edit, err
+	}
+	edit.MaterialReceipts = materials
 	if plan.Checklist == nil {
 		return edit, nil
 	}
@@ -314,7 +325,7 @@ func (p personalTodoPort) Edit(ctx context.Context, id modapi.PersonalTodoID, in
 	if err != nil {
 		return modapi.PersonalTodo{}, err
 	}
-	hasDetails := fields.Section != nil || fields.Checklist != nil
+	hasDetails := fields.Section != nil || fields.Checklist != nil || fields.MaterialReceipts != nil
 	if err := p.load(ctx); err != nil {
 		return modapi.PersonalTodo{}, err
 	}

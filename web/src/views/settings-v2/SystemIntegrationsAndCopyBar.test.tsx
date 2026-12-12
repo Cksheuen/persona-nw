@@ -290,7 +290,7 @@ describe("Settings v2 System & Integrations pages", () => {
     await act(async () => vi.dynamicImportSettled());
     await flush();
 
-    expect(host.querySelectorAll("[data-settings-v2-tab]")).toHaveLength(17);
+    expect(host.querySelectorAll("[data-settings-v2-tab]")).toHaveLength(18);
     expect(host.querySelector('[data-settings-v2-tab="modules"]')).toBeNull();
     const clickIntegration = async (id: string) => {
       const row = host.querySelector<HTMLButtonElement>(`[data-integration-id="${id}"]`);
@@ -475,7 +475,7 @@ describe("Settings v2 System & Integrations pages", () => {
     }));
 
     installMockObservers(840);
-    act(() => patchAssistant({ machine_id: "mac-1", manager: "m-default", settings_v2: false }));
+    act(() => patchAssistant({ machine_id: "mac-1", manager: "m-default" }));
     history.replaceState(null, "", "/settings?tab=labs");
     await act(async () => {
       root.render(

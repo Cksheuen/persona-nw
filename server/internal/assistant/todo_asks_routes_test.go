@@ -94,17 +94,6 @@ func (sc askScene) put(text string) string {
 	return text
 }
 
-// ryokanDecision is a complete needs_user review, the fixtures' "Which ryokan?", which can be undone.
-func ryokanDecision() map[string]any {
-	return map[string]any{"verdict": "needs_user", "why_owner": "priority", "reason": "Which ryokan?", "recommend": "Ryokan Hanami",
-		"options": []map[string]string{
-			{"label": "Ryokan Hanami", "leads_to": "Four minutes from Gion, with a late check-in"},
-			{"label": "Kaede", "leads_to": "The cheapest, twenty minutes out"},
-			{"label": "Tsuki", "leads_to": "The quietest, at the top of the budget"},
-		},
-		"cost_of_waiting": "Rooms for that weekend sell out"}
-}
-
 func storeCannotAskState(t *testing.T, database *db.DB, id string, at time.Time) {
 	storeTodoViewState(t, database, id, db.TodoStateRecord{
 		Lifecycle: "open", ExecutionState: "waiting_owner", AskID: projection.DecisionAskID(at), CanWait: new(false),

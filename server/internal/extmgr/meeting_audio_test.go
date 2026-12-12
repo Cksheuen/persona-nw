@@ -36,7 +36,7 @@ func TestMeetingAudioPathBlocked(t *testing.T) {
 }
 
 func TestMeetingAudioDialRequiresGrantAndStreams(t *testing.T) {
-	dir := t.TempDir()
+	dir := shortTempDir(t) // a unix socket path stays short (macOS allows about 104 bytes)
 	sock := filepath.Join(dir, "ext.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {

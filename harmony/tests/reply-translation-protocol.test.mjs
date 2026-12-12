@@ -609,6 +609,7 @@ test('#21829 neutral queued tones, source hygiene, Surpass-iOS Read Aloud transl
     'components/MarkdownText.ets',
     'components/AssistantMessage.ets',
     'components/Conversation.ets',
+    'components/ConversationMessageFooter.ets',
     'components/AdminWorkspacePage.ets'
   ];
   for (const rel of checkedUiFiles) {
@@ -626,11 +627,13 @@ test('#21829 neutral queued tones, source hygiene, Surpass-iOS Read Aloud transl
   // Surpass-iOS Read Aloud translated reply wiring & localized server sentence error handling
   const conv = readEts('components/Conversation.ets');
   assert.match(conv, /readAloudTranslation/);
-  assert.match(conv, /chat\.translate\.read\./);
+  const footer = readEts('components/ConversationMessageFooter.ets');
+  assert.match(footer, /chat\.translate\.read\./);
+  assert.match(conv, /onReadTranslation:.*this\.readAloudTranslation/);
   assert.match(conv, /ttsLocaleForTarget/);
   assert.match(conv, /chat_undelivered_queued_default/);
-  assert.match(conv, /!\s*\/?\^?\[a-z0-9_\]\+\$\/\.test\(trimmed\)/);
-  assert.match(conv, /entry\.error && !entry\.visible/);
+  assert.match(footer, /!\s*\/?\^?\[a-z0-9_\]\+\$\/\.test\(trimmed\)/);
+  assert.match(footer, /entry\.error && !entry\.visible/);
 
   // MarkdownText SelectionContainer ownership, inline Markdown slot spans, and Repeat recycling cleanup
   const markdownText = readEts('components/MarkdownText.ets');

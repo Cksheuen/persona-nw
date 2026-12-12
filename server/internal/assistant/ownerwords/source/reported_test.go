@@ -37,6 +37,9 @@ func TestReportedLineSources(t *testing.T) {
 		{"a bot", with(func(l *assistantwire.OwnerLine) {
 			l.Marks = []assistantwire.OwnerLineMark{assistantwire.OwnerLineMarkBot}
 		}), "agent"},
+		{"a program's claude -p prompt", with(func(l *assistantwire.OwnerLine) {
+			l.Marks = []assistantwire.OwnerLineMark{assistantwire.OwnerLineMarkProgram}
+		}), "agent"},
 		{"a mark from a newer node", with(func(l *assistantwire.OwnerLine) { l.Marks = []assistantwire.OwnerLineMark{"future"} }), "unverified"},
 		{"not a typed turn", with(func(l *assistantwire.OwnerLine) { l.TypedTurn = false }), "system"},
 		{"the send route", with(func(l *assistantwire.OwnerLine) { l.ClientMsgID = "c-1" }), "persona_send"},

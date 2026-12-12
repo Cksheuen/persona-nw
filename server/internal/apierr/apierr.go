@@ -663,7 +663,7 @@ func LocalizeErrorJSON(l i18n.Lang, body []byte) []byte {
 				key = notDeliveredKeys[reason]
 			}
 		case "dialog_open":
-			key = "rpc-errors.dialog_open"
+			key, args = dialogOpenWords(m)
 		case "engine_missing":
 			key, args = engineMissingWords(m)
 		case proto.MachineUnhealthy:
@@ -809,6 +809,10 @@ var rpcFailureKeys = map[string]string{
 	"send_now_unsupported":  "rpc-errors.send_now_unsupported",
 	"send_now_unrecognized": "rpc-errors.send_now_unrecognized", // #2467
 	"send_now_in_doubt":     "rpc-errors.in_doubt",
+	// a T3 Code thread's held queue sent now (node/t3codebridge_queue.go, #30129)
+	"t3code_send_now_unmovable": "rpc-errors.t3code_send_now_unmovable",
+	"t3code_send_now_unchecked": "rpc-errors.t3code_send_now_unchecked",
+	"t3code_send_now_access":    "rpc-errors.t3code_send_now_access",
 	// queued messages edited where no pane takes the keys: a Claude in its desktop app, a background one (#12789)
 	"queue_edit_unsupported": "rpc-errors.queue_edit_unsupported",
 	// a new agent's worktree (#6115)
@@ -1195,6 +1199,8 @@ func localizeFailure(body map[string]any, status int, err error, l i18n.Lang) {
 		default:
 			key = "rpc-errors.modes_partial_failed"
 		}
+	} else if code == "dialog_open" {
+		key, args = dialogOpenWords(body)
 	} else if code == "not_delivered" && body["delivered"] != "unknown" {
 		reason, _ := body["reason"].(string)
 		key = notDeliveredKeys[reason]

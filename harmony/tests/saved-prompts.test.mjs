@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { registerHooks, stripTypeScriptTypes } from 'node:module';
+import { resolveArkTSImport } from './support/arkts-import.mjs';
 import {
   BUILT_IN_QUICK_TEMPLATES,
   cleanSavedPromptName,
@@ -263,7 +264,7 @@ test('PhoneSettingsNavigation, UI sheets, and stores follow Wave 21/22 ArkUI com
   assert.match(sheetSrc, /toastCenter\.error\(/);
 });
 
-test('SavedPromptsStore falls back cleanly to local mode on 404/405/501 during save, move, and remove, and interpolates {max} on text errors', async () => {
+test('SavedPromptsStore fallback and draft insertion', async t => {
   const stringMap = new Map(
     readResourceJson('base', 'saved_prompts.json').string.map((entry) => [entry.name, entry.value])
   );
@@ -303,6 +304,10 @@ test('SavedPromptsStore falls back cleanly to local mode on 404/405/501 during s
 
   registerHooks({
     resolve(spec, ctx, next) {
+      if (spec.startsWith('.') && ['/SavedPromptPlacements.ts', '/UIPlacementProjection.ts'].some(
+        path => ctx.parentURL?.endsWith(path))) {
+        return resolveArkTSImport(spec, ctx.parentURL);
+      }
       if (ctx.parentURL?.endsWith('/SavedPromptsStore.ets')) {
         if (storeStubs.has(spec)) {
           return { url: 'saved-prompts-stub:' + spec, shortCircuit: true };
@@ -316,6 +321,9 @@ test('SavedPromptsStore falls back cleanly to local mode on 404/405/501 during s
       return next(spec, ctx);
     },
     load(url, ctx, next) {
+      if (url.endsWith('/UIPlacementsWire.ets')) {
+        return { format: 'module', source: stripTypeScriptTypes(readFileSync(new URL(url), 'utf8')), shortCircuit: true };
+      }
       if (url.startsWith('saved-prompts-stub:')) {
         return { format: 'module', source: storeStubs.get(url.slice('saved-prompts-stub:'.length)), shortCircuit: true };
       }
@@ -329,7 +337,7 @@ test('SavedPromptsStore falls back cleanly to local mode on 404/405/501 during s
     }
   });
 
-  const { SavedPromptsStore } = await import('../entry/src/main/ets/models/SavedPromptsStore.ets');
+  const { savedPromptsFor, SavedPromptsStore } = await import('../entry/src/main/ets/models/SavedPromptsStore.ets');
   const { HttpFailure } = await import('../platform/HubTransport'.replace('../platform/HubTransport', 'saved-prompts-stub:../platform/HubTransport'));
   const { toastCenter } = await import('saved-prompts-stub:./ToastCenter');
 
@@ -422,6 +430,69 @@ test('SavedPromptsStore falls back cleanly to local mode on 404/405/501 during s
   assert.equal(storeRemove501.prompts.length, 0);
   assert.equal(storeRemove501.isPending('sp1'), false);
   assert.equal(toastCenter._log.some(([kind]) => kind === 'error'), false);
+
+  await t.test('pins fill only the current ready draft, and hidden or deleted prompts cannot fill it', async () => {
+    const { pinnedSavedPrompts, quickCommandSavedPrompts, savedPromptPlacementProjection } =
+      await import('../entry/src/main/ets/core/SavedPromptPlacements.ts');
+    const id = 'sp1', region_id = 'core/composer.saved-prompts';
+    const placementId = 'saved-prompt/fill_draft/' + id;
+    const baseline = [{ scope: 'global', region_id, entries: [
+      { id: placementId, visibility: 'more', binding: { hosts: ['harmony'] } },
+      { id: 'saved-prompt/send/' + id, visibility: 'pinned', binding: { hosts: ['harmony'] } },
+    ] }];
+    const owner = { kind: 'assistant_private', hub_scope: 'hub-1', manager_id: 'default' };
+    const state = {
+      layout: { owner, revision: 'revision', baseline, overrides: [] },
+      recommendation: { baseline, digest: 'recommended' },
+    };
+    const prompts = [{ id, name: 'Review', text: 'Review these decisions.' }];
+    const calls = [];
+    const model = makeMockModel(async (path, method) => {
+      calls.push({ path, method });
+      return method === 'GET' ? { prompts } : {};
+    });
+    let generation = 1, target = 'conversation-a';
+    model.connectionGeneration = () => generation;
+    model.composerPlacementTarget = () => generation + ':' + target;
+    model.activePrivatePlacements = () => state;
+    model.canCompose = () => true;
+    model.draftLoading = false;
+    model.updateDraft = text => { model.draft = text; };
+    model.draft = 'Existing draft';
+    const store = savedPromptsFor(model);
+    assert.equal(savedPromptsFor(model), store);
+    await store.refresh(model);
+    const project = () => savedPromptPlacementProjection(state, 'compact');
+    const captured = model.composerPlacementTarget();
+    assert.deepEqual(pinnedSavedPrompts(project(), store.promptsFor(model)), []);
+    assert.equal(store.fillPlacedDraft(model, 'compact', id, captured), false);
+
+    const entry = { id: placementId, visibility: 'pinned' };
+    state.layout.overrides.push({ scope: 'harmony:compact', region_id, entries: [entry] });
+    assert.equal(store.fillPlacedDraft(model, 'compact', id, captured), true);
+    assert.equal(model.draft, 'Existing draft\n\nReview these decisions.');
+    assert.ok(calls.every(call => call.method === 'GET'), 'fill never issues a send or clipboard action');
+    assert.equal(store.fillPlacedDraft(model, 'regular', id, captured), false);
+    model.draftLoading = true;
+    assert.equal(store.fillPlacedDraft(model, 'compact', id, captured), false);
+    model.draftLoading = false;
+    target = 'conversation-b';
+    assert.equal(store.fillPlacedDraft(model, 'compact', id, captured), false);
+    target = 'conversation-a';
+    generation++;
+    assert.equal(store.fillPlacedDraft(model, 'compact', id, captured), false);
+    assert.deepEqual(store.promptsFor(model), []);
+    await store.refresh(model);
+
+    entry.visibility = 'hidden';
+    assert.deepEqual(quickCommandSavedPrompts(project(), store.promptsFor(model)), []);
+    assert.equal(store.promptsFor(model).length, 1, 'hide leaves the library entry intact');
+    assert.equal(store.fillPlacedDraft(model, 'compact', id, model.composerPlacementTarget()), false);
+    entry.visibility = 'pinned';
+    assert.equal(await store.remove(model, id), true);
+    assert.deepEqual(pinnedSavedPrompts(project(), store.promptsFor(model)), []);
+    assert.equal(store.fillPlacedDraft(model, 'compact', id, model.composerPlacementTarget()), false);
+  });
 });
 
 test('4-locale saved_prompts.json files share identical unique keys, placeholders, and non-empty translations', () => {

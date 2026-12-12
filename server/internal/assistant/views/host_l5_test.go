@@ -6,18 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
-	"unicode"
 
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -142,27 +139,6 @@ func (h *nodeHostL5) BroadcastFeedItem(ctx context.Context, conversation string,
 		Item:         item,
 		Type:         assistantwire.FeedItemChanged,
 	})
-}
-
-// ScrubViewError is the root's scrubViewError.
-func (h *nodeHostL5) ScrubViewError(e string) string { return scrubViewError(e) }
-
-// The root's scrubViewError and its patterns (context_view_errors.go), verbatim.
-
-var quotedValue = lazyre.New(`"(?:[^"\\]|\\.)*(?:"|\\?$)`)
-var plainName = lazyre.New(`^"[A-Za-z0-9_.\-]{1,40}"$`)
-var longToken = lazyre.New(`[^\s.:]{65,}`)
-
-func scrubViewError(e string) string {
-	e = quotedValue.ReplaceAllStringFunc(e, func(q string) string {
-		if plainName.MatchString(q) {
-			return q
-		}
-		return `"…"`
-	})
-	e = strings.Join(strings.FieldsFunc(e, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }), " ")
-	e = longToken.ReplaceAllString(e, "…")
-	return strings.NewReplacer("<", "‹", ">", "›").Replace(e) // cannot close or open the block it goes in
 }
 
 // inlineFullHub is the root's inlineFullHub: the node answers session.item with full.

@@ -127,7 +127,7 @@ RUNTIME_PATH_SPECS = (
     RuntimePathSpec("runtime-packages/", "excluded", False, False, "node_runtime_packages", "Agent bridge packages installed and managed by the Node."),
     RuntimePathSpec("cache/", "excluded", False, False, "runtime_cache", "Derived images, media, downloads, and package caches can be fetched or rebuilt."),
     RuntimePathSpec("logs/", "excluded", False, False, "runtime_logs", "Local service diagnostics have their own lifecycle."),
-    RuntimePathSpec("run/", "excluded", False, False, "runtime_processes", "Runtime sockets and live process coordination are recreated on restart."),
+    RuntimePathSpec("run/", "excluded", False, False, "runtime_processes", "Runtime sockets and live process coordination, including the atomic runner-root record and its temporary staging files. The record preserves a private runner directory across restarts; it is not portable backup state."),
     RuntimePathSpec("update/", "excluded", False, True, "hub_update_files", "Hub updater staging, journals, and earlier development snapshots."),
     RuntimePathSpec("controlled-upgrade/", "excluded", False, True, "controlled_upgrade", "The installation's controlled-upgrade journal, recovery checklist, and private database backups."),
     RuntimePathSpec("backups/", "excluded", False, False, "prior_backups", "Previous backups and database exports have their own retention."),
@@ -141,6 +141,8 @@ RUNTIME_PATH_SPECS = (
     RuntimePathSpec("*.log", "excluded", False, False, "service_logs", "Top-level service logs are operational diagnostics."),
     RuntimePathSpec("*.log.*", "excluded", False, False, "rotated_logs", "Rotated copies of top-level service logs."),
     RuntimePathSpec("*.sock", "excluded", False, False, "sockets", "Top-level Unix sockets and their filesystem placeholders."),
+    RuntimePathSpec("runtime.pipe", "excluded", False, False, "runtime_pipe", "The Windows Node recreates its private runtime pipe discovery record on startup."),
+    RuntimePathSpec("runtime.pipe.tmp-*", "excluded", False, False, "runtime_pipe_staging", "Temporary files used to publish the Windows runtime endpoint atomically."),
     RuntimePathSpec("*.lock", "excluded", False, False, "locks", "Top-level process locks belong to the running installation."),
     RuntimePathSpec("*.run", "excluded", False, False, "run_markers", "Top-level running-service markers are local process state."),
     RuntimePathSpec("node-attach.*", "excluded", False, False, "node_attach", "Resident Node's attach socket, locks, and log files."),
@@ -162,9 +164,12 @@ RUNTIME_PATH_SPECS = (
     RuntimePathSpec("assistant-bin/", "excluded", False, False, "assistant_bin", "Generated Node launcher shims for the Assistant."),
     RuntimePathSpec("assistant-bins/", "excluded", False, False, "assistant_bins", "Generated per-launcher variants of Assistant shims."),
     RuntimePathSpec("launcher-settings/", "excluded", False, False, "generated_launcher_settings", "Merged launcher settings are regenerated on launch by the Node."),
+    RuntimePathSpec("agy-profiles/", "excluded", False, False, "node_agy_profiles", "Private Node Antigravity profiles and OAuth credentials remain local across Hub upgrades."),
     RuntimePathSpec("model-settings.key", "excluded", False, False, "node_model_settings_key", "Node-local signing key for generated launcher settings."),
     RuntimePathSpec("agent-plugin/", "excluded", False, False, "agent_plugin", "Generated Agent skill and hook package belongs to the Node."),
     RuntimePathSpec("agent-rules.md", "excluded", False, False, "node_agent_rules", "Optional instructions for Agent dispatch are configured on the Node."),
+    RuntimePathSpec("agent-mcp-policy.json", "excluded", False, False, "node_agent_mcp_policy", "Optional node-local launcher and workspace rules for third-party MCP exposure on new Agent sessions."),
+    RuntimePathSpec("mcp-allow-*.json", "excluded", False, False, "node_mcp_allow_config", "Generated 0600 configs containing only explicitly allowed third-party MCP definitions; rebuilt from the CLI registrations and never restored over newer local state."),
     RuntimePathSpec("agent-sandbox.on", "excluded", False, False, "node_sandbox_switch", "Local Agent sandbox opt-in belongs to the computer."),
     RuntimePathSpec("agent-sandbox-status.json", "excluded", False, False, "node_sandbox_status", "Node-local Agent sandbox status for running sessions."),
     RuntimePathSpec("agent-dirs-blocked.json", "excluded", False, False, "node_blocked_dirs", "Local policy for which Agent directories the Node exposes."),
@@ -183,12 +188,14 @@ RUNTIME_PATH_SPECS = (
     RuntimePathSpec("sessions.json.migrated", "excluded", False, False, "migrated_node_sessions", "Retained preimage of the old Node session ledger."),
     RuntimePathSpec("task-instructions/", "excluded", False, False, "task_instructions", "Node-local instructions materialized for an Agent task."),
     RuntimePathSpec("scratch/", "excluded", False, False, "node_scratch", "Node-managed scratch workspaces have their own lifecycle."),
+    RuntimePathSpec("space-work/", "excluded", False, False, "node_space_work", "Node-managed Space task execution directories with ownership receipts."),
     RuntimePathSpec("worktrees/", "excluded", False, False, "node_worktrees", "Git worktrees stored under the runtime by a terminal or Node setup."),
     RuntimePathSpec("guest-meeting/", "excluded", False, False, "guest_meetings", "Node-local work directories for short-lived meeting guests."),
     RuntimePathSpec("memory-merge/", "excluded", False, False, "memory_merge", "Node-local recovery files from Assistant memory merge runs."),
     RuntimePathSpec("memory-dream/", "excluded", False, False, "memory_dream", "Node-local receipts and recovery copies for Assistant memory organization."),
     RuntimePathSpec("agy-proxy", "excluded", False, False, "agy_proxy", "Node-local Antigravity bridge endpoint information."),
     RuntimePathSpec("agy-hooks.off", "excluded", False, False, "agy_hooks_opt_out", "Local preference to leave Antigravity hooks uninstalled."),
+    RuntimePathSpec("cursor-hooks.off", "excluded", False, False, "cursor_hooks_opt_out", "Local preference to leave Cursor CLI hooks uninstalled."),
     RuntimePathSpec("traex/", "excluded", False, False, "traex_runtime", "Files owned by the Node's local TraeX runtime."),
     RuntimePathSpec("attachments/mail/", "excluded", False, False, "mail_downloads", "Mail attachments downloaded on the Node can be fetched again."),
     RuntimePathSpec("browser-downloads/", "excluded", False, False, "browser_downloads", "Files downloaded by the browser tool live on the Node."),
@@ -496,11 +503,6 @@ def build(request, progress=None):
     tags = (server / "build-tags.txt").read_text().strip()
     manifest = {"commit": selected["commit"], "version": request["version"], "build": request["build"],
                 "files": {}, "programs": {}, "nodes": {"persona-node": {}}}
-    declaration = server / "internal" / "upgrade" / "hub-preflight.json"
-    if declaration.is_file():
-        policy = json.loads(declaration.read_text())
-        if policy != {}:
-            manifest["hub_preflight"] = policy
     progress.step("go_build")
     # Only targets from the Go toolchain may become paths, env values or labels.
     if request["platform"] not in PLATFORMS:
@@ -553,6 +555,10 @@ def build(request, progress=None):
     if targets:
         progress.update(force=True, item_done=len(targets), item_label="")
     progress.step("manifest")
+    candidate = root / binary_name("personad", request["platform"])
+    declaration = json.loads(run([str(candidate), "hub", "preflight", "--export"], root, {}, output=True, timeout=10))
+    for field in ("protocol", "min_client_protocol", "min_app_build", "hub_preflight"):
+        manifest[field] = declaration[field]
     write_json(artifacts / "manifest.json", manifest)
     ancestors = run(["git", "rev-list", f"--max-count={HISTORY_LIMIT}", selected["commit"]], source, output=True).splitlines()
     return {"ancestors": ancestors, "artifacts": str(artifacts)}
@@ -964,7 +970,7 @@ def inventory(request, *, inspect=False):
             if not manager.get("moved_to_own_database", {}).get("at"):
                 database = None  # Its live tables are still in the Hub database.
             elif manager.get("database_name"):
-                # Match provisionOwn: a named database on the effective Hub
+                # Match owndb.ProvisionOwn: a named database on the effective Hub
                 # server takes precedence over a previously saved URL.
                 url = urlsplit(hub_database)
                 database = urlunsplit(url._replace(path="/" + manager["database_name"]))

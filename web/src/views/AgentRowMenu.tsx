@@ -1,5 +1,5 @@
 // Actions and node controls for an Agent row's menu, loaded on first open.
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { t } from "../i18n";
 import { offerSessionDelete } from "../lib/agent-archives";
 import { canMarkAgentSeen, flipMute, flipPin, handToPersona, interruptAgent } from "../lib/agent-actions";
@@ -10,21 +10,30 @@ import { resumeCommand, sessionCanRename, sessionMenuActions } from "../lib/form
 import { machineWithHub } from "../lib/mesh";
 import { sessionNode } from "../lib/node-menu-model";
 import { isPinned } from "../lib/pins";
-import { navigate } from "../lib/router";
+import { conversationPage } from "../lib/conversation-page";
+import { openInNewTabItems } from "../lib/open-in-tab";
+import { href, navigate } from "../lib/router";
 import { isMuted } from "../lib/session-actions";
 import { canInterruptAgentRow, getState, markRowSeen, refresh, refreshTodos, useStore } from "../lib/store";
 import { unlinkAgentFromTodo } from "../lib/todos";
 import type { Session } from "../lib/types";
+import { usePublicUIPlacements, type PublicPlacements } from "../lib/ui-placements-client";
+import type { UIPlacementFormFactor } from "../lib/ui-placements-projection";
+import { PHONE, useMedia } from "../lib/viewport";
 import { copyText, toast, type MenuItem } from "../ui/atoms";
 import { archiveCloseItems, runControlled } from "./agent-menu-layout";
 import { isSpatialUi, openAgentSpatial, type AgentRowMenuItemsOptions, type AgentRowMenuProps, type NoticeTone } from "./AgentMenus";
+import { applyAgentRowMenuPlacements, projectAgentRowMenu } from "./agents/agent-row-menu-placements";
 import { preloadSessionDialogs } from "./chat/SessionDialogs";
 import { NodeMenu } from "./NodeMenu";
 
 /** What a row's ⋯ (and its right click) offers. `onLinkTodo`: the row can hang on a todo ("Link to to-do…"; "Move to another to-do…" and
  *  "Unlink" when it does). Everything a row offers is here, so a touch screen (no right click; iOS Safari sends no contextmenu on a
  *  long press) reaches it from the ⋯ (#1996). */
-export function agentRowMenuItems(s: Session, o: AgentRowMenuItemsOptions): MenuItem[] {
+export function agentRowMenuItems(
+  s: Session,
+  o: AgentRowMenuItemsOptions & { placements?: PublicPlacements; formFactor?: UIPlacementFormFactor },
+): MenuItem[] {
   const { onRename, onDelete, onLinkTodo, onMoveToDirection } = o;
   // "Live link" shows when the chat's ⋯ shows it (sessionMenuActions), and does the same (#3405); so do Archive and Close…
   // A child can make its parent row look busy or unread. These actions target the Agent itself.
@@ -33,61 +42,105 @@ export function agentRowMenuItems(s: Session, o: AgentRowMenuItemsOptions): Menu
   const features = o.features ?? getState().features;
   const copy = (text: string) => (o.onCopy ? runControlled(() => o.onCopy!(text), o.onNotice) : void copyText(text));
   const showMoveToDirection = Boolean(onMoveToDirection && (o.canMoveToDirection ?? canFileSessionToDirection(s, { features })));
-  return [
-    ...(allowed.includes("stop") ? [{
-      key: "stop", label: t("chat-chatview.interrupt"), icon: "stop" as const,
-      onSelect: () => {
-        if (o.onInterrupt) return runControlled(() => o.onInterrupt!(own), o.onNotice);
-        const source = o.readSource ? o.readSource() : own;
-        if (!source || !canInterruptAgentRow(source)) return;
-        return interruptAgent(s.machine_id, s.session_id).then(
-          () => toast(t("chat-chatview.interrupted")),
-          (e) => toast(t("chat-chatview.interrupt_failed", { error: errorText(e) }), "error"),
-        );
+  const items: MenuItem[] = [
+    // in a browser, the row's page in a tab of its own (the user, 2026-12-11): host-owned navigation, as the row's own
+    // link (⌘-click, a middle click) is, so not a placement entry; lib/open-in-tab.ts, none in the desktop app
+    ...openInNewTabItems(href(s.assistant ? conversationPage(s.session_id, s.machine_id, s.manager, undefined, true) : { name: "session", mid: s.machine_id, sid: s.session_id })),
+    ...(allowed.includes("stop") ? [
+      // ui-placement-ok: host-protected interrupt/stop action
+      {
+        key: "stop", label: t("chat-chatview.interrupt"), icon: "stop" as const,
+        onSelect: () => {
+          if (o.onInterrupt) return runControlled(() => o.onInterrupt!(own), o.onNotice);
+          const source = o.readSource ? o.readSource() : own;
+          if (!source || !canInterruptAgentRow(source)) return;
+          return interruptAgent(s.machine_id, s.session_id).then(
+            () => toast(t("chat-chatview.interrupted")),
+            (e) => toast(t("chat-chatview.interrupt_failed", { error: errorText(e) }), "error"),
+          );
+        },
       },
-    }] : []),
-    ...(canMarkAgentSeen(own, o.muted) ? [{
-      key: "seen", label: t("agentmenus.mark_seen"), icon: "check" as const,
-      onSelect: () => {
-        if (o.onMarkSeen) return runControlled(() => o.onMarkSeen!(own), o.onNotice);
-        const source = o.readSource ? o.readSource() : own;
-        if (source && canMarkAgentSeen(source, o.muted)) markRowSeen(source);
+    ] : []),
+    ...(canMarkAgentSeen(own, o.muted) ? [
+      // ui-placement-ok: projected core/agents.row-seen menu row
+      {
+        key: "seen", label: t("agentmenus.mark_seen"), icon: "check" as const,
+        onSelect: () => {
+          if (o.onMarkSeen) return runControlled(() => o.onMarkSeen!(own), o.onNotice);
+          const source = o.readSource ? o.readSource() : own;
+          if (source && canMarkAgentSeen(source, o.muted)) markRowSeen(source);
+        },
       },
-    }] : []),
-    ...(allowed.includes("attach") ? [{ key: "attach", label: t("chat-chatview.attach"), icon: "link" as const, onSelect: () => (o.onAttach ? runControlled(() => o.onAttach!(s), o.onNotice) : void import("../lib/attach-live").then((m) => m.attachLive(s))) }] : []),
-    ...(isSpatialUi() ? [{ key: "open-spatial", label: t("agentmenus.open_spatial_window"), icon: "external" as const, onSelect: () => void openAgentSpatial(s.machine_id, s.session_id) }] : []),
-    ...(!s.assistant ? [{
-      key: "open-split",
-      label: t("agentmenus.open_in_split"),
-      icon: "grid" as const,
-      onSelect: () => {
-        void import("../lib/split-stage")
-          .then((m) => {
-            m.openSessionInSplitStage({ mid: s.machine_id, sid: s.session_id });
-            navigate({ name: "split" });
-          })
-          .catch(() => {
-            navigate({ name: "split" });
-          });
+    ] : []),
+    ...(allowed.includes("attach") ? [
+      // ui-placement-ok: projected core/agents.row-attach menu row
+      { key: "attach", label: t("chat-chatview.attach"), icon: "link" as const, onSelect: () => (o.onAttach ? runControlled(() => o.onAttach!(s), o.onNotice) : void import("../lib/attach-live").then((m) => m.attachLive(s))) },
+    ] : []),
+    ...(isSpatialUi() ? [
+      // ui-placement-ok: projected core/agents.row-open-spatial menu row
+      { key: "open-spatial", label: t("agentmenus.open_spatial_window"), icon: "external" as const, onSelect: () => void openAgentSpatial(s.machine_id, s.session_id) },
+    ] : []),
+    ...(!s.assistant ? [
+      // ui-placement-ok: projected core/agents.row-open-split menu row
+      {
+        key: "open-split",
+        label: t("agentmenus.open_in_split"),
+        icon: "grid" as const,
+        onSelect: () => {
+          void import("../lib/split-stage")
+            .then((m) => {
+              m.openSessionInSplitStage({ mid: s.machine_id, sid: s.session_id });
+              navigate({ name: "split" });
+            })
+            .catch(() => {
+              navigate({ name: "split" });
+            });
+        },
       },
-    }] : []),
+    ] : []),
+    // ui-placement-ok: projected core/agents.row-pin menu row
     { key: "pin", label: o.pinned ? t("agentmenus.unpin") : t("agentmenus.pin"), icon: "pin", accel: "p", onSelect: () => (o.onTogglePin ? runControlled(() => o.onTogglePin!(s), o.onNotice) : void flipPin(s)) },
     // as the chat's ⋯: by capabilities.rename where the node says so (a runtime's session, #6294)
-    ...(sessionCanRename(s) ? [{ key: "rename", label: t("agentmenus.rename"), icon: "pencil" as const, accel: "r", onSelect: () => onRename(s) }] : []),
+    ...(sessionCanRename(s) ? [
+      // ui-placement-ok: projected core/agents.row-rename menu row
+      { key: "rename", label: t("agentmenus.rename"), icon: "pencil" as const, accel: "r", onSelect: () => onRename(s) },
+    ] : []),
+    // ui-placement-ok: projected core/agents.row-mute menu row
     { key: "mute", label: o.muted ? t("agentmenus.unmute") : t("agentmenus.mute"), icon: o.muted ? "bell" : "bellOff", onSelect: () => (o.onToggleMute ? runControlled(() => o.onToggleMute!(s), o.onNotice) : void flipMute(s)) },
+    // ui-placement-ok: projected core/agents.row-hand-off menu row
     { key: "persona", label: t("agentmenus.hand_to_persona"), icon: "spark", onSelect: () => {
       const machine = o.machineName !== undefined ? o.machineName : (o.onHandToPersona ? undefined : machineWithHub(s.machine_id, getState().machines));
       if (o.onHandToPersona) runControlled(() => o.onHandToPersona!(s, machine), o.onNotice); else void handToPersona(s, machine);
     } },
     // on a todo, the same dialog moves it to another (the hub releases the old link), so it says so (#2348)
-    ...(onLinkTodo ? [{ key: "link-todo", label: s.todo ? t("agentmenus.move_to_other_todo") : t("agentmenus.link_to_todo"), icon: "todo" as const, divider: true, onSelect: () => onLinkTodo(s) }] : []),
-    ...(onLinkTodo && s.todo ? [{ key: "unlink-todo", label: t("agentmenus.unlink"), icon: "x" as const, onSelect: () => (o.onUnlinkTodo ? runControlled(() => o.onUnlinkTodo!(s, s.todo!.id), o.onNotice) : void unlinkTodo(s, s.todo!.id, o.onNotice)) }] : []),
-    ...(showMoveToDirection ? [{ key: "move-to-direction", label: t("agentmenus.move_to_direction"), icon: "folder" as const, ...(!onLinkTodo ? { divider: true } : {}), onSelect: () => onMoveToDirection!(s) }] : []),
-    ...(s.cwd ? [{ key: "cwd", label: t("agentmenus.copy_folder"), icon: "folder" as const, accel: "c", onSelect: () => copy(s.cwd) }] : []),
-    ...(allowed.includes("resume") ? [{ key: "resume", label: t("agentmenus.copy_resume"), icon: "terminal" as const, onSelect: () => copy(resumeCommand(s)) }] : []),
+    ...(onLinkTodo ? [
+      // ui-placement-ok: projected core/agents.row-link-todo menu row
+      { key: "link-todo", label: s.todo ? t("agentmenus.move_to_other_todo") : t("agentmenus.link_to_todo"), icon: "todo" as const, divider: true, onSelect: () => onLinkTodo(s) },
+    ] : []),
+    ...(onLinkTodo && s.todo ? [
+      // ui-placement-ok: projected core/agents.row-unlink-todo menu row
+      { key: "unlink-todo", label: t("agentmenus.unlink"), icon: "x" as const, onSelect: () => (o.onUnlinkTodo ? runControlled(() => o.onUnlinkTodo!(s, s.todo!.id), o.onNotice) : void unlinkTodo(s, s.todo!.id, o.onNotice)) },
+    ] : []),
+    ...(showMoveToDirection ? [
+      // ui-placement-ok: projected core/agents.row-move-direction menu row
+      { key: "move-to-direction", label: t("agentmenus.move_to_direction"), icon: "folder" as const, ...(!onLinkTodo ? { divider: true } : {}), onSelect: () => onMoveToDirection!(s) },
+    ] : []),
+    ...(s.cwd ? [
+      // ui-placement-ok: projected core/agents.row-copy-folder menu row
+      { key: "cwd", label: t("agentmenus.copy_folder"), icon: "folder" as const, accel: "c", onSelect: () => copy(s.cwd) },
+    ] : []),
+    ...(allowed.includes("resume") ? [
+      // ui-placement-ok: projected core/agents.row-copy-resume menu row
+      { key: "resume", label: t("agentmenus.copy_resume"), icon: "terminal" as const, onSelect: () => copy(resumeCommand(s)) },
+    ] : []),
     ...archiveCloseItems(s, features, o),
-    ...(offerSessionDelete(s, features) ? [{ key: "delete", label: t("agentmenus.delete_chat"), icon: "trash" as const, danger: true, onSelect: () => onDelete(s) }] : []),
+    ...(offerSessionDelete(s, features) ? [
+      // ui-placement-ok: projected core/agents.row-delete menu row
+      { key: "delete", label: t("agentmenus.delete_chat"), icon: "trash" as const, danger: true, onSelect: () => onDelete(s) },
+    ] : []),
   ];
+  const projected = projectAgentRowMenu(o.placements, o.formFactor ?? "regular");
+  return applyAgentRowMenuPlacements(items, projected);
 }
 
 async function unlinkTodo(s: Session, todo: string, onNotice?: (message: string, tone: NoticeTone) => void) {
@@ -124,7 +177,13 @@ function AgentRowMenuView({ s, anchor, at, onClose, pinned, muted, features, onl
   const shouldPreload = preloadDialogs ?? (nodeItems === undefined && nodeDeps === undefined);
   // its Rename… and Delete… open dialogs from a chunk of their own: on its way while the pointer moves to them (#10382)
   useEffect(() => { if (shouldPreload) preloadSessionDialogs(); }, [shouldPreload]);
-  const before = agentRowMenuItems(s, { pinned, muted, features, ...o });
+  const publicPlacements = usePublicUIPlacements();
+  const formFactor = useMedia(PHONE) ? "compact" : "regular";
+  const before = useMemo(
+    () => agentRowMenuItems(s, { pinned, muted, features, placements: publicPlacements, formFactor, ...o }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `o` carries inline callbacks per render; recompute cleanly with placement changes
+    [s, pinned, muted, features, publicPlacements, formFactor, o.onRename, o.onDelete, o.onLinkTodo, o.onMoveToDirection],
+  );
   const place = at ?? { anchor };
   const menuKey = `${s.machine_id}/${s.session_id}`;
   const deps = nodeItems !== undefined || nodeDeps !== undefined ? { nodeDeps, actions: nodeItems } : undefined;

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/todo/topology"
@@ -105,6 +106,9 @@ func (s *Service) todoBlockersRoutes() {
 func (s *Service) addTaskGate(ctx context.Context, id string, in assistantwire.TaskGateInput) (*db.TodoBlockerRow, error) {
 	row, err := s.bindTodoBlocker(ctx, id, string(in.Kind), in.Target, string(in.Condition))
 	if err == nil && row != nil {
+		if t, ok := s.todoNow(id); ok {
+			s.reconcileUndispatchedWait(ctx, t, time.Now())
+		}
 		s.todosChanged(ctx)
 	}
 	return row, err

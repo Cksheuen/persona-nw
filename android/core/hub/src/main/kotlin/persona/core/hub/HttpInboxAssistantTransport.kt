@@ -372,8 +372,10 @@ class HttpInboxAssistantTransport private constructor(
     override suspend fun assistantOf(manager: String?) = json(url("api", "v1", "assistant").pinned(manager))
     override suspend fun assistantLeadersOf(manager: String?) = json(url("api", "v1", "assistant", "leaders").pinned(manager))
     // The default manager's alone (docs/protocol/protocol.md): `?manager=` stays empty for it.
-    override suspend fun directionsTreeOf(manager: String?) =
-        json(url("api", "v1", "assistant", "directions", "tree").pinned(manager))
+    override suspend fun directionsTreeOf(manager: String?, conversationHomes: Boolean): JsonObject {
+        val path = url("api", "v1", "assistant", "directions", "tree").pinned(manager)
+        return json(if (conversationHomes) path.newBuilder().addQueryParameter("conversation_homes", "1").build() else path)
+    }
     override suspend fun createConversationOf(manager: String?, main: Boolean, launcher: String?) =
         createConversationOf(manager, main, launcher, null)
     override suspend fun createConversationOf(manager: String?, main: Boolean, launcher: String?, via: String?) =

@@ -322,6 +322,56 @@ type voiceStartFrame struct {
 	RecordingID      string            `json:"recording_id"`
 	Target           *voiceStartTarget `json:"target"`
 	EchoCancellation *bool             `json:"echo_cancellation"`
+	WakeNames        []string          `json:"wake_names,omitempty"`
+}
+
+type voiceMeetingArtifact struct {
+	N       int    `json:"n,omitempty"`
+	Kind    string `json:"kind,omitempty"`
+	Source  string `json:"source,omitempty"`
+	Title   string `json:"title,omitempty"`
+	Sharer  string `json:"sharer,omitempty"`
+	Active  bool   `json:"active,omitempty"`
+	Snippet string `json:"snippet,omitempty"`
+}
+
+type voiceMeetingContextFrame struct {
+	Type      string                 `json:"type"`
+	Artifacts []voiceMeetingArtifact `json:"artifacts"`
+}
+
+// buildVoiceWakeNames returns the Feishu bot's own display name when known. The voice extension merges it with
+// the configured assistant name and "Persona"; when unknown, nil is sent so the voice prompt uses its default.
+func (sess *session) buildVoiceWakeNames(ctx context.Context) []string {
+	if sess == nil || sess.svc == nil {
+		return nil
+	}
+	name := strings.TrimSpace(sess.svc.resolveBotDisplayName(ctx, sess.client))
+	if name == "" {
+		return nil
+	}
+	return []string{name}
+}
+
+func (sess *session) setVoiceContextSink(fn func(raw []byte)) {
+	sess.mu.Lock()
+	sess.voiceContextSink = fn
+	sess.mu.Unlock()
+}
+
+func (sess *session) pushVoiceContextLocked() {
+	if sess.voiceContextSink == nil || len(sess.voiceArtifacts) == 0 {
+		return
+	}
+	frame, err := json.Marshal(voiceMeetingContextFrame{
+		Type:      "meeting_context",
+		Artifacts: slices.Clone(sess.voiceArtifacts),
+	})
+	if err != nil {
+		return
+	}
+	sink := sess.voiceContextSink
+	sink(frame)
 }
 
 type voiceServerFrame struct {
@@ -361,6 +411,7 @@ func (sess *session) runVoiceAttempt(ctx context.Context, room recordingwire.Roo
 		RecordingID:      recID,
 		Target:           &voiceStartTarget{MachineID: room.MachineID, SessionID: room.SessionID},
 		EchoCancellation: &echoCancel,
+		WakeNames:        sess.buildVoiceWakeNames(ctx),
 	})
 	if err != nil {
 		return err
@@ -418,6 +469,31 @@ connected:
 
 	// Tap downlink 16 kHz PCM non-blockingly so transcription is never delayed by voice I/O.
 	downlinkCh := make(chan []byte, voiceDownlinkQueueCap)
+	contextCh := make(chan []byte, 4)
+	sess.setVoiceContextSink(func(raw []byte) {
+		if len(raw) == 0 {
+			return
+		}
+		cp := make([]byte, len(raw))
+		copy(cp, raw)
+		select {
+		case contextCh <- cp:
+		default:
+			select {
+			case <-contextCh:
+			default:
+			}
+			select {
+			case contextCh <- cp:
+			default:
+			}
+		}
+	})
+	defer sess.setVoiceContextSink(nil)
+	sess.mu.Lock()
+	sess.pushVoiceContextLocked()
+	sess.mu.Unlock()
+
 	sess.setAudioDownlinkTap(func(pcm []byte) {
 		if len(pcm) == 0 {
 			return
@@ -451,6 +527,14 @@ connected:
 			select {
 			case <-attemptCtx.Done():
 				return
+			case frame := <-contextCh:
+				pctx, cancelP := context.WithTimeout(attemptCtx, voiceWriteTimeout)
+				werr := conn.WriteText(pctx, frame)
+				cancelP()
+				if werr != nil {
+					cancelAttempt()
+					return
+				}
 			case pcm := <-downlinkCh:
 				out := pcm
 				if resampler != nil {

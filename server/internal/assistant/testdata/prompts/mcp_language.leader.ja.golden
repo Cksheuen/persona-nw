@@ -31,6 +31,13 @@
                 "type": "string",
                 "description": "the worker's first message: everything it needs to do the work without asking you"
               },
+              "agent_notes": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "全文を含めるルールのスラッグ"
+              },
               "role": {
                 "type": "string",
                 "enum": [

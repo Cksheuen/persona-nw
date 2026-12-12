@@ -167,7 +167,7 @@ function isPrerequisiteWait(todo: Todo, wait: TodoWait, resolvedFromTodo: boolea
 function prBlockerCue(wait: TodoWait): { tone: SlimCueTone; label: string } | undefined {
   const blockers = wait.pr_blockers;
   if (!blockers?.length) return undefined;
-  // Severity aligned with server/internal/assistant/todo_repo_gate.go: ci > conflict > changes.
+  // Severity aligned with server/internal/assistant/task/gates/repo_gate.go: ci > conflict > changes.
   if (blockers.includes("checks_failing") || (blockers as readonly string[]).includes("checks_failed")) {
     return { tone: "red", label: t("todos.slim_pr_ci_failed") };
   }

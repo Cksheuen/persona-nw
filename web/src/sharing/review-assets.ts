@@ -42,13 +42,28 @@ function fileNameOf(p: string): string {
   return idx >= 0 ? clean.slice(idx + 1) || "asset" : clean || "asset";
 }
 
+/** A title line as words: inline Markdown (emphasis, code, links, a leading list or quote marker) taken off, so the
+ *  title field and the public page's heading never show `**`. */
+function plainTitle(line: string): string {
+  return line
+    .replace(/^(?:>\s*)+/, "")
+    .replace(/^(?:[-*+]|\d+[.)])\s+/, "")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/(\*\*|__)(.+?)\1/g, "$2")
+    .replace(/(^|[^\w*])[*_]([^*_\s][^*_]*?)[*_](?=[^\w*]|$)/g, "$1$2")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/~~(.+?)~~/g, "$1")
+    .trim();
+}
+
 /** Extracts a concise default review title from Markdown or falls back to conversation title. */
 export function defaultReviewTitle(markdown: string, fallback = "Document Review"): string {
   for (const line of markdown.split(/\r?\n/)) {
     const m = /^#{1,6}\s+(.+?)\s*#*$/.exec(line.trim());
-    if (m?.[1]) return m[1].slice(0, 180);
+    const heading = m?.[1] ? plainTitle(m[1]) : "";
+    if (heading) return heading.slice(0, 180);
   }
-  const firstLine = markdown.split(/\r?\n/).map((l) => l.trim()).find(Boolean);
+  const firstLine = markdown.split(/\r?\n/).map((l) => plainTitle(l.trim())).find(Boolean);
   if (firstLine) return firstLine.slice(0, 120);
   return fallback.slice(0, 180) || "Document Review";
 }

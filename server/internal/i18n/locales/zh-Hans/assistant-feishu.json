@@ -27,6 +27,8 @@
   "recalled_folded": "撤回了，其余消息照常回答",
   "took": "{label} · 用时 {took}",
   "working_summary_took": "工作中 · 已用 {took}",
+  "wait_for_owner": "等待你确认。请在提问或审批卡上选择，也可以打开 Persona 处理。",
+  "wait_cards_off": "等你在 Persona 中确认。飞书机器人的「提问与批准」已关闭，开启后下次可在飞书处理。",
   "end_done": "完成",
   "end_stopped": "已中断",
   "end_error": "出错了",

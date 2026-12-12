@@ -23,7 +23,7 @@ func TestOwnerLineMarksKnown(t *testing.T) {
 	for _, m := range []assistantwire.OwnerLineMark{assistantwire.OwnerLineMarkPeer, assistantwire.OwnerLineMarkEnvelope,
 		assistantwire.OwnerLineMarkInjected, assistantwire.OwnerLineMarkNotification, assistantwire.OwnerLineMarkWake,
 		assistantwire.OwnerLineMarkSupervision, assistantwire.OwnerLineMarkBot, assistantwire.OwnerLineMarkSendRoute,
-		assistantwire.OwnerLineMarkQueued} {
+		assistantwire.OwnerLineMarkQueued, assistantwire.OwnerLineMarkProgram} {
 		if !m.Known() {
 			t.Errorf("%q is not known", m)
 		}

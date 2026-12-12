@@ -101,13 +101,15 @@ describe("Settings › Assistant › Advanced automation", () => {
   });
 
   it("marks non-default values before the disclosure is opened", async () => {
-    stored = { ...stored, delivery_gate: "live", orchestration_policy: "model_led" };
+    stored = { ...stored, delivery_gate: "live", orchestration_policy: "autonomous" };
     await render();
     expect(disclosure()?.getAttribute("aria-expanded")).toBe("false");
     expect(disclosure()?.textContent).toContain(t("settings-assistantsettings.advanced_automation_customized"));
     await click(disclosure()!);
     expect(host.querySelector<HTMLSelectElement>(`select[aria-label="${t("settings-assistantsettings.delivery_gate")}"]`)?.value).toBe("live");
-    expect(host.querySelector<HTMLButtonElement>('[data-testid="orchestration-policy-model_led"]')?.getAttribute("aria-checked")).toBe("true");
+    // Two tiers, Default and Autonomous; Autonomous is a non-default value.
+    expect(host.querySelector('[data-testid="orchestration-policy-autonomous"]')?.getAttribute("aria-checked")).toBe("true");
+    expect(host.querySelector("[data-orchestration-policy-current]")).toBeNull();
   });
 
   it.each([

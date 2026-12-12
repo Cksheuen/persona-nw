@@ -329,6 +329,19 @@ class SpaceProPhase1Test {
         assertEquals(40, cols())
     }
 
+    @Test
+    fun oversizedViewportReportsAreBoundBeforeTheyReachTheTerminalGrid() {
+        val controller = SpatialAppController()
+        controller.seedTestStateForTest(SpatialUiState(workspaceMode = WorkspaceMode.Demo))
+        controller.sendTerminalKeys(sessionKey, listOf("enter"))
+
+        controller.setTerminalViewport(sessionKey, TerminalPanelRole.Inspector, TerminalSize(5000, 5000))
+
+        val snapshot = controller.state.value.terminalSnapshots.getValue(sessionKey)
+        assertEquals(TerminalGeometry.MAX_DIM, snapshot.cols)
+        assertEquals(TerminalGeometry.MAX_DIM, snapshot.rows)
+    }
+
     // endregion
 
     // region Demo terminal typing (review P3)

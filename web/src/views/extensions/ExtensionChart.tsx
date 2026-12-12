@@ -5,12 +5,14 @@
 // (never past their points), hairline grid, short numbers on the right; labels thinned so they never overlap.
 // Hovering (or the arrow keys) shows the label and every series' value (a candle's open, high, low, close and volume;
 // a slice's share) in a small card beside the crosshair, lines listed from the highest value down; the card, the
-// crosshair and the dots glide from label to label (#27942). A compact chart (a card) draws no axis text: only the
+// crosshair and the dots glide from label to label (#27942). A finger's tap or sideways drag leaves the read-out where it
+// lifts, until a tap outside the plot. A line far from zero hugs its values instead of starting at zero; its points
+// get dots when they are few enough to tell apart, its latest always. A compact chart (a card) draws no axis text: only the
 // marks and the first / last label. The geometry is in lib/extension-ui.ts, lib/extension-ui-v6.ts and
 // lib/extension-chart-shape.ts.
-import { useMemo, useState } from "react";
-import { curvePath, readoutOrder, tipTransform, tipWidth } from "../../lib/extension-chart-shape";
-import { barSpans, chartExtent, compactNumber, edgeLabels, labelWidth, linear, niceTicks, pointText, seriesColors, sliceColors, stackedShare, thinLabels, type SharePart } from "../../lib/extension-ui-presentation";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { centerLines, curvePath, dotsFit, readoutOrder, tipTransform, tipWidth } from "../../lib/extension-chart-shape";
+import { barSpans, chartExtent, compactNumber, edgeLabels, labelWidth, linear, niceTicks, pointText, valueAxis, seriesColors, sliceColors, stackedShare, thinLabels, type SharePart } from "../../lib/extension-ui-presentation";
 import type { ChartPoint, UIItem } from "../../lib/extension-ui";
 import { arcPath, areaBands, candleColors, candleExtent, candleOf, shareText, slices } from "../../lib/extension-ui-v6";
 import { t } from "../../i18n";
@@ -18,6 +20,7 @@ import { cx, EASE } from "../../ui/atoms";
 import { ChartFrame, LABEL_H, plotHeight } from "./ChartFrame";
 import { GLIDE_MS, reducedMotion, useTween } from "../../ui/motion";
 import { useWidth } from "../../lib/use-width";
+import { dragAxis } from "../../lib/drawer";
 
 const FONT = 10.5; // axis text, px
 const TOP = 6;
@@ -113,7 +116,9 @@ function XYChart({ item, compact }: { item: UIItem; compact?: boolean }) {
   const colors = useMemo(() => seriesColors(series), [series]);
   const candles = candleColors(item.rising);
   const [box, width] = useWidth<HTMLDivElement>();
-  const [hover, setHover] = useState<number | null>(null);
+  const [hovered, setHover] = useState<number | null>(null);
+  // a label that is no longer there (the chart was drawn again with fewer points) reads as none
+  const hover = hovered !== null && hovered < n ? hovered : null;
   // the marks go to their new values when the extension draws the same chart (same labels and series) with new numbers
   // (#2757); the axis is the new one at once. A candlestick is drawn from its own open / high / low / close, so it is
   // not tweened.
@@ -134,13 +139,16 @@ function XYChart({ item, compact }: { item: UIItem; compact?: boolean }) {
   const volH = volume ? Math.round(full * (compact ? 0.3 : 0.25)) : 0;
   const H = full - (volume ? volH + VOL_GAP : 0);
   const [mn, mx] = useMemo(() => (kind === "candlestick" ? candleExtent(series[0]?.points ?? []) : chartExtent(series, kind, stacked)), [series, kind, stacked]);
-  const axis = niceTicks(mn, mx, compact ? 2 : 4, kind !== "candlestick");
+  // a line of values far from zero (a weight, a resting heart rate) hugs them; bars and areas grow from zero
+  const axis = kind === "candlestick" ? niceTicks(mn, mx, compact ? 2 : 4, false) : valueAxis(mn, mx, kind, compact ? 2 : 4);
   // the numbers on the right take what the widest needs
   const maxVol = volume ? Math.max(1, ...(series[0]?.points ?? []).map((p) => p.volume ?? 0)) : 1;
   const axisW = compact ? 0 : Math.max(28, ...[...axis.ticks, ...(volume ? [maxVol] : [])].map((v) => labelWidth(compactNumber(v), FONT) + 8));
   const plotW = Math.max(0, width - axisW);
   const y = useMemo(() => linear(axis.lo, axis.hi, H, TOP), [axis.lo, axis.hi, H]);
   const zero = y(Math.max(axis.lo, Math.min(axis.hi, 0)));
+  // a line that hugs its values (67–69 kg) has no zero on its axis: no zero line at its bottom edge
+  const zeroIn = axis.lo <= 0 && axis.hi >= 0;
   const volTop = H + VOL_GAP;
   const vy = (v: number) => volTop + volH - (v / maxVol) * volH;
 
@@ -186,6 +194,76 @@ function XYChart({ item, compact }: { item: UIItem; compact?: boolean }) {
     const r = e.currentTarget.getBoundingClientRect();
     setHover(nearest(e.clientX - r.left));
   };
+  // A finger (or a pen) keeps the read-out where it lifted: a tap reads a day, a sideways drag moves along the days,
+  // and a tap anywhere outside the plot puts it away. A mouse reads only while it is over the plot. A drag the page
+  // takes for scrolling (pointercancel) puts it away too.
+  const hitRef = useRef<SVGRectElement>(null);
+  const [pinned, setPinned] = useState(false);
+  // drawn again with other labels or another number of points: the read-out's label may be gone, so it goes too
+  useEffect(() => {
+    setHover(null);
+    setPinned(false);
+  }, [shape]);
+  const down = (e: React.PointerEvent<SVGRectElement>) => {
+    move(e);
+    setPinned(e.pointerType !== "mouse");
+  };
+  const leave = (e: React.PointerEvent<SVGRectElement>) => {
+    if (e.pointerType === "mouse" || !pinned) setHover(null);
+  };
+  const cancel = () => {
+    setPinned(false);
+    setHover(null);
+  };
+  useEffect(() => {
+    if (!pinned || hover === null) return;
+    const away = (e: PointerEvent) => {
+      if (e.target instanceof Node && hitRef.current?.contains(e.target)) return;
+      setPinned(false);
+      setHover(null);
+    };
+    document.addEventListener("pointerdown", away, true);
+    return () => document.removeEventListener("pointerdown", away, true);
+  }, [pinned, hover]);
+  // the page (or any scroller around the chart) scrolling moves the plot from under the read-out: it goes
+  const reading = hover !== null;
+  useEffect(() => {
+    if (!reading) return;
+    const scrolled = () => {
+      setPinned(false);
+      setHover(null);
+    };
+    document.addEventListener("scroll", scrolled, { capture: true, passive: true });
+    return () => document.removeEventListener("scroll", scrolled, { capture: true });
+  }, [reading]);
+  // A sideways finger on the plot is the chart's: the browser must not take it for a swipe back through the history
+  // (touch-action pan-y still lets an upright drag scroll the page). React's touch listeners are passive, so this one is
+  // the plot's own.
+  const drawn = width > 0;
+  useEffect(() => {
+    const el = hitRef.current;
+    if (!el) return;
+    // the drag's direction is decided once the finger has gone SLOP (8px) from where it went down, as the drawer
+    // decides it (lib/drawer.ts), and then kept for the whole touch: a small sideways wobble before an upright drag
+    // leaves the page its scroll
+    let from: { x: number; y: number; axis?: "x" | "y" } | null = null;
+    const start = (e: TouchEvent) => {
+      const f = e.touches[0];
+      from = e.touches.length === 1 && f ? { x: f.clientX, y: f.clientY } : null;
+    };
+    const slide = (e: TouchEvent) => {
+      const f = e.touches[0];
+      if (!from || !f) return;
+      from.axis ??= dragAxis(f.clientX - from.x, f.clientY - from.y);
+      if (from.axis === "x" && e.cancelable) e.preventDefault();
+    };
+    el.addEventListener("touchstart", start, { passive: true });
+    el.addEventListener("touchmove", slide, { passive: false });
+    return () => {
+      el.removeEventListener("touchstart", start);
+      el.removeEventListener("touchmove", slide);
+    };
+  }, [drawn]);
   const key = (e: React.KeyboardEvent) => {
     if (!n) return;
     if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
@@ -223,7 +301,7 @@ function XYChart({ item, compact }: { item: UIItem; compact?: boolean }) {
                   </text>
                 </g>
               ))}
-            {compact && kind !== "candlestick" && <line x1={0} x2={plotW} y1={zero} y2={zero} stroke="var(--line-strong)" strokeWidth={1} shapeRendering="crispEdges" />}
+            {compact && kind !== "candlestick" && zeroIn && <line x1={0} x2={plotW} y1={zero} y2={zero} stroke="var(--line-strong)" strokeWidth={1} shapeRendering="crispEdges" />}
 
             {/* the hovered column, behind the marks */}
             {hover !== null && banded && <rect y={TOP - 2} width={band} height={full - TOP + 2} rx={4} fill="var(--ink)" fillOpacity={0.05} pointerEvents="none" style={glide(`translate(${band * hover}px,0)`)} />}
@@ -256,6 +334,24 @@ function XYChart({ item, compact }: { item: UIItem; compact?: boolean }) {
                   <g key={k}>
                     {marks.length === 1 && <path d={`${line}L${last.toFixed(1)},${zero}L${xs[0].toFixed(1)},${zero}Z`} fill={colors[k]} fillOpacity={0.1} />}
                     <path d={line} fill="none" stroke={colors[k]} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
+                  </g>
+                );
+              })}
+
+            {/* a line's points: a dot at each when they are far enough apart to tell (a week of weigh-ins), and the latest
+                always, a little larger, so the last value reads at a glance */}
+            {kind === "line" &&
+              n > 1 &&
+              marks.map((s, k) => {
+                const k0 = Math.min(n, s.points.length);
+                const every = dotsFit(k0, plotW - 2 * pad);
+                return (
+                  <g key={k} data-line-dots={k}>
+                    {s.points.slice(0, k0).map((p, i) =>
+                      every || i === k0 - 1 ? (
+                        <circle key={i} data-latest={i === k0 - 1 ? "" : undefined} cx={xs[i]} cy={y(p.value)} r={i === k0 - 1 ? (compact ? 3 : 3.5) : compact ? 2 : 2.5} fill={colors[k]} stroke="var(--surface)" strokeWidth={1.5} />
+                      ) : null,
+                    )}
                   </g>
                 );
               })}
@@ -324,7 +420,20 @@ function XYChart({ item, compact }: { item: UIItem; compact?: boolean }) {
             })}
 
             {/* the hit area: the whole plot, the nearest label wins */}
-            <rect x={0} y={0} width={plotW} height={totalH} fill="transparent" onPointerMove={move} onPointerDown={move} onPointerLeave={() => setHover(null)} style={{ touchAction: "pan-y" }} />
+            <rect
+              ref={hitRef}
+              data-chart-hit
+              x={0}
+              y={0}
+              width={plotW}
+              height={totalH}
+              fill="transparent"
+              onPointerMove={move}
+              onPointerDown={down}
+              onPointerLeave={leave}
+              onPointerCancel={cancel}
+              style={{ touchAction: "pan-y" }}
+            />
           </svg>
         )}
         {width === 0 && <div style={{ height: totalH }} />}
@@ -363,6 +472,12 @@ function SeriesTable({ item }: { item: UIItem }) {
       </tbody>
     </table>
   );
+}
+
+/** The read-out's width and place: as wide as its rows need, at most the plot. */
+function tipStyle(x: number, plotW: number, need: number): React.CSSProperties {
+  const w = Math.min(need, plotW);
+  return { ...glide(tipTransform(x, plotW, w)), maxWidth: plotW };
 }
 
 /** A number of a candle, written with the chart's unit (its display for the close). */
@@ -412,8 +527,9 @@ function CandleTable({ item }: { item: UIItem }) {
 }
 
 // one type size for the whole card (the text-submeta token; the label over the rows muted), tight rows, the dark
-// tooltip colors and a raised shadow: light enough to read the lines around it
-const tipClass = "pointer-events-none absolute left-0 top-0 z-10 min-w-[96px] rounded-[8px] border border-tooltip-border bg-tooltip-bg px-2 py-1.5 text-submeta leading-tight whitespace-nowrap text-tooltip-fg shadow-raised";
+// tooltip colors and a raised shadow: light enough to read the lines around it. It is never wider than the plot (a
+// 40-character label or value is cut with an ellipsis), and is placed by that width.
+const tipClass = "pointer-events-none absolute left-0 top-0 z-10 min-w-[96px] max-w-full overflow-hidden rounded-[8px] border border-tooltip-border bg-tooltip-bg px-2 py-1.5 text-submeta leading-tight whitespace-nowrap text-tooltip-fg shadow-raised";
 
 /**
  * The read-out at a label: the label, then per series its swatch, name (muted) and value (in a column on the right).
@@ -427,13 +543,13 @@ function Tip({ item, at, x, plotW, colors, kind, stacked }: { item: UIItem; at: 
   const label = series[0]?.points[at]?.label ?? "";
   const rows = order.map((k) => [series[k]?.name ?? "", pointText(points[k]!, item.unit)] as const);
   return (
-    <div role="status" className={tipClass} style={glide(tipTransform(x, plotW, tipWidth(label, rows)))}>
-      <div className="mb-0.5 text-tooltip-muted tabular-nums">{label}</div>
+    <div role="status" className={tipClass} style={tipStyle(x, plotW, tipWidth(label, rows))}>
+      <div className="mb-0.5 truncate text-tooltip-muted tabular-nums">{label}</div>
       {order.map((k, i) => (
         <div key={k} className="flex items-center gap-1.5">
           {kind === "bar" || kind === "area" ? <span aria-hidden className="inline-block size-2 shrink-0 rounded-[2px]" style={{ background: colors[k] }} /> : <span aria-hidden className="inline-block h-[2px] w-2.5 shrink-0 rounded-full" style={{ background: colors[k] }} />}
           {rows[i][0] && <span className="min-w-0 max-w-40 truncate text-tooltip-muted">{rows[i][0]}</span>}
-          <span className="ms-auto ps-3 font-medium tabular-nums">{rows[i][1]}</span>
+          <span className="ms-auto min-w-0 truncate ps-3 font-medium tabular-nums">{rows[i][1]}</span>
         </div>
       ))}
     </div>
@@ -446,13 +562,13 @@ function CandleTip({ item, at, x, plotW }: { item: UIItem; at: number; x: number
   if (!p) return null;
   const facts = candleFacts(p, item.unit);
   return (
-    <div role="status" className={tipClass} style={glide(tipTransform(x, plotW, tipWidth(p.label, facts)))}>
-      <div className="mb-0.5 text-tooltip-muted tabular-nums">{p.label}</div>
-      <dl className="grid grid-cols-[auto_auto] gap-x-3">
+    <div role="status" className={tipClass} style={tipStyle(x, plotW, tipWidth(p.label, facts))}>
+      <div className="mb-0.5 truncate text-tooltip-muted tabular-nums">{p.label}</div>
+      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3">
         {facts.map(([k, v]) => (
           <div key={k} className="contents">
             <dt className="text-tooltip-muted">{k}</dt>
-            <dd className="text-right font-medium tabular-nums">{v}</dd>
+            <dd className="min-w-0 truncate text-right font-medium tabular-nums">{v}</dd>
           </div>
         ))}
       </dl>
@@ -530,14 +646,14 @@ function RoundChart({ item, compact }: { item: UIItem; compact?: boolean }) {
           </svg>
           {/* the hole: the donut's words, or the slice hovered */}
           {donut && (hovered || item.center) && (
-            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-3 text-center" style={{ padding: r - inner + 4 }}>
+            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-3 text-center" style={{ padding: r - inner + 2 }}>
               {hovered ? (
                 <>
                   <span className="max-w-full truncate text-[10.5px] text-ink-3">{hovered.label}</span>
                   <span className={cx("max-w-full truncate font-semibold text-ink tabular-nums", compact ? "text-[11.5px]" : "text-[13px]")}>{shareText(parts[hover!].share)}</span>
                 </>
               ) : (
-                <span className={cx("max-w-full truncate font-semibold text-ink tabular-nums", compact ? "text-[12px]" : "text-[15px]")}>{item.center}</span>
+                <CenterWords text={item.center ?? ""} compact={compact} />
               )}
             </div>
           )}
@@ -560,5 +676,16 @@ function RoundChart({ item, compact }: { item: UIItem; compact?: boolean }) {
       </div>
       {item.detail && <p className={cx("mt-1.5 text-ink-3", compact ? "text-[11px]" : "text-[11.5px]")}>{item.detail}</p>}
     </div>
+  );
+}
+
+/** A donut's words in the hole: a number and its unit on two lines (the unit smaller and muted), else one line. */
+function CenterWords({ text, compact }: { text: string; compact?: boolean }) {
+  const [head, tail] = centerLines(text);
+  return (
+    <>
+      <span className={cx("max-w-full truncate font-semibold text-ink tabular-nums", compact ? "text-[12px]" : "text-[15px]")}>{head}</span>
+      {tail && <span className="max-w-full truncate text-submeta leading-tight text-ink-3">{tail}</span>}
+    </>
   );
 }

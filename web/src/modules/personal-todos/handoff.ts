@@ -187,9 +187,10 @@ async function deliver(job: HandOffJob<PersonalTodoHandOffPayload>): Promise<voi
 
   if (target.kind === "conversation" || target.kind === "agent") {
     const prior = outboxIds.get(job.id);
-    if (!prior || outboxEntry(target.machine_id, target.session_id, prior)?.state !== "sent") {
+    const existing = prior ? outboxEntry(target.machine_id, target.session_id, prior) : undefined;
+    if (existing?.state !== "sent") {
       let entry;
-      if (prior) {
+      if (prior && existing) {
         entry = retryOutboxEntry(target.machine_id, target.session_id, prior);
       } else {
         const text = personalTodoHandoffMessage(item, askText);
@@ -226,8 +227,18 @@ async function deliver(job: HandOffJob<PersonalTodoHandOffPayload>): Promise<voi
   }
 
   // target.kind === "new": start a new Persona conversation with the todo context and record the hand-off.
-  const text = personalTodoHandoffMessage(item, askText);
-  const started = await startConversation({ prompt: text }, ownerHeaders(manager));
+  const kept = attempts.get(job.id);
+  const text = kept?.text ?? personalTodoHandoffMessage(item, askText);
+  const id = kept?.id ?? uuid();
+  attempts.set(job.id, { text, id });
+  let started;
+  try {
+    started = await startConversation({ prompt: text }, ownerHeaders(manager), id);
+  } catch (e) {
+    if (!mayHaveGone(e)) attempts.delete(job.id);
+    throw e;
+  }
+  attempts.delete(job.id);
   adoptConversation(manager, started.session.session_id, started.session.machine_id);
   noteSent(started.session.machine_id, started.session.session_id, { text });
   places.set(job.id, { machine_id: started.session.machine_id, session_id: started.session.session_id });
@@ -266,6 +277,15 @@ export const personalTodoHandOffs = new HandOffQueue<PersonalTodoHandOffPayload>
   describe: errorText,
 });
 
+personalTodoHandOffs.subscribe(() => {
+  const alive = new Set(personalTodoHandOffs.snapshot().map((job) => job.id));
+  for (const entries of [attempts, outboxIds, places]) {
+    for (const id of entries.keys()) {
+      if (!alive.has(id)) entries.delete(id);
+    }
+  }
+});
+
 personalTodoHandOffs.restore = (key, text) => {
   if (!personalTodoTypedAsk(key).trim()) {
     setPersonalTodoTypedAsk(key, text);
@@ -278,6 +298,8 @@ export function queuePersonalTodoHandOff(
   ask: { preset: HandOffPreset } | { text: string },
   sendNow = false,
 ): number {
+  const pending = personalTodoHandOffs.pending(payload.item.id);
+  if (pending?.phase === "sending") return pending.id;
   const typed = "text" in ask;
   return personalTodoHandOffs.queue(
     {
@@ -331,4 +353,9 @@ export function resetPersonalTodoHandoffsForTests(): void {
   places.clear();
   typedAsks.clear();
   typedAskListeners.forEach((l) => l());
+}
+
+/** Test helper: reports live per-job cache sizes for pruning assertions. */
+export function personalTodoHandoffCacheSizesForTests(): { attempts: number; outboxIds: number; places: number } {
+  return { attempts: attempts.size, outboxIds: outboxIds.size, places: places.size };
 }

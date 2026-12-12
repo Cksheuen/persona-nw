@@ -160,6 +160,30 @@ class SessionSourceTest {
         assertFalse(claude.copy(sourceKind = "claude_cli", capabilities = SessionCapabilities(read = true, send = true)).steersQueue)
     }
 
+    @Test fun queueCapabilitiesDecodeAndDriveRuntimeSessions() {
+        val cursorAcp = session(
+            """{"session_id":"cursor-cli-1","status":"working","agent":"cursor","source_kind":"runtime",""" +
+                """"capabilities":{"read":true,"send":true,"queue_edit":true,"queue_send_now":true}}""",
+        )
+        assertEquals(true, cursorAcp.capabilities?.queueEdit)
+        assertEquals(true, cursorAcp.capabilities?.queueSendNow)
+        assertTrue(cursorAcp.canEditQueue)
+        assertTrue(cursorAcp.steersQueue)
+
+        val agySendNowOnly = session(
+            """{"session_id":"agy-1","status":"working","agent":"agy","source_kind":"runtime",""" +
+                """"capabilities":{"read":true,"send":true,"queue_edit":false,"queue_send_now":true}}""",
+        )
+        assertEquals(false, agySendNowOnly.capabilities?.queueEdit)
+        assertEquals(true, agySendNowOnly.capabilities?.queueSendNow)
+        assertFalse(agySendNowOnly.canEditQueue)
+        assertTrue(agySendNowOnly.steersQueue)
+
+        val readOnly = cursorAcp.copy(capabilities = cursorAcp.capabilities?.copy(send = false))
+        assertFalse(readOnly.canEditQueue)
+        assertFalse(readOnly.steersQueue)
+    }
+
     // iOS QueueSteerTests' own count: the relayed messages are the queue's last ones.
     @Test fun theUsersOwnQueuedMessagesComeBeforeTheRelayedOnes() {
         val queue = """{"session_id":"main","assistant":true,"status":"working","queued":["一","二","来自另一个对话"]"""

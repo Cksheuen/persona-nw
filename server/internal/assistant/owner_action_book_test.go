@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/ownercard"
 )
 
 func newOwnerActionTestBook(t *testing.T) (*ownerActionBook, *ownerActionTestStore) {
@@ -30,30 +32,6 @@ func validOwnerProof(batch, item string) ownerReplyProof {
 		EventID:            "event-1",
 		BatchID:            batch,
 		ItemID:             item,
-	}
-}
-
-func TestOwnerActionCanonicalPayload(t *testing.T) {
-	a, err := canonicalOwnerAction(json.RawMessage(` {"subject":"hello","to":[{"email":"a@example.test"}],"n":1} `))
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := canonicalOwnerAction(json.RawMessage(`{"n":1,"to":[{"email":"a@example.test"}],"subject":"hello"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(a) != string(b) {
-		t.Fatalf("equivalent objects must have one canonical form:\n%s\n%s", a, b)
-	}
-	changed, err := canonicalOwnerAction(json.RawMessage(`{"n":1,"to":[{"email":"b@example.test"}],"subject":"hello"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(a) == string(changed) {
-		t.Fatal("a changed recipient must change the canonical payload")
-	}
-	if _, err := canonicalOwnerAction(json.RawMessage(`{"to":"a@example.test","to":"b@example.test"}`)); err == nil {
-		t.Fatal("duplicate object keys are ambiguous and must be rejected")
 	}
 }
 
@@ -192,7 +170,7 @@ func TestOwnerActionCanonicalBytesRemainAuthorityWhenFingerprintMatches(t *testi
 	if _, err := book.decide(context.Background(), validOwnerProof(batch.ID, ""), true); err != nil {
 		t.Fatal(err)
 	}
-	canonical, err := canonicalOwnerAction(json.RawMessage(edited))
+	canonical, err := ownercard.CanonicalAction(json.RawMessage(edited))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +183,7 @@ func TestOwnerActionCanonicalBytesRemainAuthorityWhenFingerprintMatches(t *testi
 	}
 	// Simulate a digest collision at the storage boundary. The fingerprint is
 	// only a lookup key; different complete bytes must still fail closed.
-	stored.Items[0].Fingerprint = ownerActionDigest(canonical)
+	stored.Items[0].Fingerprint = ownercard.ActionDigest(canonical)
 	if err := book.putForTest(context.Background(), stored); err != nil {
 		t.Fatal(err)
 	}

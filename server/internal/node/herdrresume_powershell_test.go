@@ -109,3 +109,19 @@ func TestHerdrRestoreOutsideWindowsIgnoresDefaultShell(t *testing.T) {
 		t.Fatalf("resume_argv = %q, %v, want eval %q", argv, ok, want)
 	}
 }
+
+func TestWindowsHerdrRestorePowerShellCursor(t *testing.T) {
+	withWindowsRestore(t, "pwsh.exe")
+	n := &Node{dir: t.TempDir(), home: t.TempDir()}
+	argv, ok := n.agentResumeArgv(agentLaunch{Agent: cursorAgent, Model: "gpt 5"}, startID)
+	if !ok || len(argv) != 2 || argv[0] != "." {
+		t.Fatalf("resume_argv = %q, %v", argv, ok)
+	}
+	script, err := os.ReadFile(argv[1])
+	if err != nil {
+		t.Fatalf("read resume script: %v", err)
+	}
+	if !strings.Contains(string(script), "cursor-agent --model 'gpt 5' --trust") {
+		t.Fatalf("resume script = %q, want cursor-agent --model 'gpt 5' --trust", string(script))
+	}
+}

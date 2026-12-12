@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"slices"
 	"strings"
@@ -62,6 +63,37 @@ type projectFieldRecord struct {
 	SummaryHash  string                `json:"summary_hash,omitempty"`
 	Cutoff       *kbwire.ProjectCutoff `json:"cutoff,omitempty"`
 	TimelineHash string                `json:"timeline_hash,omitempty"`
+	BeforeRezone *projectTimelineRange `json:"timeline_before_rezone,omitempty"`
+}
+
+type projectTimelineRange struct {
+	From    int64  `json:"from"`
+	Through int64  `json:"through"`
+	Hash    string `json:"hash"`
+}
+
+func (rec projectFieldRecord) timelineRange() projectTimelineRange {
+	return projectTimelineRange{rec.Cutoff.TimelineFrom, rec.Cutoff.TimelineThrough, rec.TimelineHash}
+}
+
+func (rec projectFieldRecord) withTimelineRange(span projectTimelineRange) projectFieldRecord {
+	cutoff := *rec.Cutoff
+	cutoff.TimelineFrom, cutoff.TimelineThrough = span.From, span.Through
+	rec.Cutoff, rec.TimelineHash = &cutoff, span.Hash
+	return rec
+}
+
+func (rec projectFieldRecord) timelineRangeIn(reader io.ReaderAt, size int64) (projectTimelineRange, bool) {
+	span := rec.timelineRange()
+	if hash, ok := timelineHash(reader, span.From, span.Through, size); ok && hash == span.Hash {
+		return span, true
+	}
+	if previous := rec.BeforeRezone; previous != nil {
+		if hash, ok := timelineHash(reader, previous.From, previous.Through, size); ok && hash == previous.Hash {
+			return *previous, true
+		}
+	}
+	return span, false
 }
 
 func evidenceHash(raw []byte) string {
@@ -77,32 +109,27 @@ func evidencePosition(value any) string {
 // projectTimeline retains the model's tail and counts newer entries by append position.
 // Reading a known cutoff only needs the tail and the bytes of that cutoff's window.
 type projectTimeline struct {
-	lines []string
-	count int
-	newer map[string]int
-	from  int64
-	end   int64
-	hash  string
-	valid map[string]bool
-	ok    bool
+	lines      []string
+	count      int
+	newer      map[string]int
+	from       int64
+	end        int64
+	hash       string
+	prefixHash string
+	valid      map[string]bool
+	ok         bool
 }
 
 func (s *Store) projectTimeline(p *Project, inspect bool) projectTimeline {
 	out := projectTimeline{ok: true, hash: evidenceHash(nil), valid: map[string]bool{}, newer: map[string]int{}}
-	s.mu.Lock()
-	var settleErr error
-	if !inspect {
-		_, settleErr = s.settleLogLocked(p.Slug)
-	}
 	f, err := os.Open(s.path(KindProject, p.Slug, "log.md"))
-	s.mu.Unlock()
 	if err != nil {
 		out.ok = errors.Is(err, os.ErrNotExist)
 		return out
 	}
 	defer f.Close()
 	info, err := f.Stat()
-	if settleErr != nil || err != nil {
+	if err != nil {
 		out.ok = false
 		return out
 	}
@@ -116,11 +143,11 @@ func (s *Store) projectTimeline(p *Project, inspect bool) projectTimeline {
 				floor = 0
 				continue
 			}
-			from, through := rec.Cutoff.TimelineFrom, rec.Cutoff.TimelineThrough
-			if hash, ok := timelineHash(f, from, through, size); ok && hash == rec.TimelineHash {
+			if span, ok := rec.timelineRangeIn(f, size); ok {
 				out.valid[field] = true
-				floor = min(floor, through)
-				cutoffs[field] = through
+				floor = min(floor, span.Through)
+				cutoffs[field] = span.Through
+				p.FieldCoverage[field] = rec.withTimelineRange(span)
 			}
 		}
 	}
@@ -141,7 +168,7 @@ func (s *Store) projectTimeline(p *Project, inspect bool) projectTimeline {
 				}
 			}
 			if len(out.lines) < projectLogWindow {
-				out.lines = append(out.lines, string(line))
+				out.lines = append(out.lines, withoutReplayLogMarker(string(line)))
 				out.from = pos
 			}
 		}
@@ -152,19 +179,19 @@ func (s *Store) projectTimeline(p *Project, inspect bool) projectTimeline {
 	slices.Reverse(out.lines)
 	out.hash, out.ok = timelineHash(f, out.from, out.end, size)
 	out.ok = out.ok && err == nil
+	if inspect && out.ok && out.end > 0 {
+		out.prefixHash, out.ok = timelineHash(f, 0, out.end, size)
+	}
 	return out
 }
 
-func timelineHash(f *os.File, from, end, size int64) (string, bool) {
+func timelineHash(f io.ReaderAt, from, end, size int64) (string, bool) {
 	if from < 0 || end < from || end > size {
 		return "", false
 	}
-	if from == end {
-		return evidenceHash(nil), true
-	}
-	raw := make([]byte, end-from)
-	_, err := f.ReadAt(raw, from)
-	return evidenceHash(raw), err == nil
+	digest := sha256.New()
+	copied, err := io.Copy(digest, io.NewSectionReader(f, from, end-from))
+	return hex.EncodeToString(digest.Sum(nil)), err == nil && copied == end-from
 }
 
 // projectInput contains the exact model snapshot alongside the positions it can cover.
@@ -312,7 +339,8 @@ func (e *Engine) projectFreshness(p *Project, summary string) (*kbwire.ProjectFr
 	in, pending := e.projectEvidence(p, timeline)
 	current := append(slices.Clone(in.cutoff.Sources), pending...)
 	result := &kbwire.ProjectFreshness{
-		TimelineEnd: timeline.end, Evidence: current, Fields: map[string]kbwire.ProjectFieldFreshness{},
+		TimelineEnd: timeline.end, TimelineHash: timeline.prefixHash,
+		Evidence: current, Fields: map[string]kbwire.ProjectFieldFreshness{},
 	}
 	for _, field := range []string{"summary", "one_line"} {
 		value := summary

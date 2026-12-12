@@ -35,9 +35,9 @@ func TestTaskPlanSchemaMatchesItsDoc(t *testing.T) {
 	}
 	doc := string(raw)
 
-	// Top-level properties: taskPlanFrom's tasks and supervisor, and agentwait.WaitDuration's wait_seconds.
+	// Top-level properties from taskPlanFrom and agentwait.WaitDuration.
 	top := slices.Sorted(maps.Keys(schema.Properties))
-	if want := []string{"supervisor", "tasks", "wait_seconds"}; !slices.Equal(top, want) {
+	if want := []string{"preview_parents", "supervisor", "tasks", "wait_seconds"}; !slices.Equal(top, want) {
 		t.Fatalf("task_plan top-level schema properties = %v, want %v", top, want)
 	}
 	for _, field := range top {

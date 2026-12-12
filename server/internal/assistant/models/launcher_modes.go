@@ -21,9 +21,9 @@ import (
 // launcher, which starts in bypassPermissions, relies on.
 
 // StartTakesModes reports whether a start takes a Persona permission mode.
-// Antigravity (agy) runs via its ACP runtime and supports permission modes and effort.
+// Antigravity (agy) and Cursor run via ACP runtimes and support permission modes and effort.
 func StartTakesModes(agent string) bool {
-	return agent == "agy" || (!proto.IsWorkAgentType(agent) && !proto.IsNoModeAgentType(agent))
+	return agent == "agy" || agent == "cursor" || (!proto.IsWorkAgentType(agent) && !proto.IsNoModeAgentType(agent))
 }
 
 func StartTakesEffort(agent string) bool {

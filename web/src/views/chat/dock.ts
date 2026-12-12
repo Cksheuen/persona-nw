@@ -20,6 +20,9 @@ export const COMMAND_DOCK_MAX = visibleShare(0.72);
 export const DESKTOP_CARD_DOCK_MAX = visibleShare(0.78);
 /** The composer's text box: 240px, less when little is visible, so the send button stays on screen. */
 export const INPUT_MAX = visibleShare(0.35, 240);
+/** What waits above the composer's text box (#29430: attachments, references, pasted text): 280px, less when little is
+ *  visible, then it scrolls, so the words being typed keep their room. */
+export const STAGED_MAX = visibleShare(0.4, 280);
 
 /** Maximum height of `[data-chat-dock]`: `COMMAND_DOCK_MAX` when a compact dock reveals an existing command input,
  *  `DESKTOP_CARD_DOCK_MAX` on wide screens while an open waiting card is shown above the composer, else `DOCK_MAX`. */

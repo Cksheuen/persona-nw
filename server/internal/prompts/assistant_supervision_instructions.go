@@ -28,6 +28,9 @@ func ParseSupervisionPolicyVersion(policy string) (string, bool) {
 // SupervisionParts are the role-specific sections a conversation's supervision policy carries beside the common
 // policy. The assistant fills them from the conversation's role (internal/assistant/supervisionrole).
 type SupervisionParts struct {
+	// Direct: the main conversation under the direct prompt profile, whose system prompt carries
+	// RenderSupervisionPointer in place of this policy (RenderSupervisionReference renders the policy itself).
+	Direct           bool
 	Main             bool
 	Leader           bool
 	Background       bool
@@ -55,12 +58,18 @@ func RenderSupervisionInstructions() string {
 
 // RenderSupervisionInstructionsFor keeps common supervision policy and only the given role-specific sections.
 func RenderSupervisionInstructionsFor(p SupervisionParts) string {
+	if p.Direct {
+		return RenderSupervisionPointer(p)
+	}
+	return RenderSupervisionReference(p)
+}
+
+// RenderSupervisionReference is the complete policy p selects, whatever p.Direct says: the standard profile's system
+// prompt and the direct profile's reference file carry the same bytes.
+func RenderSupervisionReference(p SupervisionParts) string {
 	tmpl := "assistant/supervision_instructions"
-	switch {
-	case p.Autonomous:
+	if p.Autonomous {
 		tmpl = "assistant/supervision_instructions_autonomous"
-	case p.ModelLed:
-		tmpl = "assistant/supervision_instructions_model_led"
 	}
 	return render(tmpl, supervisionInstructionData{
 		Main:             p.Main,

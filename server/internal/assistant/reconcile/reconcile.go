@@ -43,6 +43,7 @@ type Reconciler struct {
 	snapshot SnapshotProbe
 	close    CloseFunc
 	clock    func() time.Time
+	machines machineResources
 }
 
 func newReconciler(store Store, cfg config) *Reconciler {
@@ -54,9 +55,13 @@ func newReconciler(store Store, cfg config) *Reconciler {
 }
 
 // NewRoot is the one-call adapter used by the existing lifecycle startup line.
-func NewRoot(store any, snapshot SnapshotProbe, close CloseFunc) *Reconciler {
+func NewRoot(store any, snapshot SnapshotProbe, close CloseFunc, machines ...machineResources) *Reconciler {
 	st, _ := store.(Store)
-	return newReconciler(st, config{Snapshot: snapshot, Close: close})
+	r := newReconciler(st, config{Snapshot: snapshot, Close: close})
+	if len(machines) != 0 {
+		r.machines = machines[0]
+	}
+	return r
 }
 
 func (r *Reconciler) now() time.Time {
@@ -71,6 +76,9 @@ func (r *Reconciler) now() time.Time {
 func (r *Reconciler) Reconcile(ctx context.Context, row db.TodoRow, mode string, autoCloseGradeA bool) error {
 	if r == nil || r.store == nil || mode != ModeRepair && mode != ModeAuto || row.DoneAt != nil || row.Kind == db.KindConcern {
 		return nil
+	}
+	if _, err := r.EvaluateCondition(ctx, row.ID); err != nil {
+		return err
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	evidence, ok := r.probe(probeCtx, row)

@@ -29,6 +29,7 @@ type socketExecProcess struct {
 	cmd    *exec.Cmd
 	input  io.WriteCloser
 	output *bufio.Scanner
+	stderr *syncLogBuffer
 }
 
 func startSocketExec(t *testing.T, version string) *socketExecProcess {
@@ -40,7 +41,8 @@ func startSocketExec(t *testing.T, version string) *socketExecProcess {
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	cmd := exec.CommandContext(ctx, self, "-test.run=^TestSocketExecChild$")
 	cmd.Env = append(os.Environ(), "PERSONA_TEST_SOCKET_EXEC="+version)
-	cmd.Stderr = os.Stderr
+	stderr := &syncLogBuffer{}
+	cmd.Stderr = io.MultiWriter(os.Stderr, stderr)
 	input, err := cmd.StdinPipe()
 	if err != nil {
 		cancel()
@@ -55,7 +57,7 @@ func startSocketExec(t *testing.T, version string) *socketExecProcess {
 		cancel()
 		t.Fatal(err)
 	}
-	p := &socketExecProcess{t: t, cmd: cmd, input: input, output: bufio.NewScanner(output)}
+	p := &socketExecProcess{t: t, cmd: cmd, input: input, output: bufio.NewScanner(output), stderr: stderr}
 	t.Cleanup(func() {
 		cancel()
 		if p.cmd != nil {
@@ -116,9 +118,10 @@ func queueSocketClient(t *testing.T, path string) net.Conn {
 }
 
 const (
-	queuedPing  = `{"kind":"ping"}`
-	queuedMCP   = `{"kind":"mcp.tools","session_id":"77656272-6576-0000-0000-000000000000"}`
-	queuedHello = `{"id":"pending","method":"runtime.hello","params":{"runtime":"antigravity","instance":"queued"}}`
+	queuedAttach = "attach client"
+	queuedPing   = `{"kind":"ping"}`
+	queuedMCP    = `{"kind":"mcp.tools","session_id":"77656272-6576-0000-0000-000000000000"}`
+	queuedHello  = `{"id":"pending","method":"runtime.hello","params":{"runtime":"antigravity","instance":"queued"}}`
 )
 
 func socketExecReply(t *testing.T, c net.Conn, request string) map[string]any {
@@ -136,8 +139,11 @@ func socketExecReply(t *testing.T, c net.Conn, request string) map[string]any {
 
 func (p *socketExecProcess) serveAttach(c net.Conn, version string) {
 	p.t.Helper()
-	p.send("serve attach 1")
 	defer c.Close()
+	if _, err := fmt.Fprintln(c, queuedAttach); err != nil {
+		p.t.Fatal(err)
+	}
+	p.send("serve attach 1")
 	line, err := bufio.NewReader(c).ReadString('\n')
 	if err != nil || line != version+"\n" {
 		p.t.Fatalf("attach replied %q, %v", line, err)
@@ -250,6 +256,47 @@ func TestSocketExecMixedVersions(t *testing.T) {
 	p.finish()
 }
 
+// TestSocketExecRepairsReplacedAttachSocket verifies that replacing node-attach.sock with a dead
+// socket either before PrepareExec or between PrepareExec and Exec does not hand a detached
+// descriptor into the replacement image: PrepareExec and Exec rebind node-attach.sock so the new
+// image accepts clients on the live path.
+func TestSocketExecRepairsReplacedAttachSocket(t *testing.T) {
+	shortHome(t)
+	p := startSocketExec(t, "first")
+	attachPath := AttachSocketPath()
+
+	// Replaced before PrepareExec: PrepareExec repairs node-attach.sock before duping it.
+	repairLine := fmt.Sprintf("socket %s replaced by one nothing answers on, re-creating", attachPath)
+	staleBefore := replaceWithDeadSocket(t, attachPath)
+	p.send("prepare identity")
+	p.expect("prepared true true")
+	if os.SameFile(staleBefore, socketFile(t, attachPath)) {
+		t.Fatal("PrepareExec did not repair dead node-attach.sock")
+	}
+	waitFor(t, "PrepareExec attach repair log", func() bool { return p.stderr.count(repairLine) >= 1 })
+	attachClient := queueSocketClient(t, attachPath)
+	p.send("exec second")
+	p.ready("second")
+	p.serveAttach(attachClient, "second")
+
+	// Replaced between PrepareExec and Exec: Exec repairs node-attach.sock and hands over the
+	// refreshed binding instead of the stale duped descriptor.
+	p.send("prepare identity")
+	p.expect("prepared true true")
+	staleBetween := replaceWithDeadSocket(t, attachPath)
+	p.send("exec third")
+	p.ready("third")
+	if os.SameFile(staleBetween, socketFile(t, attachPath)) {
+		t.Fatal("Exec did not repair dead node-attach.sock replaced after PrepareExec")
+	}
+	afterClient := queueSocketClient(t, attachPath)
+	p.serveAttach(afterClient, "third")
+	p.finish()
+	if got := p.stderr.count(repairLine); got != 2 {
+		t.Fatalf("attach repair log count = %d, want 2 (once in PrepareExec, once in Exec)\nstderr:\n%s", got, p.stderr.String())
+	}
+}
+
 // TestSocketExecChild is re-entered via syscall.Exec. It uses the production
 // transport and request handlers while leaving acceptance under test control.
 func TestSocketExecChild(t *testing.T) {
@@ -309,11 +356,13 @@ func TestSocketExecChild(t *testing.T) {
 			}
 			switch fields[1] {
 			case "hook":
-				serveQueued(t, hook.ln, count, func(c net.Conn) { n.serveHookConn(t.Context(), c, hook) })
+				serveQueued(t, hook.ln, count, nil, func(c net.Conn) { n.serveHookConn(t.Context(), c, hook) })
 			case "runtime":
-				serveQueued(t, rt.ln, count, func(c net.Conn) { rh.serve(t.Context(), c) })
+				serveQueued(t, rt.ln, count, nil, func(c net.Conn) { rh.serve(t.Context(), c) })
 			case "attach":
-				serveQueued(t, tr.sockets.binding(tr.config.AttachPath).ln, count, func(c net.Conn) { _, _ = fmt.Fprintln(c, version) })
+				serveQueued(t, tr.sockets.binding(tr.config.AttachPath).ln, count, isQueuedAttachClient, func(c net.Conn) {
+					_, _ = fmt.Fprintln(c, version)
+				})
 			default:
 				t.Fatalf("unexpected listener %s", fields[1])
 			}
@@ -354,26 +403,47 @@ func adoptLegacySocketFixture(t *testing.T, tr *ResidentTransport, ticket string
 	}
 }
 
+func isQueuedAttachClient(t *testing.T, c net.Conn) bool {
+	t.Helper()
+	line, err := bufio.NewReader(c).ReadString('\n')
+	if line == "" && errors.Is(err, io.EOF) {
+		return false // the receiver's attach probe closes without sending a line
+	}
+	if err != nil || line != queuedAttach+"\n" {
+		_ = c.Close()
+		t.Fatalf("attach client sent %q, %v", line, err)
+	}
+	return true
+}
+
 // Exactly these queued clients must be accepted, including those that had sent
-// nothing before the exec. A probe that consumed one or queued an extra fails.
-func serveQueued(t *testing.T, ln *osproc.UnixListener, count int, handle func(net.Conn)) {
+// nothing before exec. Only the attach listener filters out a dial-only probe.
+func serveQueued(t *testing.T, ln *osproc.UnixListener, count int, isClient func(*testing.T, net.Conn) bool, handle func(net.Conn)) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	_ = ln.SetDeadline(deadline)
-	for range count {
+	for {
 		c, err := ln.Accept()
+		if count == 0 && errors.Is(err, os.ErrDeadlineExceeded) {
+			return
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
 		_ = c.SetDeadline(deadline)
+		if isClient != nil && !isClient(t, c) {
+			_ = c.Close()
+			continue
+		}
+		if count == 0 {
+			_ = c.Close()
+			t.Fatalf("unexpected extra accept on %s", ln.Addr())
+		}
 		handle(c)
 		_ = c.Close()
-	}
-	_ = ln.SetDeadline(time.Now().Add(30 * time.Millisecond))
-	if c, err := ln.Accept(); !errors.Is(err, os.ErrDeadlineExceeded) {
-		if c != nil {
-			_ = c.Close()
+		count--
+		if count == 0 {
+			_ = ln.SetDeadline(time.Now().Add(30 * time.Millisecond))
 		}
-		t.Fatalf("unexpected extra accept on %s: %v", ln.Addr(), err)
 	}
 }

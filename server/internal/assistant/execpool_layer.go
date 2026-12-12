@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/admissionline"
 	"github.com/nwverse/persona/server/internal/assistant/managedworkspace"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -225,22 +226,17 @@ func (s *Service) tryResolvePoolViaClone(ctx context.Context, t *PlanTask, poolI
 	return machine, cwd, launcher, model, effort, speed, permMode, true
 }
 
-// withPoolLimit applies an execution pool's max_concurrent_tasks cap as a synthetic launcher group when no explicit
-// admission launcher_group already governs this start, letting pool saturation reuse claimIfAllowed and TaskQueue.
+// withPoolLimit appends an execution pool's max_concurrent_tasks cap (machine-scoped for explicit pools) alongside any
+// global admission launcher_group so pool saturation reuses claimIfAllowed and TaskQueue without shadowing.
 func (s *Service) withPoolLimit(ctx context.Context, lim admissionLimits, poolID, launcher string) admissionLimits {
-	if lim.grouped || strings.TrimSpace(poolID) == "" || s.execPools == nil {
+	if strings.TrimSpace(poolID) == "" || s.execPools == nil {
 		return lim
 	}
-	name, launchers, capVal, ok := s.execPools.AdmissionLimit(ctx, poolID, launcher)
-	if !ok {
+	name, launchers, machines, scoped, capVal, ok := s.execPools.AdmissionLimit(ctx, poolID, launcher)
+	if !ok || capVal <= 0 {
 		return lim
 	}
-	lim.grouped = true
-	lim.group = models.LauncherGroup{
-		Name:      name,
-		Launchers: launchers,
-		Cap:       capVal,
-	}
+	lim.groups = append(slices.Clone(lim.groups), admissionline.PoolGroupCap(name, launchers, machines, scoped, capVal))
 	return lim
 }
 
@@ -296,11 +292,15 @@ func (h execPoolHost) DeviceIDs(ctx context.Context) []string {
 }
 
 func (h execPoolHost) MachineIDByName(ctx context.Context, name string) (string, bool) {
-	m, ok := h.s.machineByName(ctx, name)
-	if !ok {
-		return "", false
+	if m, ok := h.s.machineByName(ctx, name); ok {
+		return h.s.canonical(m.ID), true
 	}
-	return m.ID, true
+	if name = strings.TrimSpace(name); name != "" {
+		if canon := strings.TrimSpace(h.s.canonical(name)); canon != "" && canon != name {
+			return canon, true
+		}
+	}
+	return "", false
 }
 
 func (h execPoolHost) Sessions(ctx context.Context, machineID string) ([]proto.Session, error) {

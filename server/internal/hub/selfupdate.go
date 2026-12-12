@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/hubedge"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -75,7 +76,7 @@ type updateRecord struct {
 	Commit      string                    `json:"commit,omitempty"`
 	Backup      *update.DevelopmentBackup `json:"backup,omitempty"`
 	// Layers is the status layers' result at the end of this update (one entry per hub, manager and computer).
-	Layers []updatelayers.Summary `json:"layers,omitempty"`
+	Layers []assistantwire.UpdateLayerSummary `json:"layers,omitempty"`
 }
 
 // updateSettings are kept in Postgres (settings hub_update).
@@ -155,7 +156,7 @@ type updater struct {
 	layerSince  updatelayers.Since
 	layerEpoch  string
 	layerRev    int
-	lastLayers  updatelayers.Layers
+	lastLayers  assistantwire.UpdateLayers
 	blocked     error  // why release cannot be installed here (unreplaced), as of when it was read; nil when it can
 	newestImage string // a Docker hub: the newest release tag of its image
 	lastCheck   time.Time
@@ -173,7 +174,9 @@ type updater struct {
 	upgradeStatus       *proto.HubUpgradeStatus // immutable snapshot, protected by mu
 	upgradeFor          *update.Published       // the selection the checks belong to
 	upgradeProblem      string                  // localized key for a declared check that could not run
-	controlledBoot      *update.Pending         // set by boot before loading config or opening the database
+	clientConfirmation  *clientConfirmation
+	lastClientNotice    map[clientImpact]struct{}
+	controlledBoot      *update.Pending // set by boot before loading config or opening the database
 	cutoverShutdown     atomic.Pointer[update.Pending]
 	requestCutoverStop  context.CancelFunc
 
@@ -957,9 +960,10 @@ type updateView struct {
 
 	DevelopmentProgress *update.DevelopmentProgress `json:"development_progress,omitempty"`
 	Upgrade             *proto.HubUpgradeStatus     `json:"upgrade,omitempty"`
+	ConfirmClientCompat string                      `json:"confirm_client_compat,omitempty"`
 	// Layers is the status of the hub, its managers and its computers, redacted: codes and counts only. The titles and
 	// refs are in GET /api/v1/hub/update/layers/{id} (selfupdate_layers.go).
-	Layers *updatelayers.RedactedLayers `json:"layers,omitempty"`
+	Layers *assistantwire.RedactedUpdateLayers `json:"layers,omitempty"`
 
 	// UpdateURL is where the hub looks for releases. UpdateFrom is "hub.json" for a configured source or "build"
 	// for an embedded or built-in source. UpdateProxy shows the proxy for checks and downloads without credentials.
@@ -1011,7 +1015,7 @@ func (u *updater) viewIn(l i18n.Lang) updateView {
 		v.DevelopmentProgress = &progress
 	}
 	v.Source = "release"
-	rl := u.layersLocked(time.Now(), managers, nodes).Redacted()
+	rl := updatelayers.Redact(u.layersLocked(time.Now(), managers, nodes))
 	v.Layers = &rl
 	v.Backup = u.settings.DevelopmentBackup
 	dv := &developmentView{Configured: u.developmentAvailable(), Branch: "main", CurrentCommit: u.h.build.Commit,
@@ -1063,6 +1067,9 @@ func (u *updater) viewIn(l i18n.Lang) updateView {
 			v.Latest.UpdatedAt = r.Development.UpdatedAt
 			v.Latest.BackupID = r.Development.BackupID
 			v.Latest.Newer = u.candidateNewer(r)
+			if v.Latest.Newer && r.Source == "" {
+				v.Latest.Notes = su(l, "compatibility_after_build")
+			}
 			v.Latest.Bad = v.Latest.Bad || slices.Contains(u.settings.DevelopmentBad, r.Development.Commit)
 			if r.Manifest.Ancestors != "" {
 				v.Latest.Held = u.developmentHold(r.Manifest)
@@ -1089,8 +1096,11 @@ func (u *updater) viewIn(l i18n.Lang) updateView {
 		}
 	}
 	v.Upgrade = u.upgradeStatus
+	if v.CanUpdate {
+		v.ConfirmClientCompat = u.confirmationTokenLocked()
+	}
 	v.State = controlledUpdateState(v.State, v.Upgrade)
-	if u.candidateBlockedLocked(u.release) {
+	if v.Upgrade != nil && v.Upgrade.Attempt == nil && v.Upgrade.Risk == proto.HubUpgradeRiskHardBlock {
 		v.CanUpdate = false
 		v.Error = su(l, "upgrade_checks_blocked")
 		if u.upgradeProblem != "" {

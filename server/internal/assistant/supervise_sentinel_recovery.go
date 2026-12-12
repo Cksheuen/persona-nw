@@ -485,7 +485,7 @@ func (s *Service) dispatchSentinelNudge(sweepCtx context.Context, t Todo, d sent
 	// Shutdown drain has set stopping and is about to wait on sentinelWg (writer_lease.go). The Add must happen
 	// under the same lock the drain fences on before Wait; a dispatch that observes stopping here must not Add,
 	// otherwise Add can race Wait's zero counter and panic ("Add called concurrently with Wait") during shutdown
-	// (#19627 ARK R11 P3, inline 4814060761; same guard as relay_presence.go).
+	// (#19627 ARK R11 P3, inline 4814060761; same guard as relay_drain.go).
 	if s.stopping.Load() {
 		b.sentinelInflightMu.Unlock()
 		return

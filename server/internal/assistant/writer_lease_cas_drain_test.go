@@ -314,48 +314,6 @@ func (s *casTestStore) compareSettingsRevisionsWithLease(ctx context.Context, l 
 	return out, true, nil
 }
 
-func TestConcurrentScheduleWritersPreserveIndependentTaskEdits(t *testing.T) {
-	st := newCASTestStore()
-	seed := []schedule.Task{
-		{ID: "task-a", Title: "Alpha v1", Prompt: "Prompt A", Repeat: schedule.RepeatDaily, Time: "09:00", Weekdays: []int{1, 2, 3, 4, 5}, Enabled: true},
-		{ID: "task-b", Title: "Beta v1", Prompt: "Prompt B", Repeat: schedule.RepeatDaily, Time: "18:00", Weekdays: []int{1, 2, 3, 4, 5}, Enabled: true},
-	}
-	if err := st.PutSetting(t.Context(), schedule.TasksKey, seed); err != nil {
-		t.Fatal(err)
-	}
-
-	s1 := newServiceOn(t, readyHub(), st)
-	s2 := newServiceOn(t, readyHub(), st)
-	s1.schedule().LoadSchedule(t.Context())
-	s2.schedule().LoadSchedule(t.Context())
-
-	w1 := scheduleRequest(s1, http.MethodPut, "tasks/task-a", `{"title":"Alpha v2","prompt":"Prompt A2","repeat":"daily","time":"09:30","weekdays":[1,2,3,4,5],"enabled":true}`)
-	if w1.Code != http.StatusOK {
-		t.Fatalf("writer 1 edit task-a failed: %d %s", w1.Code, w1.Body.String())
-	}
-
-	w2 := scheduleRequest(s2, http.MethodPut, "tasks/task-b", `{"title":"Beta v2","prompt":"Prompt B2","repeat":"daily","time":"19:00","weekdays":[1,2,3,4,5],"enabled":true}`)
-	if w2.Code != http.StatusOK {
-		t.Fatalf("writer 2 edit task-b failed: %d %s", w2.Code, w2.Body.String())
-	}
-
-	var stored []schedule.Task
-	if ok, err := st.Setting(t.Context(), schedule.TasksKey, &stored); err != nil || !ok {
-		t.Fatalf("read stored tasks: ok=%v err=%v", ok, err)
-	}
-	idxA := slices.IndexFunc(stored, func(x schedule.Task) bool { return x.ID == "task-a" })
-	idxB := slices.IndexFunc(stored, func(x schedule.Task) bool { return x.ID == "task-b" })
-	if idxA < 0 || idxB < 0 {
-		t.Fatalf("missing tasks in stored state: %+v", stored)
-	}
-	if stored[idxA].Title != "Alpha v2" || stored[idxA].Time != "09:30" {
-		t.Fatalf("writer 1 edit to task-a was clobbered: got title=%q time=%q", stored[idxA].Title, stored[idxA].Time)
-	}
-	if stored[idxB].Title != "Beta v2" || stored[idxB].Time != "19:00" {
-		t.Fatalf("writer 2 edit to task-b was lost: got title=%q time=%q", stored[idxB].Title, stored[idxB].Time)
-	}
-}
-
 func TestConcurrentScheduleRunRecordersPreserveBothRuns(t *testing.T) {
 	st := newCASTestStore()
 	seed := []schedule.Task{
@@ -383,50 +341,6 @@ func TestConcurrentScheduleRunRecordersPreserveBothRuns(t *testing.T) {
 	hasB := slices.ContainsFunc(stored, func(r schedule.ScheduleRun) bool { return r.ID == "run-b" })
 	if !hasA || !hasB {
 		t.Fatalf("expected both run-a and run-b to survive concurrent writes, got %+v", stored)
-	}
-}
-
-func TestConcurrentScheduleSameTaskFieldMergeAndFallbackReceiptIdempotency(t *testing.T) {
-	st := newCASTestStore()
-	seed := []schedule.Task{
-		{ID: "task-a", Title: "Alpha v1", Prompt: "Prompt A", Repeat: schedule.RepeatDaily, Time: "09:00", Weekdays: []int{1, 2, 3, 4, 5}, Enabled: true},
-	}
-	if err := st.PutSetting(t.Context(), schedule.TasksKey, seed); err != nil {
-		t.Fatal(err)
-	}
-
-	s1 := newServiceOn(t, readyHub(), st)
-	s2 := newServiceOn(t, readyHub(), st)
-	s1.schedule().LoadSchedule(t.Context())
-	s2.schedule().LoadSchedule(t.Context())
-
-	// Writer 1 updates Title/Time while Writer 2 (on stale snapshot) records a run outcome for the same task.
-	w1 := scheduleRequest(s1, http.MethodPut, "tasks/task-a", `{"title":"Alpha v2","prompt":"Prompt A","repeat":"daily","time":"10:15","weekdays":[1,2,3,4,5],"enabled":true}`)
-	if w1.Code != http.StatusOK {
-		t.Fatalf("writer 1 edit failed: %d %s", w1.Code, w1.Body.String())
-	}
-	now := time.Now().UTC()
-	s2.schedule().RecordRun(schedule.ScheduleRun{ID: "run-same", Kind: "routine", RefID: "task-a", Title: "Alpha v1", At: now, Status: schedule.RunOK, SessionID: "sess-1", Of: now})
-
-	var stored []schedule.Task
-	if ok, err := st.Setting(t.Context(), schedule.TasksKey, &stored); err != nil || !ok || len(stored) != 1 {
-		t.Fatalf("read stored tasks: ok=%v err=%v tasks=%+v", ok, err, stored)
-	}
-	if stored[0].Title != "Alpha v2" || stored[0].Time != "10:15" {
-		t.Fatalf("title/time edit lost during same-task run outcome replay: %+v", stored[0])
-	}
-	if stored[0].LastStatus != schedule.RunOK || stored[0].LastSessionID != "sess-1" {
-		t.Fatalf("run outcome lost during same-task replay: %+v", stored[0])
-	}
-
-	// Fallback receipt claim must remain idempotent across stale concurrent managers.
-	p1 := s1.schedule()
-	p2 := s2.schedule()
-	if !p1.ClaimFallbackReceipt(t.Context(), "morning:2026-12-04") {
-		t.Fatal("first fallback receipt claim should succeed")
-	}
-	if p2.ClaimFallbackReceipt(t.Context(), "morning:2026-12-04") {
-		t.Fatal("second concurrent fallback receipt claim on stale snapshot should be rejected after CAS conflict re-read")
 	}
 }
 

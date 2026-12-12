@@ -133,6 +133,9 @@ type Meta struct {
 	// line, in a terminal), "" when the transcript does not say (an SDK, an older version). Claude Code writes its
 	// entrypoint on every line, a Codex rollout its originator on the first (surface.go).
 	Surface string
+	// Entrypoint is the entrypoint the latest Claude Code line that named one was written through ("cli", "sdk-cli"…):
+	// a line of a one-shot run says "sdk-cli" (ClaudeOneShot) whatever the session said before or says after it.
+	Entrypoint string
 	// VersionAt is when the line that said Version was written (zero when it had no timestamp).
 	VersionAt      time.Time
 	PermissionMode string
@@ -217,6 +220,10 @@ type Meta struct {
 	desktopPlanDeltas []string              // accepted relative updates to the current checklist
 	planUses          map[string]proto.Item // tool_use_id → a plan tool's call, waiting for its result
 	planPending       [][]byte              // planUses' ids (PlanPending)
+	// planSeeding: planSeed's Meta, which only needs the list: results count Plan and make no snapshot, and planAt keeps
+	// the time of the last one, for planSeed to count Plan once at the end.
+	planSeeding bool
+	planAt      time.Time
 	// LastActivity is the time of the last real exchange (user input, assistant output, tool calls). Claude Code
 	// also appends recaps, titles and mode lines to idle sessions, so the file mtime is not "last used".
 	LastActivity time.Time
@@ -301,6 +308,9 @@ type Meta struct {
 	// codexTurnModel: the model the turn under way runs on (its turn_context), which the turn's agent items carry.
 	// task_started clears it, as a window starting there has none.
 	codexTurnModel string
+	// CodexModelSwitchAt dates a native settings change to the current model. The
+	// initial choice and a turn reporting a different model are not switches.
+	CodexModelSwitchAt time.Time
 	// LastTurnWake: the latest turn was started by a background task reporting back, not by a message (no
 	// "finished" push for it).
 	LastTurnWake bool
@@ -348,6 +358,9 @@ type Meta struct {
 
 func (m *Meta) observeCodexSettings(s CodexThreadSettings, at time.Time) {
 	if s.Model != "" && !at.Before(m.ModelAt) {
+		if m.Model != s.Model {
+			m.CodexModelSwitchAt = time.Time{}
+		}
 		m.Model, m.ModelAt = s.Model, at
 	}
 	if s.ReasoningEffort != nil && *s.ReasoningEffort != "" && !at.Before(m.EffortAt) {
@@ -362,6 +375,17 @@ func (m *Meta) observeCodexSettings(s CodexThreadSettings, at time.Time) {
 			m.ServiceTier, m.ServiceTierAt = tier, at
 		}
 	}
+}
+
+// applyCodexSettings returns the previous model only for a confirmed switch.
+func (m *Meta) applyCodexSettings(s CodexThreadSettings, at time.Time) string {
+	previous := m.Model
+	m.observeCodexSettings(s, at)
+	if previous == "" || previous == m.Model {
+		return ""
+	}
+	m.CodexModelSwitchAt = at
+	return previous
 }
 
 // ObserveNamingMetadata reads title provenance, usage and Codex turn settings during an existing incremental scan.
@@ -434,7 +458,7 @@ func (m *Meta) ObserveNamingMetadata(line []byte) {
 		case "thread_settings_applied":
 			// A /model typed between turns is a small line too: a long tool result after it can push it out of the tail.
 			if e.Payload.ThreadSettings != nil {
-				m.observeCodexSettings(*e.Payload.ThreadSettings, e.Timestamp)
+				m.applyCodexSettings(*e.Payload.ThreadSettings, e.Timestamp)
 			}
 		case "token_count":
 			if info := e.Payload.Info; info != nil {
@@ -587,7 +611,7 @@ func ParseLine(seq int, line []byte, meta *Meta) []proto.Item {
 			meta.observeActivity(*it)
 		}
 		meta.trackActivity(*it)
-		meta.trackPlan(*it)
+		it.PlanSnapshot = meta.trackPlan(*it)
 		if it.Wake || it.Role == "user" && !it.Queued && (it.Kind == proto.KindText || it.Kind == proto.KindImage) {
 			// A new turn's words start afresh (TurnAnswer): a photo with no caption and a command that runs the model
 			// start one too, though they do not reach ClaudeTurnStarted.
@@ -684,7 +708,7 @@ func parseLine(seq int, line []byte, meta *Meta) []proto.Item {
 		meta.Version, meta.VersionAt = e.Version, e.Timestamp
 	}
 	if e.Entrypoint != "" {
-		meta.Surface = ClaudeSurface(e.Entrypoint)
+		meta.Surface, meta.Entrypoint = ClaudeSurface(e.Entrypoint), e.Entrypoint
 	}
 	if meta.StartedAt.IsZero() && !e.Timestamp.IsZero() {
 		meta.StartedAt = e.Timestamp

@@ -3,7 +3,7 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { contrast, MIN_TEXT_CONTRAST } from "./extension-theme";
+import { contrast, MIN_ROLE_CONTRAST, MIN_TEXT_CONTRAST, pageToken } from "./extension-theme";
 import { ACCENT_PRESETS, accentTokens, PRESET_COLORS } from "./look";
 import { TONES } from "./tone";
 import { pageTokens } from "../../page-tokens";
@@ -13,6 +13,22 @@ import { pageTokens } from "../../page-tokens";
 // the light scheme and disappears under a toast's near-white text (the reported bug); these tokens are the fix.
 const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
 const tokens = pageTokens(css);
+
+describe("collaboration role activity contrast", () => {
+  for (const scheme of ["light", "dark"] as const) {
+    for (const tone of TONES) {
+      it(`${scheme} / ${tone}: the role chip and its selected text meet WCAG AA`, () => {
+        const palette = { ...tokens[scheme], ...tokens.tones[scheme][tone] };
+        expect(contrast(palette["ink-2"], palette.field)).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
+        expect(contrast(palette.ink, palette["accent-tint"])).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
+      });
+    }
+  }
+
+  it("keeps the selected text pair on the card and its descendants", () => {
+    expect(css).toContain(".role-activity::selection, .role-activity :where(*)::selection { background-color: var(--accent-tint); color: var(--ink); }");
+  });
+});
 
 function pair(scheme: "light" | "dark", tone: (typeof TONES)[number]) {
   const overrides = tokens.tones[scheme][tone] ?? {};
@@ -419,4 +435,14 @@ describe("inverted-surface source guard", () => {
     );
     expect(offenders).toEqual([]);
   });
+});
+
+it.each(["light", "dark"] as const)("keeps titles, metadata and the progress arc readable on selected %s rows", (scheme) => {
+  for (const tone of TONES) {
+    const background = pageToken("hover-2", scheme, tone);
+    for (const role of ["ink", "ink-2", "ink-3", "status-needs-ink"]) {
+      expect(contrast(pageToken(role, scheme, tone), background), `${tone}: ${role}`).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
+    }
+    expect(contrast(pageToken("orange", scheme, tone), background), tone).toBeGreaterThanOrEqual(MIN_ROLE_CONTRAST);
+  }
 });

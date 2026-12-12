@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
-	"github.com/nwverse/persona/server/internal/assistant/outboundscan"
 	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -25,8 +24,6 @@ const (
 // outboundPrivacyTimeout bounds the synchronous send gate independently of asynchronous turn tagging.
 // A timeout requires owner confirmation; a var so tests can compress the budget without sleeping.
 var outboundPrivacyTimeout = 30 * time.Second
-
-func hasOutboundPrivacySignal(text string) bool { return outboundscan.HasSignal(text) }
 
 func validOutboundPrivacyMode(mode string) bool {
 	return mode == privacyCombined || mode == privacyRules || mode == privacyModel

@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/spacereview"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/nodeproto"
@@ -155,27 +157,28 @@ func (s *Service) trackSpaceMDPut(w http.ResponseWriter, r *http.Request) {
 }
 
 // spaceTools are the tools conversation session on machine gets for being in a space track (spaceTrack): the one
-// that replaces its SPACE.md's state block. None for any other conversation, the main chat's and the health space's
-// included, so their lists stay as they were.
+// that replaces its SPACE.md's state block (none in the health space or the main chat), and spacereview's opt-in tool
+// in an isolated space. With that setting off, every other conversation's list stays as it was.
 func (s *Service) spaceTools(ctx context.Context, machine, session string) []proto.Tool {
 	if session == "" || !s.sameMachine(machine, s.settings(ctx).MachineID) {
 		return nil
 	}
 	space, ok := s.selfSpace(ctx, session)
-	if !ok || space == "" || space == SpaceHealth {
+	if !ok || space == "" {
 		return nil
 	}
-	if _, ok := s.spaceTrack(ctx, space); !ok {
-		return nil
+	review := spacereview.New(secondOpinionHost{s: s}).Tools(ctx, machine, session) // opt-in, isolated spaces only
+	if _, ok := s.spaceTrack(ctx, space); !ok || space == SpaceHealth {
+		return review
 	}
-	return toolsNamed([]string{spaceStateTool})
+	return append(review, toolsNamed([]string{spaceStateTool})...)
 }
 
 // toolSpaceStateUpdate replaces the state block of the SPACE.md of the space track conversation self is in. The list
 // offers it only there (spaceTools); a call from anywhere else is refused here as well.
 func (s *Service) toolSpaceStateUpdate(ctx context.Context, machine, self string, args json.RawMessage) (string, error) {
 	_, guest, err := s.guestOf(ctx, machine, self)
-	if err != nil || guest || len(s.spaceTools(ctx, machine, self)) == 0 {
+	if err != nil || guest || !slices.ContainsFunc(s.spaceTools(ctx, machine, self), func(t proto.Tool) bool { return t.Name == spaceStateTool }) {
 		return "", errors.New(spaceStateTool + " is only for the conversations inside a space")
 	}
 	if why := s.spaceStateRefusal(ctx, machine, self); why != "" {

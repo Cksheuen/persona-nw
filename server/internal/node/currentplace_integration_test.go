@@ -45,11 +45,11 @@ func TestSessionListCurrentGitPlaceAfterCd(t *testing.T) {
 	if branch != "me/feat" {
 		t.Fatalf("current branch = %q, want me/feat (current_cwd=%q)", branch, cwd)
 	}
-	if wt != tree {
+	if !sameOnDisk(wt, tree) { // git names worktrees by their path on disk
 		t.Fatalf("current worktree = %q, want %q", wt, tree)
 	}
 	// The start placement / grouping anchor is unchanged.
-	if row.Branch != "main" || row.Worktree != repo {
+	if row.Branch != "main" || !sameOnDisk(row.Worktree, repo) {
 		t.Fatalf("start place drifted: branch=%q worktree=%q cwd=%q", row.Branch, row.Worktree, row.Cwd)
 	}
 }

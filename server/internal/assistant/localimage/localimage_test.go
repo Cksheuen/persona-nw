@@ -91,7 +91,7 @@ func TestReadRefusesWhatIsNotAPicture(t *testing.T) {
 		"empty":          {put(t, filepath.Join(root, "empty.png"), nil), "invalid_format"},
 		"a directory":    {filepath.Join(root, "dir"), "invalid_path"},
 		"not a picture":  {put(t, filepath.Join(root, "notes.png"), []byte("just some text, not a picture")), "invalid_format"},
-		"missing":        {filepath.Join(root, "missing.png"), "read_failed"},
+		"missing":        {filepath.Join(root, "missing.png"), "not_found"},
 		"outside":        {filepath.Join(base, "beside.png"), "invalid_path"},
 		"parent":         {filepath.Join("..", "beside.png"), "invalid_path"},
 		"the directory":  {root, "invalid_path"},

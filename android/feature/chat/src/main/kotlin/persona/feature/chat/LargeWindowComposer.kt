@@ -98,7 +98,7 @@ fun LargeWindowComposer(
             agentName = agentName, canInterrupt = canInterrupt, mentions = mentions, onMention = onMention,
             onMentionTask = onMentionTask, onMentionOpen = onMentionOpen, onModel = onModel, onPermissions = onPermissions, onWorkflows = onWorkflows, loop = loop,
             blockedLabel = blockedLabel, onBlocked = onBlocked, keepToolbar = keepToolbar, useShellSurface = useShellSurface, modelPill = modelPill, wrapPlaceholder = wrapPlaceholder,
-            imageLimits = imageLimits,
+            imageLimits = imageLimits, covered = covered,
         )
     }
 

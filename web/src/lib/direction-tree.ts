@@ -1,6 +1,6 @@
 // The direction tree (#4352, docs/assistant/unified-entry.md "The direction tree"): each current leader conversation (a
 // "direction", shown as 常驻 / Pinned) with the open tasks it supervises, each task with its state and its agents, and
-// last the secretary's group (tasks with no leader). The hub builds it once (GET /api/v1/assistant/directions/tree); the
+// last the secretary's group, plus separate homes for ordinary conversations with work. The hub builds it once; the
 // sidebar, the To-dos page and the Agents page all draw this one tree and never group or rank the tasks themselves.
 // This module is the only one that reads and holds it; the Agents list's shape of it is lib/direction-agent-tree.ts
 // (kept apart so this module loads light: lib/store.ts reaches it through lib/direction-names.ts).
@@ -9,10 +9,13 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { t } from "../i18n";
 import { api, ApiError } from "./api";
+import { readSidebarConversationTreeEnabled, subscribeSidebarConversationTree } from "./sidebar-conversation-tree";
 import { stateName } from "./state-labels";
 import type { TodoResponsible } from "./todos";
 
 export const DIRECTION_TREE_PATH = "/assistant/directions/tree";
+// Older hubs ignore this query option. Older clients keep receiving the original secretary grouping.
+const CONVERSATION_TREE_PATH = `${DIRECTION_TREE_PATH}?conversation_homes=1`;
 
 /** A task's state in the tree. The hub sends queued as planned with an explicit reason for older clients. */
 export type DirectionTaskState = "needs_you" | "review" | "stuck" | "working" | "planned" | "queued";
@@ -35,6 +38,7 @@ export interface DirectionAgent {
   session_id: string;
   title: string;
   agent?: string;
+  assistant?: true;
   /** The session's state as session rows carry it ("" when the hub did not find the session). */
   state: string;
   children?: DirectionAgent[];
@@ -55,6 +59,8 @@ export interface DirectionFiledSession {
   machine_id: string;
   session_id: string;
   title: string;
+  agent?: string;
+  assistant?: true;
   source: DirectionSessionSource;
   at?: string;
   state: string;
@@ -66,10 +72,13 @@ export function normalizeFiledSession(raw: unknown): DirectionFiledSession | und
   const r = raw as Partial<Record<keyof DirectionFiledSession, unknown>>;
   if (typeof r.machine_id !== "string" || !r.machine_id || typeof r.session_id !== "string" || !r.session_id) return undefined;
   const at = typeof r.at === "string" && r.at ? r.at : undefined;
+  const agent = typeof r.agent === "string" && r.agent ? r.agent : undefined;
   return {
     machine_id: r.machine_id,
     session_id: r.session_id,
     title: typeof r.title === "string" ? r.title : "",
+    ...(agent ? { agent } : {}),
+    ...(r.assistant === true ? { assistant: true } : {}),
     source: typeof r.source === "string" ? r.source : "",
     ...(at ? { at } : {}),
     state: typeof r.state === "string" ? r.state : "",
@@ -113,45 +122,48 @@ export interface Direction {
 
 export interface DirectionTree {
   directions: Direction[];
+  conversations?: Direction[];
 }
 
 /** The tree as the hub sent it, with anything missing or malformed made safe to draw. */
 export function normalizeTree(raw: unknown): DirectionTree {
-  const list = (raw as { directions?: unknown })?.directions;
-  if (!Array.isArray(list)) return { directions: [] };
+  const wire = raw as { directions?: unknown; conversations?: unknown } | null;
+  if (!Array.isArray(wire?.directions)) return { directions: [] };
+  const directions = normalizeDirections(wire.directions);
+  const reserved = new Set(directions.map((d) => d.id));
+  const conversations = normalizeDirections(wire.conversations).filter((d) => !d.secretary && !d.external && !reserved.has(d.id));
+  return { directions, ...(conversations.length ? { conversations } : {}) };
+}
+
+function normalizeDirections(list: unknown): Direction[] {
+  if (!Array.isArray(list)) return [];
   const agent = (a: DirectionAgent): DirectionAgent => ({ ...a, title: a.title ?? "", state: a.state ?? "", children: Array.isArray(a.children) ? a.children.filter(validAgent).map(agent) : [] });
-  return {
-    directions: list
-      .filter((d): d is Direction => !!d && typeof d.id === "string")
-      .map((d) => {
-        const counts = normalizeCounts(d.counts);
-        const sessions = !d.secretary && Array.isArray((d as { sessions?: unknown }).sessions)
-          ? ((d as { sessions: unknown[] }).sessions).map(normalizeFiledSession).filter((s): s is DirectionFiledSession => s !== undefined)
-          : [];
+  return list.filter((d): d is Direction => !!d && typeof d.id === "string" && Boolean(d.id)).map((d) => {
+    const counts = normalizeCounts(d.counts);
+    const sessions = Array.isArray(d.sessions) ? d.sessions.map(normalizeFiledSession).filter((s) => s !== undefined) : [];
+    const tasks = (Array.isArray(d.tasks) ? d.tasks : [])
+      .filter((td): td is DirectionTask => !!td && typeof td.id === "string")
+      .map((td): DirectionTask => {
+        const responsible = normalizeResponsible(td.responsible);
         return {
-          id: d.id,
-          name: typeof d.name === "string" ? d.name : "",
-          ...(d.secretary ? { secretary: true } : {}),
-          ...(d.secretary ? {} : normalizeExternalDirection(d)),
-          counts,
-          running: typeof (d as { running?: unknown }).running === "boolean" ? d.running : counts.working > 0,
-          tasks: (Array.isArray(d.tasks) ? d.tasks : [])
-            .filter((td): td is DirectionTask => !!td && typeof td.id === "string")
-            .map((td) => {
-              const responsible = normalizeResponsible((td as { responsible?: unknown }).responsible);
-              return {
-                id: td.id,
-                title: td.title ?? "",
-                state: td.state === "planned" && (td as { reason?: unknown }).reason === "queued"
-                  ? "queued" : DIRECTION_TASK_STATES.includes(td.state) ? td.state : "working",
-                agents: (Array.isArray(td.agents) ? td.agents : []).filter(validAgent).map(agent),
-                ...(responsible ? { responsible } : {}),
-              };
-            }),
-          ...(sessions.length > 0 ? { sessions } : {}),
+          id: td.id,
+          title: td.title ?? "",
+          state: td.state === "planned" && (td as { reason?: unknown }).reason === "queued"
+            ? "queued" : DIRECTION_TASK_STATES.includes(td.state) ? td.state : "working",
+          agents: (Array.isArray(td.agents) ? td.agents : []).filter(validAgent).map(agent),
+          ...(responsible ? { responsible } : {}),
         };
-      }),
-  };
+      });
+    return {
+      id: d.id,
+      name: typeof d.name === "string" ? d.name : "",
+      ...(d.secretary ? { secretary: true } : normalizeExternalDirection(d)),
+      counts,
+      running: typeof d.running === "boolean" ? d.running : counts.working > 0,
+      tasks,
+      ...(sessions.length > 0 ? { sessions } : {}),
+    };
+  });
 }
 
 /** Each count a finite number, 0 for anything else the hub sent. */
@@ -187,10 +199,24 @@ export function leaderDirections(tree: DirectionTree | null | undefined): Direct
   return tree?.directions.filter((d) => !d.secretary) ?? [];
 }
 
+export function secretaryDirection(tree: DirectionTree | null | undefined, id?: string): Direction | undefined {
+  return tree?.directions.find((d) => d.secretary && (id === undefined || d.id === id));
+}
+
+const NO_CONVERSATION_DIRECTIONS: readonly Direction[] = [];
+
+export function conversationDirections(tree: DirectionTree | null | undefined): readonly Direction[] {
+  return tree?.conversations ?? NO_CONVERSATION_DIRECTIONS;
+}
+
+export function hasDirectionChildren(node: Direction | undefined): node is Direction {
+  return Boolean(node?.tasks?.length || node?.sessions?.length);
+}
+
 /** The secretary's group, when it is to be shown: there is at least one leader and it holds at least one task. */
 export function shownSecretary(tree: DirectionTree | null | undefined): Direction | undefined {
   if (!tree || leaderDirections(tree).length === 0) return undefined;
-  const s = tree.directions.find((d) => d.secretary);
+  const s = secretaryDirection(tree);
   return s && (s.tasks?.length ?? 0) > 0 ? s : undefined;
 }
 
@@ -245,9 +271,10 @@ type Snapshot = DirectionTree | null | undefined;
 const listeners = new Set<() => void>();
 let tree: Snapshot = undefined;
 let reading: Promise<DirectionTree | null> | null = null;
+let requestedConversationHomes: boolean | undefined;
 /** When the read out (or, once it answered, the last one) was sent, and what the last one that answered gave. */
 let readingSince = 0;
-let lastRead: { at: number; tree: DirectionTree } | null = null;
+let lastRead: { at: number; tree: DirectionTree; conversationHomes: boolean } | null = null;
 let queued: Promise<DirectionTree | null> | null = null;
 let generation = 0;
 /** Reads are numbered as they are sent; an answer older than one already applied is not applied (two reads can be out
@@ -267,11 +294,14 @@ class NoTree extends Error {}
 
 function read(fresh = false): Promise<DirectionTree | null> {
   const n = generation;
+  const conversationHomes = readSidebarConversationTreeEnabled();
+  requestedConversationHomes = conversationHomes;
   const at = Date.now();
   const seq = ++readSeq;
   const abort = new AbortController();
   activeAborts.add(abort);
-  const p: Promise<DirectionTree | null> = api<unknown>(DIRECTION_TREE_PATH, { dedupe: !fresh, signal: abort.signal })
+  const path = conversationHomes ? CONVERSATION_TREE_PATH : DIRECTION_TREE_PATH;
+  const p: Promise<DirectionTree | null> = api<unknown>(path, { dedupe: !fresh, signal: abort.signal })
     .then((res) => {
       if (!Array.isArray((res as { directions?: unknown } | null)?.directions)) throw new NoTree();
       const next = normalizeTree(res);
@@ -279,7 +309,8 @@ function read(fresh = false): Promise<DirectionTree | null> {
       // a newer read already answered: this one is stale, and its caller gets the tree that read gave
       if (seq < appliedSeq) return tree ?? null;
       appliedSeq = seq;
-      lastRead = { at, tree: next };
+      if (!conversationHomes) delete next.conversations;
+      lastRead = { at, tree: next, conversationHomes };
       set(next);
       return next;
     })
@@ -335,24 +366,43 @@ export function refreshDirectionTree(): Promise<DirectionTree | null> {
   if (!queued) {
     const n = generation;
     queued = reading.then(() => {
+      if (n !== generation) return null;
       queued = null;
-      return n === generation ? read() : null;
+      return read();
     });
   }
   return queued;
 }
 
-/** Forget the tree (another login, tests; lib/direction-names.ts's reset calls it). */
-export function resetDirectionTree() {
+function discardReads() {
   generation++;
   for (const abort of activeAborts) abort.abort();
   activeAborts.clear();
   reading = null;
   queued = null;
   lastRead = null;
-  helloWait = null;
+  readingSince = 0;
   readSeq = 0;
   appliedSeq = 0;
+}
+
+// Leave the last good tree visible during a mode change so pinned rows and to-dos keep their data.
+// A new mode needs an immediate request, even if a refresh for the previous mode is still in flight.
+subscribeSidebarConversationTree(() => {
+  const enabled = readSidebarConversationTreeEnabled();
+  if (requestedConversationHomes === undefined || requestedConversationHomes === enabled) return;
+  discardReads();
+  const waiting = helloWait;
+  helloWait = null;
+  const refreshed = read(true);
+  waiting?.resolve(refreshed);
+});
+
+/** Forget the tree (another login, tests; lib/direction-names.ts's reset calls it). */
+export function resetDirectionTree() {
+  discardReads();
+  requestedConversationHomes = undefined;
+  helloWait = null;
   tree = undefined;
 }
 
@@ -365,6 +415,11 @@ const snapshot = () => tree;
 
 /** The tree as last read, outside React. */
 export const directionTreeNow = snapshot;
+
+/** The sidebar can show the new homes once the server has answered the opt-in request. */
+export function hasConversationHomes(snapshot: Snapshot): boolean {
+  return lastRead?.conversationHomes === true && lastRead.tree === snapshot;
+}
 
 /** The hub's direction tree: undefined until it first answers, null on a hub without one. Asks if nothing has yet. */
 export function useDirectionTree(): Snapshot {

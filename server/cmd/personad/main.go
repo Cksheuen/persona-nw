@@ -26,6 +26,7 @@ import (
 	"github.com/nwverse/persona/server/internal/outboxcli"
 	"github.com/nwverse/persona/server/internal/recordingcli"
 	"github.com/nwverse/persona/server/internal/selfprofile"
+	"github.com/nwverse/persona/server/internal/settingscli"
 
 	"github.com/nwverse/persona/server/internal/extension/sandbox"
 	"github.com/nwverse/persona/server/internal/extension/sourcevalidate"
@@ -94,6 +95,7 @@ var usage = `usage:
   personad kb put-doc --id <id> --title <title> --body <text>|--body-file <path|-> [options]
                            write a controlled knowledge-base document as the owner through this machine's Persona node
                            (no token; personad kb put-doc -h; docs/assistant/knowledge.md "Command line")
+  personad settings fonts …  inspect, preview or apply shared Web font choices (personad settings fonts -h)
   personad backup create|inspect|verify|restore …
                            verified whole-install backup and staged recovery (personad backup <command> -h)
   personad release manifest|verify|check-next …
@@ -179,6 +181,8 @@ func main() {
 		err = recordingcli.Run(ctx, os.Args[2:], os.Stdout)
 	case "kb": // `personad kb put-doc`: credential-free owner KB write through the local node (internal/kbcli)
 		os.Exit(kbcli.Main(ctx, os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	case "settings":
+		err = settingscli.Settings(ctx, os.Args[2:], os.Stdout)
 	case "backup":
 		err = backup.Run(ctx, os.Args[2:], os.Stdout, os.Stderr)
 	case "release":

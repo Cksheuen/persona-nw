@@ -597,7 +597,7 @@ func (n *Node) updateModes(ctx context.Context, id, mode, effort string, pending
 		if strings.Contains(id, subagentSep) {
 			return fmt.Errorf("guest subagent sessions do not support mode changes")
 		}
-		if checkGuestTools(guestTools) != nil {
+		if checkGuestToolsForKind(guestKind, guestTools) != nil {
 			if isRoom {
 				return errRoomRecord
 			}

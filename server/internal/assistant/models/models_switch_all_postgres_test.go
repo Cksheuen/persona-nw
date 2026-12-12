@@ -1,0 +1,271 @@
+package models
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
+)
+
+// The rig's Service has no logical conversation store: picks live in the model pick book only.
+func (h *overrideTestHost) StoreInstalled() bool { return false }
+
+func (h *overrideTestHost) LogicalUpdatePick(context.Context, string, func(ModelPick, bool) (*ModelPick, bool)) (bool, error) {
+	return false, nil
+}
+
+func (h *overrideTestHost) LogicalPickConversation(context.Context, string, string) (*db.LogicalConversation, error) {
+	return nil, nil
+}
+
+func (r *overrideRig) switchAll(in assistantwire.ModelSwitchAllRequest) *httptest.ResponseRecorder {
+	return r.request(http.MethodPost, assistantwire.ModelSwitchAllPath, r.h.manager, "full", "en", in)
+}
+
+func (r *overrideRig) switchResult(w *httptest.ResponseRecorder) assistantwire.ModelSwitchAllResult {
+	r.t.Helper()
+	requireOverrideStatus(r.t, w, http.StatusOK, "")
+	var out assistantwire.ModelSwitchAllResult
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		r.t.Fatal(err)
+	}
+	if out.Changes == nil || out.Skipped == nil || out.Conversations == nil {
+		r.t.Fatalf("missing result arrays: %s", w.Body)
+	}
+	return out
+}
+
+func switchChange(out assistantwire.ModelSwitchAllResult, kind assistantwire.ModelSwitchTargetKind, id string) (assistantwire.ModelSwitchChange, bool) {
+	i := slices.IndexFunc(out.Changes, func(c assistantwire.ModelSwitchChange) bool { return c.Kind == kind && c.ID == id })
+	if i < 0 {
+		return assistantwire.ModelSwitchChange{}, false
+	}
+	return out.Changes[i], true
+}
+
+func switchSkip(out assistantwire.ModelSwitchAllResult, kind assistantwire.ModelSwitchTargetKind, id string) (assistantwire.ModelSwitchSkipped, bool) {
+	i := slices.IndexFunc(out.Skipped, func(c assistantwire.ModelSwitchSkipped) bool { return c.Kind == kind && c.ID == id })
+	if i < 0 {
+		return assistantwire.ModelSwitchSkipped{}, false
+	}
+	return out.Skipped[i], true
+}
+
+// Switch all writes the defaults, the explicit overrides and the scheduled tasks it was asked to in one write, and the
+// override restore puts every row back from its receipt.
+func TestSwitchAllPostgresRoundTrip(t *testing.T) {
+	r := newOverrideRig(t)
+	r.binding("assistant", assistantwire.ModelBinding{Provider: "launcher.claude", Model: "claude-old"})
+	r.binding("agent.new", assistantwire.ModelBinding{Provider: "launcher.claude", Model: "claude-old", Effort: "low"})
+	r.binding(PurposeMain, assistantwire.ModelBinding{Provider: "launcher.claude", Model: "claude-main", PermissionMode: "acceptEdits"})
+	r.binding("task.morning", assistantwire.ModelBinding{Model: "claude-morning"})
+	ids := []string{"assistant", "agent.new", PurposeMain, "task.morning"}
+	before := map[string]overrideRow{}
+	for _, id := range ids {
+		before[id] = r.row(id)
+	}
+	catalog := r.catalog()
+	if !catalog.SwitchAll {
+		t.Fatalf("catalog does not offer Switch all: %+v", catalog.ModelInheritanceCatalog)
+	}
+	req := assistantwire.ModelSwitchAllRequest{Provider: "launcher.claude", Model: "claude-new", Effort: "high", DryRun: true, ExpectedRevision: catalog.OverridesRevision}
+	preview := r.switchResult(r.switchAll(req))
+	if preview.Applied || preview.UndoReceipt != "" || preview.Revision == catalog.OverridesRevision {
+		t.Fatalf("preview = %+v", preview)
+	}
+	for _, id := range []string{"assistant", "agent.new"} {
+		if change, ok := switchChange(preview, assistantwire.ModelSwitchTargetKindDefault, id); !ok || change.After.Model != "claude-new" || change.After.Effort != "high" {
+			t.Fatalf("preview of %s = %+v", id, preview)
+		}
+	}
+	if _, ok := switchChange(preview, assistantwire.ModelSwitchTargetKindOverride, PurposeMain); ok {
+		t.Fatalf("an override changed without include_overrides: %+v", preview)
+	}
+	for _, id := range ids {
+		r.unchanged(id, before[id])
+	}
+
+	req.DryRun, req.IncludeOverrides, req.ClearRoutineOverrides = false, true, true
+	result := r.switchResult(r.switchAll(req))
+	if !result.Applied || result.UndoReceipt == "" || result.Revision != r.catalog().OverridesRevision {
+		t.Fatalf("switch = %+v", result)
+	}
+	if _, ok := switchChange(result, assistantwire.ModelSwitchTargetKindOverride, PurposeMain); !ok {
+		t.Fatalf("main chat override not switched: %+v", result)
+	}
+	if _, ok := switchChange(result, assistantwire.ModelSwitchTargetKindRoutine, "task.morning"); !ok {
+		t.Fatalf("scheduled task not reset: %+v", result)
+	}
+	for _, id := range []string{"assistant", "agent.new"} {
+		if b := r.row(id).record.Binding; b.Provider != "launcher.claude" || b.Model != "claude-new" || b.Effort != "high" {
+			t.Fatalf("%s after switch = %+v", id, b)
+		}
+	}
+	if b := r.row(PurposeMain).record.Binding; b.Model != "claude-new" || b.PermissionMode != "acceptEdits" {
+		t.Fatalf("main chat after switch keeps its permission mode only: %+v", b)
+	}
+	if b := r.row("task.morning").record.Binding; len(modelOverrideFields(b)) != 0 {
+		t.Fatalf("scheduled task after switch = %+v", b)
+	}
+	requireOverrideStatus(t, r.switchAll(req), http.StatusConflict, "")
+
+	w := r.restore(result.UndoReceipt)
+	requireOverrideStatus(t, w, http.StatusOK, "")
+	for _, id := range ids {
+		after, old := r.row(id), before[id]
+		if !reflect.DeepEqual(withoutModelRevision(t, after.raw), withoutModelRevision(t, old.raw)) || after.revision != old.revision+2 {
+			t.Fatalf("restore %s = %s, earlier %s", id, after.raw, old.raw)
+		}
+	}
+	requireOverrideStatus(t, r.restore(result.UndoReceipt), http.StatusConflict, "")
+}
+
+// A default with no saved record becomes one on the switch, and the receipt takes its model fields away again.
+func TestSwitchAllPostgresCreatesAndRestoresAMissingDefault(t *testing.T) {
+	r := newOverrideRig(t)
+	catalog := r.catalog()
+	result := r.switchResult(r.switchAll(assistantwire.ModelSwitchAllRequest{
+		Provider: "launcher.claude", Model: "claude-new", ExpectedRevision: catalog.OverridesRevision,
+	}))
+	if !result.Applied {
+		t.Fatalf("switch = %+v", result)
+	}
+	if b := r.row("agent.new").record.Binding; b.Provider != "launcher.claude" || b.Model != "claude-new" {
+		t.Fatalf("agent.new after switch = %+v", b)
+	}
+	requireOverrideStatus(t, r.restore(result.UndoReceipt), http.StatusOK, "")
+	if b := r.row("agent.new").record.Binding; len(modelOverrideFields(b)) != 0 {
+		t.Fatalf("agent.new after undo = %+v", b)
+	}
+}
+
+// Agent presets keep their own thinking levels where the model takes them, a balanced pool is kept unless asked, and
+// the receipt restores the presets with the defaults.
+func TestSwitchAllPostgresPresets(t *testing.T) {
+	r := newOverrideRig(t)
+	pool := ModelTier{Launcher: "claude", Model: "claude-a", Candidates: []TierCandidate{{Launcher: "claude", Model: "claude-a"}, {Launcher: "claude", Model: "claude-b"}}}
+	r.put(ModelProfilesKey, ModelProfiles{Revision: 4, Profiles: []ModelProfile{{ID: "daily", Name: "Daily", UpdatedAt: time.Unix(0, 0).UTC(), Tiers: map[string]ModelTier{
+		"core":    {Launcher: "claude", Model: "claude-old", Effort: "xhigh", Description: "Hard work"},
+		"economy": {Launcher: "claude", Model: "claude-old", Effort: "low"},
+		"pool":    pool,
+	}}}})
+	r.put(ModelProfileStateKey, ModelProfileState{Active: "daily"})
+	catalog := r.catalog()
+	req := assistantwire.ModelSwitchAllRequest{Provider: "launcher.claude", Model: "claude-new", IncludeTiers: true, ExpectedRevision: catalog.OverridesRevision}
+	result := r.switchResult(r.switchAll(req))
+	if result.ActiveProfileID != "daily" || !result.Applied {
+		t.Fatalf("switch = %+v", result)
+	}
+	if skip, ok := switchSkip(result, assistantwire.ModelSwitchTargetKindPreset, "pool"); !ok || skip.Code != assistantwire.ModelSwitchSkipCodeBalancedKept {
+		t.Fatalf("balanced pool = %+v", result.Skipped)
+	}
+	profiles, _, err := r.c.ReadModelProfiles(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tiers := profiles.Profiles[0].Tiers
+	if core := tiers["core"]; core.Model != "claude-new" || core.Effort != "xhigh" || core.Description != "Hard work" {
+		t.Fatalf("core after switch = %+v", core)
+	}
+	if economy := tiers["economy"]; economy.Model != "claude-new" || economy.Effort != "low" {
+		t.Fatalf("economy after switch = %+v", economy)
+	}
+	if !reflect.DeepEqual(tiers["pool"], pool) || profiles.Revision != 5 {
+		t.Fatalf("pool after switch = %+v (revision %d)", tiers["pool"], profiles.Revision)
+	}
+	w := r.restore(result.UndoReceipt)
+	requireOverrideStatus(t, w, http.StatusOK, "")
+	var restored assistantwire.ModelOverrideRestoreResult
+	if err := json.Unmarshal(w.Body.Bytes(), &restored); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(restored.RestoredPresets, []string{"core", "economy"}) {
+		t.Fatalf("restored presets = %+v", restored)
+	}
+	profiles, _, _ = r.c.ReadModelProfiles(t.Context())
+	if core := profiles.Profiles[0].Tiers["core"]; core.Model != "claude-old" || core.Effort != "xhigh" {
+		t.Fatalf("core after undo = %+v", core)
+	}
+
+	// tiers_mode all replaces the pool with the single model; the receipt brings the pool back.
+	req.TiersMode, req.ExpectedRevision = assistantwire.ModelSwitchTiersModeAll, r.catalog().OverridesRevision
+	result = r.switchResult(r.switchAll(req))
+	profiles, _, _ = r.c.ReadModelProfiles(t.Context())
+	if got := profiles.Profiles[0].Tiers["pool"]; len(got.Candidates) != 0 || got.Model != "claude-new" {
+		t.Fatalf("pool with tiers_mode all = %+v", got)
+	}
+	// A profile edit after the switch makes its undo conflict instead of overwriting the edit.
+	profiles.Revision++
+	r.put(ModelProfilesKey, profiles)
+	requireOverrideStatus(t, r.restore(result.UndoReceipt), http.StatusConflict, "")
+}
+
+func TestSwitchAllPostgresRequestChecks(t *testing.T) {
+	r := newOverrideRig(t)
+	catalog := r.catalog()
+	for name, body := range map[string]any{
+		"missing dry_run":  map[string]any{"provider": "launcher.claude", "expected_revision": catalog.OverridesRevision},
+		"missing provider": map[string]any{"dry_run": true, "expected_revision": catalog.OverridesRevision},
+		"bad tiers mode":   map[string]any{"provider": "launcher.claude", "dry_run": true, "expected_revision": catalog.OverridesRevision, "tiers_mode": "some"},
+		"unknown field":    map[string]any{"provider": "launcher.claude", "dry_run": true, "expected_revision": catalog.OverridesRevision, "extra": true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			requireOverrideStatus(t, r.request(http.MethodPost, assistantwire.ModelSwitchAllPath, r.h.manager, "full", "en", body), http.StatusBadRequest, "")
+		})
+	}
+	requireOverrideStatus(t, r.request(http.MethodPost, assistantwire.ModelSwitchAllPath, r.h.manager, "answer", "en",
+		assistantwire.ModelSwitchAllRequest{Provider: "launcher.claude", DryRun: true, ExpectedRevision: catalog.OverridesRevision}), http.StatusForbidden, "")
+	requireOverrideStatus(t, r.switchAll(assistantwire.ModelSwitchAllRequest{Provider: "launcher.claude", DryRun: true, ExpectedRevision: "stale"}), http.StatusConflict, "")
+	requireOverrideStatus(t, r.switchAll(assistantwire.ModelSwitchAllRequest{Provider: "launcher.missing", DryRun: true, ExpectedRevision: catalog.OverridesRevision}), http.StatusUnprocessableEntity, "")
+
+	// An older Hub does not relay the command: the catalog does not offer it, and nothing else in it changes.
+	r.h.mu.Lock()
+	r.h.hello.ModelSwitchAll = false
+	r.h.mu.Unlock()
+	if old := r.catalog(); old.SwitchAll || old.OverridesRevision != catalog.OverridesRevision || !old.OverrideWrites {
+		t.Fatalf("old Hub catalog = %+v", old.ModelInheritanceCatalog)
+	}
+}
+
+// follow_defaults is off by default: a switch without it never touches a conversation's own model.
+func TestSwitchAllPostgresLeavesConversationPicksAlone(t *testing.T) {
+	r := newOverrideRig(t)
+	picks := map[string]ModelPick{"session-1": {MachineID: "server", Launcher: "claude", Model: "claude-mine", At: time.Unix(10, 0).UTC()}}
+	r.put(ModelPicksKey, picks)
+	catalog := r.catalog()
+	result := r.switchResult(r.switchAll(assistantwire.ModelSwitchAllRequest{Provider: "launcher.claude", Model: "claude-new", ExpectedRevision: catalog.OverridesRevision}))
+	if len(result.Conversations) != 0 {
+		t.Fatalf("switch without follow_defaults = %+v", result)
+	}
+	var stored map[string]ModelPick
+	if _, err := r.db.Setting(t.Context(), ModelPicksKey, &stored); err != nil || !reflect.DeepEqual(stored, picks) {
+		t.Fatalf("picks after switch = %+v, %v", stored, err)
+	}
+	w := r.request(http.MethodGet, assistantwire.ModelConversationPicksPath, r.h.manager, "full", "en", nil)
+	requireOverrideStatus(t, w, http.StatusOK, "")
+	var listed assistantwire.ModelConversationPicks
+	if err := json.Unmarshal(w.Body.Bytes(), &listed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listed.Conversations) != 1 || listed.Conversations[0].SessionID != "session-1" || listed.Conversations[0].Current.Model != "claude-mine" {
+		t.Fatalf("conversation picks = %+v", listed)
+	}
+
+	result = r.switchResult(r.switchAll(assistantwire.ModelSwitchAllRequest{
+		Provider: "launcher.claude", Model: "claude-other", FollowDefaults: true, ExpectedRevision: r.catalog().OverridesRevision,
+	}))
+	if len(result.Conversations) != 1 || result.Conversations[0].SessionID != "session-1" {
+		t.Fatalf("switch with follow_defaults = %+v", result)
+	}
+	stored = nil
+	if _, err := r.db.Setting(t.Context(), ModelPicksKey, &stored); err != nil || len(stored) != 0 {
+		t.Fatalf("picks after following = %+v, %v", stored, err)
+	}
+}

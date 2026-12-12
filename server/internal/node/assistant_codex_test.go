@@ -421,6 +421,7 @@ type fakeHub struct {
 	context   map[string]any        // assistant.context's answer; nil: just a snapshot
 	acks      []json.RawMessage     // assistant.context calls that acked view errors
 	mcp       []map[string]any      // the mcp.tools / mcp.call params relayed ("method" says which)
+	mcpTools  []proto.Tool          // optional tools list returned by mcp.tools; nil returns []proto.Tool{}
 	onModel   func()                // called as assistant.model is asked, before it answers (model_restore_test.go)
 	onContext func(context.Context) // optional isolated snapshot delay (assistant_send_latency_test.go)
 	pushed    map[string][]pushRow  // each row the node pushed (sessions.changed), by session id
@@ -517,9 +518,13 @@ func withFakeHub(t *testing.T, n *Node) *fakeHub {
 			p["method"] = method
 			fh.mu.Lock()
 			fh.mcp = append(fh.mcp, p)
+			tools := slices.Clone(fh.mcpTools)
 			fh.mu.Unlock()
 			if method == "mcp.tools" {
-				return map[string]any{"tools": []proto.Tool{}}, nil
+				if tools == nil {
+					tools = []proto.Tool{}
+				}
+				return map[string]any{"tools": tools}, nil
 			}
 			return proto.TextResult("ok", false), nil
 		case "interaction.create":
@@ -975,17 +980,30 @@ func TestCodexSharesTheAssistantMemory(t *testing.T) {
 	}
 }
 
-// The ChatGPT apps of the machine's Codex sign-in are declared in full in every request (#10275): the assistant's
-// Codex starts without them, whichever MCP namespaces and compaction window it gets.
-func TestCodexAssistantStartsWithoutChatGPTApps(t *testing.T) {
-	for _, args := range [][]string{
-		codexArgs("/bin/personad", "k"),
-		codexArgs("/bin/personad", "k", 400000),
-		codexArgsForHome("/bin/personad", "k", "/home/me/.persona", false),
+func TestCodexAssistantInheritsAppsPolicy(t *testing.T) {
+	n := codexTestNode(t)
+	for _, tc := range []struct {
+		name    string
+		persona bool
+		window  int
+	}{
+		{name: "legacy MCP"},
+		{name: "Persona MCP with compaction limit", persona: true, window: 400000},
 	} {
-		if !slices.Contains(args, "features.apps=false") {
-			t.Fatalf("ChatGPT apps not turned off: %q", args)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			n.hubPersonaContracts.Store(tc.persona)
+			args, _ := n.codexAssistantArgs("proc-test", n.dir, "", tc.window)
+			for _, arg := range args {
+				if strings.HasPrefix(arg, "features.apps=") {
+					t.Errorf("Assistant overrides Codex Apps with %q", arg)
+				}
+			}
+			for _, want := range []string{`mcp_servers.persona.args=["mcp"]`, "features.memories=false"} {
+				if !slices.Contains(args, want) {
+					t.Errorf("Assistant args lack %q: %q", want, args)
+				}
+			}
+		})
 	}
 }
 

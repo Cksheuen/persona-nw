@@ -102,11 +102,43 @@ func agentModelsToChannelModels(models []proto.AgentModel) []proto.ChannelModel 
 		if m.Default && defaultIdx < 0 {
 			defaultIdx = len(concrete)
 		}
+		efforts := slices.Clone(m.Efforts)
+		var effortMap map[string]string
+		for k, v := range m.EffortModels {
+			k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+			if k == "" || v == "" {
+				continue
+			}
+			if effortMap == nil {
+				effortMap = map[string]string{}
+			}
+			effortMap[k] = v
+		}
+		for _, opt := range m.EffortOptions {
+			id := strings.TrimSpace(string(opt.ID))
+			if id == "" {
+				continue
+			}
+			if !slices.Contains(efforts, id) {
+				efforts = append(efforts, id)
+			}
+			if mod := strings.TrimSpace(opt.Model); mod != "" {
+				if effortMap == nil {
+					effortMap = map[string]string{}
+				}
+				effortMap[id] = mod
+			}
+		}
+		var effortWire *proto.EffortWire
+		if len(effortMap) > 0 {
+			effortWire = &proto.EffortWire{Via: proto.EffortModelSuffix, Map: effortMap}
+		}
 		concrete = append(concrete, proto.ChannelModel{
 			Canonical:     m.ID,
 			Name:          m.Name,
-			Efforts:       slices.Clone(m.Efforts),
+			Efforts:       efforts,
 			DefaultEffort: m.DefaultEffort,
+			EffortWire:    effortWire,
 		})
 	}
 	if defaultIdx > 0 {
@@ -124,6 +156,46 @@ func agentModelsToChannelModels(models []proto.AgentModel) []proto.ChannelModel 
 		return append([]proto.ChannelModel{defCM}, concrete...)
 	}
 	return concrete
+}
+
+// launcherOwnModels is l's model list with the models l names itself and the list leaves out: its default, small,
+// subagent and custom models and its tier slots. l runs them (with no model named it starts its default), Settings
+// shows its default as checked and the pickers offer every one of them (offeredGatewayModels), so a start that names
+// one must not be refused as a model l does not have. A Claude Code alias in a slot ("opus", "default") is no model
+// of its own and is left out. A launcher that lists no models stays as it was: its channel lists none, stays
+// passthrough and takes the computer's rows.
+func launcherOwnModels(l StoredLauncher) []proto.ProviderModel {
+	if len(l.Models) == 0 {
+		return nil
+	}
+	listed := make(map[string]bool, len(l.Models))
+	for _, m := range l.Models {
+		listed[strings.ToLower(proto.TrimModelWindow(m.ID))] = true
+	}
+	out := l.Models
+	for _, id := range []string{l.Model, l.SmallModel, l.SubagentModel, l.CustomModel, l.OpusModel, l.SonnetModel, l.HaikuModel, l.FableModel} {
+		id = proto.TrimModelWindow(strings.TrimSpace(id))
+		key := strings.ToLower(id)
+		if id == "" || listed[key] || claudeCodeAlias(id) || !proto.ValidModelID(id) {
+			continue
+		}
+		listed[key] = true
+		out = append(slices.Clip(out), proto.ProviderModel{ID: id})
+	}
+	return out
+}
+
+// claudeCodeAlias reports whether id is one of the names Claude Code resolves itself rather than a model id: a tier
+// alias, or one of its own ("default", "best", "opusplan", "inherit"), in any case.
+func claudeCodeAlias(id string) bool {
+	if claudePickAlias(id) != "" {
+		return true
+	}
+	switch strings.ToLower(id) {
+	case "default", "best", "opusplan", "inherit":
+		return true
+	}
+	return false
 }
 
 // hydrateChannelModels fills missing Models (keeping passthrough policy) from cached node model rows.
@@ -229,7 +301,7 @@ func (s *Component) ExecDeclOf(ctx context.Context, computers bool, purpose stri
 			// nothing else starts on it.
 			p := managedProtocol(l.ManagedLauncher, d.Runtimes)
 			sup := proto.ChannelSupply{Name: channel, DisplayName: l.DisplayName, Kind: proto.ChannelManaged,
-				Runtime: runtime, Models: channelModels(l.Models, p), Rev: l.SavedRev()}
+				Runtime: runtime, Models: channelModels(launcherOwnModels(l), p), Rev: l.SavedRev()}
 			if p != "" {
 				sup.Endpoints = []proto.WireProtocol{p}
 			}
@@ -394,7 +466,7 @@ func (s *Component) ExecDeclOf(ctx context.Context, computers bool, purpose stri
 					}
 					d.channelNotLoggedIn[rec.Machine][rec.Channel] = true
 				}
-				// X6: a native START whose sign-in / auth-refresh failed is direct dispatch evidence even without an
+				// A native START whose sign-in / auth-refresh failed is direct dispatch evidence even without an
 				// explicit sign-in check or a coded not-logged-in refusal (the #24277 picker contract via
 				// LauncherHealth.SignedOut / SignedOutAt is left untouched). Record it in ExecDecl.channelNotLoggedIn
 				// for the trust window: the existing channelReadyOnMachine / validatePairOnMachine path then excludes
@@ -472,7 +544,7 @@ func (d ExecDecl) catalog(machine string) proto.ExecutionCatalog {
 }
 
 // foldNativeStartAuthFailure records a recent native START sign-in / auth-refresh failure as the neutral
-// not-logged-in channel flag on d (X6). It feeds the same ExecDecl.channelNotLoggedIn fact an explicit sign-in
+// not-logged-in channel flag on d. It feeds the same ExecDecl.channelNotLoggedIn fact an explicit sign-in
 // check's recent SignedOut record feeds, so ProjectCatalog excludes the channel, selectBestPair and
 // runnableAlternatives skip it, and validatePairOnMachine rejects a single- or double-dimension explicit dead
 // channel with launch.channel.not_logged_in and the healthy alternatives list; implicit dispatch switches to a

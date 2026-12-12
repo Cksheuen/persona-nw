@@ -219,6 +219,7 @@ const tokenUsage = await import('../entry/src/main/ets/core/TokenUsage.ts');
 const { AgentLaunchChoices } = await import('../entry/src/main/ets/models/AgentLaunchChoices.ets');
 const { ExtensionUIModel } = await import('../entry/src/main/ets/models/ExtensionUI.ets');
 const { ClientModel } = await import('../entry/src/main/ets/models/ClientModel.ets');
+const { HubRepository } = await import('../entry/src/main/ets/models/HubRepository.ets');
 const { PhoneSearchIndex } = await import('../entry/src/main/ets/models/PhoneChatSearch.ets');
 const { InboxWorkspace } = await import('../entry/src/main/ets/models/InboxWorkspace.ets');
 const { HubProfile, ResourceRow, ChatMessage } = await import('../entry/src/main/ets/models/Wire.ets');
@@ -543,12 +544,6 @@ test('Track 2: ExtensionOpenTarget (#21673) & persona://compose handoff validati
   assert.equal(streamEffects.length, 1);
   assert.deepEqual(streamEffects[0].openTarget, { kind: 'session', machine: 'm1', session: 's-9' });
   streamUi.dispose();
-
-  // Check UI + Index compose non-autosend contract
-  const indexSrc = readEts('pages/Index.ets');
-  const handoffBlock = indexSrc.slice(indexSrc.indexOf('private async handoffComposeToAssistant'), indexSrc.indexOf('private extensionMenus'));
-  assert.match(handoffBlock, /setPendingComposeDraft\(/);
-  assert.doesNotMatch(handoffBlock, /newConversation\(|openSpace\(|send\(/);
 });
 
 test('Track 3: Inbox Collapsed (noise) chip appears with count, filters cleanly, and persists empty state when chosen', () => {
@@ -772,6 +767,122 @@ test('Track 6: SidebarNavigation partial PUT, validation bounds, merge preservat
   assert.equal(clientOffline.startPageKey, 'inbox');
 });
 
+test('Sidebar-only pushes leave the active page, route gates and modules available across Harmony layouts', () => {
+  const model = makeMockClient(() => ({}));
+  model.features = ['modules', 'module.mail', 'module.recording'];
+  function method(source, name) {
+    const start = source.indexOf(`${name}(`);
+    assert.ok(start >= 0, name);
+    return source.slice(start, source.indexOf('\n  }', start) + 4);
+  }
+  const index = readEts('pages/Index.ets');
+  const methods = [method(index, 'hiddenPagesChanged'), method(index, 'arrangedSpaces'),
+    method(readEts('components/PhoneMoreOverlay.ets'), 'destinationKeys')];
+  const Shell = new Function('return ' + stripTypeScriptTypes(`class Shell { ${methods.join('\n')} }`))();
+  const opened = [];
+  const shell = Object.assign(new Shell(), {
+    model, wide: () => true, applications: { visible: true }, openSpace: key => opened.push(key)
+  });
+  model.event(JSON.stringify({ type: 'navigation', sidebar_omitted: ['inbox', 'todos', 'knowledge', 'settings'] }));
+  for (const layout of ['drawer', 'wide', 'rail']) {
+    const entries = shell.arrangedSpaces(layout);
+    assert.ok(!entries.some(key => ['inbox', 'todo', 'knowledge'].includes(key)));
+    if (layout !== 'drawer') assert.ok(entries.includes('settings'));
+  }
+  shell.spaces = shell.arrangedSpaces('drawer');
+  assert.deepEqual(shell.destinationKeys(), [...shell.spaces, 'review_center', 'settings']);
+  for (const section of [2, 5, 6]) {
+    model.section = section;
+    shell.hiddenPagesChanged();
+  }
+  assert.deepEqual(opened, []);
+  assert.equal(model.inboxPageVisible(), true);
+  assert.equal(model.todosPageVisible(), true);
+  assert.equal(model.knowledgePageVisible(), true);
+  assert.equal(model.mailModuleAllowed(), true);
+  assert.equal(model.larkModuleAllowed(), false);
+  model.event(JSON.stringify({ type: 'navigation', sidebar_omitted: [] }));
+  assert.ok(shell.arrangedSpaces('drawer').includes('knowledge'));
+  model.applyNavigationConfig({ pages: { hidden: ['kb'] } });
+  shell.hiddenPagesChanged();
+  assert.deepEqual(opened, ['persona']);
+});
+
+test('sidebar recovery is a single authorized PATCH, never a page or start preference write', async () => {
+  const writes = [];
+  const model = makeMockClient((path, method, body) => {
+    writes.push({ path, method, body });
+    return { sidebar_omitted: body.op === 'restore_page' ? [] : ['kb'], pages: { hidden: ['kb'] }, start: 'home' };
+  });
+  const pages = { order: ['kb', 'inbox'], shown: ['kb'], hidden: ['health'] };
+  model.applyNavigationConfig({ start: 'kb', pages, sidebar_omitted: ['knowledge', 'settings'] });
+  assert.equal(await model.setSidebarOmitted('kb', false), false);
+  model.features.push('navigation_sidebar_visibility_v1');
+  for (const key of ['settings', '', 'bad page']) assert.equal(await model.setSidebarOmitted(key, true), false);
+  model.viewerRole = 'answer';
+  assert.equal(await model.setSidebarOmitted('kb', false), false);
+  model.viewerRole = 'full';
+  model.connected = false;
+  assert.equal(await model.setSidebarOmitted('kb', false), false);
+  model.connected = true;
+  assert.equal(await model.setSidebarOmitted('knowledge', false), true);
+  assert.deepEqual(model.sidebarOmitted(), []);
+  assert.equal(await model.setSidebarOmitted('kb', true), true);
+  assert.deepEqual(model.sidebarOmitted(), ['kb']);
+  assert.deepEqual(writes, ['restore_page', 'omit_page'].map(op => ({
+    path: '/api/v1/navigation', method: 'PATCH', body: { op, page: 'kb' }
+  })));
+  assert.deepEqual(JSON.parse(model.sidebarConfig).pages, pages);
+  assert.equal(model.startPageKey, 'kb');
+  await model.saveNavigationPatch({ start: 'inbox' });
+  assert.deepEqual(writes[2].body, { start: 'inbox' });
+});
+
+test('sidebar PATCH keeps the latest push, rejects stale owners and exposes failed saves without replay', async () => {
+  let finish;
+  const model = makeMockClient(() => new Promise(resolve => { finish = resolve; }));
+  model.features.push('navigation_sidebar_visibility_v1');
+  model.applyNavigationConfig({ sidebar_omitted: ['inbox'] });
+  const pending = model.setSidebarOmitted('inbox', false);
+  assert.equal(await model.setSidebarOmitted('todos', true), false);
+  model.event(JSON.stringify({ type: 'navigation', sidebar_omitted: ['todos'], start: 'kb' }));
+  finish({ sidebar_omitted: [] });
+  await pending;
+  assert.deepEqual(model.sidebarOmitted(), ['todos']);
+  assert.equal(model.startPageKey, 'kb');
+  const invalid = model.setSidebarOmitted('todos', false);
+  finish({});
+  assert.equal(await invalid, false);
+  assert.deepEqual(model.sidebarOmitted(), ['todos']);
+  assert.equal(model.sidebarVisibilityError, 'conversation_layout_unconfirmed');
+  assert.equal(model.navPendingUpload, false);
+  const stale = model.setSidebarOmitted('todos', false);
+  model.generation++;
+  finish({ sidebar_omitted: [] });
+  assert.equal(await stale, false);
+  assert.deepEqual(model.sidebarOmitted(), ['todos']);
+});
+
+test('Navigation edits preserve the mask across assistant refresh, server replies and offline retries', async () => {
+  const writes = [];
+  const model = makeMockClient((_path, _method, body) => {
+    writes.push(body);
+    return { sidebar_omitted: ['schedules'] };
+  });
+  model.applyNavigationConfig({ sidebar_omitted: ['knowledge', 'settings'], future: { compact: true } });
+  model.acceptSidebarConfig({ main: 'chat', leaders: ['chat'] });
+  const pages = { order: ['kb'], shown: ['kb'], hidden: [] };
+  assert.equal(await model.saveNavigationPatch({ pages }), true);
+  assert.deepEqual(writes[0], { pages, sidebar_omitted: ['kb'], future: { compact: true } });
+  assert.deepEqual(JSON.parse(model.sidebarConfig).sidebar_omitted, ['routines']);
+  model.connected = false;
+  await model.saveNavigationPatch({ start: 'kb' });
+  model.event(JSON.stringify({ type: 'navigation', start: 'inbox', sidebar_omitted: ['todos'] }));
+  model.connected = true;
+  await model.refreshNavigation(model.repository, model.connectionGeneration(), model.scope());
+  assert.deepEqual(writes[1], { start: 'kb', sidebar_omitted: ['todos'], future: { compact: true } });
+});
+
 test('Track 7a: NativeFormSync hydrates todayTokens from ClientModel /usage/days, /metrics fallback, and today message replyUsage', async () => {
   const fixedNow = Date.parse('2026-12-03T12:00:00Z');
   const fromDays = tokenUsage.todayTokensFromUsageDays(
@@ -991,33 +1102,57 @@ test('Review fixes: multi-step Conversation question read scanning marks turn on
   assert.deepEqual(marked, ['q1']);
 });
 
-test('Review fixes: pendingComposeDraft replaces existing draft race-free and respects target conversation', async () => {
-  const client = makeMockClient(async () => ({}));
+test('extension compose opens only a fresh editable draft and leaves the main draft untouched', async () => {
+  const requests = [], opened = [];
+  const client = makeMockClient(async (path, method, body) => {
+    requests.push({ path, method, body });
+    return { session: { id: 'fresh', machine_id: 'm1', assistant: true } };
+  });
+  client.repository.newConversation = HubRepository.prototype.newConversation;
   client.mainId = 'main-conv';
+  client.refresh = async () => {};
   client.loadChat = async () => {};
   client.acknowledgeVisibleSession = async () => {};
-
   const mainRow = ResourceRow.from({ id: 'main-conv', machine_id: 'm1', assistant: true }, 'conversation');
-  const otherRow = ResourceRow.from({ id: 'other-session', machine_id: 'm1' }, 'session');
   client.conversations = [mainRow];
+  await client.select(mainRow);
+  client.updateDraft('Keep writing here');
+  await client.persistDraft();
 
-  // Seed existing saved draft for mainRow before select()
-  await client.local.put('draft:' + client.target(mainRow),
-    JSON.stringify({ text: 'stale saved draft', context: '', revision: 'r0' }));
+  const source = readEts('pages/Index.ets');
+  const methods = ['handoffComposeToAssistant', 'newConversation'].map(name => {
+    const start = source.search(new RegExp(`  private (?:async )?${name}\\(`));
+    assert.notEqual(start, -1);
+    return source.slice(start, source.indexOf('\n  }', start) + 4);
+  });
+  const Shell = new Function('return ' + stripTypeScriptTypes(`class Shell { ${methods.join('\n')} }`))();
+  const shell = Object.assign(new Shell(), {
+    model: client, detailModel: client, shownName: 'conversation', navigationIntent: 0,
+    creatingConversations: new Map(), stack: { clear() {} }, savePath() {},
+    pushChat: row => opened.push(row.id)
+  });
+  await shell.handoffComposeToAssistant(client, 'What happened?');
+  assert.deepEqual(opened, ['fresh']);
+  assert.equal(client.selected.id, 'fresh');
+  assert.equal(client.draft, 'What happened?');
+  await shell.handoffComposeToAssistant(client, 'Another prompt');
+  assert.deepEqual(opened, ['fresh']);
+  assert.equal(client.draft, 'Another prompt');
+  client.updateDraft('Edited before sending');
+  const fresh = client.selected;
+  await client.select(mainRow);
+  assert.equal(client.draft, 'Keep writing here');
+  assert.equal(JSON.parse(await client.local.get('draft:' + client.target(fresh))).text, 'Edited before sending');
+  assert.deepEqual(requests, [{ path: '/api/v1/assistant/conversations', method: 'POST', body: { main: false, prompt: '' } }]);
 
-  client.setPendingComposeDraft('hub-1', 'Fresh extension compose draft');
-
-  // Selecting an unrelated session must NOT consume pendingComposeDraft
-  await client.select(otherRow, true);
-  assert.equal(client.hasPendingComposeDraft(), true);
-  assert.equal(client.draft, '');
-
-  // Selecting main conversation replaces stale saved draft unconditionally & persists
-  await client.select(mainRow, true);
-  assert.equal(client.hasPendingComposeDraft(), false);
-  assert.equal(client.draft, 'Fresh extension compose draft');
-  const persisted = JSON.parse(await client.local.get('draft:' + client.target(mainRow)));
-  assert.equal(persisted.text, 'Fresh extension compose draft');
+  const errors = [];
+  client.reportError = error => errors.push(error.message);
+  client.repository.newConversation = async () => { throw new Error('offline'); };
+  await shell.handoffComposeToAssistant(client, 'Never fall back to main');
+  assert.deepEqual(errors, ['offline']);
+  assert.deepEqual(opened, ['fresh']);
+  await client.select(mainRow);
+  assert.equal(client.draft, 'Keep writing here');
 });
 
 test('Review fixes: sessions_lookup gate, navStartPendingUpload reset preserve, preserveReorderedNavigationKeys, todayTokensRefreshing reset & PhoneSearchIndex failure', async () => {

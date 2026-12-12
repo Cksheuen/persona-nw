@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { TimelinePositionIndex } from '../entry/src/main/ets/core/ConversationTimeline.ts';
+import { planPinned, planPosition } from '../entry/src/main/ets/core/ConversationPlan.ts';
 import { measuredReadingBoundary, parseReadingAnchor, readingAnchorIndex, readingSizeClassChanges } from '../entry/src/main/ets/core/ConversationReading.ts';
 
 test('a type change keeps the trailing edge of measured rows until the newest row is in range',()=>{
@@ -112,7 +114,7 @@ const Reading = new Function('ConversationMarkdownCache', 'ConversationFrame', '
 )(class Cache {}, Frame, { Bottom: 1 }, { START: 1 }, { vp: value => value });
 function fixture() {
   const v = new Reading(), frames = [], scrolls = [], readKeys = [];
-  Object.assign(v, { takeReturnAnchor:()=>undefined, active: true, hiddenProcessAnchors: new Map(), readingKey: '', readingEpoch: 0,
+  Object.assign(v, { lineIndexCache: new TimelinePositionIndex(), linesPosVersion: 0, takeReturnAnchor:()=>undefined, active: true, hiddenProcessAnchors: new Map(), readingKey: '', readingEpoch: 0,
     readingMotion: 0, inspectionRevision: 0, followEpoch: -1, lines: [], feed: { error: '', nextCursor: '' },
     model: { selected: { kind: 'session' }, scope: () => 'owner', target: () => 'chat', hasMoreMessages: false,
       connected: true, captureView: key => { readKeys.push(key); return {read: async () => '', valid: () => true}; } },
@@ -144,7 +146,7 @@ test('reflow targets only an undisturbed manual reader in this foreground chat',
    readingBoundary:()=>undefined,measuredDistanceFromNewest:()=>undefined,sampleVisibleReadingRows:()=>{},captureReadingFrame:()=>{},
    visibleReadingAnchor:()=>({id:'read',offset:-4,atEnd:false}),rememberTailPosition:()=>{},
    getUIContext:()=>({getUIObserver:()=>observer,postFrameCallback:frame=>posted.push(frame)}),jumpToLatest:()=>seen.push(1)};
- const make=(override={})=>Object.assign(new Reflow(),base,override);
+ const make=(override={})=>Object.assign(new Reflow(),base,{lineIndexCache:new TimelinePositionIndex(), linesPosVersion:0},override);
  for(const override of [{active:false},{mounted:false},{model:{...model,isForegroundChat:()=>false}},{model:{...model,selected:{kind:'conversation'}}},
    {manuallyReading:false},{jumpAvailable:false},{scrollingByHand:true},{readingRestoring:true},{readingLoading:true},{atEnd:true},
    {searchPresented:true},{searchHitId:'search'},{highlightedLine:'found'},{selectedReadingLine:'selected'},
@@ -383,7 +385,7 @@ test('expanding a work detail holds the visible transcript anchor and yields to 
  const Hold=new Function('ConversationFrame','Tokens','ScrollAlign','LengthMetrics',
    'return '+stripTypeScriptTypes('class Hold {'+method('holdWorkReading')+'}'))(Frame,{hairline:1},{START:1},{vp:n=>n});
  const view=new Hold(),frames=[],scrolls=[];
- Object.assign(view,{active:true,readingEpoch:1,readingMotion:0,inspectionRevision:0,hiddenProcessAnchors:new Map(),lines:[{readingId:'keep'}],
+ Object.assign(view,{lineIndexCache:new TimelinePositionIndex(),linesPosVersion:0,active:true,readingEpoch:1,readingMotion:0,inspectionRevision:0,hiddenProcessAnchors:new Map(),lines:[{readingId:'keep'}],
    visibleReadingAnchor:()=>({id:'keep',offset:-10,atEnd:false}),readingPrefix:()=>0,
    getUIContext:()=>({postFrameCallback:frame=>frames.push(frame)}),
    scroller:{getItemRect:()=>({y:-70,height:120}),scrollToIndex:(...args)=>scrolls.push(args)}});
@@ -428,6 +430,26 @@ test('prefetched rows keep the old anchor while a manual tap reads through hidde
 test('unchanged cursor stops the pager and leaves a retryable status',async()=>{
   const {v,flush}=manualFixture();let calls=0;v.model.loadOlder=async()=>{calls++;return true;};
   await v.loadEarlier();await flush();assert.equal(calls,1);assert.equal(v.earlierFailed,true);
+});
+
+test('an open plan follows its retained anchor when a history page prepends new rows', () => {
+  class Line { constructor(id) { this.id = id; } }
+  const View = new Function('ConversationLine', 'planPinned', 'planPosition',
+    'return ' + stripTypeScriptTypes('class View {' + method('insertTimelinePlan') + '}'))(Line, planPinned, planPosition);
+  const plan = { sourceId: '', done: 0, total: 1 };
+  const view = Object.assign(new View(), {
+    model: { target: () => 'chat', turnWorking: () => false },
+    readingPlan: 'plan:chat', beforePlan: 'a',
+    lines: [new Line('a'), new Line('plan:chat'), new Line('b')],
+    lineIndexCache: new TimelinePositionIndex(), linesPosVersion: 0
+  });
+  const next = [new Line('older'), new Line('a'), new Line('b')];
+  view.insertTimelinePlan(next, plan);
+  assert.deepEqual(next.map(row => row.id), ['older', 'a', 'plan:chat', 'b']);
+  view.beforePlan = 'withdrawn';
+  const afterWithdrawal = [new Line('older'), new Line('b')];
+  view.insertTimelinePlan(afterWithdrawal, plan);
+  assert.deepEqual(afterWithdrawal.map(row => row.id), ['older', 'b', 'plan:chat']);
 });
 
 test('returning from a linked chat restores the stable message and viewport offset after paging', async () => {
@@ -542,7 +564,7 @@ test('rows added above keep the reader on the same row, and the latest is pinned
  const Place=new Function('Edge','ScrollAlign','LengthMetrics','return '+stripTypeScriptTypes('class Place {'+
    ['readingPrefix','visibleReadingAnchor','readingPlace','keepReadingPlace','pinLatest'].map(method).join('\n')+'}'))({Bottom:1},{START:1},{vp:n=>n});
  const v=new Place(),scrolls=[];
- Object.assign(v,{active:true,atEnd:false,inspectingWork:false,userScrolling:false,photoOpen:false,firstVisibleIndex:3,
+ Object.assign(v,{lineIndexCache:new TimelinePositionIndex(),linesPosVersion:0,active:true,atEnd:false,inspectingWork:false,userScrolling:false,photoOpen:false,firstVisibleIndex:3,
    model:{selected:{kind:'session'}},lines:[{readingId:'a'},{readingId:'b'}],
    scroller:{getItemRect:()=>({y:-40,height:300}),scrollToIndex:(...args)=>scrolls.push(args),scrollEdge:edge=>scrolls.push(['edge',edge])}});
  const place=v.readingPlace();assert.deepEqual(place,{id:'b',offset:-40,atEnd:false});
@@ -756,9 +778,10 @@ test('dragging within a single tall last log row holds incoming updates until re
 test('talkMode unmounts trailing dictation control and releases full composer width', () => {
   const voiceHostSource = readFileSync(new URL('../entry/src/main/ets/components/ConversationVoiceHost.ets', import.meta.url), 'utf8');
   assert.match(source, /restingComposerSize\(this\.environment\.fontScale,\s*this\.environment\.isCompactSlab\)/);
-  assert.match(source, /if\s*\(!this\.voiceHost\.talkMode\s*\|\|\s*this\.expandedComposer\(\)\s*\|\|\s*!this\.composerAvailable\(\)\)\s*\{\s*ConversationDictationButton\(/);
+  assert.match(source, /if\s*\(this\.hasInlineDictation\(\) && this\.canShowDictation\(\)\)\s*\{\s*this\.composerDictationControl\(true\)/);
+  assert.match(source, /canShowDictation\(\): boolean \{ return !this\.voiceHost\.talkMode \|\| this\.expandedComposer\(\) \|\| !this\.composerAvailable\(\); \}/);
   assert.match(voiceHostSource, /PhoneDictationControl\(/);
-  assert.match(source, /const micWidth = this\.voiceHost\?\.talkMode && !explicitlyExpanded && this\.composerAvailable\(\) \? 0 : size;/);
+  assert.match(source, /const micWidth = !this\.hasInlineDictation\(\) \|\|\s*\(this\.voiceHost\?\.talkMode && !explicitlyExpanded && this\.composerAvailable\(\)\) \? 0 : size;/);
   assert.match(source, /if\s*\(!this\.expandedComposer\(\)\s*&&\s*trailing\s*<=\s*0\)\s*return\s*0;/);
   assert.match(source, /constraintSize\(\{\s*minHeight:\s*Tokens\.controlCompact\s*\}\)/);
 });

@@ -21,7 +21,10 @@ import {
 } from "../../lib/session-review";
 import { useFsLive } from "../../lib/use-fs-live";
 import { useStore } from "../../lib/store";
+import { usePublicUIPlacements } from "../../lib/ui-placements-client";
+import { NARROW, useMedia as useViewportMedia } from "../../lib/viewport";
 import { Button, cx, IconButton, Loading, Menu, toast, useMenu } from "../../ui/atoms";
+import { HeaderActions, type HeaderAction } from "../../ui/HeaderActions";
 import { askConfirm } from "../../ui/confirm";
 import { Icon } from "../../ui/icons";
 import type { MenuItem } from "../../ui/menu-model";
@@ -32,6 +35,13 @@ import type { NativeLocal } from "../extensions/native-state";
 import { PanelHeader } from "../../ui/PanelHeader";
 import { Empty, Segmented } from "./files/parts";
 import { fileURL } from "./files/FileView";
+import {
+  projectWorkspaceTabs,
+  WORKSPACE_DIFF_SCOPE,
+  WORKSPACE_DIFF_VIEW,
+  WORKSPACE_GIT_REFRESH,
+  WORKSPACE_REVIEW_COMMIT,
+} from "./files/workspace-tabs-placements";
 import { ReviewFileTree } from "./ReviewFileTree";
 import {
   filterReviewFiles,
@@ -457,6 +467,16 @@ export function ReviewPanel({ mid, sid, cwd, scope, base, target: targetHash, li
   const subtitle = res
     ? [res.head?.branch || (res.head ? t("review.detached") : ""), t("review.files", { count: res.files.length }), totals && res.files.length ? `+${totals.added} −${totals.deleted}` : ""].filter(Boolean).join(" · ")
     : shortPath(cwd);
+  const publicPlacements = usePublicUIPlacements();
+  const narrow = useViewportMedia(NARROW);
+  const workspacePlacement = useMemo(
+    () => projectWorkspaceTabs(publicPlacements, narrow ? "compact" : "regular"),
+    [publicPlacements, narrow],
+  );
+  const diffViewVis = workspacePlacement.visibility[WORKSPACE_DIFF_VIEW];
+  const diffScopeVis = workspacePlacement.visibility[WORKSPACE_DIFF_SCOPE];
+  const reviewCommitVis = workspacePlacement.visibility[WORKSPACE_REVIEW_COMMIT];
+  const refreshVis = workspacePlacement.visibility[WORKSPACE_GIT_REFRESH];
   const filesMenu = useMenu();
   const fileItems: MenuItem[] = (res?.files ?? []).map((f) => ({
     key: f.path,
@@ -464,6 +484,40 @@ export function ReviewPanel({ mid, sid, cwd, scope, base, target: targetHash, li
     hint: f.binary ? t("review.binary") : `+${f.added} −${f.deleted}`,
     onSelect: () => selectFile(f.path),
   }));
+  const treeToggleAction: HeaderAction | null = wide && res && res.files.length > 1 && diffViewVis !== "hidden" ? {
+    key: "review-tree",
+    node: (
+      <span data-ui-placement={WORKSPACE_DIFF_VIEW} className="inline-flex shrink-0 items-center">
+        {/* ui-placement-ok: projected core/files.diff-view tree toggle */}
+        <IconButton icon="sidebar" label={treeOpen ? t("review.hide_tree") : t("review.show_tree")} onClick={toggleTree} />
+      </span>
+    ),
+    menu: [
+      // ui-placement-ok: overflow row for projected core/files.diff-view tree toggle
+      { key: "review-tree", label: treeOpen ? t("review.hide_tree") : t("review.show_tree"), icon: "sidebar", onSelect: toggleTree },
+    ],
+  } : null;
+  const reloadAction: HeaderAction | null = refreshVis !== "hidden" ? {
+    key: "review-reload",
+    node: (
+      <span data-ui-placement={WORKSPACE_GIT_REFRESH} className="inline-flex shrink-0 items-center">
+        {/* ui-placement-ok: projected core/files.git-refresh action */}
+        <IconButton icon="retry" label={t("review.reload")} onClick={reload} disabled={loading && Boolean(res)} />
+      </span>
+    ),
+    menu: [
+      // ui-placement-ok: overflow row for projected core/files.git-refresh
+      { key: "review-reload", label: t("review.reload"), icon: "retry", disabled: loading && Boolean(res), onSelect: reload },
+    ],
+  } : null;
+  const headerItems: HeaderAction[] = [
+    ...(treeToggleAction && diffViewVis === "pinned" ? [treeToggleAction] : []),
+    ...(reloadAction && refreshVis === "pinned" ? [reloadAction] : []),
+  ];
+  const headerMore: MenuItem[] = [
+    ...(treeToggleAction && diffViewVis === "more" ? treeToggleAction.menu : []),
+    ...(reloadAction && refreshVis === "more" ? reloadAction.menu : []),
+  ];
 
   return (
     <div
@@ -491,24 +545,38 @@ export function ReviewPanel({ mid, sid, cwd, scope, base, target: targetHash, li
         onClose={onClose}
         actions={
           <>
-            {wide && res && res.files.length > 1 && (
-              <IconButton icon="sidebar" label={treeOpen ? t("review.hide_tree") : t("review.show_tree")} onClick={toggleTree} />
-            )}
             {res && res.files.length > 1 && (
               <>
+                {/* ui-placement-ok: host-owned jump-to-file menu inside code review */}
                 <IconButton icon="list" label={t("review.jump")} onClick={filesMenu.open} />
-                {filesMenu.anchor && <Menu items={fileItems} anchor={filesMenu.anchor} onClose={filesMenu.close} align="right" width={320} header={t("review.files", { count: res.files.length })} />}
+                {filesMenu.anchor && (
+                  // ui-placement-ok: jump-to-file dropdown menu inside code review
+                  <Menu items={fileItems} anchor={filesMenu.anchor} onClose={filesMenu.close} align="right" width={320} header={t("review.files", { count: res.files.length })} />
+                )}
               </>
             )}
-            <IconButton icon="retry" label={t("review.reload")} onClick={reload} disabled={loading && Boolean(res)} />
+            {(headerItems.length > 0 || headerMore.length > 0) && (
+              <HeaderActions items={headerItems} menu={headerMore} label={t("session-filespanel.more")} />
+            )}
           </>
         }
       />
-      <ScopeBar mid={mid} cwd={cwd} target={target} res={res} onChange={setTarget} />
+      {(diffScopeVis !== "hidden" || reviewCommitVis !== "hidden") && (
+        <ScopeBar
+          mid={mid}
+          cwd={cwd}
+          target={target}
+          res={res}
+          showScope={diffScopeVis !== "hidden"}
+          showCommitPicker={reviewCommitVis !== "hidden"}
+          onChange={setTarget}
+        />
+      )}
       {stale && res && (
         <div className="flex shrink-0 items-center gap-2 border-b border-line bg-accent-tint/50 px-3 py-1.5 text-[12px] text-accent-ink" data-review-stale="">
           <Icon name="info" size={13} className="shrink-0" />
           <span className="min-w-0 flex-1 truncate">{t("review.stale")}</span>
+          {/* ui-placement-ok: reloads stale review banner after working tree changes */}
           <button type="button" onClick={reload} className="h-6 shrink-0 rounded-chip px-2 font-medium whitespace-nowrap transition-colors hover:bg-hover">
             {t("review.reload")}
           </button>
@@ -555,6 +623,7 @@ export function ReviewPanel({ mid, sid, cwd, scope, base, target: targetHash, li
               }}
               wide={wide}
               treeOpen={wide && treeOpen}
+              showDiffViewToggle={diffViewVis !== "hidden"}
               treePane={treePane}
             />
             {inside && <ReviewKeys onHelp={() => setHelp(true)} />}
@@ -594,13 +663,14 @@ type ReviewWorkspaceProps = {
   };
   wide: boolean;
   treeOpen: boolean;
+  showDiffViewToggle: boolean;
   treePane: ReturnType<typeof useResizableTreeWidth>;
 };
 
 /** Drawn inside the provider: the tree and diff cards therefore read and write one Viewed state. */
 function ReviewWorkspace({
   view, items, activePath, activeIndex, singleFile, onToggleSingleFile, onStepFile, onHelp, act, busy, fetch, fileOf, noteOf,
-  loading, truncated, truncatedCount, readOnly, contentRef, treeProps, wide, treeOpen, treePane,
+  loading, truncated, truncatedCount, readOnly, contentRef, treeProps, wide, treeOpen, showDiffViewToggle, treePane,
 }: ReviewWorkspaceProps) {
   const review = useReview();
   const shown = singleFile ? items.filter((item) => item.path === activePath) : items;
@@ -638,30 +708,35 @@ function ReviewWorkspace({
       <div ref={contentRef} className="min-h-0 min-w-0 flex-1 overflow-y-auto">
         <div className={cx("@container flex flex-col gap-3 px-3 pt-3 pb-4 transition-opacity", loading && "opacity-60")} data-review-files="">
           <ReviewToolbar view={view} onHelp={onHelp} />
-          <div className="flex flex-wrap items-center gap-2 text-tree-row">
-            <button
-              type="button"
-              role="switch"
-              aria-checked={singleFile}
-              onClick={onToggleSingleFile}
-              className={cx("flex h-7 items-center gap-1.5 rounded-control px-2 whitespace-nowrap transition-colors hover:bg-hover", singleFile ? "text-accent-ink" : "text-ink-3")}
-              data-review-single-file=""
-            >
-              <Icon name={singleFile ? "fileDiff" : "list"} size={13} />
-              {t("review.one_file")}
-            </button>
-            {singleFile && wide && (
-              <div className="flex items-center gap-0.5" aria-label={t("review.one_file")}>
-                <button type="button" aria-label={t("review.previous_file")} onClick={() => onStepFile(-1)} disabled={activeIndex <= 0} className="flex size-7 items-center justify-center rounded-control text-ink-2 transition-colors hover:bg-hover disabled:text-ink-3">
-                  <Icon name="chevronLeft" size={14} />
-                </button>
-                <span className="min-w-[4.5ch] text-center text-tree-row text-ink-2 tabular-nums">{Math.max(0, activeIndex + 1)} / {treeProps.files.length}</span>
-                <button type="button" aria-label={t("review.next_file")} onClick={() => onStepFile(1)} disabled={activeIndex < 0 || activeIndex >= treeProps.files.length - 1} className="flex size-7 items-center justify-center rounded-control text-ink-2 transition-colors hover:bg-hover disabled:text-ink-3">
-                  <Icon name="chevronRight" size={14} />
-                </button>
-              </div>
-            )}
-          </div>
+          {showDiffViewToggle && (
+            <div className="flex flex-wrap items-center gap-2 text-tree-row" data-ui-placement={WORKSPACE_DIFF_VIEW}>
+              {/* ui-placement-ok: projected core/files.diff-view single-file switch */}
+              <button
+                type="button"
+                role="switch"
+                aria-checked={singleFile}
+                onClick={onToggleSingleFile}
+                className={cx("flex h-7 items-center gap-1.5 rounded-control px-2 whitespace-nowrap transition-colors hover:bg-hover", singleFile ? "text-accent-ink" : "text-ink-3")}
+                data-review-single-file=""
+              >
+                <Icon name={singleFile ? "fileDiff" : "list"} size={13} />
+                {t("review.one_file")}
+              </button>
+              {singleFile && wide && (
+                <div className="flex items-center gap-0.5" aria-label={t("review.one_file")}>
+                  {/* ui-placement-ok: steps to previous file in single-file review mode */}
+                  <button type="button" aria-label={t("review.previous_file")} onClick={() => onStepFile(-1)} disabled={activeIndex <= 0} className="flex size-7 items-center justify-center rounded-control text-ink-2 transition-colors hover:bg-hover disabled:text-ink-3">
+                    <Icon name="chevronLeft" size={14} />
+                  </button>
+                  <span className="min-w-[4.5ch] text-center text-tree-row text-ink-2 tabular-nums">{Math.max(0, activeIndex + 1)} / {treeProps.files.length}</span>
+                  {/* ui-placement-ok: steps to next file in single-file review mode */}
+                  <button type="button" aria-label={t("review.next_file")} onClick={() => onStepFile(1)} disabled={activeIndex < 0 || activeIndex >= treeProps.files.length - 1} className="flex size-7 items-center justify-center rounded-control text-ink-2 transition-colors hover:bg-hover disabled:text-ink-3">
+                    <Icon name="chevronRight" size={14} />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
           {readOnly && <p className="rounded-control bg-field px-3 py-2 text-[12px] text-ink-3">{t("review.read_only")}</p>}
           {truncated && <p className="rounded-control bg-orange-tint px-3 py-2 text-[12px] text-orange">{t("review.truncated", { count: truncatedCount })}</p>}
           {shown.map((it) => (
@@ -714,7 +789,15 @@ type GitBranchChoice = { name: string; current?: boolean; remote?: boolean; hash
 
 /** The scopes, and what the files are compared with: HEAD, a branch pair or default fork point, a commit
  *  (picked from the recent ones), the latest turn checkpoint, or the whole session. */
-function ScopeBar({ mid, cwd, target, res, onChange }: { mid: string; cwd: string; target: ReviewTarget; res: GitReview | null; onChange: (t: ReviewTarget) => void }) {
+function ScopeBar({ mid, cwd, target, res, showScope, showCommitPicker, onChange }: {
+  mid: string;
+  cwd: string;
+  target: ReviewTarget;
+  res: GitReview | null;
+  showScope: boolean;
+  showCommitPicker: boolean;
+  onChange: (t: ReviewTarget) => void;
+}) {
   const menu = useMenu();
   const baseBranchMenu = useMenu();
   const targetBranchMenu = useMenu();
@@ -790,10 +873,14 @@ function ScopeBar({ mid, cwd, target, res, onChange }: { mid: string; cwd: strin
         detail: i === 0 ? t("review.newest_commit") : undefined,
         onSelect: () => onChange({ scope: "commit", base: c.hash }),
       }))
-    : [{ key: "loading", label: t("review.reading"), disabled: true, onSelect: () => {} }];
+    : [
+      // ui-placement-ok: loading placeholder row for commit selector menu
+      { key: "loading", label: t("review.reading"), disabled: true, onSelect: () => {} },
+    ];
   const branchHint = (b: GitBranchChoice) => (b.current ? t("review.branch_current") : b.remote ? t("review.branch_remote") : b.hash);
   const baseBranchItems: MenuItem[] = branches
     ? [
+        // ui-placement-ok: default base branch option in review branch selector
         {
           key: "__default__",
           label: t("review.branch_default"),
@@ -810,9 +897,13 @@ function ScopeBar({ mid, cwd, target, res, onChange }: { mid: string; cwd: strin
           onSelect: () => onChange({ scope: "branch", base: b.name, ...(target.target ? { target: target.target } : {}) }),
         })),
       ]
-    : [{ key: "loading", label: t("review.reading"), disabled: true, onSelect: () => {} }];
+    : [
+      // ui-placement-ok: loading placeholder row for base branch selector
+      { key: "loading", label: t("review.reading"), disabled: true, onSelect: () => {} },
+    ];
   const targetBranchItems: MenuItem[] = branches
     ? [
+        // ui-placement-ok: working tree option in review target branch selector
         {
           key: "__working__",
           label: t("review.branch_working_tree"),
@@ -829,40 +920,51 @@ function ScopeBar({ mid, cwd, target, res, onChange }: { mid: string; cwd: strin
           onSelect: () => onChange({ scope: "branch", ...(target.base ? { base: target.base } : {}), target: b.name }),
         })),
       ]
-    : [{ key: "loading", label: t("review.reading"), disabled: true, onSelect: () => {} }];
+    : [
+      // ui-placement-ok: loading placeholder row for target branch selector
+      { key: "loading", label: t("review.reading"), disabled: true, onSelect: () => {} },
+    ];
   const baseBranchLabel = target.base || base?.ref || t("review.branch_default");
   const targetBranchLabel = target.target || res?.target?.ref || t("review.branch_working_tree");
   return (
     <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-line px-3 py-2">
-      <Segmented<ReviewScope>
-        label={t("review.scope")}
-        value={target.scope}
-        options={[
-          ["uncommitted", t("review.uncommitted")],
-          ["branch", t("review.branch")],
-          ["turn", t("review.this_turn")],
-          ["session", t("review.whole_session")],
-          ["commit", t("review.since")],
-        ]}
-        onChange={(s) => {
-          if (s === "commit") void openCommits(anchor.current);
-          else onChange({ scope: s });
-        }}
-      />
+      {showScope && (
+        <span data-ui-placement={WORKSPACE_DIFF_SCOPE} className="inline-flex shrink-0 items-center">
+          <Segmented<ReviewScope>
+            label={t("review.scope")}
+            value={target.scope}
+            options={[
+              ["uncommitted", t("review.uncommitted")],
+              ["branch", t("review.branch")],
+              ["turn", t("review.this_turn")],
+              ["session", t("review.whole_session")],
+              ["commit", t("review.since")],
+            ]}
+            onChange={(s) => {
+              if (s === "commit") void openCommits(anchor.current);
+              else onChange({ scope: s });
+            }}
+          />
+        </span>
+      )}
       {target.scope === "commit" ? (
-        <button
-          ref={(el) => {
-            anchor.current = el;
-          }}
-          type="button"
-          onClick={(e) => void openCommits(e.currentTarget)}
-          className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-control px-2 text-left text-[12px] text-ink-2 transition-colors hover:bg-hover"
-          data-review-commit=""
-        >
-          <Icon name="commit" size={13} className="shrink-0 text-ink-3" />
-          <span className="min-w-0 flex-1 truncate">{base?.short ? t("review.since_commit", { sha: base.short, subject: base.subject ?? "" }) : t("review.pick_commit")}</span>
-          <Icon name="chevron" size={11} stroke={2.2} className="shrink-0 text-ink-3" />
-        </button>
+        showCommitPicker && (
+          // ui-placement-ok: projected core/files.review-commit picker
+          <button
+            ref={(el) => {
+              anchor.current = el;
+            }}
+            type="button"
+            onClick={(e) => void openCommits(e.currentTarget)}
+            className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-control px-2 text-left text-[12px] text-ink-2 transition-colors hover:bg-hover"
+            data-review-commit=""
+            data-ui-placement={WORKSPACE_REVIEW_COMMIT}
+          >
+            <Icon name="commit" size={13} className="shrink-0 text-ink-3" />
+            <span className="min-w-0 flex-1 truncate">{base?.short ? t("review.since_commit", { sha: base.short, subject: base.subject ?? "" }) : t("review.pick_commit")}</span>
+            <Icon name="chevron" size={11} stroke={2.2} className="shrink-0 text-ink-3" />
+          </button>
+        )
       ) : target.scope === "branch" ? (
         <div
           ref={(el) => {
@@ -870,28 +972,36 @@ function ScopeBar({ mid, cwd, target, res, onChange }: { mid: string; cwd: strin
           }}
           className="flex w-full min-w-0 items-center gap-1.5 text-label text-ink-2"
         >
-          <button
-            type="button"
-            onClick={(e) => void openBaseBranches(e.currentTarget)}
-            className="inline-flex h-7 max-w-[180px] items-center gap-1 rounded-control border border-line bg-surface px-2 text-left text-label text-ink-2 transition-colors hover:bg-hover"
-            data-review-branch-base=""
-            title={t("review.branch_base_header")}
-          >
-            <Icon name="branch" size={12} className="shrink-0 text-ink-3" />
-            <span className="min-w-0 truncate">{baseBranchLabel}</span>
-            <Icon name="chevron" size={10} stroke={2.2} className="shrink-0 text-ink-3" />
-          </button>
-          <span className="text-submeta text-ink-3" aria-hidden="true">→</span>
-          <button
-            type="button"
-            onClick={(e) => void openTargetBranches(e.currentTarget)}
-            className="inline-flex h-7 max-w-[180px] items-center gap-1 rounded-control border border-line bg-surface px-2 text-left text-label text-ink-2 transition-colors hover:bg-hover"
-            data-review-branch-target=""
-            title={t("review.branch_target_header")}
-          >
-            <span className="min-w-0 truncate">{targetBranchLabel}</span>
-            <Icon name="chevron" size={10} stroke={2.2} className="shrink-0 text-ink-3" />
-          </button>
+          {showCommitPicker && (
+            <>
+              {/* ui-placement-ok: projected core/files.review-commit base branch selector */}
+              <button
+                type="button"
+                onClick={(e) => void openBaseBranches(e.currentTarget)}
+                className="inline-flex h-7 max-w-[180px] items-center gap-1 rounded-control border border-line bg-surface px-2 text-left text-label text-ink-2 transition-colors hover:bg-hover"
+                data-review-branch-base=""
+                data-ui-placement={WORKSPACE_REVIEW_COMMIT}
+                title={t("review.branch_base_header")}
+              >
+                <Icon name="branch" size={12} className="shrink-0 text-ink-3" />
+                <span className="min-w-0 truncate">{baseBranchLabel}</span>
+                <Icon name="chevron" size={10} stroke={2.2} className="shrink-0 text-ink-3" />
+              </button>
+              <span className="text-submeta text-ink-3" aria-hidden="true">→</span>
+              {/* ui-placement-ok: projected core/files.review-commit target branch selector */}
+              <button
+                type="button"
+                onClick={(e) => void openTargetBranches(e.currentTarget)}
+                className="inline-flex h-7 max-w-[180px] items-center gap-1 rounded-control border border-line bg-surface px-2 text-left text-label text-ink-2 transition-colors hover:bg-hover"
+                data-review-branch-target=""
+                data-ui-placement={WORKSPACE_REVIEW_COMMIT}
+                title={t("review.branch_target_header")}
+              >
+                <span className="min-w-0 truncate">{targetBranchLabel}</span>
+                <Icon name="chevron" size={10} stroke={2.2} className="shrink-0 text-ink-3" />
+              </button>
+            </>
+          )}
           {against && (
             <span className="min-w-0 flex-1 truncate text-submeta text-ink-3" title={base?.subject}>
               {against}
@@ -907,9 +1017,18 @@ function ScopeBar({ mid, cwd, target, res, onChange }: { mid: string; cwd: strin
           {against}
         </span>
       )}
-      {menu.anchor && <Menu items={items} anchor={menu.anchor} onClose={menu.close} align="right" width={300} header={t("review.since_header")} />}
-      {baseBranchMenu.anchor && <Menu items={baseBranchItems} anchor={baseBranchMenu.anchor} onClose={baseBranchMenu.close} align="left" width={260} header={t("review.branch_base_header")} />}
-      {targetBranchMenu.anchor && <Menu items={targetBranchItems} anchor={targetBranchMenu.anchor} onClose={targetBranchMenu.close} align="left" width={260} header={t("review.branch_target_header")} />}
+      {menu.anchor && (
+        // ui-placement-ok: commit selector dropdown menu for core/files.review-commit
+        <Menu items={items} anchor={menu.anchor} onClose={menu.close} align="right" width={300} header={t("review.since_header")} />
+      )}
+      {baseBranchMenu.anchor && (
+        // ui-placement-ok: base branch selector dropdown menu for core/files.review-commit
+        <Menu items={baseBranchItems} anchor={baseBranchMenu.anchor} onClose={baseBranchMenu.close} align="left" width={260} header={t("review.branch_base_header")} />
+      )}
+      {targetBranchMenu.anchor && (
+        // ui-placement-ok: target branch selector dropdown menu for core/files.review-commit
+        <Menu items={targetBranchItems} anchor={targetBranchMenu.anchor} onClose={targetBranchMenu.close} align="left" width={260} header={t("review.branch_target_header")} />
+      )}
     </div>
   );
 }
@@ -930,7 +1049,15 @@ function Clean({ res, onScope }: { res: GitReview; onScope: (s: ReviewScope) => 
       icon="check"
       title={title}
       detail={detail}
-      action={res.scope === "uncommitted" ? <Button icon="branch" onClick={() => onScope("branch")}>{t("review.review_branch")}</Button> : res.scope === "branch" ? <Button onClick={() => onScope("uncommitted")}>{t("review.review_uncommitted")}</Button> : undefined}
+      action={
+        res.scope === "uncommitted"
+          ? // ui-placement-ok: empty-state fallback switch to branch review
+            <Button icon="branch" onClick={() => onScope("branch")}>{t("review.review_branch")}</Button>
+          : res.scope === "branch"
+            ? // ui-placement-ok: empty-state fallback switch to uncommitted review
+              <Button onClick={() => onScope("uncommitted")}>{t("review.review_uncommitted")}</Button>
+            : undefined
+      }
     />
   );
 }
@@ -944,13 +1071,28 @@ function Failed({ failure, cwd, target, onRetry, onScope }: { failure: Failure; 
     case "node_outdated":
       return <Empty icon="warning" title={t("review.outdated")} detail={t("review.outdated_detail")} />;
     case "no_default_branch":
-      return <Empty icon="branch" title={t("review.no_default_branch")} detail={t("review.no_default_branch_detail")} action={<Button onClick={() => onScope("uncommitted")}>{t("review.review_uncommitted")}</Button>} />;
+      return <Empty icon="branch" title={t("review.no_default_branch")} detail={t("review.no_default_branch_detail")} action={
+        // ui-placement-ok: error recovery fallback to uncommitted review
+        <Button onClick={() => onScope("uncommitted")}>{t("review.review_uncommitted")}</Button>
+      } />;
     case "no_merge_base":
-      return <Empty icon="branch" title={t("review.no_merge_base")} detail={failure.message} action={<Button onClick={() => onScope("uncommitted")}>{t("review.review_uncommitted")}</Button>} />;
+      return <Empty icon="branch" title={t("review.no_merge_base")} detail={failure.message} action={
+        // ui-placement-ok: error recovery fallback to uncommitted review
+        <Button onClick={() => onScope("uncommitted")}>{t("review.review_uncommitted")}</Button>
+      } />;
     case "no_checkpoint":
-      return <Empty icon="commit" title={t("review.no_checkpoint")} detail={t("review.no_checkpoint_detail")} action={<Button onClick={() => onScope("uncommitted")}>{t("review.review_uncommitted")}</Button>} />;
+      return <Empty icon="commit" title={t("review.no_checkpoint")} detail={t("review.no_checkpoint_detail")} action={
+        // ui-placement-ok: error recovery fallback to uncommitted review
+        <Button onClick={() => onScope("uncommitted")}>{t("review.review_uncommitted")}</Button>
+      } />;
     case "bad_base":
-      return <Empty icon="commit" title={target.scope === "commit" ? t("review.bad_commit") : t("review.bad_base")} detail={failure.message} action={<Button onClick={() => onScope("uncommitted")}>{t("review.review_uncommitted")}</Button>} />;
+      return <Empty icon="commit" title={target.scope === "commit" ? t("review.bad_commit") : t("review.bad_base")} detail={failure.message} action={
+        // ui-placement-ok: error recovery fallback to uncommitted review
+        <Button onClick={() => onScope("uncommitted")}>{t("review.review_uncommitted")}</Button>
+      } />;
   }
-  return <Empty icon="info" title={t("review.failed")} detail={failure.message} action={<Button icon="retry" onClick={onRetry}>{t("review.retry")}</Button>} />;
+  return <Empty icon="info" title={t("review.failed")} detail={failure.message} action={
+    // ui-placement-ok: retries failed git review load
+    <Button icon="retry" onClick={onRetry}>{t("review.retry")}</Button>
+  } />;
 }

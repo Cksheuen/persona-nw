@@ -1,6 +1,6 @@
-Plan work. Main/lead, readonly, user_requested, preapproved start now. Other tasks and owner steps wait for 开始. Queued≠started. Edits require write mode and readonly=false. Honor org readonly. Explicit repo URL/path wins; skip lookup for non-repo work; not a required preflight. Rules: persona-work references/task-plan.md.
+Main/lead, readonly, user_requested, preapproved start now. Others/owner steps need 开始. Queued≠started. Edits: readonly=false. Honor org readonly. Explicit repo URL/path wins. Optional lookup only for repo work. See persona-work references/task-plan.md.
 
-`wait_seconds` observes up to 50s after dispatch, inline: `completed` (this input's `reply`), `question` (pending `interaction_id`), `timeout`/`cancelled`/`unavailable`/`interrupted`/`failed`, known input/session ids. Never answers questions, accepts tasks, resends or cancels. `task_review` supervision applies. Older nodes time out, never an unrelated reply. Only immediately dispatchable one-task plans wait.{{if .CollaborationRoles}} Choose a worker role handle in `tier`, or omit it to use the default role. Persona tries its ordered fallbacks on the selected computer. Set `model`, `effort` or `speed` only for an explicit user request.{{end}}{{template "shared/mcp_language" .}}
+wait_seconds only observes one immediate task dispatch inline ≤50s: completed(this input's reply), question(pending interaction_id), timeout/cancelled/unavailable/interrupted/failed, known input/session IDs. Never answers questions, accepts tasks, resends, cancels. task_review supervision applies. Older nodes time out (no wrong reply).{{if .CollaborationRoles}} Use a worker role in `tier` or omit for default. Persona tries its ordered fallbacks on the chosen computer. Set `model`, `effort` or `speed` only on explicit request.{{end}}{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -17,6 +17,10 @@ Plan work. Main/lead, readonly, user_requested, preapproved start now. Other tas
     "supervisor": {
       "type": "string",
       "description": "leader id; omit: planner"
+    },
+    "preview_parents": {
+      "type": "boolean",
+      "description": "Read-only parent candidates + evidence"
     },
     "tasks": {
       "type": "array",
@@ -35,13 +39,14 @@ Plan work. Main/lead, readonly, user_requested, preapproved start now. Other tas
         "properties": {
           "title": {
             "type": "string",
-            "description": "{{if eq .Lang "en"}}Card title in English, under 20 characters.{{else if eq .Lang "ja"}}カードに表示する日本語のタイトル（20文字未満）。{{else}}Chinese card title, <20 chars.{{end}}"
+            "description": "{{if eq .Lang "en"}}English card title, under 20 chars.{{else if eq .Lang "ja"}}カードに表示する日本語のタイトル（20文字未満）。{{else}}Chinese card title, <20 chars.{{end}}"
           },
           "context": {"type": "string", "description": "extra facts"},
           "prompt": {
             "type": "string",
             "description": "goal, bounds, facts"
           },
+          "agent_notes": {{template "shared/agent_notes_schema" .}},
           "skip_project_memory": {
             "type": "boolean",
             "description": "default false; true: no project/direction memory in prompt"
@@ -51,8 +56,7 @@ Plan work. Main/lead, readonly, user_requested, preapproved start now. Other tas
             "description": "id/alias"
           },
           "machine": {
-            "type": "string",
-            "description": "machine id"
+            "type": "string"
           },
           "machine_policy": {
             "type": "string",
@@ -73,7 +77,7 @@ Plan work. Main/lead, readonly, user_requested, preapproved start now. Other tas
           },
           "cwd": {
             "type": "string",
-            "description": "abs or ~/ dir"
+            "description": "{{if eq .Lang "en"}}abs or ~/ dir; optional in Space{{else if eq .Lang "ja"}}絶対パスか ~/（Space は省略可）{{else}}绝对路径或 ~/；空间可省略{{end}}"
           },
           "workspace": {
             "type": ["string", "object"],
@@ -95,8 +99,7 @@ Plan work. Main/lead, readonly, user_requested, preapproved start now. Other tas
             "description": "legacy alias"
           },
 {{end}}          "host": {
-            "type": "string",
-            "description": "agy or engine"
+            "type": "string"
           },
           "model": {
             "type": "string",
@@ -129,8 +132,7 @@ Plan work. Main/lead, readonly, user_requested, preapproved start now. Other tas
           },
           "multi_issue_report": {"type":"boolean","description":"needs findings"},
           "readonly": {
-            "type": "boolean",
-            "description": "true: no writes"
+            "type": "boolean"
           },
           "work_mode": {
             "type": "string",
@@ -144,7 +146,7 @@ Plan work. Main/lead, readonly, user_requested, preapproved start now. Other tas
           },
           "user_requested": {
             "type": "boolean",
-            "description": "only if the user's last message asked"
+            "description": "only if user's last message asked"
           },
           "owner_step": {"type": "string", "enum": ["money", "outward", "irreversible"]},
           "why": {
@@ -174,7 +176,7 @@ Plan work. Main/lead, readonly, user_requested, preapproved start now. Other tas
           "due": {"type": "string", "description": "RFC3339 or 2h/3d"},
           "continues": {
             "type": "string",
-            "description": "original todo id; needs continues_why"
+            "description": "same delivery; original todo id + continues_why"
           },
           "scope_revision": {
             "type": "string",
@@ -228,6 +230,7 @@ Plan work. Main/lead, readonly, user_requested, preapproved start now. Other tas
           },
           "audience": {
             "type": "string",
+            "description": "autonomous: caller; human: owner review",
             "enum": [
               "human",
               "autonomous"
@@ -238,14 +241,14 @@ Plan work. Main/lead, readonly, user_requested, preapproved start now. Other tas
           },
           "part_of": {
             "type": "string",
-            "description": "parent request todo"
+            "description": "matter root for separately accepted work"
           },
           "after": {
             "type": "array",
             "items": {
               "type": "string"
             },
-            "description": "prerequisite pieces"
+            "description": "start prerequisites only"
           },
           "todo_id": {
             "type": "string",
@@ -261,12 +264,10 @@ Plan work. Main/lead, readonly, user_requested, preapproved start now. Other tas
           },
           "speed": {
             "type": "string",
-            "enum": ["standard", "fast", "ultrafast"],
-            "description": "speed: standard/fast/ultrafast"
+            "enum": ["standard", "fast", "ultrafast"]
           },
           "effort": {
-            "type": "string",
-            "description": "omit: default"
+            "type": "string"
           }
         }
       }

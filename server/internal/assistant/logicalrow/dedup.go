@@ -78,11 +78,16 @@ func sessionLive(s proto.Session) bool {
 // PreferConversation reports whether cand is more authoritative than prev when both rows
 // project the same assistant session_id across different machines.
 func PreferConversation(cand, prev proto.Session, primaryHost string, explicitOwner func(string) string, sameMachine func(string, string) bool, logical []db.LogicalConversation) bool {
+	// A real node row keeps its Cwd, LastText, Tags and writable identity even when a manager placeholder's DB
+	// activity timestamp is newer. Placeholders only stand in where no physical row is listed.
 	cm, pm := cmp.Or(cand.MachineID, primaryHost), cmp.Or(prev.MachineID, primaryHost)
 	cb := authorityBits(cm, cand.SessionID, sessionLive(cand), primaryHost, explicitOwner, sameMachine, logical)
 	pb := authorityBits(pm, prev.SessionID, sessionLive(prev), primaryHost, explicitOwner, sameMachine, logical)
 	if cb != pb {
 		return cb > pb
+	}
+	if cand.LogicalPlaceholder != prev.LogicalPlaceholder {
+		return !cand.LogicalPlaceholder
 	}
 	if !cand.UpdatedAt.Equal(prev.UpdatedAt) {
 		return cand.UpdatedAt.After(prev.UpdatedAt)
@@ -98,9 +103,22 @@ func DedupeConversations(rows []proto.Session, primaryHost string, explicitOwner
 	}
 	out := make([]proto.Session, 0, len(rows))
 	pos := make(map[string]int, len(rows))
+	// A switched logical conversation's retired or active physical segments are sources behind one root row, not
+	// separate conversations to reveal in the list.
+	nonRootPhysical := map[[2]string]bool{}
+	for _, c := range logical {
+		for _, segment := range c.Segments {
+			if segment.MachineID != "" && (segment.MachineID != c.MachineID || segment.SessionID != c.SessionID) {
+				nonRootPhysical[[2]string{segment.MachineID, segment.SessionID}] = true
+			}
+		}
+	}
 	for _, row := range rows {
 		if row.SessionID == "" {
 			out = append(out, row)
+			continue
+		}
+		if nonRootPhysical[[2]string{row.MachineID, row.SessionID}] {
 			continue
 		}
 		if idx, exists := pos[row.SessionID]; exists {

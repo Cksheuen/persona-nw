@@ -17,6 +17,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/nwverse/persona/server/internal/assistant/exttranscribe"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/kb"
 )
@@ -29,7 +30,8 @@ import (
 // meeting fixture hands its service; recTimings otherwise) and those of the core's transcription for extensions.
 func shortHubTimes(t *testing.T) {
 	t.Helper()
-	saved := []*time.Duration{&jobReadyWait, &jobDoneWait, &replayAhead}
+	ready, done, ahead, _ := exttranscribe.JobWaits()
+	saved := []*time.Duration{ready, done, ahead}
 	old := make([]time.Duration, len(saved))
 	for i, p := range saved {
 		old[i] = *p
@@ -39,7 +41,7 @@ func shortHubTimes(t *testing.T) {
 			*p = old[i]
 		}
 	})
-	jobReadyWait, jobDoneWait, replayAhead = 2*time.Second, 5*time.Second, time.Minute
+	*ready, *done, *ahead = 2*time.Second, 5*time.Second, time.Minute
 	pendingRec(t, map[string]time.Duration{
 		"audioStartWait": time.Second, "audioAckEvery": 30 * time.Millisecond, "audioPingEvery": time.Minute, "audioEndWait": 3 * time.Second,
 		"fallbackAfter": 300 * time.Millisecond, "jobRetry": 200 * time.Millisecond, "jobReadyWait": 2 * time.Second, "jobIdle": time.Minute,

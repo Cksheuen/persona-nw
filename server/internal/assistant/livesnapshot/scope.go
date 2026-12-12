@@ -1,6 +1,10 @@
 package livesnapshot
 
-import "github.com/nwverse/persona/server/internal/prompts"
+import (
+	"slices"
+
+	"github.com/nwverse/persona/server/internal/prompts"
+)
 
 // Scope selects rows from the cached snapshot. A named conversation sees tasks it assigned or supervises.
 // An empty scope sees every conversation and personal to-dos. The selected lists do not share the cached slices.
@@ -69,4 +73,14 @@ func firstOf[T any](list []T, limit int, keep func(T) bool) ([]T, int) {
 		}
 	}
 	return out, n
+}
+
+// MarkAskedBy is snap.Asked with the questions conversation machine/self asked marked Mine: only those are its to
+// judge and close (#18759). A new list: asked is the cached snapshot's.
+func MarkAskedBy(asked []prompts.SnapshotAsked, machine, self string) []prompts.SnapshotAsked {
+	out := slices.Clone(asked)
+	for i := range out {
+		out[i].Mine = self != "" && out[i].Asker == self && out[i].AskerMachine == machine
+	}
+	return out
 }

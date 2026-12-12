@@ -14,38 +14,29 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// Unified stop / close / force_close for dispatched agents (unified dispatch and supervision design, section 3.3.4 / G2).
+// Unified stop / close / force_close for dispatched agents.
 // Custody ancestors, the space lead, and main execute all three without asking the user on the phone; callers outside
 // the target's custody chain confirm close and force_close on the phone with a notice that they did not dispatch the
 // Agent. a2a_cancel, agent_interrupt, and agent_archive translate into custodyRelease at their entry points.
 
 type custodyReleaseRequest struct {
-	CallerMachine string
-	CallerSession string
-	Target        Device
-	Session       proto.Session
-	Mode          custody.Release
-	Tool          string
-	Args          json.RawMessage
-	SystemAuto    bool
+	CallerMachine, CallerSession, Tool string
+	Target                             Device
+	Session                            proto.Session
+	Mode                               custody.Release
+	Args                               json.RawMessage
+	SystemAuto                         bool
 }
 
 type custodyReleaseResult struct {
-	// DeclinedText is non-empty when the user declined or did not answer the confirmation card (nothing changed).
-	DeclinedText string
-	// Stop results (when Mode is ReleaseStop).
-	Active          bool // target was working or blocked (had a turn or confirmation to stop)
-	BlockedRejected bool // at least one pending permission/plan/screen confirmation was rejected
-	Over            bool // the node reported the turn had already ended (only background work remains)
-	Settled         bool // the stopped turn was observed to have ended
-	// Close results (when Mode is ReleaseClose).
-	CloseResult agentArchiveCloseResult
+	DeclinedText                           string
+	Active, BlockedRejected, Over, Settled bool
+	CloseResult                            agentArchiveCloseResult
 }
 
 func (s *Service) custodyRelease(ctx context.Context, req custodyReleaseRequest) (custodyReleaseResult, error) {
 	am, c := req.Target, req.Session
 	authorized := req.SystemAuto || s.custodyAuthorize(ctx, req.CallerMachine, req.CallerSession, am.ID, c.SessionID, runSpace(c), custody.ReleaseAction(req.Mode)).Allows()
-
 	switch req.Mode {
 	case custody.ReleaseStop():
 		return s.custodyReleaseStop(ctx, req, authorized)
@@ -58,8 +49,7 @@ func (s *Service) custodyRelease(ctx context.Context, req custodyReleaseRequest)
 	}
 }
 
-// custodyReleaseStop stops the target's active turn (both StatusWorking and StatusBlocked waiting for permission/plan/
-// screen) while keeping the session open so the caller can send a follow-up or close it next.
+// custodyReleaseStop stops the target's active turn while keeping the session open.
 func (s *Service) custodyReleaseStop(ctx context.Context, req custodyReleaseRequest, authorized bool) (custodyReleaseResult, error) {
 	am, c := req.Target, req.Session
 	if !authorized {
@@ -69,19 +59,18 @@ func (s *Service) custodyReleaseStop(ctx context.Context, req custodyReleaseRequ
 			return custodyReleaseResult{}, err
 		}
 		if !ok {
-			return custodyReleaseResult{
-				DeclinedText: outboundNotDone(outcome, "The user declined on the phone: the agent goes on as it was.", "the agent goes on as it was"),
-			}, nil
+			return custodyReleaseResult{DeclinedText: outboundNotDone(outcome, "The user declined on the phone: the agent goes on as it was.", "the agent goes on as it was")}, nil
+		}
+		if c, err = agentNow(ctx, s.sessions, am, c); err != nil {
+			return custodyReleaseResult{}, err
 		}
 	}
-	working := c.Status == proto.StatusWorking
-	blocked := c.Status == proto.StatusBlocked || c.PendingInteractions > 0
-	if !working && !blocked {
-		return custodyReleaseResult{}, nil
+	working, blocked := c.Status == proto.StatusWorking, c.Status == proto.StatusBlocked || c.PendingInteractions > 0
+	over := (c.Status == proto.StatusIdle || c.Status == proto.StatusDone) && backgroundRunning(c)
+	if !working && !blocked && c.Status != proto.StatusUnknown {
+		return custodyReleaseResult{Over: over}, nil
 	}
 	res := custodyReleaseResult{Active: true}
-	// When blocked on a confirmation card, reject/dismiss pending permission, plan, or screen cards without approving
-	// anything so the runtime unblocks and can stop cleanly.
 	if blocked {
 		no := false
 		for _, ix := range s.pendingInteractions() {
@@ -107,7 +96,8 @@ func (s *Service) custodyReleaseStop(ctx context.Context, req custodyReleaseRequ
 		}
 	}
 	var callRes struct {
-		Settled bool `json:"settled"`
+		Settled    bool `json:"settled"`
+		NotRunning bool `json:"not_running"` // node saw no turn running and pressed nothing (#10827)
 	}
 	err := s.call(ctx, am.ID, "session.interrupt", map[string]any{"session_id": c.SessionID}, &callRes)
 	var re *rpc.Error
@@ -116,11 +106,13 @@ func (s *Service) custodyReleaseStop(ctx context.Context, req custodyReleaseRequ
 		if !res.BlockedRejected {
 			return custodyReleaseResult{}, fmt.Errorf("stop: %w", err)
 		}
-		// Pending confirmations were already rejected; if session.interrupt reports nothing left to interrupt, treat
-		// the blocked turn as stopped.
 		res.Settled = true
 	} else if !res.Over {
-		res.Settled = callRes.Settled || res.BlockedRejected || s.interruptLanded(ctx, am.ID, c.SessionID)
+		if callRes.NotRunning && !res.BlockedRejected {
+			res.Active = false
+		} else {
+			res.Settled = callRes.Settled || res.BlockedRejected || s.interruptLanded(ctx, am.ID, c.SessionID)
+		}
 	}
 	s.logf("custody release stop %s on %s (from %s, tool=%s)", short(c.SessionID), am.ID, short(req.CallerSession), req.Tool)
 	if !res.Over && req.CallerSession != "" {
@@ -259,7 +251,7 @@ func (s *Service) confirmNonChainClose(ctx context.Context, req custodyReleaseRe
 }
 
 // closeDoneA2ASubagents automatically closes terminal A2A-launched subagents that have no to-do once they have stayed
-// idle for taskCloseIdle (reusing the same idle duration as completed to-do agents, design section 3.3.4).
+// idle for taskCloseIdle (reusing the same idle duration as completed to-do agents).
 func (s *Service) closeDoneA2ASubagents(ctx context.Context, refused taskCloseRefused, seen doneSeen) {
 	st, err := s.a2aStore()
 	if err != nil || st == nil {

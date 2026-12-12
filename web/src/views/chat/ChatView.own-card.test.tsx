@@ -207,6 +207,8 @@ describe("a Persona conversation's own approval card (#4883)", () => {
     upsertSession({ machine_id: "hub", session_id: "c1", title: "Persona", status: "done", state: "needs_you", assistant: true, agent: "claude" } as Session);
     act(() => root.render(<ChatView mid="hub" sid="c1" assistant onToggleSidebar={() => {}} />));
     await flush();
+    // SegmentView loads SourceMessage lazily, and SourceMessage loads some of its parts lazily too (#29142): wait for both.
+    for (let i = 0; i < 2; i++) await act(async () => vi.dynamicImportSettled());
 
     const source = host.querySelector('[data-message-source="conversation"]');
     const disclosure = source?.querySelector<HTMLButtonElement>("button[aria-expanded]");

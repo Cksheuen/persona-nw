@@ -141,27 +141,15 @@ export struct ComposerTalkFloatingBubble {
           .alignItems(VerticalAlign.Center)
           .accessibilityLevel('no')
 
-          if (this.heard.trim()) {
-            Text(this.heard.trim())
-              .fontSize(Tokens.typeSize('bodyUi', this.env.isCompactSlab))
-              .minFontScale(Tokens.typeMinScale('bodyUi'))
-              .maxFontScale(Tokens.typeMaxScale('bodyUi'))
-              .fontColor(Colors.ink)
-              .maxLines(TALK_PREVIEW_MAX_LINES)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .layoutWeight(1)
-              .id('composer.talk.preview')
-          } else {
-            Text(tr(this.transcribing ? 'talk_capsule_transcribing' : 'talk_capsule_speak_now'))
-              .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
-              .minFontScale(Tokens.typeMinScale('secondary'))
-              .maxFontScale(Tokens.typeMaxScale('secondary'))
-              .fontColor(Colors.secondary)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .layoutWeight(1)
-              .id('composer.talk.preview')
-          }
+          Text(this.heard.trim() ? this.heard.trim() : tr(this.transcribing ? 'talk_capsule_transcribing' : 'talk_capsule_speak_now'))
+            .fontSize(Tokens.typeSize(this.heard.trim() ? 'bodyUi' : 'secondary', this.env.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale(this.heard.trim() ? 'bodyUi' : 'secondary'))
+            .maxFontScale(Tokens.typeMaxScale(this.heard.trim() ? 'bodyUi' : 'secondary'))
+            .fontColor(this.heard.trim() ? Colors.ink : Colors.secondary)
+            .maxLines(this.heard.trim() ? TALK_PREVIEW_MAX_LINES : 1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+            .id('composer.talk.preview')
         }
         .width('100%')
         .padding({ left: Tokens.spaceL, right: Tokens.spaceL, top: Tokens.spaceM, bottom: Tokens.spaceM })
@@ -357,7 +345,7 @@ export struct ComposerTalkCapsuleButton {
       this.onSwitchKeyboard();
       return;
     }
-    const language = selectedLanguage === 'default' ? i18n.getSystemLanguage() : selectedLanguage;
+    const language = selectedLanguage === 'default' ? i18n.System.getSystemLanguage() : selectedLanguage;
     const context = this.getUIContext().getHostContext();
     if (!context) {
       this.machine.beginHold(this.draft, false, 'phone_dictation_unavailable');
@@ -640,7 +628,7 @@ export class ComposerFieldHoldCatcher {
       cb.onSwitchKeyboard();
       return false;
     }
-    const language = selectedLanguage === 'default' ? i18n.getSystemLanguage() : selectedLanguage;
+    const language = selectedLanguage === 'default' ? i18n.System.getSystemLanguage() : selectedLanguage;
     const context = cb.hostContext();
     if (!context) {
       toastCenter.info(tr('phone_dictation_unavailable'));

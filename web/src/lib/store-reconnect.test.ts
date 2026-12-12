@@ -1,7 +1,7 @@
 // The socket's side of #1574: a drop is invisible inside the grace, a restart retries at once, and a resumed hello
 // refetches nothing while an ordinary one refreshes everything as before.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { appSocketReady, applyMachine, checkSocket, connect, disconnect, getState, onAppSocket, onHello, onPrivateUIStream, onHubEvent, reconnectNow, refresh, refreshAssistant, refreshTodos, reset } from "./store";
+import { appSocketReady, syncConversationFeatures, applyMachine, checkSocket, connect, disconnect, getState, onAppSocket, onHello, onPrivateUIStream, onHubEvent, reconnectNow, refresh, refreshAssistant, refreshTodos, reset } from "./store";
 import { offlineNow } from "./feedback";
 import { liveEntry, resetLive } from "./live";
 import { messageFeedback } from "./message-send";
@@ -1023,4 +1023,23 @@ describe("stale HTTP upgrade probe races (#15754)", () => {
     disconnect();
     expect(getState().link.lastError).toBeUndefined();
   });
+});
+
+it("recovers live conversation features after hello and ignores older rosters or superseded reads", () => {
+  online(["assistant_model_pick"]);
+  const initial = getState().features;
+  const live = { online: true, assistant_segments: true, assistant_direction_clear: true };
+  syncConversationFeatures(initial, live);
+  const ready = getState().features;
+  expect(ready).toEqual(["assistant_model_pick", "assistant_segments", "assistant_direction_clear"]);
+  syncConversationFeatures(initial, { ...live, online: false });
+  syncConversationFeatures(ready, { online: true });
+  expect(getState().features).toBe(ready);
+  syncConversationFeatures(ready, { ...live, assistant_direction_clear: false });
+  expect(getState().features).toEqual(["assistant_model_pick", "assistant_segments"]);
+  syncConversationFeatures(getState().features, { ...live, online: false });
+  expect(getState().features).toEqual(["assistant_model_pick"]);
+  disconnect();
+  syncConversationFeatures(getState().features, live);
+  expect(getState().features).toEqual(["assistant_model_pick"]);
 });

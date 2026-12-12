@@ -176,7 +176,7 @@ type Registry struct {
 	PlanCandidates func(context.Context, *Manifest, string) []*Manifest
 	PlanGuard      func(context.Context, []*Preview) (func(), error)
 	// BoundSecrets names the secrets of p that hold only for its configuration old, so changing it to next deletes
-	// them (the built-in voice extension's key goes with its service's address, docs/extensions/extensions.md "Built-in voice extension").
+	// them (a direct usage source's key goes with its HTTPS address, docs/extensions/extensions.md "Usage extensions").
 	// Both are the configurations with the schema's defaults. SetConfig deletes them before it saves next, in the same
 	// operation SetSecret runs in, so a secret never pairs with a configuration it was not set for. Nil: none.
 	BoundSecrets func(p *Extension, old, next json.RawMessage) []string
@@ -220,7 +220,7 @@ type Registry struct {
 	keptOff map[string]*keptOff
 	// moduleHolds: the ids of modules an installed extension may supply (HoldModule), each with whether the modules
 	// setting switched it off. dormant: the rows of those ids Load set aside (dormant.go).
-	moduleHolds map[string]bool
+	moduleHolds map[string]moduleHold
 	dormant     map[string]Record
 }
 
@@ -236,7 +236,7 @@ func NewRegistry(dir string, store Store, seal Sealer, build int64) *Registry {
 	return &Registry{dir: dir, store: store, seal: seal, build: build, platform: runtime.GOOS + "-" + runtime.GOARCH,
 		extensions: map[string]*Extension{}, reserved: map[string]map[string]string{}, previews: map[string]*Preview{}, now: time.Now,
 		handoffs: map[string]bool{}, yields: map[string]bool{}, yielded: map[string]*Extension{},
-		moduleHolds: map[string]bool{}, dormant: map[string]Record{}}
+		moduleHolds: map[string]moduleHold{}, dormant: map[string]Record{}}
 }
 
 // Yields marks the built-in plugin id as one an installed plugin of the same id takes the place of, while it moves out
@@ -370,14 +370,7 @@ func (r *Registry) Load(ctx context.Context) error {
 		switch {
 		case row.Source == SourceBuiltin && cur != nil && cur.Record.Source == SourceBuiltin:
 			mutation := r.settingsWriteLocked(row.ID)
-			cur.Record.Enabled, cur.Record.Config = row.Enabled, row.Config
-			if k := r.keptOff[row.ID]; k != nil {
-				k.row, cur.Record.Enabled = row.Enabled, false
-			}
-			cur.Record.PackOff = row.PackOff
-			cur.Record.DisabledContributions = row.DisabledContributions
-			cur.Manifest = cur.Full.Without(row.DisabledContributions)
-			cur.Record.InstalledAt, cur.Record.UpdatedAt = row.InstalledAt, row.UpdatedAt
+			r.loadBuiltinRow(cur, row)
 			mutation.finishLocked()
 		case row.Source == SourceInstalled && cur != nil && cur.Record.Source == SourceBuiltin && r.handoffs[row.ID]:
 			// A pre-existing, unrelated install keeps its own slot. It has no
@@ -402,6 +395,18 @@ func (r *Registry) Load(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// loadBuiltinRow restores the saved preferences onto the compiled manifest with r.mu held.
+func (r *Registry) loadBuiltinRow(p *Extension, row Record) {
+	p.Record.Enabled, p.Record.Config = row.Enabled, row.Config
+	if held := r.keptOff[row.ID]; held != nil {
+		held.row, p.Record.Enabled = row.Enabled, false
+	}
+	p.Record.PackOff = row.PackOff
+	p.Record.DisabledContributions = row.DisabledContributions
+	p.Manifest = p.Full.Without(row.DisabledContributions)
+	p.Record.InstalledAt, p.Record.UpdatedAt = row.InstalledAt, row.UpdatedAt
 }
 
 func (r *Registry) loadInstalledRow(ctx context.Context, row Record) *Extension {
@@ -568,6 +573,34 @@ func (r *Registry) HubScopeGranted(id, scope string) bool {
 	defer r.mu.Unlock()
 	p := r.extensions[id]
 	return p != nil && p.Record.Enabled && p.Problem == "" && slices.Contains(p.Record.Granted.Hub, scope)
+}
+
+// GrantedSettingStrings are the strings in the top-level list setting key (the schema's default where the user saved
+// none) of every enabled, compatible extension the user granted scope by name (HubScopeGranted), sorted, each once. A
+// value that is not a list of strings counts as none.
+func (r *Registry) GrantedSettingStrings(scope, key string) []string {
+	type held struct {
+		schema *Schema
+		raw    json.RawMessage
+	}
+	var granted []held
+	r.mu.Lock()
+	for _, p := range r.extensions {
+		if p.Record.Enabled && p.Problem == "" && slices.Contains(p.Record.Granted.Hub, scope) {
+			granted = append(granted, held{p.Schema, slices.Clone(p.Record.Config)})
+		}
+	}
+	r.mu.Unlock()
+	var out []string
+	for _, g := range granted {
+		var settings map[string]json.RawMessage
+		var list []string
+		if json.Unmarshal(g.schema.Effective(g.raw), &settings) == nil && json.Unmarshal(settings[key], &list) == nil {
+			out = append(out, list...)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // SendsAsUser says whether extension id, enabled and compatible, has a connector contribution with this id that

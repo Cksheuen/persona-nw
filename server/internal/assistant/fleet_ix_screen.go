@@ -156,10 +156,10 @@ func (s *Service) createScreenInteraction(machine string, sess proto.Session) {
 	ix.DecisionClass = screenDecisionClass(ix)
 	var approval *screen.CodexApprovalDialog
 	var rows map[string]*proto.Session
-	var composer bool
+	idle := d == nil && screen.LimitAutoContinue(text) // Claude Code waits out its usage limit and goes on by itself
 	if cur.Agent == "codex" {
 		view := screen.ReadCodex(text)
-		composer = view.View == screen.CodexComposer && d == nil
+		idle = idle || view.View == screen.CodexComposer && d == nil
 		if view.Approval.Native() && !owned {
 			approval = view.Approval
 			list, _ := s.nodeSessions(machine, nil, false)
@@ -173,13 +173,13 @@ func (s *Service) createScreenInteraction(machine string, sess proto.Session) {
 		}
 	}
 	if observed != nil && s.fleet.interactions[observed.ix.ID] == observed {
-		stale := composer || d != nil && observed.ix.ID != id && screen.NativeCodexApproval(observed.ix.Screen) != nil
+		stale := idle || d != nil && observed.ix.ID != id && screen.NativeCodexApproval(observed.ix.Screen) != nil
 		if owned || stale {
 			delete(s.fleet.interactions, observed.ix.ID)
 			defer s.finishScreen(observed)
 		}
 	}
-	if owned || composer {
+	if owned || idle { // nothing asks: no card, and none kept from before
 		s.fleet.mu.Unlock()
 		return
 	}
@@ -361,9 +361,9 @@ func (s *Service) upgradeScreenCard(machine, session, id string, p *pending) {
 			return
 		}
 		ctx, cancel := context.WithTimeout(runCtx, 5*time.Second)
-		_, d, owned, err := s.screenDialog(ctx, machine, session)
+		text, d, owned, err := s.screenDialog(ctx, machine, session)
 		cancel()
-		if err == nil && (d != nil || owned) {
+		if err == nil && (d != nil || owned || screen.LimitAutoContinue(text)) { // a usage-limit wait asks nothing
 			s.fleet.mu.Lock()
 			same := s.fleet.interactions[id] == p
 			if same {
@@ -376,7 +376,7 @@ func (s *Service) upgradeScreenCard(machine, session, id string, p *pending) {
 			s.fleet.mu.Unlock()
 			if same {
 				s.finishScreen(p)
-				if !owned {
+				if !owned && d != nil {
 					s.createScreenInteraction(machine, cur)
 				}
 			}

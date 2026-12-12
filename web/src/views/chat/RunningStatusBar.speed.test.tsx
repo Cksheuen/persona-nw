@@ -413,3 +413,77 @@ describe("the end of a turn", () => {
     expect(q("[data-running-background]")?.dataset.runningBackground).toBe("subtasks");
   });
 });
+
+describe("Assistant opt-in token speed (#26174)", () => {
+  it("keeps plain status words while surfacing live and settled latest-turn tok/s plus RunningSpeedCard when showSpeed is true", async () => {
+    const bashStep: RunStep = { kind: "tool", tool: "Bash" };
+    draw(<RunningStatusView live={line(1, 50)} working plain showSpeed step={bashStep} startedAt="2026-11-12T09:59:59Z" speedKey="asst/c1" />);
+    await loaded();
+    // Plain words stay non-technical even with showSpeed enabled.
+    expect(q("[data-running-verb]")?.textContent).not.toContain("Bash");
+
+    for (let s = 2; s <= 5; s++) {
+      vi.setSystemTime(T0 + s * 1000);
+      draw(<RunningStatusView live={line(s, s * 50)} working plain showSpeed startedAt="2026-11-12T09:59:59Z" speedKey="asst/c1" />);
+    }
+    expect(q("[data-running-rate]")?.textContent).toBe("50 tok/s");
+    click(speed()!);
+    expect(card()?.dataset.speedCard).toBe("pinned");
+    expect(q("[data-speed-latest]")?.textContent).toBe("50");
+    click(q("[data-speed-close]")!);
+
+    // After the turn ends and fades out, settled latest-turn speed remains clickable.
+    draw(<RunningStatusView live={null} working={false} done plain showSpeed speedKey="asst/c1" />);
+    await tick(LINGER_MS + FADE_OUT_MS + 100);
+    expect(q('[data-running-status="settled"]')).not.toBeNull();
+    expect(q("[data-running-verb]")).toBeNull();
+    expect(q("[data-running-rate]")?.textContent).toBe("50 tok/s");
+    click(speed()!);
+    expect(card()?.dataset.speedCard).toBe("pinned");
+    expect(q("[data-speed-latest]")?.textContent).toBe("50");
+  });
+
+  it("falls back to transcript latest-turn usage and timestamps when no streaming samples were recorded", async () => {
+    const items = [
+      { id: "u1#0", seq: 1, role: "user" as const, kind: "text" as const, text: "Summarize this", ts: "2026-11-12T10:00:00Z" },
+      { id: "a1#0", seq: 2, role: "assistant" as const, kind: "text" as const, text: "Here is the summary.", ts: "2026-11-12T10:00:04Z", usage: [{ in: 200, out: 160 }] },
+    ];
+    draw(<RunningStatusView live={null} working={false} plain showSpeed items={items} speedKey="asst/transcript-only" />);
+    await loaded();
+    expect(q('[data-running-status="settled"]')).not.toBeNull();
+    expect(q("[data-running-rate]")?.textContent).toBe("40 tok/s");
+    click(speed()!);
+    expect(card()?.dataset.speedCard).toBe("pinned");
+    expect(q("[data-speed-latest]")?.textContent).toBe("40");
+    expect(q("[data-speed-output]")?.textContent).toContain("160");
+  });
+
+  it("isolates speed state across conversation switches and cancelled unmeasured turns", async () => {
+    const itemsA = [
+      { id: "u1#0", seq: 1, role: "user" as const, kind: "text" as const, text: "Turn one", ts: "2026-11-12T09:59:55Z" },
+      { id: "a1#0", seq: 2, role: "assistant" as const, kind: "text" as const, text: "Reply one", ts: "2026-11-12T10:00:00Z", usage: [{ in: 100, out: 250 }] },
+    ];
+    // Measure 50 tok/s on asst/a1.
+    draw(<RunningStatusView live={line(1, 50)} working plain showSpeed startedAt="2026-11-12T09:59:55Z" speedKey="asst/a1" />);
+    await loaded();
+    for (let s = 2; s <= 5; s++) {
+      vi.setSystemTime(T0 + s * 1000);
+      draw(<RunningStatusView live={line(s, s * 50)} working plain showSpeed startedAt="2026-11-12T09:59:55Z" speedKey="asst/a1" />);
+    }
+    expect(q("[data-running-rate]")?.textContent).toBe("50 tok/s");
+
+    // Switching directly to an idle empty conversation asst/b2 clears the bar immediately without lingering or leaking a1's rate.
+    draw(<RunningStatusView live={null} working={false} plain showSpeed items={[]} speedKey="asst/b2" />);
+    expect(q("[data-running-status]")).toBeNull();
+    expect(q("[data-running-rate]")).toBeNull();
+
+    // Starting Turn 2 on asst/a1 and cancelling after 1s (10 tok, before a new sample) falls back to Turn 1's 250 tok / 50 tok/s.
+    vi.setSystemTime(T0 + 10_000);
+    draw(<RunningStatusView live={line(1, 10)} working plain showSpeed items={itemsA} startedAt="2026-11-12T10:00:10Z" speedKey="asst/a1" />);
+    draw(<RunningStatusView live={null} working={false} plain showSpeed items={itemsA} speedKey="asst/a1" />);
+    await tick(LINGER_MS + FADE_OUT_MS + 100);
+    expect(q("[data-running-rate]")?.textContent).toBe("50 tok/s");
+    click(speed()!);
+    expect(q("[data-speed-output]")?.textContent).toBe("250 tok");
+  });
+});

@@ -257,12 +257,13 @@ func (s *Service) foldInventoryWithRetained(machine string, list []proto.Session
 	}
 	hidden := s.reviewerHiddenFor(machine)
 	crossRefs := fleetinventory.CrossParentMachines(machine, list)
+	todoOrigins := s.todoOriginsByID()
 
 	s.fleet.foldMu.Lock()
 	participates := len(crossRefs) > 0 || len(s.fleet.crossParents[machine]) > 0 || len(s.fleet.crossChildren[machine]) > 0
 	if !participates {
 		s.fleet.foldMu.Unlock()
-		f := fleetinventory.FoldSessions(list, hidden)
+		f := fleetinventory.FoldSessionsWithTodos(list, hidden, todoOrigins)
 		s.fleet.foldMu.Lock()
 		// Recheck cross-machine membership under foldMu before storing the local fold so we never
 		// overwrite a cross-machine child rollup attached concurrently while fleetinventory.FoldSessions ran.
@@ -299,7 +300,7 @@ func (s *Service) foldInventoryWithRetained(machine string, list []proto.Session
 		}
 	}
 
-	entries := fleetinventory.Entries(list, hidden)
+	entries := fleetinventory.EntriesWithTodos(list, hidden, todoOrigins)
 	s.fleet.foldMu.Lock()
 	removedAffected := s.dropRemovedFoldMachinesLocked()
 	if s.fleet.foldMeta == nil {

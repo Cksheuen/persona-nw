@@ -99,5 +99,9 @@
   "effort_not_kept": "{model} has no {effort} thinking effort, so it uses its own default",
   "desc_efforts": "Thinking effort: {from} to {to}",
   "desc_effort": "Thinking effort: {level}",
-  "desc_no_efforts": "No thinking effort setting"
+  "desc_no_efforts": "No thinking effort setting",
+  "hide_launcher": "Hide {provider} from picker",
+  "hidden_launchers": "Hidden ({count})",
+  "restore_launcher": "Show",
+  "restore_all_launchers": "Show all hidden"
 }

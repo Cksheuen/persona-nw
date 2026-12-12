@@ -19,7 +19,7 @@ func TestSealedCompactionCannotContinue(t *testing.T) {
 		if code := sessionTurnErrorCode(c); code != "compaction_sealed" {
 			t.Errorf("code = %q, want compaction_sealed", code)
 		}
-		if turnErrorTransient(c) || transientError(text) {
+		if turnErrorTransient(c) {
 			t.Errorf("unrecoverable error was retryable: %q", text)
 		}
 		w, by, skip := triageRules(c, time.UTC, "en")

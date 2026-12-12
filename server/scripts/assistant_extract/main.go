@@ -31,7 +31,7 @@
 // "_"); -stay, and the map's own "stay" lines, list files -set names that stay where they are (with -tests, the tests
 // that exercise the component through the Service: they are rewritten as the rest of the package is, so a map that
 // lists them describes the whole move on its own); -tests includes the package's
-// _test.go files on both sides; -to is the new package's directory; -field names
+// _test.go files on both sides; -to is the new package's directory (its parent need not be a package); -field names
 // the Service field that holds the component (default: the new package's name); -state lists the Service fields that
 // become the component's (default: the fields only the set uses); -trim strips a name prefix when exporting (kbOn
 // becomes On with -trim kb); -export-members exports the fields and methods of the set's types the rest of the
@@ -146,7 +146,7 @@ func run(o options, mode string, w io.Writer) error {
 	if err != nil {
 		return err
 	}
-	toPath, err := importPathOf(o.to, o.tags)
+	toPath, err := newPackagePath(o.to, o.tags)
 	if err != nil {
 		return err
 	}

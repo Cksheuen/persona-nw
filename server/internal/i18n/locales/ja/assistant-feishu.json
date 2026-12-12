@@ -27,6 +27,8 @@
   "recalled_folded": "取り消されました。ほかのメッセージには引き続き回答します",
   "took": "{label} · 所要時間 {took}",
   "working_summary_took": "作業中 · 経過 {took}",
+  "wait_for_owner": "確認待ちです。質問や承認のカード、または Persona で回答してください。",
+  "wait_cards_off": "Persona での確認待ちです。次回からここで回答するには、Lark ボット設定で「質問と承認」をオンにしてください。",
   "end_done": "完了",
   "end_stopped": "中断しました",
   "end_error": "エラー",

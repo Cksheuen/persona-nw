@@ -97,7 +97,7 @@ func RenderJSONSchema(in JSONSchema) string { return render("tools/json_schema",
 // what was wrong (tools/json_schema_retry).
 func RenderJSONSchemaRetry(problem string) string { return render("tools/json_schema_retry", problem) }
 
-// NextMessage is the system prompt suggesting the user's next message after a turn (tools/next_message, assistant/suggest_next.go):
+// NextMessage is the system prompt suggesting the user's next message after a turn (tools/next_message, assistant/suggestnext):
 // Language is the user's language by name when it is not Chinese ("" otherwise).
 type NextMessage struct{ Language string }
 

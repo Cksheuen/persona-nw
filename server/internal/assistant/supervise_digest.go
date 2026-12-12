@@ -4,17 +4,18 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"maps"
-	"slices"
-	"strings"
-	"time"
-
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
+	"github.com/nwverse/persona/server/internal/assistant/delivered"
+	"github.com/nwverse/persona/server/internal/assistant/deliveryverify"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/closeout"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"maps"
+	"slices"
+	"strings"
+	"time"
 )
 
 // ---- the supervision message ----
@@ -143,7 +144,6 @@ func (s *Service) sendDigestLocked(ctx context.Context) {
 		return
 	}
 	b.mu.Unlock()
-
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	here := s.settings(ctx)
@@ -261,7 +261,6 @@ func (s *Service) sendDigestLocked(ctx context.Context) {
 	if gating || len(held) > 0 {
 		defer s.schedulePendingSupervision() // an early return must not strand another batch or held outage signal
 	}
-
 	list = s.screenMechanicalSignals(ctx, list, now, prev)
 	if len(list) == 0 {
 		return
@@ -996,7 +995,7 @@ func (s *Service) replaceQueuedSupervise(to string, msg relayMsg) bool {
 	}
 	for i := range q {
 		if q[i].Tool == superviseTool && (i > 0 || !b.draining[to]) {
-			q[i] = msg.replacing(q[i], time.Now()) // it waited since then (relay_presence.go)
+			q[i] = msg.replacing(q[i], time.Now()) // it waited since then (relay_drain.go)
 			if signals, structured := decodeDigestSignals(msg.Signals); structured {
 				ackSupervisePendingLocked(b.st.SupervisePending, signals)
 				if len(b.st.SupervisePending) == 0 {
@@ -1099,12 +1098,16 @@ func (s *Service) admissionWaitDigestEntry(ctx context.Context, g superviseSigna
 	if !ok || t.Supervision == nil || t.DoneAt != nil || t.Cancelled() {
 		return prompts.SuperviseEntry{}, false, false
 	}
-	if holds, err := s.admissionWaitSignalHolds(ctx, t, g); err != nil || !holds {
+	holds, err := s.admissionWaitSignalHolds(ctx, t, g)
+	if strings.HasPrefix(g.Key, "prerequisite-wait:") {
+		holds, err = s.prerequisiteQueueSignalHolds(ctx, t, g), nil
+	}
+	if err != nil || !holds {
 		return prompts.SuperviseEntry{}, false, err != nil
 	}
 	e := prompts.SuperviseEntry{ID: t.ID, Title: t.Title, Kind: g.Kind, Detail: g.Detail, DoneWhen: t.Supervision.DoneWhen,
 		Round: t.Supervision.Round, Link: todoLink(web, t.ID), Quiet: t.Quiet}
-	s.setEntryOrigin(ctx, t, web, &e)
+	s.setEntryTaskContext(ctx, t, web, &e)
 	return e, true, false
 }
 
@@ -1119,13 +1122,27 @@ func (s *Service) todoReadyDigestEntry(ctx context.Context, g superviseSignal, w
 	if err != nil {
 		return prompts.SuperviseEntry{}, false, true
 	}
-	if key == "" || key != g.Key {
-		return prompts.SuperviseEntry{}, false, false
+	deliveredRound := false
+	if key != g.Key {
+		// A delivered advisory key (#29998) must be revalidated against the non-strict round; strict keys never use
+		// this prefix. A strict wake whose key rotated is simply obsolete and drops as before.
+		if !strings.HasPrefix(g.Key, delivered.KeyPrefix) {
+			return prompts.SuperviseEntry{}, false, false
+		}
+		prereqs, key, err = s.checkTodoDeliveredRound(ctx, t)
+		if err != nil {
+			return prompts.SuperviseEntry{}, false, true
+		}
+		if key == "" || key != g.Key {
+			return prompts.SuperviseEntry{}, false, false
+		}
+		deliveredRound = true
 	}
 	var doneWhen []string
 	if t.Supervision != nil {
 		doneWhen = t.Supervision.DoneWhen
 	}
+	detail := s.todoReadyDetail(ctx, t, prereqs)
 	e := prompts.SuperviseEntry{
 		ID:       t.ID,
 		Title:    t.Title,
@@ -1133,14 +1150,16 @@ func (s *Service) todoReadyDigestEntry(ctx context.Context, g superviseSignal, w
 		DoneWhen: doneWhen,
 		Link:     todoLink(web, t.ID),
 		Quiet:    t.Quiet,
-		Detail:   s.todoReadyDetail(ctx, t, prereqs),
+		Detail:   detail,
 		TodoReady: &prompts.SuperviseTodoReady{
-			PartOf:    t.PartOf,
-			Notes:     clip(strings.TrimSpace(t.Notes), 2000),
-			Satisfied: prereqs,
+			PartOf:         t.PartOf,
+			Notes:          clip(strings.TrimSpace(t.Notes), 2000),
+			Satisfied:      prereqs,
+			Delivered:      deliveredRound,
+			NeedsAttention: slices.ContainsFunc(prereqs, prompts.SupervisePrerequisite.NeedsAttention),
 		},
 	}
-	s.setEntryOrigin(ctx, t, web, &e)
+	s.setEntryTaskContext(ctx, t, web, &e)
 	return e, true, false
 }
 
@@ -1184,6 +1203,10 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 	case sigParentCloseout:
 		e, ok, _ := s.parentCloseoutDigestEntry(ctx, g, web)
 		return e, ok
+	case sigOwnerWords: // without a task: a standing instruction for the leader's own direction (#29466)
+		if g.Todo == "" {
+			return prompts.SuperviseEntry{Kind: g.Kind, Title: s.originDisplayName(ctx, s.settings(ctx), g.To), Detail: g.Detail}, g.To != ""
+		}
 	}
 	t, ok := s.todoNow(g.Todo)
 	acceptedFeedback := g.Kind == sigInbox && g.Inbox != nil && g.Inbox.AfterAcceptance
@@ -1202,13 +1225,28 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 	if !triedQueued && routineSupervisionSuppressed(t, g, time.Now()) {
 		return prompts.SuperviseEntry{}, false
 	}
+	if s.ownerCardSuppressesIdle(t, g) {
+		return prompts.SuperviseEntry{}, false
+	}
 	if g.Kind == sigReport && g.DeliveryAssociationPR != "" && s.deliveryAssociationResolved(ctx, t, g.DeliveryAssociationPR) {
 		return prompts.SuperviseEntry{}, false
+	}
+	if at, ok := strings.CutPrefix(g.Key, "wait-until-dialog@"); g.Kind == sigReport && ok {
+		when, _ := time.Parse(time.RFC3339Nano, at)
+		if r := agentWaitReviewAt(t, when); r == nil || !r.AgentWait.WakeSentAt.IsZero() || r.AgentWait.LastError == "" {
+			return prompts.SuperviseEntry{}, false
+		}
 	}
 	if g.Kind == sigReport && strings.HasPrefix(g.Key, "missing-delivery-pr:") && !s.taskMissingDeliveryPR(ctx, t) {
 		return prompts.SuperviseEntry{}, false
 	}
 	st := v.state(t)
+	if st == reviewUserCheck {
+		switch g.Kind {
+		case sigOverdue, sigEstimateDue, sigAllStopped:
+			return prompts.SuperviseEntry{}, false
+		}
+	}
 	if park := v.parking(); g.Kind == sigReport && park != nil && supervisequeue.StaleParkedReport(
 		g.Key, g.LatestReportAt, park.At, g.Report == upReportQuestion || g.DeliveryAssociationPR != "",
 		v.Progress != nil && v.Progress.At.After(park.At)) {
@@ -1236,7 +1274,7 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 		// Render through the existing review entry, with this receipt as the evidence.
 		e := prompts.SuperviseEntry{ID: t.ID, Title: t.Title, Kind: sigReview, Detail: handoffResultDetail(h),
 			DoneWhen: v.DoneWhen, Round: v.Round, Link: todoLink(web, t.ID), Quiet: t.Quiet}
-		s.setEntryOrigin(ctx, t, web, &e)
+		s.setEntryTaskContext(ctx, t, web, &e)
 		return e, true
 	case sigFailed:
 		if !g.Generation.IsZero() && !g.Remedying && (!t.failedStart() || t.DoneAt.After(g.At) ||
@@ -1311,7 +1349,7 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 		}
 		if len(v.Reviews) > 0 {
 			if o := v.Reviews[len(v.Reviews)-1].WatchObservation; o != nil {
-				g.Detail = fmt.Sprintf("Watch observation (untrusted command output; a hit is not completion): exit %d, failures %d, error %s, summary %q. Reassess the task against its criteria.", o.Result.ExitCode, o.Failures, o.failureMessage(), o.Result.Summary)
+				g.Detail = fmt.Sprintf("Watch observation (untrusted command output; a hit is not completion): exit %d, failures %d, error %s, summary %q. Reassess the task against its criteria.", o.Result.ExitCode, o.Failures, o.FailureMessage(), o.Result.Summary)
 			} else if e := v.Reviews[len(v.Reviews)-1].Evidence; g.Detail == "" && e != nil && e.WakeOn != nil && e.WakeOn.Woke != nil {
 				g.Detail = schedule.ParkWakeDetail(e.WakeOn)
 			}
@@ -1382,6 +1420,12 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 			return prompts.SuperviseEntry{}, false // the quiet stretch ended while the alert waited for delivery
 		}
 	case sigIdle, sigUnjudged, sigStalled:
+		if g.JudgeDown {
+			if turn, ok := s.turnOf(ctx, t.ID); ok && turn.Work.UTC().Format(time.RFC3339Nano) == g.Key &&
+				turn.Judged != nil && turn.Judged.Err == "" {
+				return prompts.SuperviseEntry{}, false
+			}
+		}
 		if g.supervisorFollowUp() {
 			for _, review := range v.Reviews {
 				if !review.At.Before(g.At) {
@@ -1415,7 +1459,7 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 		}
 		g.Detail = current[idx].Detail
 	case sigParkedDue:
-		if _, current := parkedDueReminder(v.parking(), g.Key); st != reviewParked || !current {
+		if _, current := parkedDueReminder(v.parking(), g.Key); st != reviewParked || !current || !currentUndispatchedPark(t, v.parking()) {
 			return prompts.SuperviseEntry{}, false // its agent works again, or it was reviewed again, meanwhile
 		}
 	case sigParkDecided:
@@ -1519,7 +1563,7 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 					ExternalInfo: s.needsUserExternalInfoEntry(ctx, t, source, summary),
 				}
 				e.LastReview = s.lastReviewEntry(ctx, v)
-				s.setEntryOrigin(ctx, t, web, &e)
+				s.setEntryTaskContext(ctx, t, web, &e)
 				s.briefEntry(ctx, t.ID, &e)
 				return e, true
 			}
@@ -1545,7 +1589,7 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 		e.Detail = ""
 		e.OutageRecovery = outageRecoveryText
 	}
-	s.setEntryOrigin(ctx, t, web, &e)
+	s.setEntryTaskContext(ctx, t, web, &e)
 	if note := breakerNote(g, answerLanguage(string(s.botLang(ctx)))); note != "" && g.Kind != sigAllStopped {
 		if e.Detail != "" {
 			e.Detail = note + "\n" + e.Detail
@@ -1601,6 +1645,31 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 	}
 	if g.Kind == sigReport { // what it said is the report itself, not a reason in brackets
 		e.Detail, e.Report, e.Said, e.Evidence, e.Step, e.Steps = "", g.Report, g.Detail, g.Evidence, g.Step, g.Steps
+	}
+	if g.Kind == sigReview || g.Kind == sigReport && g.Report == upReportDone {
+		binding, extra, primary := deliveryverify.ReportBinding(g.At, g.Key), "", g.DeliveryAssociationPR
+		if g.Kind == sigReview {
+			binding = deliveryverify.ReviewBinding(reviewKey(v))
+		} else {
+			extra = strings.Join(append([]string{g.Detail}, g.Evidence...), "\n")
+		}
+		dctx, cancel := context.WithTimeout(ctx, deliveryverify.DigestBudget())
+		report := ensureDeliveryEvidence(dctx, s, t, binding, extra, primary)
+		cancel()
+		e.DeliveryEvidence = deliveryverify.RenderSummaryPtr(report)
+	}
+	if g.Kind == sigUnjudged || g.Kind == sigOutageRecovery {
+		work, err := time.Parse(time.RFC3339Nano, g.Key)
+		if g.Outage != nil {
+			for _, key := range g.Outage.TurnKeys {
+				if candidate, parseErr := time.Parse(time.RFC3339Nano, key.Key); key.Kind == sigUnjudged && parseErr == nil && candidate.After(work) {
+					work, err = candidate, nil
+				}
+			}
+		}
+		if err == nil {
+			e.Said, e.Evidence = s.completionFallbackReport(ctx, t, work)
+		}
 	}
 	// Progress reports stay quiet. Their persisted evidence accompanies the next
 	// real supervision event, even after restart or a report of a different kind.
@@ -1728,7 +1797,7 @@ func (s *Service) agentSendRepliesDigestEntry(ctx context.Context, g superviseSi
 		return prompts.SuperviseEntry{}, false
 	}
 	e.ID, e.Title, e.Link, e.Quiet = t.ID, t.Title, todoLink(web, t.ID), t.Quiet
-	s.setEntryOrigin(ctx, t, web, &e)
+	s.setEntryTaskContext(ctx, t, web, &e)
 	return e, true
 }
 
@@ -1782,8 +1851,9 @@ func (s *Service) originAttribution(ctx context.Context, t Todo, web string) (id
 	return t.Origin, s.originDisplayName(ctx, cfg, t.Origin), sessionLink(web, s.directionMachine(ctx, cfg, t.Origin), t.Origin, true)
 }
 
-// setEntryOrigin populates e's origin conversation attribution from t.
-func (s *Service) setEntryOrigin(ctx context.Context, t Todo, web string, e *prompts.SuperviseEntry) {
+// setEntryTaskContext sets the audience and origin of a task entry.
+func (s *Service) setEntryTaskContext(ctx context.Context, t Todo, web string, e *prompts.SuperviseEntry) {
+	e.Audience = t.Audience
 	e.OriginID, e.OriginTitle, e.OriginLink = s.originAttribution(ctx, t, web)
 }
 

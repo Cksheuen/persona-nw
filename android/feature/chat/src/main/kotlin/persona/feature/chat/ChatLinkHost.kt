@@ -1,5 +1,8 @@
 package persona.feature.chat
 
+import persona.core.moduleapi.SecondaryAction
+import persona.core.moduleapi.SecondaryPlacementRegion
+import persona.core.moduleapi.rememberSecondaryPlacement
 import persona.core.domain.ports.PortLinks
 import android.content.ComponentCallbacks2
 import android.content.Intent
@@ -486,6 +489,7 @@ private fun ChatLinkCardHeader(
     feedback: AppFeedback?,
     close: () -> Unit,
 ) {
+    val placement = rememberSecondaryPlacement(SecondaryPlacementRegion.LinkPreview)
     val palette = PersonaTheme.palette
     Column(Modifier.fillMaxWidth().anchoredDraggable(drag, Orientation.Vertical)) {
         Box(Modifier.align(Alignment.CenterHorizontally).padding(top = Tokens.Space.s).size(Tokens.Space.Standard.xxl, Tokens.Space.Standard.xs)
@@ -516,7 +520,6 @@ private fun ChatLinkCardHeader(
             Box {
                 val copy = rememberCopy()
                 val page = { view?.currentUrl?.let { ChatLinks.webUrl(it) } ?: target }
-                JIconButton(PhIcons.DotsThree, stringResource(R.string.chat_link_actions), { onMenu(true) })
                 val copied = stringResource(R.string.chat_link_copied)
                 val noBrowser = stringResource(R.string.chat_link_no_browser)
                 val noApp = stringResource(R.string.chat_link_no_app)
@@ -525,11 +528,11 @@ private fun ChatLinkCardHeader(
                     if (!menu) null else listOf(target, page()).firstOrNull { isLarkUrl(it) && canLaunchLarkApp(context, it) }
                 }
                 // A forwarded port's address is the phone's own loopback: no other app could open it.
-                JMenu(menu, { onMenu(false) }, listOfNotNull(
-                    JAction(stringResource(R.string.chat_link_copy), PhIcons.LinkSimple) {
+                val actions = placement.menu(listOfNotNull(
+                    (SecondaryAction.LinkCopy to JAction(stringResource(R.string.chat_link_copy), PhIcons.LinkSimple) {
                         copy(page(), copied)
-                    }.takeIf { forwarded == null },
-                    JAction(stringResource(R.string.chat_link_reload), PhIcons.ArrowClockwise, enabled = nativeShown || directVideoShown || view?.gone == false) {
+                    }).takeIf { forwarded == null },
+                    null to JAction(stringResource(R.string.chat_link_reload), PhIcons.ArrowClockwise, enabled = nativeShown || directVideoShown || view?.gone == false) {
                         when {
                             nativeShown -> nativeRefresh()
                             directVideoShown -> directVideoState.resetForReload()
@@ -537,24 +540,28 @@ private fun ChatLinkCardHeader(
                         }
                     },
                     startDirectVideoDownload?.let { download ->
-                        JAction(stringResource(R.string.chat_link_download), PersonaIcons.down) { download() }
+                        null to JAction(stringResource(R.string.chat_link_download), PersonaIcons.down) { download() }
                     },
                     larkLink?.takeIf { forwarded == null }?.let { link ->
-                        JAction(stringResource(R.string.chat_link_lark_app), PersonaIcons.byApp) {
+                        null to JAction(stringResource(R.string.chat_link_lark_app), PersonaIcons.byApp) {
                             if (!launchLarkApp(context, link)) feedback?.notice(noApp)
                         }
                     },
-                    if (forwarded != null) null else JAction(stringResource(R.string.chat_link_open_browser), PhIcons.ArrowSquareOut) {
+                    if (forwarded != null) null else SecondaryAction.LinkOpen to JAction(stringResource(R.string.chat_link_open_browser), PhIcons.ArrowSquareOut) {
                         val opened = runCatching {
                             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(page())).addCategory(Intent.CATEGORY_BROWSABLE))
                         }.isSuccess
                         if (!opened) feedback?.notice(noBrowser)
                     },
-                    JAction(stringResource(R.string.chat_link_share), PhIcons.ShareNetwork) {
+                    (null to JAction(stringResource(R.string.chat_link_share), PhIcons.ShareNetwork) {
                         val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, page())
                         val _ = runCatching { context.startActivity(Intent.createChooser(send, null)) }
-                    }.takeIf { forwarded == null },
+                    }).takeIf { forwarded == null },
                 ))
+                if (actions.isNotEmpty()) {
+                    JIconButton(PhIcons.DotsThree, stringResource(R.string.chat_link_actions), { onMenu(true) })
+                    JMenu(menu, { onMenu(false) }, actions)
+                }
             }
             JIconButton(PhIcons.X, stringResource(R.string.chat_link_close), close)
         }

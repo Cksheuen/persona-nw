@@ -80,7 +80,7 @@ struct ExtensionsModelTests {
        {"name":"proxy","type":"object","title":"代理","fields":[{"name":"host","type":"string"},{"name":"port","type":"integer"}]}]},
      "config":{"folders":["工作"]},
      "secrets":[{"name":"api_key","title":"API Key","required":true,"set":false}],
-     "permissions":[{"key":"runs_code","title":"在 hub 机器上运行程序","detail":"…"}]}
+     "permissions":[{"key":"runs_code","title":"在运行 Persona 服务器的电脑上运行程序","detail":"…"}]}
     """#
 
     private func make(_ hub: FakeHub) -> ExtensionModel { ExtensionModel(id: "example-notes", deps: .init(api: { hub.client })) }
@@ -326,7 +326,7 @@ struct ExtensionsModelTests {
         #expect(ExtensionNodeState.exitText("1.0.0 没有起来：exit status 3") == "1.0.0 没有起来：退出码 3")
         #expect(ExtensionNodeState.exitText("signal: killed") == "被信号结束（killed）")
         #expect(ExtensionNodeState.status(nil) == "等 Persona 服务器把程序发过去")
-        #expect(ExtensionNodeState.status(ExtensionNodeState(machineID: "x", state: "outdated")).contains("personad 太旧"))
+        #expect(ExtensionNodeState.status(ExtensionNodeState(machineID: "x", state: "outdated")).contains("Persona 太旧"))
     }
 
 

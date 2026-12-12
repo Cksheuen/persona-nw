@@ -24,7 +24,8 @@ import { exactTime } from "../../lib/relative-time";
 import type { ShareSelectionInput } from "../../lib/share-image";
 import { starrable, type StarOrigin } from "../../lib/starred-rows";
 import { getSession, getState, useStore } from "../../lib/store";
-import { mediaMatches, NARROW } from "../../lib/viewport";
+import { usePublicUIPlacements } from "../../lib/ui-placements-client";
+import { mediaMatches, NARROW, PHONE, useMedia } from "../../lib/viewport";
 import { cx, Menu, toast, type MenuItem } from "../../ui/atoms";
 import { copySelection } from "../../lib/selection-snapshot";
 import { CardConversation, CardItem } from "../../ui/AssistantCard";
@@ -38,6 +39,8 @@ import { LatestReplyId } from "./latest-message-time";
 import { LazyReplyFiles } from "./LazyFileCards";
 import { LazyReplyPorts } from "./LazyTurnExtras";
 import { MessageActions } from "./MessageActions";
+import { replyTranslationId } from "../../lib/reply-translation-memory";
+import { resolveSelectionToolbarPlacements } from "./selection-toolbar-placements";
 
 export type MessagePanel = Extract<Panel, { kind: "message" }>;
 
@@ -458,6 +461,7 @@ export default function PinnedMessagePanel({ panel, onClose }: PinnedMessagePane
         actions={
           <div className="flex shrink-0 items-center gap-1">
             {showSwitcher && (
+              // ui-placement-ok: switches between messages in the pins panel
               <button
                 type="button"
                 data-pinned-panel-switcher
@@ -476,6 +480,7 @@ export default function PinnedMessagePanel({ panel, onClose }: PinnedMessagePane
               </button>
             )}
             {canLocate && (
+              // ui-placement-ok: returns to the pinned message in the transcript
               <button
                 type="button"
                 data-pinned-panel-locate=""
@@ -488,6 +493,7 @@ export default function PinnedMessagePanel({ panel, onClose }: PinnedMessagePane
               </button>
             )}
             {text.trim() && (
+              // ui-placement-ok: unpins or pins the message open in this panel
               <button
                 type="button"
                 data-pinned-panel-pin
@@ -529,6 +535,7 @@ export default function PinnedMessagePanel({ panel, onClose }: PinnedMessagePane
                   messageId={role === "user" ? id : undefined}
                   starSource={starSource}
                   textLang={role === "assistant" ? sourceItem?.text_lang : undefined}
+                  translationId={role === "assistant" && id ? replyTranslationId(mid, sid, id, sourceItem?.source_fingerprint) : undefined}
                 >
                   <div
                     ref={contentRef}
@@ -568,46 +575,80 @@ export default function PinnedMessagePanel({ panel, onClose }: PinnedMessagePane
       </ChatActionsContext.Provider>
 
       {switcherAnchor && switcherItems.length > 0 && (
+        // ui-placement-ok: lists the messages in the pins panel
         <Menu anchor={switcherAnchor} onClose={() => setSwitcherAnchor(null)} items={switcherItems} width={280} />
       )}
 
-      {!canComment && selection && typeof document !== "undefined" &&
-        createPortal(
-          <div
-            role="toolbar"
-            aria-label={t("chat-messagepins.selection_actions")}
-            data-pinned-selection-bar=""
-            data-side-panel=""
-            style={selectionStyle}
-            onMouseDown={(e) => e.preventDefault()}
-            onPointerDown={(e) => e.preventDefault()}
-            className="flex items-center gap-1 rounded-control border border-line bg-surface p-1 shadow-overlay"
-          >
-            <button
-              type="button"
-              data-pinned-selection-copy=""
-              aria-label={t("chat-messageactions.copy")}
-              title={t("chat-messageactions.copy")}
-              onClick={handleCopySelection}
-              className="flex size-7 items-center justify-center rounded-chip text-ink-2 transition-colors hover:bg-hover hover:text-ink motion-reduce:transition-none"
-            >
-              <Icon name="copy" size={13} />
-            </button>
-            {panelActions.shareSelection && (
-              <button
-                type="button"
-                data-pinned-selection-share-image=""
-                aria-label={t("chat-messagepins.share_image")}
-                title={t("chat-messagepins.share_image")}
-                onClick={handleShareSelectionImage}
-                className="flex size-7 items-center justify-center rounded-chip text-ink-2 transition-colors hover:bg-hover hover:text-ink motion-reduce:transition-none"
-              >
-                <Icon name="share" size={13} />
-              </button>
-            )}
-          </div>,
-          document.body,
-        )}
+      {!canComment && selection && typeof document !== "undefined" && (
+        <PinnedSelectionToolbar
+          style={selectionStyle}
+          onCopy={handleCopySelection}
+          onShareImage={panelActions.shareSelection ? handleShareSelectionImage : undefined}
+        />
+      )}
     </div>
+  );
+}
+
+function PinnedSelectionToolbar({
+  style,
+  onCopy,
+  onShareImage,
+}: {
+  style: CSSProperties | undefined;
+  onCopy: () => void;
+  onShareImage?: () => void;
+}) {
+  const publicPlacements = usePublicUIPlacements();
+  const compact = useMedia(PHONE);
+  const resolved = resolveSelectionToolbarPlacements(publicPlacements, compact ? "compact" : "regular");
+  const visible = resolved.visible.filter(
+    (id) => id === "core/message.selection-copy" || (id === "core/message.selection-share" && Boolean(onShareImage)),
+  );
+  if (!visible.length) return null;
+  return createPortal(
+    <div
+      role="toolbar"
+      aria-label={t("chat-messagepins.selection_actions")}
+      data-pinned-selection-bar=""
+      data-side-panel=""
+      style={style}
+      onMouseDown={(e) => e.preventDefault()}
+      onPointerDown={(e) => e.preventDefault()}
+      className="flex items-center gap-1 rounded-control border border-line bg-surface p-1 shadow-overlay"
+    >
+      {visible.map((id) =>
+        id === "core/message.selection-copy" ? (
+          // ui-placement-ok: projected copy action for pinned message selection
+          <button
+            key={id}
+            type="button"
+            data-ui-placement={id}
+            data-pinned-selection-copy=""
+            aria-label={t("chat-messageactions.copy")}
+            title={t("chat-messageactions.copy")}
+            onClick={onCopy}
+            className="flex size-7 items-center justify-center rounded-chip text-ink-2 transition-colors hover:bg-hover hover:text-ink motion-reduce:transition-none"
+          >
+            <Icon name="copy" size={13} />
+          </button>
+        ) : (
+          // ui-placement-ok: projected share action for pinned message selection
+          <button
+            key={id}
+            type="button"
+            data-ui-placement={id}
+            data-pinned-selection-share-image=""
+            aria-label={t("chat-messagepins.share_image")}
+            title={t("chat-messagepins.share_image")}
+            onClick={onShareImage}
+            className="flex size-7 items-center justify-center rounded-chip text-ink-2 transition-colors hover:bg-hover hover:text-ink motion-reduce:transition-none"
+          >
+            <Icon name="share" size={13} />
+          </button>
+        ),
+      )}
+    </div>,
+    document.body,
   );
 }

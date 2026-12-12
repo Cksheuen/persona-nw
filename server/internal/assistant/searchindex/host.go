@@ -3,7 +3,8 @@
 // deleted conversation's way out of it, and GET /api/v1/assistant/search, which answers from it. It moved out of the
 // root package as one component (docs/server/architecture.md "The assistant root package"): it reaches the rest of the
 // assistant only through its Host, and the root reaches it only through its exported methods. Emptying the index from
-// the command line (`personad assistant search-reindex`) stays in the root's search_reindex.go, which reads hub.json.
+// the command line (`personad assistant search-reindex`) is the root's SearchReindexCommand (owndb_wire.go, which
+// reads hub.json) over internal/assistant/owndb's ResetChatSearch.
 //
 //persona:layer application
 package searchindex

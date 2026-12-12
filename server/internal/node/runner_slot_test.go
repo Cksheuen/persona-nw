@@ -27,13 +27,13 @@ func newSlotTestProcess(live bool) *runnerProcess {
 
 // finishSlotRunner models the runner event loop's deferred cleanup: the slot is released (pointer-checked) before
 // done closes, exactly as runnerProcess.attach's defer does.
-func finishSlotRunner(t *testing.T, table *runnerSlotTable, id string, r *runnerProcess, after time.Duration) {
+func finishSlotRunner(t *testing.T, table *runnerSlotTable, r *runnerProcess, after time.Duration) {
 	t.Helper()
 	go func() {
 		timer := time.NewTimer(after)
 		defer timer.Stop()
 		<-timer.C
-		table.release(id, r)
+		table.release(r)
 		close(r.done)
 	}()
 }
@@ -53,7 +53,7 @@ func slotBusyData(t *testing.T, err error) (code string, data map[string]any) {
 	return re.Code, raw
 }
 
-// A-T1: an asynchronous stop (sweepAssistants / stopSettled / assistantInterrupt all end in p.stop ->
+// An asynchronous stop (sweepAssistants / stopSettled / assistantInterrupt all end in p.stop ->
 // runner.signal -> beginRetire) leaves the old slot retiring; a concurrent replacement acquisition waits for the old
 // runner's done and then takes the slot with no "runner conversation still running" failure.
 func TestAcquireRunnerSlotWaitsForRetiringRunner(t *testing.T) {
@@ -66,7 +66,7 @@ func TestAcquireRunnerSlotWaitsForRetiringRunner(t *testing.T) {
 	}
 	// The stop path marks the runner retiring and tears it down asynchronously.
 	old.beginRetire()
-	finishSlotRunner(t, table, id, old, 80*time.Millisecond)
+	finishSlotRunner(t, table, old, 80*time.Millisecond)
 
 	candidate := newSlotTestProcess(true)
 	start := time.Now()
@@ -84,7 +84,7 @@ func TestAcquireRunnerSlotWaitsForRetiringRunner(t *testing.T) {
 	}
 }
 
-// A-T2: sweepCacheWarm discards a cache entry and closes its proxy while a replacement prepare is in flight. The old
+// Cache sweeping: sweepCacheWarm discards a cache entry and closes its proxy while a replacement prepare is in flight. The old
 // runner is cache-only (child finished) and its cache Close nudges the event loop to exit; acquisition waits it out
 // and succeeds without a race failure.
 func TestAcquireRunnerSlotWaitsForSweepCacheWarmClose(t *testing.T) {
@@ -97,7 +97,7 @@ func TestAcquireRunnerSlotWaitsForSweepCacheWarmClose(t *testing.T) {
 	}
 	// sweepCacheWarm's deferred Close marks retiring and closes the cache control; the runner then reaps.
 	old.beginRetire()
-	finishSlotRunner(t, table, id, old, 80*time.Millisecond)
+	finishSlotRunner(t, table, old, 80*time.Millisecond)
 
 	candidate := newSlotTestProcess(true)
 	done := make(chan error, 1)
@@ -115,7 +115,7 @@ func TestAcquireRunnerSlotWaitsForSweepCacheWarmClose(t *testing.T) {
 	}
 }
 
-// A-T3: a genuinely live, non-retiring previous runner is a real concurrent launch collision: acquisition fails
+// A genuinely live, non-retiring previous runner is a real concurrent launch collision: acquisition fails
 // closed with the structured CodeConversationBusy contract (delivered:none, retryable:true, reason
 // runner_still_running) and does not register the candidate. A retirement wait that exceeds the bounded wait returns
 // the same contract with reason runner_retire_timeout.
@@ -192,18 +192,18 @@ func TestRunnerSlotReleaseIsPointerChecked(t *testing.T) {
 	}
 	// Old cleanup runs after a replacement already took over (should not happen via the wait state machine, but the
 	// pointer check makes release safe regardless).
-	table.release(id, next) // next is not the owner yet: no-op
+	table.release(next) // next is not the owner yet: no-op
 	if table.owner(id) != old {
 		t.Fatal("release of a non-owner changed the slot")
 	}
-	table.release(id, old)
+	table.release(old)
 	if table.owner(id) != nil {
 		t.Fatal("old owner release did not free the slot")
 	}
 	if err := table.acquireRunnerSlot(context.Background(), id, next); err != nil {
 		t.Fatal(err)
 	}
-	table.release(id, old) // stale late cleanup: must not free next's slot
+	table.release(old) // stale late cleanup: must not free next's slot
 	if table.owner(id) != next {
 		t.Fatal("stale cleanup freed the newer owner's slot")
 	}

@@ -48,8 +48,9 @@ var startRolloutVersion = "0.169.0"
 
 // ran is the launcher's words the last start's file held, ranAgent its HERDR_AGENT.
 var (
-	ran      []string
-	ranAgent string
+	ran            []string
+	ranAgent       string
+	ranReportToken string
 )
 
 // codexStartHerdr is a node on a fake herdr whose new tab's launcher "runs" Codex: once the command comes in, a rollout
@@ -64,7 +65,7 @@ func codexStartHerdr(t *testing.T, delay time.Duration) (*Node, *fakeHerdr, stri
 	f.setScreen("w1:p2", "")
 	var mu sync.Mutex
 	var cmds []string
-	ran, ranAgent = nil, ""
+	ran, ranAgent, ranReportToken = nil, "", ""
 	f.after(func(c herdrCall) {
 		if c.Method != "pane.send_input" || str(c.Params["pane_id"]) != "w1:p2" {
 			return
@@ -82,7 +83,7 @@ func codexStartHerdr(t *testing.T, delay time.Duration) (*Node, *fakeHerdr, stri
 			return
 		}
 		mu.Lock()
-		ran, ranAgent = file.Argv, file.Agent
+		ran, ranAgent, ranReportToken = file.Argv, file.Agent, file.ReadonlyReportToken
 		mu.Unlock()
 		prompt := file.Prompt
 		go func() {
@@ -331,6 +332,9 @@ func TestCodexStartPermissionModes(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := append(base, tc.want...)
+			if tc.mode == "plan" {
+				want = wantReadonlyReports(want, n.bin)
+			}
 			if !slices.Equal(ran, want) {
 				t.Fatalf("started with %q, want %q", ran, want)
 			}

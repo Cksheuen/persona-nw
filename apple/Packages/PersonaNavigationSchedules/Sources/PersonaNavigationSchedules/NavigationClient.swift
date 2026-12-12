@@ -9,12 +9,12 @@ public enum NavigationFailure: Error, Equatable, Sendable {
 
 public enum NavigationSnapshot: Equatable, Sendable {
     /// Nil means the writable route exists and no arrangement has been stored.
-    case arrangement(NavigationArrangement?)
-    case visibilityOnly([NavigationPageID])
+    case arrangement(NavigationArrangement?, sidebarOmitted: [NavigationPageID]? = nil)
+    case visibilityOnly([NavigationPageID], sidebarOmitted: [NavigationPageID]? = nil)
     case unavailable
 }
 
-/// An adapter around the selected hub's authenticated transport. Each write carries only the pages field.
+/// An adapter around the selected hub's authenticated transport. Every write carries only the preference being changed.
 public struct NavigationClient: Sendable {
     public struct PagesUpdate: Encodable, Sendable, Equatable {
         public let pages: NavigationArrangement
@@ -24,6 +24,7 @@ public struct NavigationClient: Sendable {
         public enum Method: String, Sendable {
             case get = "GET"
             case put = "PUT"
+            case patch = "PATCH"
         }
 
         public let method: Method
@@ -33,11 +34,32 @@ public struct NavigationClient: Sendable {
         /// On a PUT of the pinned pages alone (`writeTabs`), what the transport encodes instead of `body` (#24479).
         public let tabs: TabsUpdate?
 
-        init(method: Method, path: String, body: PagesUpdate?, tabs: TabsUpdate? = nil) {
+        public let sidebar: SidebarUpdate?
+
+        init(method: Method, path: String, body: PagesUpdate?, tabs: TabsUpdate? = nil, sidebar: SidebarUpdate? = nil) {
             self.method = method
             self.path = path
             self.body = body
             self.tabs = tabs
+            self.sidebar = sidebar
+        }
+    }
+
+    /// An immediate change to one entry. Settings is always the way back to this editor.
+    public struct SidebarUpdate: Encodable, Sendable, Equatable {
+        public enum Operation: String, Encodable, Sendable {
+            case omit = "omit_page"
+            case restore = "restore_page"
+        }
+
+        public let op: Operation
+        public let page: NavigationPageID
+
+        public init?(_ op: Operation, page: NavigationPageID) {
+            let key = page.rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !key.isEmpty, key != "settings", key == page.rawValue else { return nil }
+            self.op = op
+            self.page = page
         }
     }
 
@@ -57,21 +79,6 @@ public struct NavigationClient: Sendable {
         }
     }
 
-    private struct Envelope: Decodable {
-        struct Pages: Decodable {
-            let arrangement: NavigationArrangement
-            let isVisibilityOnly: Bool
-
-            init(from decoder: any Decoder) throws {
-                let fields = try decoder.container(keyedBy: NavigationArrangement.CodingKeys.self)
-                isVisibilityOnly = fields.contains(.hidden) && fields.allKeys.count == 1
-                arrangement = try NavigationArrangement(from: decoder)
-            }
-        }
-
-        let pages: Pages?
-    }
-
     private let transport: @Sendable (Request) async throws -> Response
 
     public init(transport: @escaping @Sendable (Request) async throws -> Response) {
@@ -83,44 +90,52 @@ public struct NavigationClient: Sendable {
     }
 
     public func write(_ arrangement: NavigationArrangement) async throws(NavigationFailure) -> NavigationSnapshot {
-        let result = try await send(.put, body: PagesUpdate(pages: arrangement))
-        return result == .arrangement(nil) ? .unavailable : result
+        try await send(.put, body: PagesUpdate(pages: arrangement))
+    }
+
+    /// The PATCH receipt is only the complete omission list, never a replacement for the pages document.
+    func writeSidebar(_ edit: SidebarUpdate) async throws(NavigationFailure) -> Set<NavigationPageID> {
+        let request = Request(method: .patch, path: "/api/v1/navigation", body: nil, sidebar: edit)
+        let response = try await call(request)
+        guard let omitted = try? JSONDecoder().decode(NavigationPreferences.self, from: response.body).sidebarOmitted,
+              omitted.contains(edit.page) == (edit.op == .omit) else { throw .invalidResponse }
+        return Set(omitted)
     }
 
     private func send(_ method: Request.Method, body: PagesUpdate? = nil) async throws(NavigationFailure) -> NavigationSnapshot {
-        let response: Response
-        do {
-            response = try await transport(Request(method: method, path: "/api/v1/navigation", body: body))
-        } catch is CancellationError {
-            throw .cancelled
-        } catch {
-            throw .transport
+        guard let response = try await optionalCall(Request(method: method, path: "/api/v1/navigation", body: body)) else {
+            return .unavailable
         }
-        if response.status == 404 || response.status == 405 { return .unavailable }
-        guard (200..<300).contains(response.status) else { throw .httpStatus(response.status) }
         if method == .put, response.body.isEmpty { return .unavailable }
         do {
-            let pages = try JSONDecoder().decode(Envelope.self, from: response.body).pages
-            if let pages, pages.isVisibilityOnly { return .visibilityOnly(pages.arrangement.hidden) }
-            return .arrangement(pages?.arrangement)
+            let saved = try JSONDecoder().decode(NavigationPreferences.self, from: response.body)
+            if method == .put, saved.pages == nil { return .unavailable }
+            if let pages = saved.pages, saved.isVisibilityOnly {
+                return .visibilityOnly(pages.hidden, sidebarOmitted: saved.sidebarOmitted)
+            }
+            return .arrangement(saved.pages, sidebarOmitted: saved.sidebarOmitted)
         } catch {
             throw .invalidResponse
         }
     }
 }
 
-/// The pages portion of a live event is an invalidation. A delayed event can safely trigger a fresh GET.
+/// A change to either sidebar preference invalidates the snapshot. A delayed event can safely trigger a fresh GET.
 public struct NavigationEvent: Decodable, Sendable {
     public let invalidatesPages: Bool
     /// The frame carries `tabs` (#24479): the pinned pages changed on some device, so read them again.
     public let invalidatesTabs: Bool
 
-    private enum CodingKeys: String, CodingKey { case type, pages, tabs }
+    private enum CodingKeys: String, CodingKey {
+        case type, pages, tabs
+        case sidebarOmitted = "sidebar_omitted"
+    }
 
     public init(from decoder: any Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         let navigation = try fields.decodeIfPresent(String.self, forKey: .type) == "navigation"
-        invalidatesPages = try navigation && fields.contains(.pages) && !fields.decodeNil(forKey: .pages)
+        invalidatesPages = try navigation && (fields.contains(.sidebarOmitted)
+            || (fields.contains(.pages) && !fields.decodeNil(forKey: .pages)))
         invalidatesTabs = try navigation && fields.contains(.tabs) && !fields.decodeNil(forKey: .tabs)
     }
 }
@@ -145,7 +160,7 @@ extension NavigationClient {
     /// The pinned pages the hub keeps. Only meaningful where the hub lists `navigation_tabs` in `hello.features`; the
     /// caller asks there, never by what a manager from before answers.
     public func readTabs() async throws(NavigationFailure) -> NavigationTabsSnapshot {
-        let response = try await tabsCall(Request(method: .get, path: "/api/v1/navigation", body: nil))
+        let response = try await optionalCall(Request(method: .get, path: "/api/v1/navigation", body: nil))
         guard let response else { return .unavailable }
         guard let envelope = try decodeTabs(response.body) else { return .notStored }
         return envelope.tabs.map(NavigationTabsSnapshot.stored) ?? .notStored
@@ -155,14 +170,24 @@ extension NavigationClient {
     /// that does not keep them: `.unavailable`, not `.notStored`, so nothing tries to put them up again.
     public func writeTabs(_ tabs: NavigationTabs) async throws(NavigationFailure) -> NavigationTabsSnapshot {
         let request = Request(method: .put, path: "/api/v1/navigation", body: nil, tabs: TabsUpdate(tabs: tabs))
-        guard let response = try await tabsCall(request), !response.body.isEmpty,
+        guard let response = try await optionalCall(request), !response.body.isEmpty,
               let envelope = try decodeTabs(response.body), let kept = envelope.tabs
         else { return .unavailable }
         return .stored(kept)
     }
 
     /// The transport's answer; nil for no navigation route at all (404, 405).
-    private func tabsCall(_ request: Request) async throws(NavigationFailure) -> Response? {
+    private func optionalCall(_ request: Request) async throws(NavigationFailure) -> Response? {
+        do {
+            return try await call(request)
+        } catch .httpStatus(404), .httpStatus(405) {
+            return nil
+        } catch {
+            throw error
+        }
+    }
+
+    private func call(_ request: Request) async throws(NavigationFailure) -> Response {
         let response: Response
         do {
             response = try await transport(request)
@@ -171,7 +196,6 @@ extension NavigationClient {
         } catch {
             throw .transport
         }
-        if response.status == 404 || response.status == 405 { return nil }
         guard (200..<300).contains(response.status) else { throw .httpStatus(response.status) }
         return response
     }

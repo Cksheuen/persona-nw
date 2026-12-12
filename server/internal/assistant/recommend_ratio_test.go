@@ -7,6 +7,7 @@ import (
 	"math"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -73,6 +74,9 @@ func TestRecommendMachineLowestRatioBeatsLowerLoad(t *testing.T) {
 	c := pl.candidate("higher-load-open")
 	if c.SlotRatio == nil || math.Abs(*c.SlotRatio-0.15625) > 1e-6 {
 		t.Fatalf("slot_ratio = %v, want ~0.15625", c.SlotRatio)
+	}
+	if machine := s.channelStartMachine(ctx, channel.Message{CandidateMachines: []string{"low-load-crowded", "missing", "higher-load-open"}}); machine != got.ID {
+		t.Fatalf("channel picked %q, want ranked candidate %q", machine, got.ID)
 	}
 }
 

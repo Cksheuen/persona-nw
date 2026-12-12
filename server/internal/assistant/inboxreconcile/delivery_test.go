@@ -442,19 +442,23 @@ func TestStartFailureDecisionAndHelpers(t *testing.T) {
 
 // deliveryTestHub drives real assistant.Service end-to-end delivery, sweep, and recovery flows.
 type deliveryTestHub struct {
-	mu           sync.Mutex
-	sessions     map[string][]proto.Session
-	sendErr      error
-	infoErr      error
-	sendCalls    int
-	infoCalls    int
-	helloCalls   int
-	sentSessions []string
-	startCalls   int
-	startIDs     []string
-	startPrompts []string
-	configCalls  int
-	nextID       int
+	mu                   sync.Mutex
+	sessions             map[string][]proto.Session
+	sendErr              error
+	infoErr              error
+	sendCalls            int
+	infoCalls            int
+	helloCalls           int
+	sentSessions         []string
+	sentTexts            []string
+	startCalls           int
+	startIDs             []string
+	startPrompts         []string
+	configCalls          int
+	nextID               int
+	agentDisabled        bool
+	timeoutMinutes       int
+	groupDebounceSeconds int
 }
 
 func newDeliveryTestHub(sessions ...proto.Session) *deliveryTestHub {
@@ -479,9 +483,20 @@ func (h *deliveryTestHub) AppCall(_ context.Context, call assistant.AppCall) (js
 	case w.InboxConfigMethod:
 		h.mu.Lock()
 		h.configCalls++
+		enabled := !h.agentDisabled
+		timeout := h.timeoutMinutes
+		if timeout <= 0 {
+			timeout = 15
+		}
+		groupDebounce := h.groupDebounceSeconds
 		h.mu.Unlock()
 		return json.Marshal(w.InboxConfig{
-			Agent: w.InboxAgentConfig{Enabled: true, Concurrency: 4, TimeoutMinutes: 15},
+			Agent: w.InboxAgentConfig{
+				Enabled:              enabled,
+				Concurrency:          4,
+				TimeoutMinutes:       timeout,
+				GroupDebounceSeconds: groupDebounce,
+			},
 		})
 	case w.PhoneTools:
 		return json.RawMessage(`{"tools":[]}`), nil
@@ -515,10 +530,12 @@ func (h *deliveryTestHub) DeviceCall(_ context.Context, call assistant.DeviceCal
 	case assistant.DeviceSessionSend, assistant.DeviceSessionSendOnce:
 		var args struct {
 			SessionID string `json:"session_id"`
+			Text      string `json:"text"`
 		}
 		_ = json.Unmarshal(call.Params, &args)
 		h.sendCalls++
 		h.sentSessions = append(h.sentSessions, args.SessionID)
+		h.sentTexts = append(h.sentTexts, args.Text)
 		if h.sendErr != nil {
 			return nil, h.sendErr
 		}

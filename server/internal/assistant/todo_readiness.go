@@ -5,16 +5,18 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/nwverse/persona/server/internal/assistant/task/gates"
 	"github.com/nwverse/persona/server/internal/assistant/todo/topology"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
 
 type todoReadiness struct {
-	prerequisites []prompts.SupervisePrerequisite
-	after         []string
-	active        []db.TodoBlockerRow
-	blockerRound  string
+	prerequisites   []prompts.SupervisePrerequisite
+	prerequisiteIDs []string // all current todo_done targets, including unsatisfied and non-legacy edges
+	after           []string
+	active          []db.TodoBlockerRow
+	blockerRound    string
 }
 
 type todoStartBlocked struct {
@@ -113,7 +115,9 @@ func (s *Service) readTodoReadiness(ctx context.Context, todo Todo, task PlanTas
 	st := s.todoBlockerDB()
 	if st == nil {
 		// Storeless to-dos have no persisted graph.
-		return s.evaluateTodoAfter(ctx, todo, task)
+		result, err := s.evaluateTodoAfter(ctx, todo, task)
+		result.prerequisiteIDs = cleanIDs(slices.Concat(todo.After, task.After))
+		return result, err
 	}
 	rows, err := st.ListTodoBlockersByTodo(ctx, firstNonEmpty(todo.ID, task.TodoID))
 	if err != nil {
@@ -157,8 +161,11 @@ func (s *Service) evaluateTodoReadiness(ctx context.Context, todo Todo, task Pla
 	}
 	var last db.TodoBlockerRow
 	for _, row := range rows {
-		if (!row.LegacyAfter || row.EdgeEpoch > 1) && laterBlockerResolution(row, last) {
+		if (!row.LegacyAfter || row.EdgeEpoch > 1) && gates.LaterResolution(row, last) {
 			last = row
+		}
+		if row.Kind == topology.TodoDone && (row.State == db.TodoBlockerStateActive || row.State == db.TodoBlockerStateSatisfied) {
+			result.prerequisiteIDs = append(result.prerequisiteIDs, row.TargetRef)
 		}
 		switch row.State {
 		case db.TodoBlockerStateActive:
@@ -188,6 +195,7 @@ func (s *Service) evaluateTodoReadiness(ctx context.Context, todo Todo, task Pla
 			}
 		}
 	}
+	result.prerequisiteIDs = cleanIDs(result.prerequisiteIDs)
 	result.after = cleanIDs(result.after)
 	result.blockerRound = topology.ResolutionKey(last)
 	return result, nil

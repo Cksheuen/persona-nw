@@ -11509,6 +11509,174 @@
       "value": "本地演示模式下语音转写不可用。"
     },
     {
+      "name": "phone_look_conversation_layout",
+      "value": "界面布局"
+    },
+    {
+      "name": "conversation_layout_sidebar",
+      "value": "侧栏"
+    },
+    {
+      "name": "conversation_layout_chat",
+      "value": "聊天"
+    },
+    {
+      "name": "conversation_layout_other",
+      "value": "其他区域"
+    },
+    {
+      "name": "conversation_layout_attach_local",
+      "value": "添加照片或文件"
+    },
+    {
+      "name": "conversation_layout_reference_file",
+      "value": "引用文件"
+    },
+    {
+      "name": "conversation_layout_reference_session",
+      "value": "引用会话"
+    },
+    {
+      "name": "conversation_layout_header",
+      "value": "会话顶栏"
+    },
+    {
+      "name": "conversation_layout_messages",
+      "value": "消息操作"
+    },
+    {
+      "name": "conversation_layout_composer",
+      "value": "输入框工具"
+    },
+    {
+      "name": "conversation_layout_below_message",
+      "value": "消息下方"
+    },
+    {
+      "name": "conversation_layout_in_message_menu",
+      "value": "消息菜单中"
+    },
+    {
+      "name": "conversation_layout_in_composer",
+      "value": "输入框中"
+    },
+    {
+      "name": "conversation_layout_in_tool_menu",
+      "value": "工具菜单中"
+    },
+    {
+      "name": "conversation_layout_sample_model",
+      "value": "示例模型"
+    },
+    {
+      "name": "conversation_layout_model_hint",
+      "value": "预览模型选择器，设置显示位置和样式。不会更换当前模型。"
+    },
+    {
+      "name": "conversation_layout_full_hint",
+      "value": "显示模型名称和推理强度。"
+    },
+    {
+      "name": "conversation_layout_compact_hint",
+      "value": "仅显示“模型”二字。"
+    },
+    {
+      "name": "conversation_layout_restore_style",
+      "value": "恢复默认样式"
+    },
+    {
+      "name": "conversation_layout_model_style",
+      "value": "模型选择器样式"
+    },
+    {
+      "name": "conversation_layout_model_full",
+      "value": "完整"
+    },
+    {
+      "name": "conversation_layout_model_compact",
+      "value": "紧凑"
+    },
+    {
+      "name": "conversation_layout_restore_section",
+      "value": "恢复此区域的默认设置"
+    },
+    {
+      "name": "conversation_layout_scope_compact",
+      "value": "当前设备为窄窗口。以下布局适用于连接此中枢的 HarmonyOS 窄窗口。"
+    },
+    {
+      "name": "conversation_layout_scope_regular",
+      "value": "当前设备为宽窗口。以下布局适用于连接此中枢的 HarmonyOS 宽窗口。"
+    },
+    {
+      "name": "conversation_layout_position_hint",
+      "value": "选择此项的显示位置。"
+    },
+    {
+      "name": "conversation_layout_in_title",
+      "value": "显示在顶栏"
+    },
+    {
+      "name": "conversation_layout_in_more",
+      "value": "收起至更多"
+    },
+    {
+      "name": "conversation_layout_hidden",
+      "value": "隐藏"
+    },
+    {
+      "name": "conversation_layout_prompt_shortcuts",
+      "value": "已保存提示词快捷入口"
+    },
+    {
+      "name": "conversation_layout_prompt_scope",
+      "value": "这些快捷入口仅适用于当前助手。"
+    },
+    {
+      "name": "conversation_layout_no_prompts",
+      "value": "还没有已保存的提示词。"
+    },
+    {
+      "name": "conversation_layout_above_draft",
+      "value": "显示在草稿上方"
+    },
+    {
+      "name": "conversation_layout_in_quick_commands",
+      "value": "显示在快速命令中"
+    },
+    {
+      "name": "conversation_layout_fill_prompt",
+      "value": "将 {name} 填入草稿"
+    },
+    {
+      "name": "conversation_layout_title_overflow",
+      "value": "顶栏空间不足时，其余操作会收起至更多。"
+    },
+    {
+      "name": "conversation_layout_restore",
+      "value": "恢复默认"
+    },
+    {
+      "name": "conversation_layout_checking",
+      "value": "正在读取布局…"
+    },
+    {
+      "name": "conversation_layout_legacy",
+      "value": "当前 Hub 版本仅支持查看布局。更新 Hub 后即可编辑。"
+    },
+    {
+      "name": "conversation_layout_offline",
+      "value": "暂时无法从 Hub 读取布局，目前只能查看。"
+    },
+    {
+      "name": "conversation_layout_conflict",
+      "value": "布局已在别处更改。请查看当前设置后再编辑。"
+    },
+    {
+      "name": "conversation_layout_unconfirmed",
+      "value": "无法确认更改结果。请查看当前设置后再试。"
+    },
+    {
       "name": "topics_title",
       "value": "讨论主题"
     },

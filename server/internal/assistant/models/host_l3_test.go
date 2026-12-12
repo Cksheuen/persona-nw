@@ -207,11 +207,15 @@ func (u *usageStoreL3) ModelUsageByPurpose(context.Context, time.Time, int) (map
 type needTriageHostL3 struct {
 	*serviceHost
 	names []string
+	err   error
 }
 
 func (h *needTriageHostL3) AppCall(ctx context.Context, app, method string, params any, out any) error {
 	if app != assistantwire.AppPlugins || method != assistantwire.PluginsNeedTriage {
 		return h.serviceHost.AppCall(ctx, app, method, params, out)
+	}
+	if h.err != nil {
+		return h.err
 	}
 	raw, err := json.Marshal(map[string]any{"names": h.names})
 	if err != nil || out == nil {

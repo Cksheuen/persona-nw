@@ -21,7 +21,7 @@ var kindFields = map[string][]string{
 	KindProject: {"aliases", "chats", "dirs", "goal", "log", "merge_into", "my_role", "name", "note", "people", "project_kind",
 		"remove_aliases", "remove_chats", "remove_people", "source", "status", "summary"},
 	KindChat:    {"communication_style", "name", "projects", "remove_people", "remove_projects", "summary"},
-	KindPerson:  {"communication_style", "note", "profile", "projects", "remove_chats", "remove_projects", "status"},
+	KindPerson:  {"chats", "communication_style", "note", "profile", "projects", "remove_chats", "remove_projects", "status"},
 	KindDoc:     {"note", "projects", "remove_projects"},
 	KindMeeting: {"note", "projects", "remove_projects"},
 	KindEvent:   {"note", "projects", "remove_projects"},

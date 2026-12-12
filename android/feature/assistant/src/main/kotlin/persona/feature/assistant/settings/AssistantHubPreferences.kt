@@ -1,5 +1,6 @@
 package persona.feature.assistant.settings
 
+import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -7,6 +8,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.KeyboardOptions
@@ -18,42 +21,54 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
+import persona.core.contracts.api.AssistantConfig
+import persona.core.contracts.api.AssistantConfigUpdate
 import persona.core.contracts.api.AutoSupervisionMode
 import persona.core.contracts.api.OrchestrationPolicy
 import persona.core.contracts.api.StandingMemoryBytes
 import persona.core.designsystem.GroupPosition
 import persona.core.designsystem.JButton
+import persona.core.designsystem.JButtonKind
+import persona.core.designsystem.JButtonSize
 import persona.core.designsystem.JCard
 import persona.core.designsystem.JDialog
+import persona.core.designsystem.JDivider
 import persona.core.designsystem.JGroupItem
 import persona.core.designsystem.JRadio
 import persona.core.designsystem.JRow
 import persona.core.designsystem.JSegment
 import persona.core.designsystem.JSegmented
 import persona.core.designsystem.JSheet
+import persona.core.designsystem.JSwitch
 import persona.core.designsystem.JTextField
 import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.Tokens
+import persona.core.designsystem.stableAlpha
 import persona.core.designsystem.icons.PersonaIcons
 import persona.feature.assistant.R
 
+/** An older hub's retired `model_led` reads by its old name (Balanced); a newer hub's tier as it is. */
+@Suppress("DEPRECATION")
 @Composable
 internal fun orchestrationPolicyLabel(policy: OrchestrationPolicy): String = when (policy) {
     OrchestrationPolicy.Guided -> stringResource(R.string.assistant_settings_orchestration_policy_guided)
-    OrchestrationPolicy.ModelLed -> stringResource(R.string.assistant_settings_orchestration_policy_model_led)
     OrchestrationPolicy.Autonomous -> stringResource(R.string.assistant_settings_orchestration_policy_autonomous)
-    is OrchestrationPolicy.Unknown -> policy.wire
+    OrchestrationPolicy.ModelLed -> stringResource(R.string.assistant_settings_orchestration_policy_model_led)
+    else -> policy.wire
 }
 
+@Suppress("DEPRECATION")
 @Composable
 internal fun orchestrationPolicyDescription(policy: OrchestrationPolicy): String = when (policy) {
     OrchestrationPolicy.Guided -> stringResource(R.string.assistant_settings_orchestration_policy_desc_guided)
-    OrchestrationPolicy.ModelLed -> stringResource(R.string.assistant_settings_orchestration_policy_desc_model_led)
     OrchestrationPolicy.Autonomous -> stringResource(R.string.assistant_settings_orchestration_policy_desc_autonomous)
-    is OrchestrationPolicy.Unknown -> stringResource(R.string.assistant_settings_orchestration_policy_caption)
+    OrchestrationPolicy.ModelLed -> stringResource(R.string.assistant_settings_orchestration_policy_desc_model_led_legacy)
+    else -> stringResource(R.string.assistant_settings_orchestration_policy_caption)
 }
 
 @Composable
@@ -125,19 +140,47 @@ internal fun AssistantFollowUpBehaviorRow(
     }
 }
 
+/** The orchestration choices Settings offers: Conservative (`guided`, the default) and Autonomous (#29028). */
+internal val OrchestrationPolicyChoices: List<OrchestrationPolicy> = OrchestrationPolicy.OPTIONS
+
+/** The hub's `orchestration_policy_notice` after it moved a retired `model_led` to `guided`. */
+internal const val ModelLedRetiredNotice = "model_led_retired"
+
+/** Remembers on this device that the owner has read the one-time notice that Balanced was retired. */
+internal class OrchestrationNoticeSeen(context: Context) {
+    private val prefs = context.applicationContext.getSharedPreferences("persona-assistant", Context.MODE_PRIVATE)
+    fun seen(notice: String): Boolean = prefs.getBoolean(KEY_PREFIX + notice, false)
+    fun markSeen(notice: String) = prefs.edit().putBoolean(KEY_PREFIX + notice, true).apply()
+
+    private companion object {
+        const val KEY_PREFIX = "orchestration_policy_notice."
+    }
+}
+
 /**
- * Three-tier task orchestration policy segmented control (Conservative / Balanced / Autonomous),
+ * Two-choice task orchestration policy segmented control (Conservative / Autonomous),
  * rendered natively across Glass, Brief, and Board via [JSegmented] inside a [JCard].
- * Shown only when the hub reports `orchestration_policy`; unknown future values stay visible without coercion.
+ * Shown only when the hub reports `orchestration_policy`. A value this app does not offer (an older hub's `model_led`,
+ * shown by its old name, or a newer hub's tier, shown as it is) selects no segment; either choice switches it in one tap
+ * (Autonomous still asks first). [notice] is the hub's one-time `orchestration_policy_notice`, shown until the owner taps
+ * Got it. [slims] are the prompt slimming switches the hub reports, drawn inside the same card under a divider (a group
+ * of their own would draw the Glass group's top edge right under the card, which reads as a stray line in dark mode).
  */
 @Composable
 internal fun AssistantOrchestrationPolicyCard(
     policy: OrchestrationPolicy,
     enabled: Boolean,
     onPick: (OrchestrationPolicy) -> Unit,
+    notice: String? = null,
+    slims: List<Pair<PromptSlimSwitch, Boolean>> = emptyList(),
+    onSlim: (PromptSlimSwitch, Boolean) -> Unit = { _, _ -> },
 ) {
-    val options = OrchestrationPolicy.OPTIONS
+    val options = OrchestrationPolicyChoices
     val selected = options.indexOf(policy)
+    val current = orchestrationPolicyLabel(policy).takeIf { policy !in options }
+    val context = LocalContext.current
+    val seen = remember(context) { OrchestrationNoticeSeen(context) }
+    var showNotice by remember(notice) { mutableStateOf(notice == ModelLedRetiredNotice && !seen.seen(notice)) }
     JCard(Modifier.testTag("assistant-orchestration-policy")) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -149,9 +192,10 @@ internal fun AssistantOrchestrationPolicyCard(
                 style = PersonaTheme.type.label,
                 color = PersonaTheme.palette.ink,
             )
-            if (policy is OrchestrationPolicy.Unknown) {
+            if (current != null) {
                 Text(
-                    policy.wire,
+                    current,
+                    modifier = Modifier.testTag("assistant-orchestration-policy-current"),
                     style = PersonaTheme.type.caption,
                     color = PersonaTheme.palette.ink3,
                 )
@@ -174,6 +218,99 @@ internal fun AssistantOrchestrationPolicyCard(
             style = PersonaTheme.type.caption,
             color = PersonaTheme.palette.ink2,
         )
+        if (showNotice && notice != null) {
+            Spacer(Modifier.height(Tokens.Space.m))
+            Column(Modifier.fillMaxWidth().testTag("assistant-orchestration-policy-notice")) {
+                Text(
+                    stringResource(R.string.assistant_settings_orchestration_policy_model_led_retired),
+                    style = PersonaTheme.type.caption,
+                    color = PersonaTheme.palette.ink,
+                )
+                JButton(
+                    stringResource(R.string.assistant_settings_orchestration_policy_notice_dismiss),
+                    {
+                        seen.markSeen(notice)
+                        showNotice = false
+                    },
+                    Modifier.padding(top = Tokens.Space.s).testTag("assistant-orchestration-policy-notice-dismiss"),
+                    kind = JButtonKind.Secondary,
+                    size = JButtonSize.Small,
+                )
+            }
+        }
+        val autonomous = policy == OrchestrationPolicy.Autonomous
+        slims.forEach { (switch, value) ->
+            JDivider(Modifier.padding(vertical = Tokens.Space.s))
+            AssistantPromptSlimRow(switch, value, autonomous, enabled) { on -> onSlim(switch, on) }
+        }
+    }
+}
+
+/** The three prompt slimming switches under the orchestration card, each a separate hub setting. */
+internal enum class PromptSlimSwitch(val tag: String, val title: Int, val hint: Int) {
+    RuntimeSlim("assistant-prompt-runtime-slim", R.string.assistant_settings_prompt_runtime_slim, R.string.assistant_settings_prompt_runtime_slim_hint),
+    ContextDedup("assistant-prompt-context-dedup", R.string.assistant_settings_prompt_context_dedup, R.string.assistant_settings_prompt_context_dedup_hint),
+    WorkerSlim("assistant-prompt-worker-slim", R.string.assistant_settings_prompt_worker_slim, R.string.assistant_settings_prompt_worker_slim_hint);
+
+    /** The value the hub reported, or null on an older hub (the row is hidden). */
+    fun value(config: AssistantConfig): Boolean? = when (this) {
+        RuntimeSlim -> config.promptRuntimeSlim
+        ContextDedup -> config.promptContextDedup
+        WorkerSlim -> config.promptWorkerSlim
+    }
+
+    /** A sparse update that writes only this switch. */
+    fun update(on: Boolean): AssistantConfigUpdate = when (this) {
+        RuntimeSlim -> AssistantConfigUpdate(promptRuntimeSlim = on)
+        ContextDedup -> AssistantConfigUpdate(promptContextDedup = on)
+        WorkerSlim -> AssistantConfigUpdate(promptWorkerSlim = on)
+    }
+
+    fun with(config: AssistantConfig, on: Boolean?): AssistantConfig = when (this) {
+        RuntimeSlim -> config.copy(promptRuntimeSlim = on)
+        ContextDedup -> config.copy(promptContextDedup = on)
+        WorkerSlim -> config.copy(promptWorkerSlim = on)
+    }
+}
+
+/**
+ * Whether a prompt slimming switch is read-only: under Autonomous, when the hub reports it on. A hub from #29028 on
+ * reports all three on there (the tier turns them on without rewriting what is saved). A hub before it lets the saved
+ * value win under Autonomous and may report one off: that switch stays editable, because there what is saved applies.
+ */
+internal fun promptSlimLocked(autonomous: Boolean, value: Boolean): Boolean = autonomous && value
+
+/**
+ * One prompt slimming switch, a row inside the orchestration card. It shows the value the hub reports; when
+ * [promptSlimLocked] it reads "On with Autonomous" and a tap writes nothing, otherwise a tap toggles it.
+ */
+@Composable
+internal fun AssistantPromptSlimRow(
+    switch: PromptSlimSwitch,
+    value: Boolean,
+    autonomous: Boolean,
+    enabled: Boolean,
+    onToggle: (Boolean) -> Unit,
+) {
+    val locked = promptSlimLocked(autonomous, value)
+    val active = enabled && !locked
+    Row(
+        Modifier.fillMaxWidth().testTag(switch.tag)
+            .toggleable(value = value, enabled = active, role = Role.Switch, onValueChange = { if (!locked) onToggle(it) })
+            .stableAlpha(if (active) 1f else 0.45f)
+            .padding(vertical = Tokens.Space.xs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(stringResource(switch.title), style = PersonaTheme.type.body, color = PersonaTheme.palette.ink)
+            Text(
+                stringResource(if (locked) R.string.assistant_settings_prompt_slim_with_autonomous else switch.hint),
+                style = PersonaTheme.type.caption,
+                color = PersonaTheme.palette.ink2,
+            )
+        }
+        Spacer(Modifier.width(Tokens.Space.m))
+        JSwitch(value, null, enabled = active)
     }
 }
 

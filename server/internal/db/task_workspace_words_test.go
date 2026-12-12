@@ -91,6 +91,16 @@ func TestTaskWorkspaceWords(t *testing.T) {
 	if tasks, err := d.TriageTasks(ctx, span, 2); err != nil || !slices.Equal(ids(tasks), []string{"todo_later", "todo_docs"}) {
 		t.Fatalf("at most limit, the most recently updated first: %v %v", ids(tasks), err)
 	}
+	// One direction's tasks, for a line from a session filed under it (#29256).
+	if _, err := d.pool.Exec(ctx, `UPDATE todos SET direction_id = 'dir-1' WHERE id IN ('todo_legacy', 'todo_done_during')`); err != nil {
+		t.Fatal(err)
+	}
+	span.Direction = "dir-1"
+	if tasks, err := d.TriageTasks(ctx, span, 10); err != nil || !slices.Equal(ids(tasks), []string{"todo_done_during", "todo_legacy"}) ||
+		tasks[0].DirectionID != "dir-1" {
+		t.Fatalf("the direction's tasks: %v %+v %v", ids(tasks), tasks, err)
+	}
+	span.Direction = ""
 
 	now := base.Add(time.Hour)
 	sorted := func(id int64, verdict string, link *TaskWordsLink, opened *TaskWordsOpened) error {

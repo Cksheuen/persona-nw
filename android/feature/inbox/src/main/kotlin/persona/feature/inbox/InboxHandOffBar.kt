@@ -84,6 +84,7 @@ internal fun InboxHandOffBar(
     onDraftReply: (() -> Unit)?,
     onOpen: (HandOffDestination) -> Unit,
     modifier: Modifier = Modifier,
+    offerHandOff: Boolean = true,
 ) {
     val state by model.state.collectAsStateWithLifecycle()
     val phase = state.phase
@@ -122,12 +123,13 @@ internal fun InboxHandOffBar(
         }
     }
 
-    if (!enabled && phase is HandOffBarPhase.Idle) return
+    val showComposer = enabled && (offerHandOff || state.input.isNotBlank() || phase !is HandOffBarPhase.Idle)
+    if (phase is HandOffBarPhase.Idle && (!enabled || !showComposer && onDraftReply == null)) return
     Column(modifier.fillMaxWidth().imePadding()) {
         Box(Modifier.fillMaxWidth().padding(horizontal = Tokens.Space.page), contentAlignment = Alignment.TopCenter) {
             if (toast.current == null) {
                 if (phase is HandOffBarPhase.Idle) {
-                    HandOffChips(model, onDraftReply, haptics)
+                    HandOffChips(model, onDraftReply, haptics, offerHandOff)
                 } else {
                     HandOffStatusRow(notice)
                 }
@@ -150,7 +152,7 @@ internal fun InboxHandOffBar(
                 )
             }
         }
-        if (enabled) {
+        if (showComposer) {
             ComposerFrame(
                 leading = {
                     HandOffTargetMenu(
@@ -192,6 +194,7 @@ private fun HandOffChips(
     model: InboxHandOffBarModel,
     onDraftReply: (() -> Unit)?,
     haptics: (Haptic) -> Unit,
+    offerHandOff: Boolean,
 ) {
     val resources = LocalResources.current
     val asks = handoffPresets(resources)
@@ -205,7 +208,7 @@ private fun HandOffChips(
         horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s),
     ) {
         chips.forEachIndexed { index, chip ->
-            JChip(
+            if (offerHandOff) JChip(
                 stringResource(chip.label),
                 modifier = Modifier.testTag("inbox-handoff-chip-${chip.tag}"),
                 icon = chip.icon,

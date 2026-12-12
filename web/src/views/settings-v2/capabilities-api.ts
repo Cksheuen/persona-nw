@@ -7,19 +7,28 @@ import { MANAGER_HEADER } from "../../lib/manager-choice";
 export type CapabilityUsageKind = "tool" | "mcp_server" | "skill" | "cli_tool";
 export type CapabilityPinMode = "default" | "pinned" | "folded";
 export type CapabilityVisibility = "allowed" | "disabled";
-export type CapabilityLoadingState = "eager" | "folded" | "excluded";
+export type CapabilityLoadingState = "eager" | "folded" | "excluded" | "aggregate";
 export type CapabilityRecommendation = "pin" | "fold" | "none";
 export type CapabilityWindow = "7d" | "30d";
 export type CapabilityScene = "all" | "main" | "ordinary" | "space" | "leader";
 
+const CAPABILITY_LOADING_REASONS = ["default", "required", "pinned", "folded", "budget", "locked", "visibility"] as const;
+export type CapabilityLoadingReason = (typeof CAPABILITY_LOADING_REASONS)[number];
+
+function knownLoadingReason(value: unknown): CapabilityLoadingReason | undefined {
+  return CAPABILITY_LOADING_REASONS.find((reason) => reason === value);
+}
+
 export const CAPABILITY_WINDOWS: readonly CapabilityWindow[] = ["7d", "30d"];
-export const CAPABILITY_SCENES: readonly CapabilityScene[] = ["all", "main", "ordinary", "space", "leader"];
+/** Editable scenes come first; all is the read-only overview and stays last. */
+export const CAPABILITY_SCENES: readonly CapabilityScene[] = ["main", "leader", "ordinary", "space", "all"];
 
 export interface CapabilityUsageCounts {
   calls_total: number;
   calls_direct: number;
   calls_folded: number;
   calls_error: number;
+  calls_discovered?: number;
   fold_rate: number;
   error_rate: number;
   avg_duration_ms: number;
@@ -39,7 +48,27 @@ export interface CapabilityUsageEntry extends CapabilityUsageCounts {
   description?: string;
   visibility?: CapabilityVisibility;
   visibility_disabled?: boolean; // Older hubs send only this key.
+  loading_reason?: CapabilityLoadingReason;
 }
+
+export interface CapabilityBudgetProjection {
+  source: "reference" | "session";
+  unit: "weighted_bytes";
+  profiles: {
+    client: "antigravity" | "claude_code" | "codex" | "unknown";
+    startup_budget_bytes: number;
+    discovery_budget_bytes: number;
+    eager_context_bytes: number;
+    discovery_spare_bytes: number;
+    last_advertised?: {
+      revision: string;
+      used_bytes: number;
+      promoted_count: number;
+      remaining_bytes: number;
+    };
+  }[];
+}
+
 
 export interface CapabilityUsage {
   window: CapabilityWindow | string;
@@ -51,6 +80,17 @@ export interface CapabilityUsage {
   recommended_budget_bytes: number;
   totals: CapabilityUsageCounts;
   items: CapabilityUsageEntry[];
+  budget_projection?: CapabilityBudgetProjection;
+}
+
+export type ToolSurfaceMode = "legacy" | "compact";
+
+export interface ToolSurfaceConfig {
+  configured_mode: ToolSurfaceMode;
+  effective_mode: ToolSurfaceMode;
+  source: "default" | "settings" | "manager_file" | "load_all_tools";
+  file_mode?: ToolSurfaceMode;
+  includes_directions?: boolean;
 }
 
 export interface CapabilityPin {
@@ -185,6 +225,12 @@ export interface CLICapabilities {
   mcp_servers: LocalMCPServer[];
   config_files: CLIConfigFile[];
   pinned_skill_summaries?: PinnedSkillSummaries;
+  write_boundary?: CLIWriteBoundary;
+}
+
+export interface CLIWriteBoundary {
+  mode: "off" | "confirm" | "enforce";
+  os_sandbox: boolean;
 }
 
 export interface CapabilityToolBytes {
@@ -193,6 +239,7 @@ export interface CapabilityToolBytes {
   schema_bytes: number;
   schema_description_bytes: number;
   schema_structure_bytes: number;
+  declaration_overhead_bytes?: number;
 }
 
 export interface CapabilityToolProperty {
@@ -212,6 +259,7 @@ export interface CapabilityToolInspection {
   effective_state: CapabilityLoadingState;
   pin_override: CapabilityPinMode;
   sensitive_locked: boolean;
+  loading_reason?: CapabilityLoadingReason;
   description: string;
   input_schema: string;
   breakdown: CapabilityToolBytes;
@@ -258,7 +306,7 @@ export type SkillInspectParams =
     };
 
 export interface ToolByteBreakdownSegment {
-  key: "description" | "schema_description" | "schema_structure";
+  key: "description" | "schema_description" | "schema_structure" | "declaration_overhead";
   bytes: number;
   percent: number;
   widthPercent: number;
@@ -294,6 +342,24 @@ export function isSensitiveLockedError(err: unknown): boolean {
   return err.status === 422 && (err.body?.code === "sensitive_tool_locked" || true);
 }
 
+const TOOL_SURFACE_PATH = "/assistant/capabilities/tool-surface";
+
+export function getToolSurface(manager: string, signal: AbortSignal): Promise<ToolSurfaceConfig> {
+  return api<ToolSurfaceConfig>(TOOL_SURFACE_PATH, { signal, headers: scopedHeaders(manager) });
+}
+
+export function putToolSurface(
+  manager: string,
+  mode: ToolSurfaceMode,
+  expectedMode: ToolSurfaceMode,
+): Promise<ToolSurfaceConfig> {
+  return api<ToolSurfaceConfig>(TOOL_SURFACE_PATH, {
+    method: "PUT",
+    headers: scopedHeaders(manager),
+    json: { mode, expected_mode: expectedMode },
+  });
+}
+
 export async function getCapabilityUsage(
   manager: string,
   params: { window: CapabilityWindow; scene: CapabilityScene },
@@ -304,10 +370,15 @@ export async function getCapabilityUsage(
     signal,
     headers: scopedHeaders(manager),
   });
+  const projection = res?.budget_projection;
   return {
     ...res,
+    budget_projection: projection?.unit === "weighted_bytes"
+      && (projection.source === "reference" || projection.source === "session")
+      && Array.isArray(projection.profiles) ? projection : undefined,
     items: Array.isArray(res?.items) ? res.items.map((entry) => ({
       ...entry,
+      loading_reason: knownLoadingReason(entry.loading_reason),
       visibility: "visibility" in entry
         ? (entry.visibility === "allowed" || entry.visibility === "disabled" ? entry.visibility : undefined)
         : entry.visibility_disabled === undefined ? undefined : entry.visibility_disabled ? "disabled" : "allowed",
@@ -414,6 +485,7 @@ export async function getCLICapabilities(
     signal,
     headers: scopedHeaders(manager),
   });
+  const boundary = res?.write_boundary;
   return {
     ...res,
     tools: Array.isArray(res?.tools) ? res.tools : [],
@@ -421,6 +493,8 @@ export async function getCLICapabilities(
       ? res.mcp_servers.map((s) => ({ ...s, env_keys: Array.isArray(s.env_keys) ? s.env_keys : [] }))
       : [],
     config_files: Array.isArray(res?.config_files) ? res.config_files : [],
+    write_boundary: boundary && (boundary.mode === "off" || boundary.mode === "confirm" || boundary.mode === "enforce")
+      ? boundary : undefined,
     pinned_skill_summaries: res?.pinned_skill_summaries
       ? {
           ...res.pinned_skill_summaries,
@@ -455,15 +529,17 @@ export async function inspectToolCapability(
         bytes: nonNegativeInt(p?.bytes),
       }))
     : [];
+  const fallbackState: CapabilityLoadingState = params.scene === "all" ? "aggregate" : "folded";
   return {
     kind: "tool",
     name: typeof res?.name === "string" && res.name ? res.name : params.name,
     source: typeof res?.source === "string" ? res.source : "",
     loading_scene: typeof res?.loading_scene === "string" ? res.loading_scene : (params.scene || "main"),
-    default_state: res?.default_state ?? "folded",
-    effective_state: res?.effective_state ?? "folded",
+    default_state: res?.default_state ?? fallbackState,
+    effective_state: res?.effective_state ?? fallbackState,
     pin_override: res?.pin_override ?? "default",
     sensitive_locked: Boolean(res?.sensitive_locked),
+    loading_reason: knownLoadingReason(res?.loading_reason),
     description: typeof res?.description === "string" ? res.description : "",
     input_schema: typeof res?.input_schema === "string" ? res.input_schema : "",
     breakdown: {
@@ -472,6 +548,7 @@ export async function inspectToolCapability(
       schema_bytes: nonNegativeInt(rawBreakdown?.schema_bytes),
       schema_description_bytes: nonNegativeInt(rawBreakdown?.schema_description_bytes),
       schema_structure_bytes: nonNegativeInt(rawBreakdown?.schema_structure_bytes),
+      declaration_overhead_bytes: nonNegativeInt(rawBreakdown?.declaration_overhead_bytes) || undefined,
     },
     properties: sortToolPropertiesByBytes(properties),
   };
@@ -535,12 +612,14 @@ export function computeToolByteBreakdown(breakdown: CapabilityToolBytes): ToolBy
   const desc = nonNegativeInt(breakdown.description_bytes);
   const schemaDesc = nonNegativeInt(breakdown.schema_description_bytes);
   const schemaStruct = nonNegativeInt(breakdown.schema_structure_bytes);
-  const sum = desc + schemaDesc + schemaStruct;
+  const overhead = nonNegativeInt(breakdown.declaration_overhead_bytes);
+  const sum = desc + schemaDesc + schemaStruct + overhead;
   const raw: Array<{ key: ToolByteBreakdownSegment["key"]; bytes: number }> = [
     { key: "description", bytes: desc },
     { key: "schema_description", bytes: schemaDesc },
     { key: "schema_structure", bytes: schemaStruct },
   ];
+  if (overhead > 0) raw.push({ key: "declaration_overhead", bytes: overhead });
   if (sum <= 0) {
     return raw.map((item) => ({ ...item, percent: 0, widthPercent: 0 }));
   }
@@ -554,19 +633,21 @@ export function computeToolByteBreakdown(breakdown: CapabilityToolBytes): ToolBy
   });
 }
 
-/** Map a Capabilities scene selector to the backend ToolVisibility role (matching server tooltelemetry/catalog.go). */
-export function sceneToVisibilityRole(scene: CapabilityScene, loadingScene?: string): ToolVisibilityRole {
-  const effective = scene === "all" ? (loadingScene || "main") : scene;
-  switch (effective) {
+/**
+ * Map an editable Capabilities scene to the backend ToolVisibility role (matching server
+ * tooltelemetry/catalog.go). The read-only all-scenes overview has no role and never writes.
+ */
+export function sceneToVisibilityRole(scene: CapabilityScene): ToolVisibilityRole | undefined {
+  switch (scene) {
     case "space":
     case "ordinary":
       return "ordinary";
     case "leader":
       return "leader";
-    case "background":
-      return "background";
-    default:
+    case "main":
       return "main";
+    case "all":
+      return undefined;
   }
 }
 

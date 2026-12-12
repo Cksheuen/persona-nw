@@ -69,11 +69,12 @@ export class KiroAcp {
         disconnect()
       }
     })
-    child.stdin.on('error', () => {
+    this.fail = () => {
       this.writeFailed = true
       void this.stop().catch(disconnect)
-    })
-    child.stdout.on('error', () => {})
+    }
+    child.stdin.on('error', this.fail)
+    child.stdout.on('error', this.fail)
     child.stderr.on('error', () => {})
     lines.on('error', () => {})
     lines.on('line', (line) => {
@@ -115,13 +116,17 @@ export class KiroAcp {
 
   write(message, onFailure) {
     if (!this.writable) return false
-    const line = JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n'
-    this.child.stdin.write(line, (error) => {
-      if (!error) return
-      this.writeFailed = true
-      onFailure?.(new Error('Kiro ACP disconnected'))
-    })
-    return true
+    try {
+      this.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n', (error) => {
+        if (!error) return
+        this.fail()
+        onFailure?.(new Error('Kiro ACP disconnected'))
+      })
+      return true
+    } catch {
+      this.fail()
+      return false
+    }
   }
 
   notify(method, params) {
@@ -145,11 +150,7 @@ export class KiroAcp {
           ? fail(Object.assign(new Error(`Kiro ACP ${method} failed (${Number(msg.error.code) || 'unknown'})`), { rpc: msg.error }))
           : finish(resolve, msg.result),
       })
-      try {
-        if (!this.write({ id, method, params }, fail)) fail(new Error('Kiro ACP disconnected'))
-      } catch (error) {
-        fail(error)
-      }
+      if (!this.write({ id, method, params }, fail)) fail(new Error('Kiro ACP disconnected'))
     })
   }
 

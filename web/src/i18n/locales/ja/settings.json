@@ -233,5 +233,9 @@
   "keep_seen_unread_saving": "未確認リストの設定を保存中…",
   "hide_agent_introduced_unread": "エージェント開始セッションの未読通知を抑える",
   "hide_agent_introduced_unread_hint": "エージェント（Codex、Antigravity、Claude、Persona）が開始したセッションの完了通知を省略し、既定で「未読」から非表示にします。承認や質問、エラーはそのまま通知されます。デバイス間で同期されます。",
-  "hide_agent_introduced_unread_saving": "未読フィルター設定を保存中…"
+  "hide_agent_introduced_unread_saving": "未読フィルター設定を保存中…",
+  "cursor_default_permission_mode_title": "権限設定",
+  "cursor_default_permission_mode_label": "デフォルトの権限モード",
+  "cursor_default_permission_mode_hint": "権限モードを明示せずに新しい Cursor セッションを開始するときに適用されます。既存セッションは再開時に元のモードを維持します。",
+  "cursor_default_permission_mode_saved": "Cursor のデフォルト権限モードを保存しました"
 }

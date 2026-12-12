@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.res.Resources
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.io.File
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import persona.core.contracts.DetectedEngine
@@ -18,8 +19,11 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonObject
 import persona.core.contracts.JsonCodec
 import org.junit.Assert.*
 import org.junit.Test
@@ -355,6 +359,28 @@ class ModelConfigurationStateTest {
     private val chat = ModelPurpose("assistant", "Persona 对话", "对话与 Agent", effective = ModelBinding("launcher.claude", "model-chat", "high"))
     private val triage = ModelPurpose("inbox.triage", "分拣与摘要", "收件箱", kind = "api", effective = ModelBinding("api.fast"), status = "供应商离线")
     private val catalog = ModelCatalog(listOf(agent, chat, triage, ModelPurpose("misc", "其他用途")), providers)
+
+    @Test fun modelInheritanceFixturesPreserveLegacyGrouping() {
+        val fixture = Json.parseToJsonElement(
+            File(System.getProperty("persona.repo.root"), "spec/fixtures/model-inheritance/catalogs.json").readText()
+        ).jsonObject
+        val legacy = JsonCodec.decodeFromJsonElement<ModelCatalog>(fixture.getValue("legacy"))
+        val optedIn = JsonCodec.decodeFromJsonElement<ModelCatalog>(fixture.getValue("inheritance"))
+        fun grouped(catalog: ModelCatalog) = modelPurposeGroups(res, catalog.purposes, catalog.providers, "")
+            .map { (group, purposes) -> group to purposes.map { it.id } }
+        val expected = listOf(
+            "Default models" to listOf("assistant", "agent.new", "kb", "inbox.triage", "agent.delegate", "translate"),
+            "Agents" to listOf("inbox.agent", "lark.agent", "review.code", "review.plan"),
+            "Main chat" to listOf("assistant.supervise", "meeting.room", "assistant.main"),
+            "Processing" to listOf("meeting.minutes"),
+            "Extensions" to listOf("extension.stored-example"),
+        )
+        assertEquals(expected, grouped(legacy))
+        assertEquals(expected, grouped(optedIn.copy(purposes = optedIn.purposes.take(legacy.purposes.size))))
+        val rows = legacy.purposes.associateBy { it.id }
+        assertTrue(agentsOverride(rows.getValue("inbox.agent")))
+        assertTrue(larkFollowsConversationDefaults(rows.getValue("lark.agent")))
+    }
 
     @Test fun groupsKeepTheHubsOrderAndSearchNamesGroupsIdsAndModels() {
         assertEquals(listOf("对话与 Agent", "收件箱", "其他"), modelPurposeGroups(res, catalog.purposes, providers, "").map { it.first })

@@ -47,6 +47,16 @@ import { NARROW_QUERY, returnFocus, useMedia } from "../ui/overlay";
 import { PanelHeader } from "../ui/PanelHeader";
 import { TONE_BG, TONE_TEXT } from "./UsageBars";
 import { UsageUnconnectedLoader } from "./UsageUnconnectedLoader";
+import { usePublicUIPlacements } from "../lib/ui-placements-client";
+import {
+  projectUsagePopover,
+  USAGE_PINNED_BAR,
+  USAGE_REFRESH,
+  USAGE_RESET_TIMELINE,
+  USAGE_SCALE_TOGGLE,
+  USAGE_UNCONNECTED,
+  USAGE_VIEW_TOGGLE,
+} from "./usage-popover-placements";
 import "./usage-popover.css";
 
 const percent = (p: number) => Math.min(100, Math.max(0, p));
@@ -670,6 +680,11 @@ export function UsagePopover({
   useUsageAlertAt(); // the bars' tones follow the alert level (lib/sidebar-usage.ts)
   const dialogRef = useRef<HTMLDivElement>(null);
   const narrow = useMedia(NARROW_QUERY);
+  const publicPlacements = usePublicUIPlacements();
+  const usagePlacement = useMemo(
+    () => projectUsagePopover(publicPlacements, narrow ? "compact" : "regular"),
+    [publicPlacements, narrow],
+  );
   const close = useCallback(() => onClose?.(), [onClose]);
   // On a narrow screen Back closes the popover before the drawer under it (lib/back-close.ts).
   useCloseOnBack(open, close, narrow);
@@ -850,7 +865,7 @@ export function UsagePopover({
       vv?.removeEventListener("resize", onResize);
       ro?.disconnect();
     };
-  }, [phase, recompute, accounts.length, unconnected.length, pinnedIds.length, effectiveViewMode, timelineOpen, unconnectedOpen]);
+  }, [phase, recompute, accounts.length, unconnected.length, pinnedIds.length, effectiveViewMode, timelineOpen, unconnectedOpen, usagePlacement]);
 
   useLayoutEffect(() => {
     if (phase === "open") updateScrollEdges(layout.availH);
@@ -929,21 +944,30 @@ export function UsagePopover({
                     )}
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
-                    {refreshable && (
-                      <span data-usage-refresh className="shrink-0">
-                        <IconButton icon="retry" size={24} iconSize={13} label={tr("usage.refresh_now")} active={refreshStatus === "loading"} onClick={refreshNow} />
-                      </span>
-                    )}
-                    {!flushCards && hasAnyScaleData && (
-                      <UsageScaleToggle scale={percentScale} onPick={pickPercentScale} />
-                    )}
-                    <UsageViewToggle viewMode={viewMode} onPick={pickViewMode} />
+                    {usagePlacement.headerActionOrder.map((id) => {
+                      if (id === USAGE_REFRESH) {
+                        return refreshable ? (
+                          <span key={id} data-usage-refresh data-ui-placement={id} className="shrink-0">
+                            <IconButton icon="retry" size={24} iconSize={13} label={tr("usage.refresh_now")} active={refreshStatus === "loading"} onClick={refreshNow} />
+                          </span>
+                        ) : null;
+                      }
+                      if (id === USAGE_SCALE_TOGGLE) {
+                        return !flushCards && hasAnyScaleData ? (
+                          <UsageScaleToggle key={id} placementId={id} scale={percentScale} onPick={pickPercentScale} />
+                        ) : null;
+                      }
+                      if (id === USAGE_VIEW_TOGGLE) {
+                        return <UsageViewToggle key={id} placementId={id} viewMode={viewMode} onPick={pickViewMode} />;
+                      }
+                      return null;
+                    })}
                     {fitAnchor && onClose && (
                       <IconButton icon="x" size={24} iconSize={13} label={tr("ui-atoms.close")} onClick={close} />
                     )}
                   </div>
                 </div>
-                {flushCards && (hasAnyWindows || hasAnyScaleData) && (
+                {flushCards && (hasAnyWindows || (usagePlacement.showScaleToggle && hasAnyScaleData)) && (
                   <div className="flex items-center justify-between gap-2">
                     {hasAnyWindows ? (
                       <p data-usage-sort-subtitle className="min-w-0 flex-1 truncate text-submeta text-ink-3" title={sortSubtitle}>
@@ -952,7 +976,9 @@ export function UsagePopover({
                     ) : (
                       <span className="flex-1" />
                     )}
-                    {hasAnyScaleData && <UsageScaleToggle scale={percentScale} onPick={pickPercentScale} />}
+                    {usagePlacement.showScaleToggle && hasAnyScaleData && (
+                      <UsageScaleToggle placementId={USAGE_SCALE_TOGGLE} scale={percentScale} onPick={pickPercentScale} />
+                    )}
                   </div>
                 )}
               </header>
@@ -967,8 +993,8 @@ export function UsagePopover({
                 )}
               </header>
             ) : null}
-            {pinnedIds.length > 0 && (accounts.length > 0 || unconnected.length > 0) && (
-              <div data-usage-pinned-bar className="usage-popover-span usage-popover-pinned flex items-center justify-between gap-2 border-b border-line pb-2 text-submeta">
+            {usagePlacement.showPinnedBar && pinnedIds.length > 0 && (accounts.length > 0 || unconnected.length > 0) && (
+              <div data-usage-pinned-bar data-ui-placement={USAGE_PINNED_BAR} className="usage-popover-span usage-popover-pinned flex items-center justify-between gap-2 border-b border-line pb-2 text-submeta">
                 <span className="min-w-0 truncate text-ink-3">
                   {livePinnedCount > 0 ? tr("usage.pinned_summary", { count: livePinnedCount }) : tr("usage.pinned_fallback")}
                 </span>
@@ -994,10 +1020,14 @@ export function UsagePopover({
                 <ProviderCard key={g.provider} g={g} now={now} pinnedSet={pinnedSet} overlaps={overlaps} onEditAlias={editAlias} scale={percentScale} compact={flushCards} />
               ))
             )}
-            {(timelineRows.length > 0 || unconnected.length > 0) && (
+            {((usagePlacement.showResetTimeline && timelineRows.length > 0) || (usagePlacement.showUnconnected && unconnected.length > 0)) && (
               <div className={cx("usage-popover-span flex flex-col gap-0.5", accounts.length > 0 && "usage-popover-footer")}>
-                <UnifiedTimelineSection groups={groups} rows={timelineRows} open={timelineOpen} onToggle={toggleTimeline} now={now} compact={flushCards} />
-                <UnconnectedSection providers={unconnected} collapsible={accounts.length > 0} open={unconnectedOpen} onToggle={toggleUnconnected} onConnect={askAssistant} />
+                {usagePlacement.showResetTimeline && (
+                  <UnifiedTimelineSection groups={groups} rows={timelineRows} open={timelineOpen} onToggle={toggleTimeline} now={now} compact={flushCards} />
+                )}
+                {usagePlacement.showUnconnected && (
+                  <UnconnectedSection providers={unconnected} collapsible={accounts.length > 0} open={unconnectedOpen} onToggle={toggleUnconnected} onConnect={askAssistant} />
+                )}
               </div>
             )}
             {accounts.length > 0 && (
@@ -1028,12 +1058,13 @@ export function UsagePopover({
 
 const EMPTY_PANEL_UNCONNECTED: readonly UnconnectedProvider[] = [];
 
-function UsageScaleToggle({ scale, onPick }: { scale: UsagePercentScale; onPick: (scale: UsagePercentScale) => void }) {
+function UsageScaleToggle({ scale, onPick, placementId }: { scale: UsagePercentScale; onPick: (scale: UsagePercentScale) => void; placementId?: string }) {
   return (
     <div
       role="group"
       aria-label={tr("usage.scale_label")}
       data-usage-scale-toggle
+      data-ui-placement={placementId}
       className="inline-flex shrink-0 items-center rounded-control border border-line bg-inset p-0.5 text-submeta"
     >
       {(["remaining", "used"] as const).map((mode) => {
@@ -1058,12 +1089,13 @@ function UsageScaleToggle({ scale, onPick }: { scale: UsagePercentScale; onPick:
   );
 }
 
-function UsageViewToggle({ viewMode, onPick }: { viewMode: UsageViewMode; onPick: (mode: UsageViewMode) => void }) {
+function UsageViewToggle({ viewMode, onPick, placementId }: { viewMode: UsageViewMode; onPick: (mode: UsageViewMode) => void; placementId?: string }) {
   return (
     <div
       role="group"
       aria-label={tr("usage.view_label")}
       data-usage-view-toggle
+      data-ui-placement={placementId}
       className="inline-flex shrink-0 items-center rounded-control border border-line bg-inset p-0.5 text-submeta"
     >
       {(["cards", "table"] as const).map((mode) => {
@@ -1238,6 +1270,12 @@ export function UsagePanel({
 
   const { accounts, detailsUnavailable, refreshStatus, refreshNow } = useUsageDialogDetails(given, true);
   useUsageAlertAt();
+  const narrow = useMedia(NARROW_QUERY);
+  const publicPlacements = usePublicUIPlacements();
+  const usagePlacement = useMemo(
+    () => projectUsagePopover(publicPlacements, narrow ? "compact" : "regular"),
+    [publicPlacements, narrow],
+  );
 
   const persistedViewMode = useUsageViewMode();
   const [localViewMode, setLocalViewMode] = useState<UsageViewMode | undefined>(defaultViewMode);
@@ -1314,13 +1352,26 @@ export function UsagePanel({
         const actions = (
           <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
             {(accounts.some((a) => canonicalUsageProvider(a.provider) === "antigravity") || unconnected.some((p) => canonicalUsageProvider(p.agent ?? "") === "antigravity" || canonicalUsageProvider(p.id) === "antigravity")) && <QuotaRecheckButton onCheck={queryAGYQuota} />}
-            {accounts.length > 0 && refreshable && (
-              <span data-usage-refresh className="shrink-0">
-                <IconButton icon="retry" size={24} iconSize={13} label={tr("usage.refresh_now")} active={refreshStatus === "loading"} onClick={refreshNow} />
-              </span>
-            )}
-            {hasAnyScaleData && <UsageScaleToggle scale={percentScale} onPick={pickPercentScale} />}
-            {accounts.length > 0 && <UsageViewToggle viewMode={viewMode} onPick={pickViewMode} />}
+            {usagePlacement.headerActionOrder.map((id) => {
+              if (id === USAGE_REFRESH) {
+                return accounts.length > 0 && refreshable ? (
+                  <span key={id} data-usage-refresh data-ui-placement={id} className="shrink-0">
+                    <IconButton icon="retry" size={24} iconSize={13} label={tr("usage.refresh_now")} active={refreshStatus === "loading"} onClick={refreshNow} />
+                  </span>
+                ) : null;
+              }
+              if (id === USAGE_SCALE_TOGGLE) {
+                return hasAnyScaleData ? (
+                  <UsageScaleToggle key={id} placementId={id} scale={percentScale} onPick={pickPercentScale} />
+                ) : null;
+              }
+              if (id === USAGE_VIEW_TOGGLE) {
+                return accounts.length > 0 ? (
+                  <UsageViewToggle key={id} placementId={id} viewMode={viewMode} onPick={pickViewMode} />
+                ) : null;
+              }
+              return null;
+            })}
           </div>
         );
         if (inPage) return <div className="flex items-center justify-end gap-1.5 pb-2">{actions}</div>;
@@ -1348,8 +1399,8 @@ export function UsagePanel({
               )}
             </div>
           )}
-          {pinnedIds.length > 0 && (accounts.length > 0 || unconnected.length > 0) && (
-            <div data-usage-pinned-bar className="flex items-center justify-between gap-2 border-b border-line pb-2 text-submeta">
+          {usagePlacement.showPinnedBar && pinnedIds.length > 0 && (accounts.length > 0 || unconnected.length > 0) && (
+            <div data-usage-pinned-bar data-ui-placement={USAGE_PINNED_BAR} className="flex items-center justify-between gap-2 border-b border-line pb-2 text-submeta">
               <span className="min-w-0 truncate text-ink-3">
                 {livePinnedCount > 0 ? tr("usage.pinned_summary", { count: livePinnedCount }) : tr("usage.pinned_fallback")}
               </span>
@@ -1377,10 +1428,14 @@ export function UsagePanel({
               ))}
             </div>
           ) : null}
-          {(timelineRows.length > 0 || unconnected.length > 0) && (
+          {((usagePlacement.showResetTimeline && timelineRows.length > 0) || (usagePlacement.showUnconnected && unconnected.length > 0)) && (
             <div className="flex flex-col gap-0.5">
-              <UnifiedTimelineSection groups={groups} rows={timelineRows} open={timelineOpen} onToggle={toggleTimeline} now={now} />
-              <UnconnectedSection providers={unconnected} collapsible={accounts.length > 0} open={unconnectedOpen} onToggle={toggleUnconnected} onConnect={askAssistant} />
+              {usagePlacement.showResetTimeline && (
+                <UnifiedTimelineSection groups={groups} rows={timelineRows} open={timelineOpen} onToggle={toggleTimeline} now={now} />
+              )}
+              {usagePlacement.showUnconnected && (
+                <UnconnectedSection providers={unconnected} collapsible={accounts.length > 0} open={unconnectedOpen} onToggle={toggleUnconnected} onConnect={askAssistant} />
+              )}
             </div>
           )}
         </div>
@@ -1710,7 +1765,7 @@ function AccountSection({
     );
   }
 
-  const hasSubMeta = from.length > 0 || showAge || Boolean(overlapWith || problem || a.headline?.trim() || a.notice?.trim());
+  const hasSubMeta = from.length > 0 || showAge || Boolean(a.account_label || overlapWith || problem || a.headline?.trim() || a.notice?.trim());
   return (
     <section
       aria-label={name}
@@ -1748,6 +1803,7 @@ function AccountSection({
               )}
             </div>
           )}
+          {a.account_label && <div data-usage-account-label className="truncate text-submeta text-ink-2" title={a.account_label}>{a.account_label}</div>}
           {(from.length > 0 || showAge) && (
             <div className="flex min-w-0 items-baseline justify-between gap-2 text-submeta text-ink-3">
               {from.length > 0 ? (
@@ -1951,6 +2007,7 @@ function UsageTable({
                           </div>
                         )}
                       </div>
+                      {a.account_label && <div data-usage-account-label className="truncate text-submeta text-ink-2" title={a.account_label}>{a.account_label}</div>}
                       {(plan || metaLine) && (
                         <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-submeta text-ink-3">
                           {plan && (
@@ -2248,7 +2305,7 @@ function UnifiedTimelineSection({
   if (!rows.length) return null;
   const next = nextTimelineReset(rows);
   return (
-    <div data-usage-timeline-section className="usage-popover-span">
+    <div data-usage-timeline-section data-ui-placement={USAGE_RESET_TIMELINE} className="usage-popover-span">
       <button
         type="button"
         data-usage-timeline-toggle
@@ -2344,10 +2401,10 @@ function UnconnectedSection({
     </div>
   );
 
-  if (!collapsible) return <div data-usage-unconnected-section className="usage-popover-span">{list}</div>;
+  if (!collapsible) return <div data-usage-unconnected-section data-ui-placement={USAGE_UNCONNECTED} className="usage-popover-span">{list}</div>;
 
   return (
-    <div data-usage-unconnected-section className="usage-popover-span">
+    <div data-usage-unconnected-section data-ui-placement={USAGE_UNCONNECTED} className="usage-popover-span">
       <button
         type="button"
         data-usage-unconnected-toggle
@@ -2459,6 +2516,7 @@ export function UnifiedTimeline({
                   <span aria-hidden data-timeline-provider-dot={r.provider} className="size-1.5 shrink-0 rounded-full" style={{ background: providerHue(r.provider) }} />
                   <span data-timeline-account-name className="min-w-0 truncate">{r.displayName}</span>
                 </span>
+                {r.account.account_label && <small data-usage-account-label className="truncate pl-3 text-ink-2" title={r.account.account_label}>{r.account.account_label}</small>}
                 {plan && <small className="truncate pl-3 text-ink-3">{plan}</small>}
               </span>
               <div className="relative z-[2] flex min-w-0 flex-col justify-center gap-0.5">

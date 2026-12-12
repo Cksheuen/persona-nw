@@ -251,6 +251,7 @@ export interface TasksKernelAgentRef {
   readonly agent?: string;
   readonly linked_at?: string;
   readonly released_at?: string;
+  readonly dismissed_at?: string;
   readonly start_error?: string;
 }
 
@@ -947,6 +948,7 @@ export function parseCoreTaskDetailResponse(
       agent: asStr(aObj, 'agent').trim() || undefined,
       linked_at: asStr(aObj, 'linked_at').trim() || undefined,
       released_at: asStr(aObj, 'released_at').trim() || undefined,
+      dismissed_at: asStr(aObj, 'dismissed_at').trim() || undefined,
       start_error: asStr(aObj, 'start_error').trim() || undefined
     });
   }
@@ -1971,11 +1973,16 @@ export function projectCoreTaskCriterion(item: TasksKernelCriterionItem): TasksK
   };
 }
 
+export function coreTaskLinkInHistory(agent: TasksKernelAgentRef, taskDone: boolean, phase: string): boolean {
+  if (agent.released_at || agent.dismissed_at || agent.start_error || phase === 'offline') return true;
+  return taskDone && phase !== 'working' && phase !== 'needs_you';
+}
+
 /** Whether any linked Agent is currently active (not yet released). */
 export function hasActiveCoreTaskAgent(agents: readonly TasksKernelAgentRef[]): boolean {
   for (let i = 0; i < agents.length; i++) {
     const a = agents[i];
-    if (!a.released_at && !a.start_error) return true;
+    if (!a.released_at && !a.dismissed_at && !a.start_error) return true;
   }
   return false;
 }

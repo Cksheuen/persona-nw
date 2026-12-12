@@ -85,8 +85,11 @@ describe("i18n catalogs under Vitest", () => {
       expect(child).toContain('t("chat-chatview.search_load_failed")');
       expect(child).not.toContain("chat-chatsearch.load_failed");
       const source = readFileSync(fileURLToPath(new URL("./src/views/chat/ChatView.tsx", import.meta.url)), "utf8");
+      // the header's Search entry is one of ChatView's placements since #29310
+      const placements = readFileSync(fileURLToPath(new URL("./src/views/chat/conversation-header-placements.ts", import.meta.url)), "utf8");
       expect(source).not.toContain("chat-chatsearch.");
-      for (const name of primary) expect(source).toContain(`chat-chatview.search_${name}`);
+      expect(placements).not.toContain("chat-chatsearch.");
+      for (const name of primary) expect(name === "menu" ? placements : source).toContain(`chat-chatview.search_${name}`);
     });
     it(`${lang}: client-startup holds what startup-namespaces.json lists, early and rest partition the remainder, excluding module strings`, async () => {
       const [whole, first, next, last, owned] = await Promise.all([client[key](), startup[key](), early[key](), rest[key](), modules[key]()]);

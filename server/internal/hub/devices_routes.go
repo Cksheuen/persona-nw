@@ -65,6 +65,18 @@ func (h *Hub) usageRoutesRelayed(api *http.ServeMux) {
 	}
 }
 
+// contentSearchRouteRelayed relays the cross-device session content search route (devicewire.ContentSearchRoutes,
+// #757 step 2 PR D) to the manager the request names, else the default — the same forwarding usageRoutesRelayed
+// uses, since the manager fans the question out to its own computers and merges their answers
+// (internal/devices content_search.go). 503 assistant_offline while it is away; a manager from before this PR
+// answers 404, which the apps take the same way (no private gate: unlike the usage dialog's account details, a
+// content search names no one device).
+func (h *Hub) contentSearchRouteRelayed(api *http.ServeMux) {
+	for _, pattern := range devicewire.ContentSearchRoutes {
+		api.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) { h.forwardAwaited(w, r, h.byRequest) })
+	}
+}
+
 // transferRoutesRelayed relays computer to computer file transfers (devicewire.TransferRoutes, docs/protocol/file-transfer.md)
 // to the manager that carries the computers: it reads one and writes the other over the connections it holds. A
 // POST goes to its source computer's manager, and both computers must be that manager's (a transfer between two
@@ -138,6 +150,10 @@ func (h *Hub) deviceRoutesRelayed(api *http.ServeMux) {
 			continue
 		}
 		api.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(pattern, "/agy-profiles") && !mayTrust(principalOf(r.Context())) {
+				writeErrCode(w, http.StatusForbidden, "forbidden", i18n.Err("hub-link_switch.forbidden"))
+				return
+			}
 			if pattern == devicewire.HeldOutboxRoute && !personSent(r.Context()) {
 				writeErrCode(w, http.StatusForbidden, proto.CodeReadOnly, i18n.Err("outbox.read_only"))
 				return

@@ -125,6 +125,8 @@ const fullAssistantProfile = {
   default_permission_mode: "default",
   readonly_mode: "sandbox",
   approval_mirror_main: true,
+  approval_inline_preview: true,
+  approval_inline_preview_max_chars: 8000,
   approval_plain_explain: true,
   owner_reply_approval: false,
   persistent_owner_action_cards: false,
@@ -581,13 +583,16 @@ describe("Settings v2 AutomationPage", () => {
     expect(puts.some((body) => body.stale_todo_brief_after_minutes === 0)).toBe(false);
   });
 
-  it("switches orchestration policy across three tiers with explicit autonomous confirmation and one-click downgrade", async () => {
+  it("switches orchestration policy between the two tiers with explicit autonomous confirmation and one-click downgrade", async () => {
     const puts: Record<string, unknown>[] = [];
     let currentPolicy = "guided";
+    const stored: Record<string, boolean> = { prompt_runtime_slim: false, prompt_context_dedup: false, prompt_worker_slim: true };
     installApiMock((_url, body) => {
       puts.push(body);
       if (typeof body.orchestration_policy === "string") currentPolicy = body.orchestration_policy;
-      return { ...fullAssistantProfile, ...body, orchestration_policy: currentPolicy };
+      for (const key of Object.keys(stored)) if (typeof body[key] === "boolean") stored[key] = body[key] as boolean;
+      const effective = Object.fromEntries(Object.entries(stored).map(([key, on]) => [key, on || currentPolicy === "autonomous"]));
+      return { ...fullAssistantProfile, ...body, orchestration_policy: currentPolicy, ...effective };
     });
 
     history.replaceState(null, "", "/settings?tab=automation");
@@ -604,6 +609,11 @@ describe("Settings v2 AutomationPage", () => {
     const seg = host.querySelector('[data-testid="orchestration-policy-segmented"]');
     expect(seg).not.toBeNull();
     expect(host.querySelector('[data-testid="orchestration-policy-guided"]')?.getAttribute("aria-checked")).toBe("true");
+    expect(host.querySelector('[data-testid="orchestration-policy-model_led"]')).toBeNull();
+
+    // The first read comes from a hub without the prompt options, so they stay hidden until a reply reports them.
+    const slim = (field: string) => host.querySelector<HTMLButtonElement>(`[data-prompt-slim="${field}"] [role="switch"]`);
+    expect(slim("prompt_runtime_slim")).toBeNull();
 
     // Clicking Autonomous opens confirmation dialog without writing yet.
     await act(async () => {
@@ -622,15 +632,29 @@ describe("Settings v2 AutomationPage", () => {
     expect(puts).toEqual([{ orchestration_policy: "autonomous", confirm_autonomous: true }]);
     expect(host.querySelector('[data-testid="orchestration-policy-autonomous"]')?.getAttribute("aria-checked")).toBe("true");
 
-    // Downgrading Autonomous -> Balanced works in one click with no confirmation dialog or bundle popup.
+    // Under Autonomous the three prompt options read on, are disabled, say why, and never write.
+    for (const field of ["prompt_runtime_slim", "prompt_context_dedup", "prompt_worker_slim"]) {
+      expect(slim(field)?.getAttribute("aria-checked")).toBe("true");
+      expect(slim(field)?.disabled).toBe(true);
+      expect(host.querySelector(`[data-prompt-slim="${field}"]`)?.textContent).toContain("On with Full autonomy");
+    }
+
+    // Downgrading Autonomous -> Default works in one click with no confirmation dialog.
     await act(async () => {
-      host.querySelector<HTMLButtonElement>('[data-testid="orchestration-policy-model_led"]')!.click();
+      host.querySelector<HTMLButtonElement>('[data-testid="orchestration-policy-guided"]')!.click();
     });
     await flush();
     expect(document.body.querySelector("[data-autonomous-confirm-dialog]")).toBeNull();
-    expect(document.body.querySelector("[data-model-led-bundle-dialog]")).toBeNull();
-    expect(puts.at(-1)).toEqual({ orchestration_policy: "model_led" });
-    expect(host.querySelector('[data-testid="orchestration-policy-model_led"]')?.getAttribute("aria-checked")).toBe("true");
+    expect(puts.at(-1)).toEqual({ orchestration_policy: "guided" });
+    expect(host.querySelector('[data-testid="orchestration-policy-guided"]')?.getAttribute("aria-checked")).toBe("true");
+
+    // Back under Default each option shows what is stored and toggles alone.
+    expect(["prompt_runtime_slim", "prompt_context_dedup", "prompt_worker_slim"].map((f) => slim(f)?.getAttribute("aria-checked"))).toEqual(["false", "false", "true"]);
+    await act(async () => slim("prompt_context_dedup")!.click());
+    await flush();
+    expect(puts.at(-1)).toEqual({ prompt_context_dedup: true });
+    expect(slim("prompt_context_dedup")?.getAttribute("aria-checked")).toBe("true");
+    expect(host.textContent).not.toContain("On with Full autonomy");
   });
 
   it.each([false, true])("always renders workspace preference and WorkspaceNaming in Core AutomationPage when task-workspace is %s", async (moduleActive) => {
@@ -1041,5 +1065,41 @@ describe("Settings v2 PermissionsPage", () => {
     });
     await flush();
     expect(puts).toContainEqual({ readonly_mode: "prompt" });
+
+    // Inline message preview max chars validates range and saves valid value via PUT /assistant
+    const maxCharsInput = host.querySelector<HTMLInputElement>('[data-settings-row="approval-inline-preview-max-chars"] input')!;
+    expect(maxCharsInput.value).toBe("8000");
+
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(maxCharsInput, "50");
+      maxCharsInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      maxCharsInput.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+    });
+    expect(host.querySelector('[data-settings-row="approval-inline-preview-max-chars"] [role="alert"]')?.textContent)
+      .toContain(t("settings-assistantsettings.approval_inline_preview_max_chars_invalid"));
+    expect(puts.some((p) => "approval_inline_preview_max_chars" in p)).toBe(false);
+
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(maxCharsInput, "4000");
+      maxCharsInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      maxCharsInput.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+    });
+    await flush();
+    expect(puts).toContainEqual({ approval_inline_preview_max_chars: 4000 });
+
+    // Toggling inline preview off hides max-chars input and persists PUT /assistant
+    const previewSwitch = host.querySelector<HTMLButtonElement>('[data-settings-row="approval-inline-preview"] [role="switch"]')!;
+    await act(async () => {
+      previewSwitch.click();
+    });
+    await flush();
+    expect(puts).toContainEqual({ approval_inline_preview: false });
+    expect(host.querySelector('[data-settings-row="approval-inline-preview-max-chars"]')).toBeNull();
   });
 });

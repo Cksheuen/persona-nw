@@ -272,7 +272,7 @@ func NewRollbackHooks(
 type Engine struct {
 	mu           sync.Mutex
 	inFlight     map[assistantwire.AutonomousAuditID]bool
-	extDataTurns map[string]externalDataMark
+	extDataTurns map[externalDataKey]externalDataMark
 	nowFn        func() time.Time
 	idFn         func() assistantwire.AutonomousAuditID
 }
@@ -281,7 +281,7 @@ type Engine struct {
 func NewEngine() *Engine {
 	return &Engine{
 		inFlight:     map[assistantwire.AutonomousAuditID]bool{},
-		extDataTurns: map[string]externalDataMark{},
+		extDataTurns: map[externalDataKey]externalDataMark{},
 	}
 }
 

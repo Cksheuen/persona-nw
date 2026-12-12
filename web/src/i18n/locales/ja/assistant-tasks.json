@@ -79,6 +79,7 @@
   "plan_waiting": "開始を待っています",
   "progress_steps": "ステップ {value}/{total}",
   "progress_subtasks": "サブタスク {value}/{total}",
+  "progress_done": "{value}/{total} 完了",
   "tray_not_started": "未着手 · {count}",
   "progress_stopped": "止まったまま未完了",
   "progress_stopped_reason": "止まったまま未完了 · {reason}",

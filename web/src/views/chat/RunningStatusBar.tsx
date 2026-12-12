@@ -24,7 +24,7 @@ import type { RunStep } from "../../lib/run-step";
 import { useStore } from "../../lib/store";
 import { formatTokens } from "../../lib/tokens";
 import { timeOrNaN } from "../../lib/times";
-import type { SessionLive } from "../../lib/types";
+import type { Item, SessionLive } from "../../lib/types";
 import { TICKING_DURATION, workDuration } from "../../lib/work-groups";
 import { workflowCounts, type BackgroundLine, type WaitLine } from "../../lib/workflows";
 import { stalledText } from "../../lib/background-work";
@@ -39,19 +39,20 @@ import { statusWords } from "./running-status-words";
 import { formatBackgroundWhat } from "./background-what";
 export { statusWords, formatBackgroundWhat };
 
-// The speed (its history, the button and its card) loads once an Agent's turn runs, off the chat's first screen: a
-// speed shows only once one is measured, seconds in, and until then the time and the tokens stand as they are.
-type SpeedType = typeof import("./RunningSpeedCard").RunningSpeed;
-let Speed: SpeedType | undefined;
-const loadSpeed = () => import("./RunningSpeedCard").then((m) => (Speed = m.RunningSpeed));
+// The speed (its history, the button and its card) loads once an Agent's turn runs (or opt-in Assistant TPS is on),
+// off the chat's first screen: a speed shows only once one is measured, seconds in, and until then the time and the
+// tokens stand as they are.
+type SpeedModule = Pick<typeof import("./RunningSpeedCard"), "RunningSpeed" | "resolveSettledSpeed">;
+let speedModule: SpeedModule | undefined;
+const loadSpeed = () => import("./RunningSpeedCard").then((m) => (speedModule = { RunningSpeed: m.RunningSpeed, resolveSettledSpeed: m.resolveSettledSpeed }));
 
-function useSpeed(want: boolean): SpeedType | undefined {
+function useSpeedModule(want: boolean): SpeedModule | undefined {
   const [, loaded] = useState(0);
   useEffect(() => {
     // a chunk that fails to load leaves the time and the tokens; the next turn tries again
-    if (want && !Speed) loadSpeed().then(() => loaded((n) => n + 1), () => {});
+    if (want && !speedModule) loadSpeed().then(() => loaded((n) => n + 1), () => {});
   }, [want]);
-  return Speed;
+  return speedModule;
 }
 
 /** The tick in the bar's time ("1m 5s"): the work summary's format with cindy's status bar options. */
@@ -67,8 +68,12 @@ export interface RunningStatusProps {
   startedAt?: string;
   /** Whether the dock owns the foreground clock. Background work has its own clock. */
   clock?: boolean;
-  /** The Persona conversation: plain words and the time, no tokens and no speed. */
+  /** The Persona conversation: plain words and the time, no tokens and no speed unless `showSpeed` is enabled. */
   plain?: boolean;
+  /** Opt-in Assistant token speed (#26174): keeps plain status words while surfacing live & latest-turn tok/s and speed details. */
+  showSpeed?: boolean;
+  /** Transcript items used to fall back to latest-turn tok/s when `showSpeed` is enabled (#26174). */
+  items?: readonly Item[];
   /** What the turn is doing, from its newest steps (ChatView, lib/run-step.ts). */
   step?: RunStep;
   background?: BackgroundLine | null;
@@ -89,8 +94,9 @@ export interface RunningStatusProps {
 export function RunningStatusBar({ mid, sid, wait, ...props }: RunningStatusProps & { mid: string; sid: string; wait?: WaitLine | null }) {
   const live = useSessionLive(mid, sid);
   const offline = useStore((s) => s.conn !== "online");
+  const speedKey = `${mid}/${sid}`;
   if (wait && props.working) return <WaitingRow onShown={props.onShown}><WaitingView wait={wait} offline={offline} /></WaitingRow>;
-  return <RunningStatusView {...props} live={live} offline={offline} speedKey={`${mid}/${sid}`} />;
+  return <RunningStatusView key={speedKey} {...props} live={live} offline={offline} speedKey={speedKey} />;
 }
 
 /** The still line of a wait is always drawn. */
@@ -173,19 +179,21 @@ type Phase = "on" | "linger" | "fading" | "off";
 
 /** The bar for a given status line (RunningStatusBar subscribes; tests render this). `speedKey`: the conversation its
  *  speed history is kept for while the page is open. */
-export function RunningStatusView({ live, working, done: finished, withdrawn, startedAt, clock = true, plain, step, background, subtasks, command, hideForegroundVerb, backgroundRound, onStop, stopping, onShown, offline, speedKey = "" }: RunningStatusProps & { live: SessionLive | null; offline?: boolean; speedKey?: string }) {
-  const phase = usePhase(working, withdrawn);
+export function RunningStatusView({ live, working, done: finished, withdrawn, startedAt, clock = true, plain, showSpeed, items, step, background, subtasks, command, hideForegroundVerb, backgroundRound, onStop, stopping, onShown, offline, speedKey = "" }: RunningStatusProps & { live: SessionLive | null; offline?: boolean; speedKey?: string }) {
+  const phase = usePhase(working, withdrawn, speedKey);
   const [pinned, setPinned] = useState(false);
-  const drawn = phase !== "off" || pinned;
-  useEffect(() => {
-    onShown?.(drawn);
-  }, [drawn, onShown]);
-  useEffect(() => () => onShown?.(false), [onShown]);
+  const prevSpeedKey = useRef(speedKey);
+  const sessionSwitched = prevSpeedKey.current !== speedKey;
+  if (sessionSwitched) prevSpeedKey.current = speedKey;
   // after the turn: what it last said, while it lingers and fades. Its status line goes a moment before the turn ends,
-  // so the last one of this turn stays for that (not one from a turn before)
+  // so the last one of this turn stays for that (not one from a turn before, nor from another conversation)
   const last = useRef({ live, background, clock, subtasks, command, step });
   const wasWorking = useRef(working);
-  if (working) last.current = { live: live ?? (wasWorking.current ? last.current.live : null), background, clock, subtasks, command, step };
+  if (sessionSwitched) {
+    last.current = { live, background, clock, subtasks, command, step };
+  } else if (working) {
+    last.current = { live: live ?? (wasWorking.current ? last.current.live : null), background, clock, subtasks, command, step };
+  }
   wasWorking.current = working;
   const kept = working ? { live, background, clock, subtasks, command, step } : last.current;
   const shown = kept.live;
@@ -202,8 +210,9 @@ export function RunningStatusView({ live, working, done: finished, withdrawn, st
   const commandStart = timeOrNaN(task?.since);
   // The hub can serialize Go's zero time as 0001-01-01: that is an absent start, not a gigantic elapsed time.
   const commandTimed = Number.isFinite(commandStart) && commandStart > 0;
-  // the turn's own work, measured: an Agent's, not the Persona conversation's, not background work's
-  const own = !plain && !behind && !usage && !task;
+  // the turn's own work, measured: an Agent's (or an Assistant chat with opt-in TPS enabled), not background work's
+  const own = (!plain || Boolean(showSpeed)) && !behind && !usage && !task;
+  const persistLatestSpeed = Boolean(plain && showSpeed) && !behind && !usage && !task && !backgroundRound;
   const now = useNow(task?.stalled && !commandTimed ? 60_000 : 1000, phase === "on" && !backgroundRound && !offline && !usage && (!task || commandTimed || Boolean(task.stalled)));
   // from the run's start; a run that does not say when it started, from the turn's (not from when the bar appeared).
   // After the turn it stays as it last was (cindy): the turn's start and its status line are gone by then.
@@ -211,7 +220,7 @@ export function RunningStatusView({ live, working, done: finished, withdrawn, st
   const commandCounted = task && commandTimed ? Math.max(0, Math.floor((now - commandStart) / 1000)) : 0;
   const visibleCounted = task ? commandCounted : counted;
   const lastElapsed = useRef(visibleCounted);
-  if (working) lastElapsed.current = visibleCounted;
+  if (working || sessionSwitched) lastElapsed.current = visibleCounted;
   const elapsed = working ? visibleCounted : lastElapsed.current;
   const done = !working && Boolean(finished) && !behind && !usage && !task;
   const state = statusWords(shown, kept.step, plain);
@@ -221,23 +230,36 @@ export function RunningStatusView({ live, working, done: finished, withdrawn, st
   const compacting = !retry && !backgroundRound && !behind && !usage && !task && !done && state.compacting;
   const breath = useBreath(useMoves(`${words}\n${shown?.tokens_down ?? ""}`), phase === "on");
   const onPinned = useCallback((p: boolean) => setPinned(p), []);
-  const SpeedView = useSpeed(working && own);
-  // a card pinned open keeps its button through the end of the turn and after it (cindy)
-  if (phase === "off" && !pinned) return null;
-  const hidden = phase === "off";
-  // each side fades on its own: a pinned card's button stays as it is (cindy)
+  const speedMod = useSpeedModule((working && own) || persistLatestSpeed);
+  const SpeedView = speedMod?.RunningSpeed;
+  const settled = persistLatestSpeed && !working && !offline && !withdrawn && speedMod
+    ? speedMod.resolveSettledSpeed(speedKey, items, shown?.tokens_down, elapsed)
+    : null;
+  const settledOnly = Boolean(settled && (phase === "off" || (plain && showSpeed && hideForegroundVerb && !working)));
+  const count = own && shown?.tokens_down ? <RunningTokenCount tokens={shown.tokens_down} /> : null;
+  const time = !backgroundRound && !settledOnly && (!working || kept.clock || behind || task) ? <span data-running-elapsed>{elapsedText(elapsed)}</span> : null;
+  const hideLeft = settledOnly || Boolean(hideForegroundVerb && working && !retry && !offline && !done && !behind && !usage && !task && !compacting);
+  // The dock needs no metrics card when the in-stream clock has taken over and there are no tokens or settled speed to show.
+  const cardless = (!time && !count && !settled) || (Boolean(usage || (task && !commandTimed)) && !(working && onStop));
+  const emptyAssistantTurn = Boolean(plain && showSpeed && hideLeft && cardless && !(working && onStop) && !pinned);
+  const drawn = !emptyAssistantTurn && (phase !== "off" || pinned || Boolean(settled));
+  useEffect(() => {
+    onShown?.(drawn);
+  }, [drawn, onShown]);
+  useEffect(() => () => onShown?.(false), [onShown]);
+  // a card pinned open (or settled latest-turn speed in opt-in Assistant mode) keeps its button after the turn
+  if (!drawn) return null;
+  const hidden = phase === "off" && !settledOnly;
+  // each side fades on its own: a pinned card's button or settled latest-turn speed pill stays as it is
   const fade: CSSProperties | undefined = hidden ? undefined : { opacity: phase === "fading" ? 0 : 1, transition: `opacity ${FADE_OUT_MS}ms ease-out` };
+  const cardFade: CSSProperties | undefined = pinned || settledOnly ? undefined : fade;
   const icon: IconName = retry ? "retry" : behind ? "workflow" : usage ? "activity" : task ? "terminal" : done ? "check" : compacting ? "layers" : "sparkles";
   const iconTone = retry ? "text-status-working" : behind ? "text-ai" : "text-accent-ink";
-  const count = own && shown?.tokens_down ? <RunningTokenCount tokens={shown.tokens_down} /> : null;
-  const time = !backgroundRound && (!working || kept.clock || behind || task) ? <span data-running-elapsed>{elapsedText(elapsed)}</span> : null;
-  const hideLeft = Boolean(hideForegroundVerb && working && !retry && !offline && !done && !behind && !usage && !task && !compacting);
-  // The dock needs no metrics card when the in-stream clock has taken over and there are no tokens to show.
-  const cardless = (!time && !count) || (Boolean(usage || (task && !commandTimed)) && !(working && onStop));
   const offlineOnly = Boolean(hideForegroundVerb && working && offline && !retry && !done && !behind && !usage && !task && !compacting);
+  const settledElapsedText = elapsedText(settled?.elapsedSeconds ?? elapsed);
   return (
     <div
-      data-running-status={phase}
+      data-running-status={settledOnly && phase === "off" ? "settled" : phase}
       data-running-background={behind ? "workflow" : usage ? "subtasks" : task ? "command" : undefined}
       className={`flex select-none items-center ${hideLeft ? "justify-end" : "justify-between"} gap-3 px-2 py-1.5 text-[13px] font-medium`}
     >
@@ -264,10 +286,10 @@ export function RunningStatusView({ live, working, done: finished, withdrawn, st
           // Reserve the speed button's height including the card's padding and border.
           !cardless && own && "min-h-7.5",
         )}
-        style={pinned ? undefined : fade}
+        style={cardFade}
       >
         {usage || (task && !commandTimed) ? null : own && SpeedView ? (
-          <SpeedView speedKey={speedKey} turn={startedAt} live={shown} working={working} paused={kept.step?.kind === "tool"} offline={offline} now={now} elapsed={elapsedText(elapsed)} time={time} count={count} onPinned={onPinned} />
+          <SpeedView speedKey={speedKey} turn={startedAt} live={shown} working={working} paused={kept.step?.kind === "tool"} offline={offline} now={now} elapsed={settledOnly ? settledElapsedText : elapsedText(elapsed)} time={time} count={count} settled={settled} onPinned={onPinned} />
         ) : (
           <>
             {time}
@@ -316,14 +338,17 @@ function useMoves(key: string): number {
 
 /** on while working; after it, a second as it was, then the fade, then gone. A withdrawn turn skips all of that: there
  *  is nothing left of it to show. */
-function usePhase(working: boolean, withdrawn?: boolean): Phase {
+function usePhase(working: boolean, withdrawn?: boolean, speedKey = ""): Phase {
   const [phase, setPhase] = useState<Phase>(working ? "on" : "off");
+  const prevKey = useRef(speedKey);
+  const switched = prevKey.current !== speedKey;
+  if (switched) prevKey.current = speedKey;
   useEffect(() => {
     if (working) {
       setPhase("on");
       return;
     }
-    if (withdrawn) {
+    if (withdrawn || switched) {
       setPhase("off");
       return;
     }
@@ -335,8 +360,8 @@ function usePhase(working: boolean, withdrawn?: boolean): Phase {
       clearTimeout(b);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [working, withdrawn]);
-  if (withdrawn && !working) return "off";
+  }, [working, withdrawn, speedKey]);
+  if ((withdrawn || switched) && !working) return "off";
   return working ? "on" : phase === "on" ? "linger" : phase;
 }
 

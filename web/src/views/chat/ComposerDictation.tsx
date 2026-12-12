@@ -31,11 +31,26 @@ export interface DictationDraftBridge {
   canWrite: () => boolean;
   apply: (next: InlineDocument) => void;
 }
-export function ComposerDictation({ className, draft, onActive }: { className: string; draft: DictationDraftBridge; onActive: (active: boolean) => void }) {
-  const [session, setSession] = useState<{ doc: InlineDocument; selection: InlineSelection | null } | null>(null);
+export function ComposerDictation({ className, draft, onActive, autoStart = false }: {
+  className: string;
+  draft: DictationDraftBridge;
+  onActive: (active: boolean) => void;
+  autoStart?: boolean;
+}) {
+  const [session, setSession] = useState<{ doc: InlineDocument; selection: InlineSelection | null } | null>(() => {
+    if (!autoStart || !dictationAvailable()) return null;
+    const field = draft.input.current;
+    const selection = document.activeElement === field?.element ? field.selection() : null;
+    return { doc: draft.docNow.current, selection };
+  });
   useDictationConfig();
   const manager = useChosenManager();
   const defaultId = useKnownDefault();
+  useEffect(() => {
+    if (autoStart && session) onActive(true);
+    // Notify parent once on initial autoStart mount; Bar drives subsequent onPhase updates.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   useEffect(() => {
     if (!window.personaDesktop && !window.matchMedia?.("(pointer: fine)").matches) return;
     const id = setTimeout(() => void warmDictationConfig(), 0);
@@ -45,7 +60,7 @@ export function ComposerDictation({ className, draft, onActive }: { className: s
   if (session) {
     return (
       <Suspense fallback={<div data-dictation-control className="h-[30px] flex-1" />}>
-        <Bar draft={draft} doc={session.doc} selection={session.selection} onDone={() => setSession(null)} onPhase={onActive} />
+        <Bar draft={draft} doc={session.doc} selection={session.selection} onDone={() => { setSession(null); onActive(false); }} onPhase={onActive} />
       </Suspense>
     );
   }

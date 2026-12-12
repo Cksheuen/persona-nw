@@ -27,7 +27,6 @@ const (
 	orchestrationPolicyKey  = settings.OrchestrationPolicyKey
 	maxReworkRoundsKey      = "assistant.max_rework_rounds"
 	orchestrationGuided     = settings.OrchestrationGuided
-	orchestrationModelLed   = settings.OrchestrationModelLed
 	orchestrationAutonomous = settings.OrchestrationAutonomous
 
 	supervisorBacklogLimit = 5
@@ -62,6 +61,40 @@ func (v Settings) modelLedOn() bool {
 
 func (v Settings) autonomousOn() bool {
 	return settings.IsAutonomousOrchestration(v.OrchestrationPolicy)
+}
+
+// retireModelLedPolicy moves a stored model_led to guided once on start (settings.RetireStoredModelLed, audited when
+// the store keeps the decision history), under the settings write lock so no change is lost. Reads never depend on it:
+// a model_led it could not rewrite already reads as guided.
+func (s *Service) retireModelLedPolicy(ctx context.Context) {
+	st := s.store()
+	if st == nil {
+		return
+	}
+	b := &s.prefs
+	b.change.Lock()
+	defer b.change.Unlock()
+	moved, err := settings.RetireStoredModelLed(ctx, st, settingsKey, func() string { return "ix_" + randomHex(6) }, s.logf)
+	if err != nil {
+		s.logf("assistant: settings: retiring model_led: %v", err)
+	}
+	if !moved || err != nil {
+		return
+	}
+	b.mu.Lock()
+	b.at = time.Time{} // read them again
+	b.gen++
+	b.mu.Unlock()
+	b.modelLedRetired.Store(true)
+	s.logf("assistant: settings: orchestration_policy model_led was retired; it is guided now")
+}
+
+// modelLedRetiredNotice is settings.NoticeModelLedRetired once this manager has moved a stored model_led to guided.
+func (s *Service) modelLedRetiredNotice() string {
+	if s.prefs.modelLedRetired.Load() {
+		return settings.NoticeModelLedRetired
+	}
+	return ""
 }
 
 func (s *Service) modelLedOrchestration(ctx context.Context) bool {
@@ -232,7 +265,7 @@ func (s *Service) tryAutonomousAgentCard(ctx context.Context, ix proto.Interacti
 }
 
 func (s *Service) tryAutonomousPhoneWrite(ctx context.Context, machine, session, name string, args json.RawMessage) (*autonomyPlanAudit, bool) {
-	if !autonomy.IsPhoneWriteTool(name) {
+	if !autonomy.IsPhoneWriteTool(name) || s.isRoom(session) {
 		return nil, false
 	}
 	caller := s.autonomousCaller(ctx, machine, session)
@@ -425,26 +458,33 @@ func (s *Service) autonomyRollbackHooks() autonomy.RollbackHooks {
 	)
 }
 
+// setOrchestrationPolicy is assistant.orchestration_policy's persona_settings write. A write of the retired model_led
+// is not an error: it is stored as guided, and its card and result say so (settings.ModelLedRetiredToolNote).
 func (s *Service) setOrchestrationPolicy(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
 	policy, err := settings.ValidateOrchestrationPolicyToolWrite(raw)
 	if err != nil {
 		return nil, err
 	}
+	note, cardNote := "", func(i18n.Lang) string { return "" }
+	if settings.OrchestrationPolicyNotice(raw) != "" {
+		note = settings.ModelLedRetiredToolNote
+		cardNote = func(l i18n.Lang) string { return i18n.T(l, "assistant-settings_tool.model_led_retired_note") }
+	}
 	before := orchestrationPolicyOf(s.settings(ctx))
 	if policy == before {
-		return &ownChange{summary: orchestrationPolicyKey + " is unchanged"}, nil
+		return &ownChange{summary: orchestrationPolicyKey + " is unchanged" + note}, nil
 	}
 	if s.store() == nil {
 		return nil, fmt.Errorf("no database on this manager")
 	}
 	return &ownChange{
-		cardText: func(l i18n.Lang) string { return settings.OrchestrationPolicyCardText(l, before, policy) },
+		cardText: func(l i18n.Lang) string { return settings.OrchestrationPolicyCardText(l, before, policy) + cardNote(l) },
 		apply: func(ctx context.Context) (string, error) {
 			if _, err := s.updateSettings(ctx, func(v *Settings) error { v.OrchestrationPolicy = policy; return nil }); err != nil {
 				return "", err
 			}
 			s.settingsChanged(ctx)
-			return settings.OrchestrationPolicyAppliedSummary(policy), nil
+			return settings.OrchestrationPolicyAppliedSummary(policy) + note, nil
 		},
 	}, nil
 }

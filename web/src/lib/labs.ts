@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { useStore } from "./store";
 
 // Settings › Labs' terminal renderer as this browser keeps it (#9877, docs/web/web.md "Labs"). The Labs page shows it
 // through the generic configuration form (lib/labs-terminal.ts turns it into a Document). Both terminal views read it
@@ -144,44 +145,6 @@ export function subscribeSidebarKeepPlace(l: () => void): () => void {
   window.addEventListener("storage", storage);
   return () => {
     sidebarKeepPlaceListeners.delete(l);
-    window.removeEventListener("storage", storage);
-  };
-}
-
-export const SIDEBAR_MAIN_TASKS_KEY = "persona.labs.sidebar_main_tasks";
-
-const sidebarMainTasksListeners = new Set<() => void>();
-
-/** Whether the main chat can expand to its tasks in this browser (#22401). */
-export function sidebarMainTasks(): boolean {
-  try {
-    return localStorage.getItem(SIDEBAR_MAIN_TASKS_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
-export function writeSidebarMainTasks(on: boolean): boolean {
-  const raw = on ? "1" : null;
-  try {
-    if (raw === null) localStorage.removeItem(SIDEBAR_MAIN_TASKS_KEY);
-    else localStorage.setItem(SIDEBAR_MAIN_TASKS_KEY, raw);
-    if (localStorage.getItem(SIDEBAR_MAIN_TASKS_KEY) !== raw) return false;
-  } catch {
-    return false;
-  }
-  sidebarMainTasksListeners.forEach((l) => l());
-  return true;
-}
-
-export function subscribeSidebarMainTasks(l: () => void): () => void {
-  sidebarMainTasksListeners.add(l);
-  const storage = (e: StorageEvent) => {
-    if (e.key === null || e.key === SIDEBAR_MAIN_TASKS_KEY) l();
-  };
-  window.addEventListener("storage", storage);
-  return () => {
-    sidebarMainTasksListeners.delete(l);
     window.removeEventListener("storage", storage);
   };
 }
@@ -334,6 +297,9 @@ export function subscribeSidebarDerivedNav(l: () => void): () => void {
   };
 }
 
+/** Whether the 3-tab Assistant sidebar & derived work navigation lab is enabled (#25221): follows the assistant when supported, or this browser otherwise. */
 export function useSidebarDerivedNav(): boolean {
-  return useSyncExternalStore(subscribeSidebarDerivedNav, sidebarDerivedNav, () => false);
+  const server = useStore((s) => s.assistant?.sidebar_derived_nav);
+  const local = useSyncExternalStore(subscribeSidebarDerivedNav, sidebarDerivedNav, () => false);
+  return typeof server === "boolean" ? server : local;
 }

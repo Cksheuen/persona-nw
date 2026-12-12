@@ -84,6 +84,7 @@ internal fun WorkspaceCardDetailSheet(
     onOpenAgent: (SessionKey) -> Unit,
     onOpenNewAgent: (WorkspaceBoardCard) -> Unit,
     onOpenMenu: () -> Unit,
+    pinnedActions: List<persona.core.designsystem.JAction> = emptyList(),
 ) {
     val palette = PersonaTheme.palette
     val type = PersonaTheme.type
@@ -206,6 +207,10 @@ internal fun WorkspaceCardDetailSheet(
                         }
                     }
                 }
+            }
+
+            pinnedActions.forEach { action ->
+                JTextButton(action.label, action.onClick, icon = action.icon, enabled = action.enabled)
             }
 
             if (activityController != null) {

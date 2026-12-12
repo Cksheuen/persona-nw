@@ -4,7 +4,7 @@
 // theirs, else the launcher's own), the profile's Agent presets, the setup that runs now, what a pick puts in the form
 // and what the pill says. Pure: views/NewAgentModel.tsx draws it, views/NewAgent.tsx holds the form.
 import { passthroughModelProviders, type ExecutionCatalog } from "./execution";
-import { localizeModelDescription } from "./model-copy";
+import { localizeModelDescription, modelRowDescription } from "./model-copy";
 import { t } from "../i18n";
 import { agentId, providerAgent } from "./agent-kind";
 import {
@@ -15,8 +15,9 @@ import {
 import { isOrchestratorModelId } from "./orchestrator-models";
 import { launcherBlock } from "./launcher-health";
 import type { ModelBinding } from "./model-config";
-import { cleanSetup, type PanelConfig, type PanelModel, type PanelPreset, type PanelProvider, type PanelState } from "./model-panel";
+import { cleanSetup, contextSize, type PanelConfig, type PanelModel, type PanelPreset, type PanelProvider, type PanelState } from "./model-panel";
 import { providerIdNote, providerTitle } from "./provider-names";
+import { modelQuotaReason } from "./quota";
 import { effortTitle, modeTitle } from "./session-actions";
 import { isCurrentModel } from "./model-switch";
 import { currentModelRow, defaultRunsName, modelLabel, type ModelList, type PillSetup } from "./session-models";
@@ -113,7 +114,7 @@ export function newAgentPanel({ launchers, listOf, choice, configured, runs, tie
     // the efforts a start on it takes: its models' own, all of them for a model whose levels nobody lists, except on a
     // launcher that lists its permission modes (Paseo's other providers, #8261), which takes only what its model lists
     const terminal = terminalOmp(agent, l);
-    const rule = terminal ? "none" : effortRule(agent, l);
+    const rule = terminal ? "none" : effortRule(agent, l, list);
     const effortsOf = (m: AgentModel | undefined): string[] => {
       if (rule === "none") return [];
       if (m && (m.orchestrator || isOrchestratorModelId(m.id))) return [];
@@ -142,6 +143,8 @@ export function newAgentPanel({ launchers, listOf, choice, configured, runs, tie
     const defaultEffort = settingsEffort(agent, choice, followed, l) || (agent === "codex" ? undefined : d?.default_effort);
     if (defaultEffort) first.defaultEffort = defaultEffort;
     if (folded?.resolved) first.resolved = folded.resolved;
+    const defaultQuotaModel = followed.model || l.model || d?.resolved || d?.id;
+    if (defaultQuotaModel) first.unavailable = modelQuotaReason(list?.unavailable_models, defaultQuotaModel);
     const models: PanelModel[] = [first];
     // a launcher that fixes its own --model takes no pick of a model: its Default row alone
     const typed = typedModelOffered(agent, list, nativeOmp);
@@ -150,7 +153,17 @@ export function newAgentPanel({ launchers, listOf, choice, configured, runs, tie
         if (m.id === DEFAULT_ROW) continue;
         const row: PanelModel = { id: m.id, name: modelName(m), efforts: effortsOf(m) };
         if (m.default && !m.custom) row.currentDefault = true;
-        if (m.description) row.description = localizeModelDescription(m.description);
+        const description = modelRowDescription(m);
+        if (description) row.description = description;
+        if (m.context_window) {
+          row.context = m.context_window;
+          const size = contextSize(m.context_window);
+          if (!description?.includes(size)) {
+            row.description = [description, t("ui-modelpanel.context", { value: size })].filter(Boolean).join(" · ");
+          }
+        }
+        const unavailable = modelQuotaReason(list?.unavailable_models, m.resolved || m.id) ?? modelQuotaReason(list?.unavailable_models, m.id);
+        if (unavailable) row.unavailable = unavailable;
         if (m.resolved) row.resolved = m.resolved;
         if (m.aliases?.length) row.aliases = m.aliases;
         if (m.default_effort && agent !== "codex") row.defaultEffort = m.default_effort;
@@ -250,7 +263,7 @@ export function newAgentPill(o: { launchers: Launcher[]; runs: string; list: Mod
   const isOrch = agent === "agy" && isOrchestratorModelId(effectivePickedId);
   const native = agent === "agy" && !isOrch ? listed(list, effectivePickedId) : undefined;
   const encodedEffort = native && effortVariantBase(native.id, native.default_effort) ? native.default_effort : undefined;
-  const rule = terminalOmp(agent, l) ? "none" : effortRule(agent, l);
+  const rule = terminalOmp(agent, l) ? "none" : effortRule(agent, l, list);
   const pickedEffort = choice.effort || settingsEffort(agent, choice, followed, l);
   const effort = isOrch ? undefined : ((rule !== "none" && pickedEffort && (rule === "any" || effortChoices(list, picked, followed, rule).includes(pickedEffort)) ? pickedEffort : undefined) || encodedEffort);
   if (effort) out.effort = effort;

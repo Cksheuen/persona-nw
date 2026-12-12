@@ -23,45 +23,6 @@ import (
 // it, its cards and their answers, the switches. The hub's machine "box" is the fake's; what the hub shows of it is
 // the hub's tests' (hub/agents_link_test.go).
 
-func TestTransientErrors(t *testing.T) {
-	for text, want := range map[string]bool{
-		"API Error: 503 no eligible upstream account":                                             true,
-		"API Error: 529 {\"type\":\"overloaded_error\"}":                                          true,
-		"API Error: Connection error.":                                                            true,
-		"API Error: Request timed out.":                                                           true,
-		"API Error: 429 rate limit exceeded":                                                      true,
-		"API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)":          true,
-		"API Error: Can't reach the API server — check your internet or DNS (EAI_AGAIN)":          true,
-		"API Error: Can't reach the API server — check your internet or DNS (FailedToOpenSocket)": true,
-		"API Error: The API is temporarily unavailable":                                           true,
-		"API Error: No response from API (waited 5m)":                                             true,
-		"API Error: Unable to connect to API (ECONNREFUSED)":                                      true,
-		"API Error: Unable to connect to API: SSL certificate verification failed. See https://docs.claude.com/en/docs/claude-code/network-config": false,
-		"Failed to authenticate. API Error: 401 invalid x-api-key":                                                                                 false,
-		"OAuth token has expired. Please obtain a new token":                                                                                       false,
-		"Invalid API key · Please run /login":                                                                                                      false,
-		"There's an issue with the selected model (x). It may not exist":                                                                           false,
-		// #3208: what a "Continue" can fix, and what it cannot.
-		"API Error: Connection lost mid-response": true,
-		"API Error: 502 Bad Gateway":              true,
-		"API Error: 504 Gateway Timeout":          true,
-		"API Error: 500 {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"Internal server error\"}}": true,
-		"API Error: read ECONNRESET":                         true,
-		"API Error: connect ECONNREFUSED 127.0.0.1:443":      true,
-		"API Error: upstream request timed out after 4000ms": true,
-		"API Error: 400 {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"bad\"}}": false,
-		"API Error: 400 upstream rejected the request":                                                           false,
-		"Prompt is too long": false,
-		"API Error: input exceeds the context window of this model": false,
-		"API Error: 403 {\"error\":\"forbidden\"} from upstream":    false,
-		"API Error: Request was aborted.":                           false,
-	} {
-		if got := transientError(text); got != want {
-			t.Errorf("transientError(%q) = %v, want %v", text, got, want)
-		}
-	}
-}
-
 func TestTriageRules(t *testing.T) {
 	ask := proto.Session{Status: proto.StatusDone, PendingInteractions: 1}
 	if _, _, skip := triageRules(ask, time.UTC, ""); !skip {
@@ -1289,7 +1250,7 @@ func TestModelRouteCustomAnswerRefusedWhenSupervisionOff(t *testing.T) {
 	s, f, _, ix := brokenModelCardFixture(t, true)
 	f.settings = &Settings{Main: "main-conv", AutoSupervisionMode: supervisionModeOff}
 	s.prefs.mu.Lock()
-	s.prefs.cached = &Settings{Main: "main-conv", AutoSupervisionMode: supervisionModeOff}
+	s.prefs.cached = new(storedSettings{}.With(Settings{Main: "main-conv", AutoSupervisionMode: supervisionModeOff}))
 	s.prefs.mu.Unlock()
 	question := ix.Questions[0].Question
 

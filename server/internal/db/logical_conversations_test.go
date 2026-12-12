@@ -692,6 +692,46 @@ func TestConcurrentAdoptionThroughPhysicalAliasesCreatesOnlyOneRoot(t *testing.T
 	}
 }
 
+// Registration-time adoption can race with a list, a topic action and a history retry. Same identity and history
+// must produce one root and one active segment, and a later repeated call must not add another.
+func TestConcurrentAdoptionOfSameSpaceConversationIsIdempotent(t *testing.T) {
+	d, _ := historyDB(t)
+	ctx := t.Context()
+	const callers = 8
+	start := make(chan struct{})
+	errs := make(chan error, callers)
+	var wg sync.WaitGroup
+	for range callers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			errs <- d.AdoptConversationAliases(ctx, "server", "space-chat", "segment-first", "claude", "generation", nil)
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent adopt: %v", err)
+		}
+	}
+	if err := d.AdoptConversationAliases(ctx, "server", "space-chat", "segment-second", "claude", "generation", nil); err != nil {
+		t.Fatalf("repeat adopt: %v", err)
+	}
+	var roots, segments int
+	if err := d.pool.QueryRow(ctx, `SELECT count(*) FROM logical_conversations WHERE machine_id='server' AND session_id='space-chat'`).Scan(&roots); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.pool.QueryRow(ctx, `SELECT count(*) FROM conversation_segments WHERE logical_machine='server' AND logical_session='space-chat'`).Scan(&segments); err != nil {
+		t.Fatal(err)
+	}
+	if roots != 1 || segments != 1 {
+		t.Fatalf("roots=%d segments=%d, want 1 and 1", roots, segments)
+	}
+}
+
 func TestAliasDeletionPreventsAdoptionUnderAnotherDeviceName(t *testing.T) {
 	d, _ := historyDB(t)
 	if err := d.PutConversationDeletion(t.Context(), "former-device", "deleted-chat", json.RawMessage(`{"session_id":"deleted-chat"}`)); err != nil {

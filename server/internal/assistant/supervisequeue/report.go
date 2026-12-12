@@ -161,6 +161,8 @@ func (e ReportRateLimitError) RetryAfterSeconds() int {
 	return e.retryAfter
 }
 
+const reportWaitExample = `{"kind":"blocked","phase":"waiting","text":"Need approval","wait_state":{"waiting_on":"user","wait_target":{"ref":"current chat","kind":"chat"},"reason":"Awaiting approval"}}`
+
 const reportMinimalExample = `{"kind":"progress","text":"...","evidence":["..."]}`
 
 // FormatReportArgsError translates raw JSON unmarshal errors for report_to_supervisor into actionable schema hints.
@@ -176,11 +178,13 @@ func FormatReportArgsError(err error) error {
 		case "evidence":
 			return fmt.Errorf(`arguments: field "evidence" expects a JSON array of strings, e.g. ["tests passed","https://example.com/pr/1"] (got %s); example: %s`, got, reportMinimalExample)
 		case "wait_state.wait_target", "wait_target":
-			return fmt.Errorf(`arguments: field "wait_state.wait_target" expects a JSON object {"ref":"...","kind":"pr|issue|todo|chat|url|time"} (got %s); example: {"kind":"done","phase":"waiting","text":"...","wait_state":{"waiting_on":"external","wait_target":{"kind":"pr","ref":"https://example.com/pr/1"},"reason":"..."}}`, got)
+			return fmt.Errorf(`arguments: field "wait_state.wait_target" expects a JSON object {"ref":"...","kind":"chat"} (got %s); example: %s`, got, reportWaitExample)
 		case "wait_state":
-			return fmt.Errorf(`arguments: field "wait_state" expects a JSON object {"waiting_on":"user|external|dependency|date","wait_target":{"ref":"..."},"reason":"..."} (got %s)`, got)
+			return fmt.Errorf(`arguments: field "wait_state" expects a JSON object (got %s); schema: "waiting_on":"user|external|dependency|date" (choose one), "wait_target":{"ref":"..."}, "reason":"..."; example: %s`, got, reportWaitExample)
+		case "wait_state.waiting_on", "wait_state.wait_target.kind", "wait_state.wait_target.ref", "wait_state.reason":
+			return fmt.Errorf(`arguments: field %q expects a string (got %s); example: %s`, field, got, reportWaitExample)
 		case "criteria":
-			return fmt.Errorf(`arguments: field "criteria" expects a JSON array of objects [{"number":1,"state":"pending|met|not_met","evidence":"..."}] (got %s)`, got)
+			return fmt.Errorf(`arguments: field "criteria" expects a JSON array of objects [{"number":1,"state":"met","evidence":"..."}] (got %s)`, got)
 		case "findings":
 			return fmt.Errorf(`arguments: field "findings" expects a JSON array of objects [{"id":"...","summary":"...","next":"...","source":"..."}] (got %s)`, got)
 		case "kind":

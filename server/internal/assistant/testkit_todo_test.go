@@ -1259,7 +1259,7 @@ func (h *outboxHub) drop() {
 func (h *outboxHub) waitFor(t *testing.T, want []string) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
-	for !slices.Equal(h.taken(), want) {
+	for !slices.Equal(slices.DeleteFunc(h.taken(), func(s string) bool { return s == "broadcast directions" }), want) {
 		if time.Now().After(deadline) {
 			t.Fatalf("the hub took %q, want %q", h.taken(), want)
 		}
@@ -3069,7 +3069,8 @@ func lookupOf(list []proto.Session) triageLookup {
 func todoViewClock(e *todoEnv) *fakeClock {
 	c := &fakeClock{now: time.Now()}
 	e.s.tview.now, e.s.tview.after = c.Now, c.After
-	e.s.tpush.after, e.s.dtree.after = c.After, c.After
+	e.s.tpush.SetAfter(c.After)
+	e.s.dtree.after = c.After
 	return c
 }
 
@@ -4301,4 +4302,15 @@ func deadlinePushes(f *fakeHub, id string) int {
 		}
 	}
 	return n
+}
+
+// ryokanDecision is a complete needs_user review, the fixtures' "Which ryokan?", which can be undone.
+func ryokanDecision() map[string]any {
+	return map[string]any{"verdict": "needs_user", "why_owner": "priority", "reason": "Which ryokan?", "recommend": "Ryokan Hanami",
+		"options": []map[string]string{
+			{"label": "Ryokan Hanami", "leads_to": "Four minutes from Gion, with a late check-in"},
+			{"label": "Kaede", "leads_to": "The cheapest, twenty minutes out"},
+			{"label": "Tsuki", "leads_to": "The quietest, at the top of the budget"},
+		},
+		"cost_of_waiting": "Rooms for that weekend sell out"}
 }

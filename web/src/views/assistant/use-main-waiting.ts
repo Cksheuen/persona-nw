@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { assistantEntries, type AssistantEntries } from "../../lib/assistant-entries";
 import { isBackgroundSupervisorInteraction } from "../../lib/background-supervisor";
-import { directUserInteraction, directUserWaiting, directWaitingCount } from "../../lib/direct-waiting";
+import { directUserInteraction, directUserWaiting, directWaitingCount, projectDirectWaiting } from "../../lib/direct-waiting";
+import { directionCounts } from "../../lib/direction-names";
+import { agentRef, taskAgents, type Direction } from "../../lib/direction-tree";
 import { loadFeed, retainFeedConversation, useFeed, type FeedItem } from "../../lib/feed";
 import { useShownManager } from "../../lib/manager-choice";
 import { taskSessionLookup, useStore } from "../../lib/store";
@@ -67,4 +69,37 @@ export function useMainWaiting(main?: Session) {
   // available, never let that scalar override the direct-user projection.
   const count = projectedCount === 0 && ownInteractions.length === 0 ? (main?.pending_interactions ?? 0) : projectedCount;
   return { waiting, ownAsks, count };
+}
+
+/** The sidebar shows the union of the chat's direct requests and the tasks behind its disclosure. */
+export function mainDirectionCounts(node: Direction | undefined, { waiting, ownAsks, count }: ReturnType<typeof useMainWaiting>, conversations: readonly Direction[] = []) {
+  const counts = directionCounts(node);
+  const tasks = node?.tasks?.filter((task) => task.state === "needs_you") ?? [];
+  const todoIds = new Set(tasks.map((task) => task.id));
+  const agentIds = new Set(tasks.flatMap(taskAgents).map(agentRef));
+  const directAsks = projectDirectWaiting(waiting, ownAsks).ownAsks;
+  // An older snapshot may have only a scalar; its anonymous requests can be the same ones as the tree's.
+  if (!(waiting.length || directAsks.length) || (counts.needs_you > 0 && tasks.length === 0)) {
+    return { ...counts, needs_you: Math.max(counts.needs_you, count) };
+  }
+
+  // The main tray gathers requests from across Assistant. Sidebar requests with their own conversation home appear there.
+  const conversationTasks = conversations.flatMap((home) => home.tasks ?? []);
+  conversationTasks.forEach((task) => todoIds.add(task.id));
+  conversationTasks.flatMap(taskAgents).forEach((agent) => agentIds.add(agentRef(agent)));
+  conversations.flatMap((home) => home.sessions ?? []).forEach((session) => agentIds.add(agentRef(session)));
+  const outsideTree = waiting.filter((item) => {
+    if (item.kind === "task") return !todoIds.has(item.todo.id);
+    if (item.kind === "agent") return !agentIds.has(agentRef(item.session)) && !todoIds.has(item.session.todo?.id ?? "");
+    if (item.kind === "plan" && node) return item.plan.conversation === node.id;
+    return true;
+  });
+  const uniqueKey = (ask: Interaction) => JSON.stringify([ask.manager ?? "", ask.mirror_of || ask.id]);
+  const seenAsks = new Set(waiting.flatMap((item) => "asks" in item ? item.asks.map(uniqueKey) : []));
+  for (const ask of directAsks) {
+    if (agentIds.has(agentRef(ask))) seenAsks.add(uniqueKey(ask));
+  }
+  const countedAsks = seenAsks.size;
+  directAsks.forEach((ask) => seenAsks.add(uniqueKey(ask)));
+  return { ...counts, needs_you: counts.needs_you + outsideTree.length + seenAsks.size - countedAsks };
 }

@@ -176,7 +176,7 @@ func codexSkipUpdateKeys(text string) []string {
 }
 
 // openCodexWait makes the waiting row of a Codex the start opened with no message and answers with it.
-func (n *Node) openCodexWait(ctx context.Context, pane, cwd, launcher, mode string, execution modelExecution, began time.Time) *proto.Session {
+func (n *Node) openCodexWait(ctx context.Context, pane, cwd, launcher, mode string, execution modelExecution, began time.Time, reportToken string) *proto.Session {
 	w := &codexWait{id: codexWaitID(), pane: pane, cwd: cwd, began: began}
 	if id, ok := ctx.Value(clearRestoreWaitKey{}).(string); ok {
 		w.id = id
@@ -199,6 +199,7 @@ func (n *Node) openCodexWait(ctx context.Context, pane, cwd, launcher, mode stri
 	previous := n.codexWaiting[pane]
 	n.panes[pane] = w.id // given back by the hub after a restart, which is how the row is known again (codexWaitOf)
 	n.addCodexWaitLocked(w)
+	n.bindReadonlyReportsLocked(reportToken, pane, w.id)
 	n.mu.Unlock()
 	if previous != nil && previous.manual {
 		n.state.setPane(previous.id, "") // an explicit start took a pane discovered while its tab was opening
@@ -617,6 +618,7 @@ func (n *Node) codexWaitGone(ctx context.Context, w *codexWait) bool {
 	}
 	if n.panes[w.pane] == w.id {
 		delete(n.panes, w.pane)
+		n.revokePaneReportsLocked(w.pane)
 	}
 	n.mu.Unlock()
 	n.state.setPane(w.id, "")
@@ -747,6 +749,11 @@ func (n *Node) attachCodexWait(ctx context.Context, w *codexWait, thread, how st
 	}
 	delete(n.codexWaiting, w.pane)
 	n.panes[w.pane] = thread
+	for token, grant := range n.readonlyReports {
+		if grant.pane == w.pane && grant.session == w.id {
+			n.bindReadonlyReportsLocked(token, w.pane, thread)
+		}
+	}
 	if n.codexAttached == nil {
 		n.codexAttached = map[string]codexAttach{}
 	}

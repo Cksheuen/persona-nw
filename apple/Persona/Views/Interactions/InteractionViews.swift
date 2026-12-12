@@ -40,7 +40,7 @@ extension Interaction {
                 : String(localized: "Publish Web Page [Web Publishing]")
         }
         if isSessionReview { return String(localized: "Independent Review") }
-        if toolName == "ask_user" { return String(localized: "Persona Has a Question") }
+        if Supervision.tool(toolName, input: toolInput) == "ask_user" { return String(localized: "Persona Has a Question") }
         if isSecretRun { return secretRunTitle }
         if isSecretHandoff {
             let request = SecretHandoffRequest(toolInput)
@@ -1660,7 +1660,9 @@ struct PermissionForm: View {
                 ThemedIcon(ToolPresentation.symbol(interaction.toolName ?? "")).foregroundStyle(Theme.accent)
                 Text(tool).font(Theme.Font.secondaryStrong)
             }
-            if let diff = PermissionDiff(interaction) {
+            if let settings = interaction.settingsApprovalDiff {
+                CardSettingsDiff(diff: settings, title: tool)
+            } else if let diff = PermissionDiff(interaction) {
                 PermissionDiffView(diff: diff, key: interaction.id)
             } else if interaction.format == "markdown" {
                 // a connector's write the hub marks as Markdown (a GitHub comment, #24196): drawn as it will read, strictly
@@ -1749,7 +1751,9 @@ struct AgentPermissionForm: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if let diff = PermissionDiff(interaction) {
+            if let settings = interaction.settingsApprovalDiff {
+                CardSettingsDiff(diff: settings, title: tool)
+            } else if let diff = PermissionDiff(interaction) {
                 PermissionDiffView(diff: diff, key: interaction.id)
             } else if interaction.format == "markdown" {
                 CardMarkdown(text: interaction.permissionSubject ?? "", title: tool)
@@ -2915,7 +2919,13 @@ struct BUIPermissionForm: View {
 
     /// A file tool's change as the chat draws it (`PermissionDiffView`); any other tool's command or path in a box.
     @ViewBuilder private var command: some View {
-        if let diff = PermissionDiff(interaction) { PermissionDiffView(diff: diff, key: interaction.id) } else { subject }
+        if let settings = interaction.settingsApprovalDiff {
+            CardSettingsDiff(diff: settings, title: interaction.toolDisplayName ?? String(localized: "Tool"))
+        } else if let diff = PermissionDiff(interaction) {
+            PermissionDiffView(diff: diff, key: interaction.id)
+        } else {
+            subject
+        }
     }
 
     /// A script ask's Markdown question, or the command/path with its tool's icon in a code box as before (#10857).

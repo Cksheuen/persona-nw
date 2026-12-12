@@ -56,7 +56,12 @@ func (d ownerDisk) of(l ownerLine) ownerDiskVerdict {
 
 // ownerLineID names a line in a sessions.senders request.
 func ownerLineID(l ownerLine) string {
-	return l.machine + "\x00" + l.session + "\x00" + l.item.ID + "\x00" + strconv.Itoa(l.item.Seq)
+	return ownerLineKey(l.machine, l.session, l.item.ID, l.item.Seq)
+}
+
+// ownerLineKey is ownerLineID from the line's parts.
+func ownerLineKey(machine, session, item string, seq int) string {
+	return machine + "\x00" + session + "\x00" + item + "\x00" + strconv.Itoa(seq)
 }
 
 // diskSenders asks each computer about the lines that arrived on it and that nothing read so far gives a sender, the
@@ -65,23 +70,20 @@ func (r *Reader) diskSenders(ctx context.Context, sc *ownerScan) {
 	sc.disk = ownerDisk{senders: map[string]*ownerDiskSender{}, searched: map[string]bool{}, reasons: map[string]string{}}
 	byMachine := map[string][]proto.SenderQuery{}
 	machines := map[string]bool{}
-	for _, l := range sc.lines {
-		if l.line.persona {
+	for i := range sc.lines {
+		l := &sc.lines[i]
+		if l.persona {
 			continue
 		}
-		machines[l.line.machine] = true
-		v := judgeOwnerLine(l.line)
-		if v.skip || (v.source != ownerSourceTyped && v.source != ownerSourceRoute) {
-			continue
-		}
-		if _, ok := sc.evidence.sender(v.words, l.line.item.TS, l.line.machine, l.line.session); ok {
-			continue
-		}
-		q, ok := proto.SenderQueryFor(ownerLineID(l.line), l.line.item.TS, l.line.session, l.line.pane, v.words)
+		machines[l.machine] = true
+		q, ok := l.senderQuery()
 		if !ok {
-			continue // too short to tell by its words
+			continue // not a line a sender is looked for, or too short to tell by its words
 		}
-		byMachine[l.line.machine] = append(byMachine[l.line.machine], q)
+		if _, ok := sc.evidence.proof(l.verdict.words, l.line()); ok {
+			continue
+		}
+		byMachine[l.machine] = append(byMachine[l.machine], q)
 	}
 	var mu sync.Mutex
 	var wg sync.WaitGroup

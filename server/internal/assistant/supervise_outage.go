@@ -134,7 +134,7 @@ func outageCausedText(text string) bool {
 	if modelretry.AccountExhausted(text) || modelretry.UpstreamServerError(text) {
 		return true
 	}
-	return rateLimited.MatchString(text)
+	return models.RateLimitTurnText(text)
 }
 
 func sessionOutageCaused(c proto.Session) bool {

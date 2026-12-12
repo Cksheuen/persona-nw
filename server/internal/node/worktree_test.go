@@ -127,6 +127,25 @@ func branchOf(t *testing.T, dir string) string { return runPullGit(t, dir, "bran
 
 // resolved is dir as git names it: its symlinks resolved (on macOS the temporary directories are under /var, a link
 // to /private/var, #2650).
+// sameOnDisk reports whether a and b name the same place, links resolved, as far as each exists: paths the node reports
+// as found on disk (/private/tmp on macOS) and those a test spelled (/tmp) compare equal, a missing tail lexically.
+func sameOnDisk(a, b string) bool {
+	canon := func(p string) string {
+		p = filepath.Clean(p)
+		rest := ""
+		for dir := p; ; dir = filepath.Dir(dir) {
+			if r, err := filepath.EvalSymlinks(dir); err == nil {
+				return filepath.Join(r, rest)
+			}
+			if parent := filepath.Dir(dir); parent == dir {
+				return p
+			}
+			rest = filepath.Join(filepath.Base(dir), rest)
+		}
+	}
+	return a != "" && b != "" && canon(a) == canon(b)
+}
+
 func resolved(t *testing.T, dir string) string {
 	t.Helper()
 	r, err := filepath.EvalSymlinks(dir)

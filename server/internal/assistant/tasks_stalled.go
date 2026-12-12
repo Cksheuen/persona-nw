@@ -185,8 +185,7 @@ func (s *Service) closeStalledTask(ctx context.Context, task Todo, agents []prot
 		return
 	}
 	cancelClosing := func() {
-		progressEv = taskapp.TerminalEvent{}
-		_, _, _ = s.updateSupervisionLockedAt(ctx, task.ID, now, func(v *Supervision) bool {
+		_, _, progressEv, _ = s.updateSupervisionGuardedLockedAtEvent(ctx, task.ID, now, nil, func(v *Supervision) bool {
 			if v.State != reviewClosing {
 				return false
 			}
@@ -195,7 +194,7 @@ func (s *Service) closeStalledTask(ctx context.Context, task Todo, agents []prot
 				v.State = reviewRework
 			}
 			return true
-		})
+		}, nil)
 	}
 	if !recovering {
 		updated, changed, ev, err := s.updateSupervisionGuardedLockedAtEvent(ctx, task.ID, now, nil, func(v *Supervision) bool {

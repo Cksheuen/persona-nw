@@ -22,7 +22,7 @@ final class ModelConfigurationTests: XCTestCase {
 
     @MainActor func testSettingsOpensModelsBeforeAdvancedProviders() {
         let app = launch()
-        let models = app.descendants(matching: .any)["settings-models"].firstMatch
+        let models = app.descendants(matching: .any)["settings-v2-category-models"].firstMatch
         XCTAssertTrue(models.waitForExistence(timeout: 10))
         for _ in 0..<4 where !models.isHittable { app.swipeUp() }
         XCTAssertFalse(app.descendants(matching: .any)["settings-model-providers"].exists)

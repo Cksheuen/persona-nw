@@ -1,6 +1,10 @@
 package assistantwire
 
-import "time"
+import (
+	"time"
+
+	"github.com/nwverse/persona/server/internal/wireids"
+)
 
 // Named identities and closed observation vocabularies keep the projection type-safe across clients.
 type TodoJourneyID string
@@ -201,4 +205,12 @@ type TodoCausalTraceEvent struct {
 	Summary  string                   `json:"summary"`
 	Ref      string                   `json:"ref,omitempty"`
 	URL      string                   `json:"url,omitempty"`
+}
+
+// TodoCausalTraceResponse is GET /api/v1/todos/{id}/trace's answer: the to-do, its legacy trace events and their count.
+type TodoCausalTraceResponse struct {
+	TodoID wireids.TodoID         `json:"todo_id"`
+	Title  string                 `json:"title"`
+	Events []TodoCausalTraceEvent `json:"events"`
+	Count  int                    `json:"count"`
 }

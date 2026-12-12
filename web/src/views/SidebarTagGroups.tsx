@@ -22,7 +22,8 @@ export interface SidebarTagGroupsProps {
   isGroupFolded: (tag: string) => boolean;
   onToggleGroup: (tag: string) => void;
   counts: ReadonlyMap<string, LeaderCounts>;
-  renderRow: (s: Session) => ReactNode;
+  isExpandable?: (s: Session) => boolean;
+  renderRow: (s: Session, reserveSlot: boolean) => ReactNode;
   /** The hub edits groups (lib/conversation-groups.ts groupsSupported); without it the groups are only drawn. */
   editable?: boolean;
   onEdit?: (tag: string, anchor: HTMLElement) => void;
@@ -36,7 +37,7 @@ const DROP_LINE: CSSProperties = { position: "absolute", left: 8, right: 8, heig
 const capsuleStyle = (color: string): CSSProperties => ({ background: `color-mix(in srgb, ${hue(color)} 18%, transparent)` });
 const barStyle = (color: string): CSSProperties => ({ position: "absolute", left: 5, top: 3, bottom: 3, width: 2, borderRadius: 1, background: hue(color) });
 
-export function SidebarTagGroups({ groups, isGroupFolded, onToggleGroup, counts, renderRow, editable = false, onEdit, onReorder, onUngroup }: SidebarTagGroupsProps) {
+export function SidebarTagGroups({ groups, isGroupFolded, onToggleGroup, counts, isExpandable, renderRow, editable = false, onEdit, onReorder, onUngroup }: SidebarTagGroupsProps) {
   const [menu, setMenu] = useState<{ tag: string; at: MenuAt; anchor: HTMLElement } | null>(null);
   const [drop, setDrop] = useState<{ from: string; over: string | null; after: boolean } | null>(null);
   const dropRef = useRef(drop);
@@ -65,6 +66,7 @@ export function SidebarTagGroups({ groups, isGroupFolded, onToggleGroup, counts,
       {groups.map((group) => {
         const folded = isGroupFolded(group.tag);
         const foldedCounts = folded ? tagGroupFoldedCounts(group.items, counts, unreadShown) : null;
+        const reserveSlot = isExpandable ? group.items.some(isExpandable) : false;
         const dragging = drop?.from === group.tag;
         const line = drop && drop.over === group.tag && drop.from !== group.tag ? (drop.after ? "after" : "before") : undefined;
         return (
@@ -135,7 +137,7 @@ export function SidebarTagGroups({ groups, isGroupFolded, onToggleGroup, counts,
               <div className="sidebar-indent relative" inert={folded || undefined}>
                 <span aria-hidden style={barStyle(group.color)} />
                 {group.items.length > 0
-                  ? group.items.map(renderRow)
+                  ? group.items.map((session) => renderRow(session, reserveSlot))
                   : <p className="px-2 py-1 text-submeta text-ink-3">{t("conversation-groups.drop_here")}</p>}
               </div>
             </Collapse>

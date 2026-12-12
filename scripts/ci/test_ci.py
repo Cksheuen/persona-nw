@@ -463,7 +463,8 @@ class ManualWorkflowTests(unittest.TestCase):
                 fake_bin = fixture / 'bin'
                 fake_bin.mkdir()
                 gh = fake_bin / 'gh'
-                gh.write_text('''#!/usr/bin/env python3
+                # Absolute interpreter path: the step's PATH may omit python3.
+                gh.write_text('#!' + sys.executable + '''
 import hashlib, json, os, re, sys
 from pathlib import Path
 root = Path(os.environ["FIXTURE"])

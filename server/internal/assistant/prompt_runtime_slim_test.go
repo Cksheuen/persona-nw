@@ -86,7 +86,7 @@ func TestPromptRuntimeSlim(t *testing.T) {
 		t.Run(variant.key, func(t *testing.T) {
 			before, _ := legacy[variant.key].(string)
 			claude, _ := prepared[variant.key].(string)
-			for _, directive := range []string{"claude -p", "AskUserQuestion", "Monitor", "run_in_background", "~/.claude/projects/", "~/.claude/skills"} {
+			for _, directive := range []string{"claude -p", "AskUserQuestion", "~/.claude/projects/", "~/.claude/skills"} {
 				if !strings.Contains(before, directive) || !strings.Contains(claude, directive) {
 					t.Errorf("Claude guidance %q missing from the legacy or slim Claude prompt", directive)
 				}
@@ -95,6 +95,9 @@ func TestPromptRuntimeSlim(t *testing.T) {
 				}
 			}
 			for _, text := range []string{claude, variant.nonClaude} {
+				if strings.Contains(text, "Monitor") || strings.Contains(text, "run_in_background") {
+					t.Error("waiting guidance belongs in the wait tools")
+				}
 				for _, alias := range []string{"mcp__" + compat.MCPServer, compat.SettingsTool} {
 					if !strings.Contains(before, alias) || strings.Contains(text+policy, alias) {
 						t.Errorf("legacy alias %q should appear only with the switch off", alias)
@@ -137,6 +140,8 @@ func TestPromptRuntimeSlimSettings(t *testing.T) {
 		{"conversation_topics_context", func(v Settings) *bool { return v.ConversationTopicsContext }},
 		{"conversation_topics_auto", func(v Settings) *bool { return v.ConversationTopicsAuto }},
 		{"approval_plain_explain", func(v Settings) *bool { return v.ApprovalPlainExplain }},
+		{"agent_notes_dispatch", func(v Settings) *bool { return v.AgentNotesDispatch }},
+		{"agent_background_search", func(v Settings) *bool { return v.AgentBackgroundSearch }},
 	} {
 		t.Run(tc.field, func(t *testing.T) { testOffByDefaultSetting(t, tc.field, tc.saved) })
 	}
@@ -165,7 +170,9 @@ func testOffByDefaultSetting(t *testing.T, field string, saved func(Settings) *b
 	get := func(want bool) {
 		t.Helper()
 		out := tool(`{"action":"get","key":"` + key + `"}`)
-		if out.IsError || len(out.Content) != 1 || out.Content[0].Text != strconv.FormatBool(want) {
+		// prompt_runtime_slim's get also says where its value comes from (autonomy.PromptSlimStatus).
+		if text := out.Content[0].Text; out.IsError || len(out.Content) != 1 || text != strconv.FormatBool(want) &&
+			!(field == "prompt_runtime_slim" && strings.HasPrefix(text, strconv.FormatBool(want)+" (effective: "+strconv.FormatBool(want)+",")) {
 			t.Fatalf("persona_settings get = %+v, want %t", out, want)
 		}
 	}

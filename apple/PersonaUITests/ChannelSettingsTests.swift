@@ -35,27 +35,33 @@ final class ChannelSettingsTests: XCTestCase {
 
     @MainActor func testTheSettingsEntries() throws {
         let app = try launch(["-tab", "settings"])
-        let settings = app.descendants(matching: .any)["settings-list"].firstMatch
+        // The categorized Settings home (#27981): Assistant and Integrations are categories of it.
+        let settings = app.settingsHome
         XCTAssertTrue(settings.waitForExistence(timeout: 15))
-        let assistant = app.buttons["settings-assistant"]
+        let assistant = app.buttons["settings-v2-category-assistant"]
         for _ in 0..<8 where !assistant.isHittable { settings.swipeUp() }
         XCTAssertTrue(assistant.exists, "助手 settings must remain")
 
-        let integrations = app.buttons["settings-integrations"]
+        let integrations = app.buttons["settings-v2-category-integrations"]
         for _ in 0..<8 where !integrations.isHittable { settings.swipeUp() }
         XCTAssertTrue(integrations.exists, "统一集成入口 must be on settings home")
         shot(app, "settings")
 
-        XCTAssertTrue(app.openSettingsAdvancedPage(), "高级 must open from settings home")
-        let advanced = app.descendants(matching: .any)["settings-advanced-list"].firstMatch
-        for id in ["settings-channels", "settings.connectors", "settings-inbox-sources", "settings-plugins"] {
-            XCTAssertFalse(advanced.descendants(matching: .any)[id].firstMatch.exists, id)
+        // What Advanced held is in the categories that list pages: none of them repeats the domains Integrations holds.
+        for category in ["automation", "general", "devices", "labs"] {
+            XCTAssertTrue(app.openSettingsCategory(category), "no \(category) on the Settings home:\n\(app.debugDescription)")
+            let list = app.descendants(matching: .any)["settings-v2-category-list-\(category)"].firstMatch
+            XCTAssertTrue(list.waitForExistence(timeout: 10), "\(category) did not open its list:\n\(app.debugDescription)")
+            for id in ["settings-channels", "settings.connectors", "settings-inbox-sources", "settings-plugins"] {
+                XCTAssertFalse(list.descendants(matching: .any)[id].firstMatch.exists, "\(category): \(id)")
+            }
+            if category == "labs" { break } // About is in this list
+            app.navigationBars.buttons["BackButton"].firstMatch.tap()
+            XCTAssertTrue(settings.waitForExistence(timeout: 15))
         }
-        app.navigationBars.buttons.firstMatch.tap()
-        XCTAssertTrue(settings.waitForExistence(timeout: 15))
 
         let about = app.buttons["settings-about"]
-        for _ in 0..<12 where !about.isHittable { settings.swipeUp() }
+        for _ in 0..<12 where !about.isHittable { app.swipeUp() }
         XCTAssertTrue(about.exists)
         about.tap()
         let diagnostics = app.descendants(matching: .any)["settings-diagnostics"].firstMatch

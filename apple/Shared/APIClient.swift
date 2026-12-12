@@ -590,15 +590,23 @@ nonisolated struct APIClient: Sendable {
     /// fake transport, which has no headers.
     func conditionalGet(_ path: String, query: [String: String], etag: String?,
                         header: String?) async throws -> (data: Data?, etag: String?, header: String?) {
+        let wanted = header.map { [$0] } ?? []
+        let answer = try await conditionalGet(path, query: query, etag: etag, headers: wanted)
+        return (answer.data, answer.etag, header.flatMap { answer.headers[$0] })
+    }
+
+    /// `conditionalGet` returning several response headers, including a 304's. The fake transport has no headers.
+    func conditionalGet(_ path: String, query: [String: String], etag: String?,
+                        headers: [String]) async throws -> (data: Data?, etag: String?, headers: [String: String]) {
         if requestRoute != nil {
             let routed = try await preparedForRequest()
-            return try await routed.conditionalGet(path, query: query, etag: etag, header: header)
+            return try await routed.conditionalGet(path, query: query, etag: etag, headers: headers)
         }
         try Self.refuseReplayed(path, query)
         if transport != nil || config.isDemo {
             var q = query
             if let etag { q["If-None-Match"] = etag }
-            do { return (try await request("GET", path, query: q), nil, nil) } catch let e as APIError where e.status == 304 { return (nil, etag, nil) }
+            do { return (try await request("GET", path, query: q), nil, [:]) } catch let e as APIError where e.status == 304 { return (nil, etag, [:]) }
         }
         var req = URLRequest(url: url(path, query: query), timeoutInterval: 30)
         config.authorize(&req)
@@ -610,7 +618,10 @@ nonisolated struct APIClient: Sendable {
         for (name, value) in routing(path, query) { req.setValue(value, forHTTPHeaderField: name) }
         let (data, resp) = try await config.session(for: req, otherwise: Self.uncachedSession).data(for: req, delegate: redirects) // our own cache: URLSession's would hide the 304
         let http = resp as? HTTPURLResponse
-        let extra = header.flatMap { http?.value(forHTTPHeaderField: $0) }
+        var extra: [String: String] = [:]
+        for name in headers {
+            if let value = http?.value(forHTTPHeaderField: name) { extra[name] = value }
+        }
         if http?.statusCode == 304 { return (nil, etag, extra) }
         return (try checked(data, resp, requestID: requestID, path: path), http?.value(forHTTPHeaderField: "ETag"), extra)
     }
@@ -1435,7 +1446,7 @@ nonisolated struct APIClient: Sendable {
         struct Range: Decodable, Sendable { var items: [Item]; var more: Bool? }
         guard let through = fold.fold?.throughSeq else { return [] }
         var out: [Item] = []
-        var from = fold.seq
+        var from = fold.foldStartSeq
         for _ in 0..<100 {
             var query = ["from_seq": String(from), "through_seq": String(through), "lazy_images": "1"]
             if includeBeforeClear { query["include_before_clear"] = "1" }
@@ -2139,23 +2150,23 @@ nonisolated struct APIClient: Sendable {
         /// Consolidate durable preferences and explicit corrections from the idle main chat into dreaming.md (#18472).
         /// Off by default; nil from a hub without the setting, which hides the switch.
         var memoryDreaming: Bool?
-        /// Task orchestration policy (`"guided"` default or `"model_led"`, #18766); nil from a hub without the setting.
+        /// Task orchestration policy (#18766): `"guided"` (the default) or `"autonomous"` (#29028). An older hub may still
+        /// report the retired `"model_led"`, shown as Guided. nil from a hub without the setting.
         var orchestrationPolicy: String?
-        /// Companion settings reported on `GET /api/v1/assistant` for the `model_led` enablement bundle (#24867, #25033);
-        /// nil from an older hub that omits them.
-        var agentCardSupervision: String?
-        var taskLessons: Bool?
-        var autoSupervisionMode: String?
-        var autoSupervisionMessages: Bool?
-        var autopullIdleDirections: Bool?
+        /// `"model_led_retired"` when the hub moved a stored or written `model_led` to `guided` (#29028): the page tells
+        /// the owner once. Read-only; nil from an older hub or once the hub restarts.
+        var orchestrationPolicyNotice: String?
+        /// The three prompt-slimming switches (#29028), each the value in effect: on under Autonomous, otherwise what is
+        /// saved. nil from an older hub, which hides the row.
+        var promptRuntimeSlim: Bool?
+        var promptContextDedup: Bool?
+        var promptWorkerSlim: Bool?
         /// Experimental Agents Highlights tab switch (#18803, #18885); off by default, nil from an older hub.
         var agentsHighlights: Bool?
         /// Experimental worktree build cache switch (#26264, #26378); off by default, nil from an older hub.
         var worktreeBuildCache: Bool?
         /// Collaboration roles are off by default. An older hub omits the field.
         var collaborationRoles: Bool?
-        /// Settings layout compatibility field. GA managers send true and older managers may omit it or send false.
-        var settingsV2: Bool?
         /// Follow-up messages sent while the assistant is replying (#3278, #23266): false = queue (default), true = send immediately; nil from an older hub.
         var interjectBackground: Bool?
         /// Visual card presentation density (`"auto"`, `"compact"`, or `"text_only"`).
@@ -2190,15 +2201,12 @@ nonisolated struct APIClient: Sendable {
             case ownerReplyApprovalPhrases = "owner_reply_approval_phrases"
             case memoryDreaming = "memory_dreaming"
             case orchestrationPolicy = "orchestration_policy"
-            case agentCardSupervision = "agent_card_supervision"
-            case taskLessons = "task_lessons"
-            case autoSupervisionMode = "auto_supervision_mode"
-            case autoSupervisionMessages = "auto_supervision_messages"
-            case autopullIdleDirections = "autopull_idle_directions"
+            case orchestrationPolicyNotice = "orchestration_policy_notice"
+            case promptRuntimeSlim = "prompt_runtime_slim", promptContextDedup = "prompt_context_dedup"
+            case promptWorkerSlim = "prompt_worker_slim"
             case agentsHighlights = "agents_highlights"
             case worktreeBuildCache = "worktree_build_cache"
             case collaborationRoles = "collaboration_roles"
-            case settingsV2 = "settings_v2"
             case interjectBackground = "interject_background"
             case visualAnswersDensity = "visual_answers_density"
             case intelligentUIV1 = "intelligent_ui_v1"
@@ -2296,12 +2304,11 @@ nonisolated struct APIClient: Sendable {
         }
         return out
     }
-    /// The direction tree (#4352, docs/protocol/protocol.md, `DirectionTree`): the directions with their open to-dos
-    /// and Agents, the secretary group last. nil from a hub before it (404): the caller keeps what `leaders()` gave it,
-    /// the sidebar keeps its flat rows and the lists offer no grouping by it.
-    func directionsTree() async throws -> DirectionTree? {
+    /// Nil from a hub before the direction tree (404). Opt-in clients can display work under ordinary conversations.
+    func directionsTree(conversationHomes: Bool = false) async throws -> DirectionTree? {
+        let query = conversationHomes ? ["conversation_homes": "1"] : [:]
         do {
-            return try await getDecodedOffMain("/api/v1/assistant/directions/tree", as: DirectionTree.self)
+            return try await getDecodedOffMain("/api/v1/assistant/directions/tree", query: query, as: DirectionTree.self)
         } catch let e as APIError where e.status == 404 {
             return nil
         }
@@ -2378,10 +2385,14 @@ nonisolated struct APIClient: Sendable {
         var dashboards: Bool?
         /// Consolidate durable preferences into memory (#18472).
         var memoryDreaming: Bool?
-        /// Task orchestration policy (`"guided"` / `"model_led"` / `"autonomous"`, #18766).
+        /// Task orchestration policy (`"guided"` / `"autonomous"`, #18766, #29028).
         var orchestrationPolicy: String?
         /// The owner's confirmation for `"autonomous"`: the hub refuses that tier without `true`; nil is never sent.
         var confirmAutonomous: Bool?
+        /// The prompt-slimming switches (#29028); each saves only its own value.
+        var promptRuntimeSlim: Bool?
+        var promptContextDedup: Bool?
+        var promptWorkerSlim: Bool?
         /// Experimental Agents Highlights Labs switch with optimistic lock (#18803, #18885).
         var agentsHighlights: Bool?
         var expectedAgentsHighlights: Bool?
@@ -2421,6 +2432,8 @@ nonisolated struct APIClient: Sendable {
             case ownerReplyApprovalPhrases = "owner_reply_approval_phrases"
             case memoryDreaming = "memory_dreaming"
             case orchestrationPolicy = "orchestration_policy", confirmAutonomous = "confirm_autonomous"
+            case promptRuntimeSlim = "prompt_runtime_slim", promptContextDedup = "prompt_context_dedup"
+            case promptWorkerSlim = "prompt_worker_slim"
             case agentsHighlights = "agents_highlights"
             case expectedAgentsHighlights = "expected_agents_highlights"
             case worktreeBuildCache = "worktree_build_cache"

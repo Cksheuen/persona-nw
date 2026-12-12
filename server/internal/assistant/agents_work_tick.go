@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/agentdelivery"
+	"github.com/nwverse/persona/server/internal/assistant/turnread"
+	"github.com/nwverse/persona/server/internal/assistant/turnrecovery"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -169,19 +171,16 @@ func (s *Service) workGuard(v *workView, e db.SessionWork, ownCard bool) (proto.
 	case c.Status == proto.StatusWorking || !sameTurn(c, e.TurnAt):
 		return c, "moved on"
 	case c.Status == proto.StatusIdle:
-		// Herdr also reports an open task Agent idle after passively observing its failed turn. That is not the owner
-		// taking over, so only the mechanical transient retry survives; every other wake still yields to being seen.
-		if e.Work.On != proto.WaitTransient {
-			return c, "looked at in herdr"
-		}
-		if _, open := s.openTodoOfAgent(e.MachineID, e.SessionID); !open {
+		_, open := s.openTodoOfAgent(e.MachineID, e.SessionID)
+		protected := !e.Work.ResetsAt.IsZero() && s.protectedQuotaWait(v.ctx, e.MachineID, c)
+		if !turnread.MechanicalWakeSurvivesIdle(e.Work, protected, open) {
 			return c, "looked at in herdr"
 		}
 	case c.Status != proto.StatusDone:
 		return c, "not stopped"
 	case !ownCard && sessionTurnErrorCode(c) == proto.TurnErrorModelFallbackUnavailable:
 		return c, "refusal fallback needs recovery" // also cancels a continuation queued before the fallback was known
-	case len(c.Queued) > 0:
+	case turnread.OwnerQueuedInput(c):
 		return c, "input queued"
 	case c.PendingInteractions > 0 && !(ownCard && c.PendingInteractions == 1 && e.InteractionID != ""):
 		return c, "asking"
@@ -333,8 +332,8 @@ func (s *Service) workWake(ctx context.Context, v *workView, k [2]string, now ti
 		e.Retries++
 		text, kind = continueText, "continued"
 		if runtimeStepDesync(c) {
-			text = prompts.RenderRuntimeStepDesyncContinue(answerLanguage(s.hello(ctx).Locale), desyncTools(c.TurnError),
-				desyncCollision(c.TurnError))
+			text = prompts.RenderRuntimeStepDesyncContinue(answerLanguage(s.hello(ctx).Locale),
+				turnrecovery.DesyncTools(c.TurnError), turnrecovery.DesyncCollision(c.TurnError))
 		}
 		s.logf("work %s/%s: auto-continue: sending %q after a transient model error (attempt %d)", k[0], short(k[1]), text,
 			e.Retries)

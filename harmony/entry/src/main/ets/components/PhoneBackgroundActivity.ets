@@ -1,3 +1,4 @@
+import type { UIPlacementFormFactor } from '../core/UIPlacementProjection';
 import { SupervisionRoleActivity } from './SupervisionRoleActivity';
 import { resolveChatEntityNavigation } from '../models/SideSessions';
 import type { BackgroundRound } from '../core/BackgroundActivity';
@@ -37,6 +38,7 @@ const VERDICT_LABELS = new Map<string, string>([
 @ComponentV2
 export struct PhoneBackgroundActivity {
   @Require @Param model: ClientModel;
+  @Param placementFormFactor: UIPlacementFormFactor = 'compact';
   @Require @Param row: ResourceRow;
   @Event onClose: () => void = () => {};
 
@@ -543,7 +545,7 @@ export struct PhoneBackgroundActivity {
           closeIdentity: 'activity.task.close',
           onClose: () => { this.taskSheet = false; }
         })
-        TodoWorkspacePage({ model: this.model, row: this.detailTask, list: false, visible: this.taskSheet,
+        TodoWorkspacePage({ model: this.model, placementFormFactor: this.placementFormFactor, row: this.detailTask, list: false, visible: this.taskSheet,
           onTitle: (title: string) => { this.detailTitle = title; },
           onOpen: (row: ResourceRow) => { this.taskSheet = false; this.onOpen(row); },
           onOpenResource: (row: ResourceRow) => { this.taskSheet = false; this.onOpen(row); },

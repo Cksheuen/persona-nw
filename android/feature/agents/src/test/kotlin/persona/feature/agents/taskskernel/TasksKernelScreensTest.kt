@@ -34,6 +34,22 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.onNodeWithContentDescription
+import kotlinx.coroutines.flow.MutableStateFlow
+import persona.core.contracts.UIPlacementAccess
+import persona.core.contracts.UIPlacementEditorState
+import persona.core.contracts.UIPlacementSnapshot
+import persona.core.contracts.generated.UIPlacementBinding
+import persona.core.contracts.generated.UIPlacementBucket
+import persona.core.contracts.generated.UIPlacementEntry
+import persona.core.contracts.generated.UIPlacementLayout
+import persona.core.contracts.generated.UIPlacementRecommendation
+import persona.core.contracts.generated.UIPlacementScope
+import persona.core.contracts.generated.UIPlacementVisibility
+import persona.core.moduleapi.LocalUIPlacementState
+import persona.core.moduleapi.SecondaryAction.*
+import persona.core.moduleapi.SecondaryPlacementRegion
 import persona.core.contracts.Todo
 import persona.core.contracts.TodoAsk
 import persona.core.contracts.api.ConditionalTaskRead
@@ -486,6 +502,51 @@ class TasksKernelScreensTest {
     }
 
     @Test
+    fun optionalDetailActionsMoveOrHideWhileBackAndConfirmationStayAvailable() {
+        val api = FakeCoreTasksApi(emptyMap(), sampleCoreDetail(), sampleTimeline())
+        val controller = CoreTasksController(managerId, api, canWrite = true)
+        val address = TaskAddress(managerId, TaskID("task-1"))
+        val placement = MutableStateFlow(UIPlacementEditorState())
+        val region = SecondaryPlacementRegion.TaskDetail
+        val native = UIPlacementBucket(UIPlacementScope("global"), region.region.id, entries = region.actions.map { action ->
+            UIPlacementEntry(action.id, UIPlacementBinding(hosts = listOf("android")), action.defaultVisibility)
+        })
+        var wentBack = false
+        rule.setContent {
+            PersonaTheme(style = AppStyle.Glass, reduceMotion = true) {
+                CompositionLocalProvider(LocalUIPlacementState provides placement) {
+                    CoreTaskDetailScreen(address, controller, canWrite = true, onBack = { wentBack = true },
+                        onOpenTask = {}, onOpenSession = {})
+                }
+            }
+        }
+        rule.onNodeWithTag("core-detail-done-check").assertIsDisplayed()
+        val changes = UIPlacementBucket(UIPlacementScope("android:compact"), region.region.id, entries = listOf(
+            UIPlacementEntry(TaskDoneCheck.id, visibility = UIPlacementVisibility.More),
+            UIPlacementEntry(TaskQuiet.id, visibility = UIPlacementVisibility.Hidden),
+            UIPlacementEntry(TaskDelete.id, visibility = UIPlacementVisibility.Pinned),
+        ))
+        rule.runOnIdle {
+            placement.value = UIPlacementEditorState(
+                UIPlacementSnapshot(UIPlacementLayout(baseline = listOf(native), overrides = listOf(changes)),
+                    UIPlacementRecommendation("task-layout", listOf(native))),
+                UIPlacementAccess.Ready,
+            )
+        }
+        rule.onNodeWithTag("core-detail-done-check").assertDoesNotExist()
+        rule.onNodeWithTag("core-detail-menu").performClick()
+        rule.onNodeWithText("Mute notifications").assertDoesNotExist()
+        rule.onNodeWithText("Check completion").performClick()
+        assertEquals(1, api.doneCheckCalls)
+        rule.onNodeWithText("Delete task").performClick()
+        rule.onNodeWithText("This permanently removes the task and its blockers.").assertIsDisplayed()
+        rule.onNodeWithText("Cancel").performClick()
+        rule.onNodeWithTag("core-detail-toggle-done").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Back").performClick()
+        assertTrue(wentBack)
+    }
+
+    @Test
     fun upgradeNoticeAndCapabilityUnknownScreensAreReadOnly() {
         var mode by mutableStateOf(TasksKernelMode.UpgradeRequired)
         rule.setContent {
@@ -526,11 +587,12 @@ class TasksKernelScreensTest {
         val coreController = CoreTasksController(managerId, coreApi, canWrite = true)
         val personalController = PersonalTodosController(managerId, personalApi, canDelegateToCore = true)
 
+        var style by mutableStateOf(AppStyle.Glass)
         var screen by mutableStateOf("core-list")
         var dark by mutableStateOf(false)
 
         rule.setContent {
-            PersonaTheme(style = AppStyle.Glass, darkTheme = dark, reduceMotion = true) {
+            PersonaTheme(style = style, darkTheme = dark, reduceMotion = true) {
                 when (screen) {
                     "core-list" -> CoreTasksScreen(
                         controller = coreController,
@@ -564,16 +626,17 @@ class TasksKernelScreensTest {
             }
         }
 
-        for (target in listOf("core-list", "core-detail", "personal-list")) {
+        for (target in listOf("core-list", "core-detail", "personal-list")) for (currentStyle in AppStyle.entries) {
             for (isDark in listOf(false, true)) {
                 rule.runOnIdle {
+                    style = currentStyle
                     screen = target
                     dark = isDark
                 }
                 rule.waitForIdle()
                 val bitmap = rule.onRoot().captureToImage().asAndroidBitmap()
                 val suffix = if (isDark) "dark" else "light"
-                File(outDir, "$target-$suffix.png").outputStream().use { stream ->
+                File(outDir, "$target-${currentStyle.name.lowercase()}-$suffix.png").outputStream().use { stream ->
                     assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream))
                 }
             }

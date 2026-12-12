@@ -1,5 +1,6 @@
 import BeautifulUI
 import OSLog
+import PersonaModuleAPI
 import SwiftUI
 import PersonaWire
 
@@ -458,7 +459,7 @@ struct ChatsView: View {
                 // at once; nothing picked, "Choose an Agent".
                 Group {
                     if let value = unified.root.value {
-                        SidebarAgentsRootPage(value: value)
+                        SidebarAgentsRootPage(value: value, path: pushing)
                             .id(value)
                             .sidebarRootPage(ownsBack: value.base is SessionKey)
                     } else {
@@ -519,7 +520,7 @@ struct ChatsView: View {
             .animation(Theme.Motion.state, value: ownsTop ? false : searching) // the bar only: not the list under it
         }
         .overlay {
-            if ownsTop, path.isEmpty {
+            if ownsTop, path.isEmpty, SecondaryLayout<AgentDirectoryPlacement>(model.hub).choice(.search) != .hidden {
                 AgentsSearchOverlay(header: header, shell: shell != nil, query: $query, begin: beginSearch,
                                     focused: riseSearch, cancel: endSearch)
             }
@@ -674,8 +675,10 @@ struct ChatsView: View {
                     .accessibilityIdentifier("agents.personal")
             }
         }
-        ToolbarItem(placement: .topBarTrailing) {
-            Button { newSession.wrappedValue = true } label: { Label("New Session [Chats View 58e21b]", systemImage: Theme.Icon.compose) }
+        if SecondaryLayout<AgentDirectoryPlacement>(model.hub).shows(.newAgent) {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { newSession.wrappedValue = true } label: { Label("New Session [Chats View 58e21b]", systemImage: Theme.Icon.compose) }
+            }
         }
     }
 
@@ -1044,26 +1047,17 @@ private struct AgentsList: View {
     @Environment(AgentsHeader.self) private var header
     /// Laid out for searching (`AgentsHeader.compact`).
     private var compactTop: Bool { ownsTop && header.compact }
-    @StoredValue("dev.machineFilter") private var machineFilter = ""
-    @StoredValue("dev.harnessFilter") private var harnessFilter = ""
-    @StoredValue("dev.projectFilter") private var projectFilter = ""
-    @StoredValue("dev.modelFilter") private var modelFilter = ""
-    @StoredValue("dev.pinnedOnly") private var pinnedOnly = false
+    // What the list keeps is read by the keys and rules Forward To reads it by too (`AgentListSettings`, #28723); the
+    // machine menu and Search In are read here as well, for the controls that show them.
+    @StoredValue(AgentListSettings.machineKey) private var machineFilter = ""
     /// What the search reads (#7443; the ⋯ menu's Search In), applied only while something is searched.
     @StoredValue(AgentSearchScope.key) private var searchScope: AgentSearchScope = .all
-    @StoredValue("dev.searchAsCode") private var searchAsCode = false
-    /// Several groups of hubs: "" all of them, else the list is narrowed to one (`HubFilter`).
-    @StoredValue(HubFilter.key) private var storedHubFilter = ""
     /// The group the list shows when narrowed: the current hub's (`HubFilter.shown`, #11657).
-    private var hubFilter: String { HubFilter.shown(storedHubFilter, current: model.hub?.group) }
-    @StoredValue("dev.grouping") private var storedGrouping: DevGrouping = .standard // by repository first (#2108)
-    /// The grouping in use (`DevGrouping.resolved`).
-    private var grouping: DevGrouping { agentConsole ? .machine : DevGrouping.resolvedNow(storedGrouping) }
-    @StoredValue("dev.sort") private var storedSort: AgentSort = .state
+    private var hubFilter: String { AgentListSettings.hubFilter(model) }
+    /// The grouping in use (`DevGrouping.resolved`), by repository first (#2108).
+    private var grouping: DevGrouping { AgentListSettings.grouping(console: agentConsole) }
     /// The order in use: the hub's where it keeps one (#21953), else this device's (`AgentSort`).
-    private var sort: AgentSort { model.isDemo ? storedSort : model.hub?.agentsDisplay.sort ?? storedSort }
-    /// Opt-in By Repository toggle (#14607): off by default, aligned with Android and Web.
-    @StoredValue("dev.showEmptyWorkspaces") private var showEmptyWorkspaces = false
+    private var sort: AgentSort { AgentListSettings.sort(model) }
     /// Compact List: one line per agent.
     @StoredValue("dev.compact") private var compact = false
     /// How a row with the agent's latest words is drawn otherwise (#2530, Settings › Appearance › Layout).
@@ -1075,6 +1069,12 @@ private struct AgentsList: View {
     /// Whether the user manually picked the experimental Highlights tab (#18803, #18885); never auto-enabled.
     @StoredValue(AgentHighlightsTab.storedSelectionKey) private var storedHighlightsSelected = false
     @State private var quick: AgentFilter = .all
+    @State private var directorySearchRequested = false
+
+    private var directoryLayout: SecondaryLayout<AgentDirectoryPlacement> { SecondaryLayout(model.hub) }
+    private var showsDirectorySearch: Bool {
+        directoryLayout.shows(.search) || (directoryLayout.choice(.search) == .more && directorySearchRequested)
+    }
     @State private var highlights = AgentHighlightsStore()
     @State private var highlightsFolded: [String: Bool] = [:]
     @State private var highlightsFocusedExpanded = false
@@ -1092,21 +1092,15 @@ private struct AgentsList: View {
                                      agentConsole: agentConsole)
     }
 
-    private var selectedHub: String? {
-        if !machineFilter.isEmpty { return MachineRef(path: machineFilter).group }
-        return hubFilter.isEmpty ? nil : String(hubFilter.dropFirst())
+    private var selectedHub: String? { AgentListSettings.selectedHub(model) }
+
+    /// What this open list holds on top of what it keeps (`AgentListSettings.Live`).
+    private var live: AgentListSettings.Live {
+        .init(console: agentConsole, quick: quick, query: query, scope: appliedScope, kept: kept, includeHidden: showHiddenDirectories,
+              revealAgentIntroducedUnread: showHiddenAgentIntroduced)
     }
 
-    private var listQuery: SessionListQuery {
-        var q = SessionListQuery(state: quick.state?.rawValue ?? "", text: query)
-        q.includeHidden = showHiddenDirectories
-        if !machineFilter.isEmpty { q.machine = MachineRef(path: machineFilter).id }
-        let links = model.links.filter { selectedHub == nil || $0.group == selectedHub }
-        let pins = links.contains { !$0.pins.pins.sessions.isEmpty || !$0.pins.pins.spaces.isEmpty }
-        let mutes = links.contains { !$0.pins.mutes.sessions.isEmpty || !$0.pins.mutes.spaces.isEmpty }
-        q.legacy = AgentListLoadingPolicy.runtime(grouping: grouping, filter: quick, query: query, hasPins: pins, hasMutes: mutes)
-        return q
-    }
+    private var listQuery: SessionListQuery { AgentListSettings.listQuery(model, live: live) }
     /// Under a quick filter, the agents it showed stay until it is chosen again: one opened from Unread is seen now
     /// but keeps its place, so the next one is still right below it.
     @State private var kept = Set<SessionKey>()
@@ -1221,20 +1215,7 @@ private struct AgentsList: View {
     }
 
     /// Small value inputs, not a fingerprint of the inventory. Paging counts and preferences remain partitioned.
-    private func projectionSettings() -> AgentListProjection.Settings {
-        var preferences: [String: AgentListProjection.Preferences] = [:]
-        for link in model.links { preferences[link.group] = .init(pins: link.pins.pins, mutes: link.pins.mutes) }
-        return .init(grouping: grouping.rawValue, sort: sort.rawValue, filter: quick, runningTerminalOnly: agentConsole, query: query,
-                     searchScope: appliedScope,
-                     searchAsCode: searchAsCode,
-                     machine: machineFilter, harness: harnessFilter, project: projectFilter, model: modelFilter,
-                     pinnedOnly: pinnedOnly, showEmptyWorkspaces: showEmptyWorkspaces, hub: hubFilter, multiHub: model.isMultiHub, kept: kept,
-                     held: model.heldInList, heldJustFinished: model.heldJustFinished, heldSeen: heldSeen, preferences: preferences,
-                     pagedGroups: Set(model.sessionLists.lists.filter { $0.value.paged }.keys),
-                     listQuery: listQuery, sideFold: model.sideFoldGroups, spaceOrders: model.sessionLists.spaceOrders,
-                     hideAgentIntroducedUnreadGroups: model.hideAgentIntroducedUnreadGroups,
-                     revealAgentIntroducedUnread: showHiddenAgentIntroduced)
-    }
+    private func projectionSettings() -> AgentListProjection.Settings { AgentListSettings.projection(model, live: live) }
 
     private func listProjection() -> AgentListProjection {
         let settings = projectionSettings()
@@ -1440,7 +1421,10 @@ private struct AgentsList: View {
                            onTerminals: { openFromList(TerminalsRoute()) },
                            onArchived: { openFromList(ArchivedAgentsRoute()) },
                            showingHidden: showHiddenDirectories,
-                           toggleHidden: { showHiddenDirectories.toggle() })
+                           toggleHidden: { showHiddenDirectories.toggle() },
+                           onFind: { directorySearchRequested = true },
+                           onNew: { showNew = true },
+                           onFilter: { choose($0, base) })
     }
 
     @inline(never) private func updateRowActions() {
@@ -1505,7 +1489,7 @@ private struct AgentsList: View {
                     #endif
                     if ownsTop {
                         // The room for the shell's bar and the search field above the filters (`AgentsHeader`).
-                        AgentsHeaderRow(header: header, query: $query, begin: beginSearch) {
+                        AgentsHeaderRow(header: header, query: $query, begin: beginSearch, showsSearch: showsDirectorySearch) {
                             VStack(alignment: .leading, spacing: 0) {
                                 filterBar(base)
                                 machineFilterChip
@@ -1757,7 +1741,7 @@ private struct AgentsList: View {
         // Beside the split and on the Mac: the system's search (a phone has its own, `AgentsHeader`). The filter bar is
         // not pinned in the safe area under a folding field: pinned, it stayed under the folded field (TestFlight 35,
         // ~120 pt of blurred list). On the list itself, before the alerts, as it always was.
-        .modifier(AgentsSystemSearch(enabled: !ownsTop && unified == nil, query: $query, searching: $searching))
+        .modifier(AgentsSystemSearch(enabled: !ownsTop && unified == nil && showsDirectorySearch, query: $query, searching: $searching))
     }
 
     private func observedAgentList<Content: View>(_ content: Content, base: [Session], interactions: [Interaction],
@@ -1867,6 +1851,12 @@ private struct AgentsList: View {
         )
         let filterObserved = AnyView(AnyView(queryObserved)
         .onChange(of: machineFilter) { _, _ in kept = []; releaseSeenRows() }
+        .onChange(of: directoryLayout.choice(.search)) { _, value in
+            if value == .hidden { query = ""; searching = false; directorySearchRequested = false }
+        }
+        .onChange(of: directoryLayout.choice(.filters)) { _, value in
+            if value == .hidden { choose(.all, base) }
+        }
         .onChange(of: hubFilter) { _, _ in releaseSeenRows() }
         .onChange(of: model.agentsHighlightsEnabled) { was, now in
             if was && !now && model.assistantConfig != nil { storedHighlightsSelected = false }
@@ -1916,12 +1906,20 @@ private struct AgentsList: View {
     /// The quick filter bar. Equal while the counts are: the bar is not drawn again for pushes that change none of
     /// them. The tap reads the list as it is then.
     /// `base`: as the body worked it out (working it out again here went through every agent twice more per push).
-    private func filterBar(_ base: [Session]) -> some View {
-        QuickFilterBar(selection: quick, counts: model.sessionLists.paged ? [:] : filterCounts,
-                       countsUnknown: model.sessionLists.paged, pageAligned: ownsTop,
-                       highlightsOffered: highlightsOffered, highlightsSelected: showingHighlights,
-                       choose: { choose($0, self.base) }, chooseHighlights: { chooseHighlights() }).equatable()
-            .searchTraceMark("filter")
+    @ViewBuilder private func filterBar(_ base: [Session]) -> some View {
+        if unified != nil, !ownsTop, directoryLayout.choice(.search) != nil, showsDirectorySearch {
+            TextField("Search Agents", text: $query)
+                .textFieldStyle(.roundedBorder)
+                .padding(.horizontal, Theme.Space.page)
+        }
+        if directoryLayout.shows(.filters) {
+            QuickFilterBar(selection: quick, counts: model.sessionLists.paged ? [:] : filterCounts,
+                           countsUnknown: model.sessionLists.paged, pageAligned: ownsTop,
+                           highlightsOffered: highlightsOffered, highlightsSelected: showingHighlights,
+                           choose: { choose($0, self.base) }, chooseHighlights: { chooseHighlights() }).equatable()
+                .searchTraceMark("filter")
+        }
+        AgentsListMenu(actions: menuActions, pinnedControls: true)
     }
 
     /// The states' counts, with Needs You counting the section's rows (`AgentsNeedsYou`): sessions, as the badge does.
@@ -2319,14 +2317,16 @@ private struct AgentsList: View {
                 .accessibilityLabel("Personal Agents")
                 .accessibilityIdentifier("agents.personal")
             }
-            Button { showNew = true } label: {
-                ThemedIcon(Theme.Icon.add).font(Theme.Font.label).foregroundStyle(.secondary)
-                    .scaledFrame(width: Theme.Size.tapTarget, height: Theme.Size.wellXS)
-                    .contentShape(.rect)
+            if directoryLayout.shows(.newAgent) {
+                Button { showNew = true } label: {
+                    ThemedIcon(Theme.Icon.add).font(Theme.Font.label).foregroundStyle(.secondary)
+                        .scaledFrame(width: Theme.Size.tapTarget, height: Theme.Size.wellXS)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("New Session [Chats View 58e21b]")
+                .accessibilityIdentifier("sidebar-agents-new")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("New Session [Chats View 58e21b]")
-            .accessibilityIdentifier("sidebar-agents-new")
         }
         // Where the Persona rows' headings start (their row's inset and their own), so the three headings line up.
         .padding(.leading, Theme.Space.s + Theme.Space.m)
@@ -2589,7 +2589,8 @@ private struct AgentsList: View {
             .contextMenu { spaceLongPressMenu(g) }
             .accessibilityIdentifier("agents.space")
             TodoSpaceTag(group: g) { todoID in openFromList(TodoDetailRoute(id: todoID)) }
-            if let folder = availableProjectFolder(g) {
+            if SecondaryLayout<AgentDirectoryPlacement>(model.link(g.group)).shows(.newInGroup),
+               let folder = availableProjectFolder(g) {
                 Button {
                     startingProject = folder
                 } label: {
@@ -2601,8 +2602,10 @@ private struct AgentsList: View {
                 .accessibilityIdentifier("agents.project.new")
                 .accessibilityLabel("New Agent in \(g.headingLabel)")
             }
-            if g.workspaceGroupID == nil {
+            let groupLayout = SecondaryLayout<AgentDirectoryPlacement>(model.link(g.group))
+            if g.workspaceGroupID == nil, groupLayout.choice(.groupActions) != .hidden {
                 Menu {
+                    if groupLayout.choice(.newInGroup) == .more { newInGroupAction(g) }
                     spaceMenu(g)
                 } label: {
                     headerMenuLabel
@@ -2627,6 +2630,16 @@ private struct AgentsList: View {
     /// The long press on a space's header or on its Idle Spaces row (#19119): New Agent there, then the ⋯'s items. It
     /// had only New Agent, and only while that could start, so most idle rows took a long press without a menu.
     @ViewBuilder private func spaceLongPressMenu(_ g: SpaceGroup) -> some View {
+        let layout = SecondaryLayout<AgentDirectoryPlacement>(model.link(g.group))
+        if layout.choice(.newInGroup) != .hidden { newInGroupAction(g) }
+        if layout.choice(.groupActions) == .more, g.workspaceGroupID == nil {
+            Menu("Group Actions") { spaceMenu(g) }
+        } else if layout.choice(.groupActions) != .hidden {
+            spaceMenu(g)
+        }
+    }
+
+    @ViewBuilder private func newInGroupAction(_ g: SpaceGroup) -> some View {
         if let folder = availableProjectFolder(g) {
             Button {
                 startingProject = folder
@@ -2634,7 +2647,6 @@ private struct AgentsList: View {
                 Label("New Agent in \(g.headingLabel)", systemImage: Theme.Icon.add)
             }
         }
-        spaceMenu(g)
     }
 
     private func availableProjectFolder(_ group: SpaceGroup) -> AgentProjectFolder? {
@@ -3194,16 +3206,10 @@ private struct AgentsList: View {
                        heldJustFinished: model.heldJustFinished, heldSeen: heldSeen)
     }
     /// The rows seen during this visit that keep their place (#12514): none when seen rows leave with their chat.
-    private var heldSeen: [SessionKey: AgentListOrder.Held] { model.seenRows == .stay ? model.seenThisVisit : [:] }
+    private var heldSeen: [SessionKey: AgentListOrder.Held] { AgentListSettings.heldSeen(model) }
     /// By Machine's machines: those with live agents, in their own order; under Recently Updated the one with the latest agent first.
     /// The list and ↑ / ↓ (`rowsInOrder`) both go by it.
-    private func machineOrder(_ live: [Session]) -> [Machine] {
-        let shown = machines.filter { m in live.contains { $0.machineRef == m.ref } }
-        guard sort == .updated else { return shown }
-        return AgentListOrder.latestFirst(shown, date: { m in
-            live.filter { $0.machineRef == m.ref }.map(\.sortDate).max() ?? .distantPast
-        }, id: \.ref.path)
-    }
+    private func machineOrder(_ live: [Session]) -> [Machine] { AgentListOrder.machines(machines, live: live, latestFirst: sort == .updated) }
 
     private func latestFirst(_ groups: [SpaceGroup]) -> [SpaceGroup] {
         AgentListOrder.latestFirst(groups, date: \.sortDate, id: \.id)
@@ -6424,6 +6430,12 @@ struct AgentsTopBar: View, Equatable {
     /// went back to its top (see `ShellSwitch`).
     nonisolated static func == (a: Self, b: Self) -> Bool { a.shell === b.shell && a.menuActions === b.menuActions }
 
+    @ViewBuilder private var newButton: some View {
+        if SecondaryLayout<AgentDirectoryPlacement>(model.hub).shows(.newAgent) {
+            ShellCircleButton(symbol: Theme.Icon.compose, label: String(localized: "New Session [Chats View 58e21b]"), id: "agents-new", action: newSession)
+        }
+    }
+
     var body: some View {
         #if DEBUG || PERF_SIGNPOST
         let _ = PerfTrace.body("AgentsTopBar")
@@ -6432,7 +6444,7 @@ struct AgentsTopBar: View, Equatable {
         if let railEdge {
             ShellSideRail(edge: railEdge) {
                 ShellPersonaButton(id: "work-sidebar-button") { shell.drawer.open() }
-                ShellCircleButton(symbol: Theme.Icon.compose, label: String(localized: "New Session [Chats View 58e21b]"), id: "agents-new", action: newSession)
+                newButton
             } switcher: {
                 ShellSwitch(tab: $model.selectedTab, axis: .vertical) { EmptyView() } workMenu: {
                     AgentsListMenu(actions: menuActions, inline: true)
@@ -6454,7 +6466,7 @@ struct AgentsTopBar: View, Equatable {
                 .buttonStyle(.plain)
                 .accessibilityLabel(String(localized: "agents.options", defaultValue: "Display", comment: "The Agents list's options on the tab bar layout: grouping, what it shows, the computers"))
                 .accessibilityIdentifier("agents-options")
-                ShellCircleButton(symbol: Theme.Icon.compose, label: String(localized: "New Session [Chats View 58e21b]"), id: "agents-new", action: newSession)
+                newButton
             }
             .padding(.horizontal, Theme.Space.l)
             .padding(.top, Theme.Space.xxs)
@@ -6471,7 +6483,7 @@ struct AgentsTopBar: View, Equatable {
         HStack(alignment: .top, spacing: Theme.Space.s) {
             ShellPersonaButton(id: "work-sidebar-button") { shell.drawer.open() }
             Spacer(minLength: 0)
-            ShellCircleButton(symbol: Theme.Icon.compose, label: String(localized: "New Session [Chats View 58e21b]"), id: "agents-new", action: newSession)
+            newButton
         }
         .overlay(alignment: .top) {
             ShellSwitch(tab: tab) { EmptyView() } workMenu: {

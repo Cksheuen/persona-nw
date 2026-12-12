@@ -95,7 +95,7 @@ func TestPresenceLastsAcrossARestart(t *testing.T) {
 	now := time.Now().UTC()
 	w.p.Presence(now, modapi.OwnerPresenceOffline)
 	w.cancel()
-	again := progress.New(w.host, triage.New(w.host))
+	again := progress.New(w.host, triage.New(w.host, w.host))
 	w.p = again
 	w.run(2 * time.Hour)
 	again.Presence(now.Add(3*time.Hour), modapi.OwnerPresenceOnline)

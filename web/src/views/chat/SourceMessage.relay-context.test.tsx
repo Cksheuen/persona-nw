@@ -38,45 +38,47 @@ const relayItem = (conversationId = "source-conv-1", title = "Build review"): It
   source: { kind: "conversation", title, conversation_id: conversationId },
 });
 
-const renderTranscript = (items: Item[]) => {
+const renderTranscript = async (items: Item[]) => {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
   mounted.push({ root, host });
   act(() => root.render(<>{segments(items).map((seg) => <SegmentView key={seg.id} seg={seg} live={false} mid="test-mid" sid="test-sid" expandFold={async () => {}} />)}</>));
+  // SegmentView loads SourceMessage lazily, and SourceMessage loads some of its parts lazily too (#29142): wait for both.
+  for (let i = 0; i < 2; i++) await act(async () => vi.dynamicImportSettled());
   return host;
 };
 
 describe("#23779 relay source block", () => {
-  it("renders the neutral conversation title as a button with the open-conversation label", () => {
-    const host = renderTranscript([relayItem()]);
+  it("renders the neutral conversation title as a button with the open-conversation label", async () => {
+    const host = await renderTranscript([relayItem()]);
     const label = host.querySelector<HTMLButtonElement>("[data-source-conversation-open]");
     expect(label).not.toBeNull();
     expect(label?.textContent).toBe("Build review");
     expect(label?.getAttribute("aria-label")).toContain("打开来源对话");
   });
 
-  it("opens the store row's computer page when the source id matches a session on another machine", () => {
+  it("opens the store row's computer page when the source id matches a session on another machine", async () => {
     getState().sessions = {
       "box-9": [{ session_id: "source-conv-1", machine_id: "box-9", assistant: true, title: "Build review" } as never],
     };
-    const host = renderTranscript([relayItem()]);
+    const host = await renderTranscript([relayItem()]);
     act(() => host.querySelector<HTMLButtonElement>("[data-source-conversation-open]")!.click());
     expect(navigateMock).toHaveBeenCalledTimes(1);
     const route = navigateMock.mock.calls[0][0];
     expect(route).toMatchObject({ name: "persona", sid: "source-conv-1", mid: "box-9" });
   });
 
-  it("falls back to the assistant's own main conversation when no store row has the id", () => {
+  it("falls back to the assistant's own main conversation when no store row has the id", async () => {
     getState().assistant = { machine_id: "hub-mac", main: "main-conv", conversations: [] } as never;
-    const host = renderTranscript([relayItem("main-conv")]);
+    const host = await renderTranscript([relayItem("main-conv")]);
     act(() => host.querySelector<HTMLButtonElement>("[data-source-conversation-open]")!.click());
     expect(navigateMock).toHaveBeenCalledTimes(1);
     expect(navigateMock.mock.calls[0][0]).toEqual({ name: "persona", sid: "main-conv" });
   });
 
-  it("falls back to the plain Persona page of the source id when nothing is known", () => {
-    const host = renderTranscript([relayItem("unknown-conv")]);
+  it("falls back to the plain Persona page of the source id when nothing is known", async () => {
+    const host = await renderTranscript([relayItem("unknown-conv")]);
     act(() => host.querySelector<HTMLButtonElement>("[data-source-conversation-open]")!.click());
     expect(navigateMock).toHaveBeenCalledTimes(1);
     expect(navigateMock.mock.calls[0][0]).toEqual({ name: "persona", sid: "unknown-conv" });
@@ -87,7 +89,7 @@ describe("#23779 relay source block", () => {
       ...relayItem(),
       text: `<persona-context kind="doc" title="Selected excerpt" url="">Quoted requirement</persona-context>\nChecks passed`,
     };
-    const host = renderTranscript([withContext]);
+    const host = await renderTranscript([withContext]);
     const group = host.querySelector<HTMLElement>("[data-context-group]");
     expect(group).not.toBeNull();
     expect(group?.className).toContain("items-start");

@@ -10,7 +10,7 @@ nonisolated enum HubNavigationPage: String, Sendable {
     case inbox, todos, routines
 }
 
-/// The hub's sidebar arrangement. The phone only reads the visibility of its Inbox, To-dos and Scheduled Tasks pages.
+/// Only legacy pages.hidden affects routes, dismissal and unread counts. Sidebar omissions belong to the entry lists.
 @MainActor @Observable final class HubPageVisibility {
     nonisolated private struct Arrangement: Decodable {
         struct Pages: Decodable { var hidden: Set<String>? }

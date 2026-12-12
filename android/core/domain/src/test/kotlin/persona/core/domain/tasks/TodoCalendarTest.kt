@@ -85,6 +85,28 @@ class TodoCalendarTest {
         assertEquals(listOf("allday", "early", "late"), open.getValue(LocalDate.of(2026, 11, 6)).map { it.todoId })
     }
 
+    @Test fun daySheetShowsOverdueThenOpenThenDoneWithoutChangingDrawOrder() {
+        val todos = listOf(
+            Todo("done-time", title = "Completed at 08:00", dueAt = "2026-11-05T00:00:00Z", doneAt = "2026-11-05T03:00:00Z"),
+            Todo("later", title = "Later", dueAt = "2026-11-05T12:00:00Z"),
+            Todo("open-z", title = "Zebra", dueAt = "2026-11-05T10:00:00Z"),
+            Todo("open-a", title = "Alpha", dueAt = "2026-11-05T10:00:00Z"),
+            Todo("open-all", title = "Open all day", dueDate = "2026-11-05"),
+            Todo("overdue", title = "Overdue", dueAt = "2026-11-05T08:00:00Z"),
+            Todo("done-all", title = "Completed all day", dueDate = "2026-11-05", doneAt = "2026-11-05T02:00:00Z"),
+        )
+        val day = LocalDate.of(2026, 11, 5)
+        val draw = calendarEntries(todos, none, true, day, day.plusDays(1), now, zone).getValue(day)
+        assertEquals(
+            listOf("open-all", "done-all", "done-time", "overdue", "open-a", "open-z", "later"),
+            draw.map { it.todoId },
+        )
+        assertEquals(
+            listOf("overdue", "open-all", "open-a", "open-z", "later", "done-all", "done-time"),
+            draw.sortedWith(CalendarDaySheetOrder).map { it.todoId },
+        )
+    }
+
     @Test fun undatedCountsOpenOnesOnly() {
         assertEquals(1, undatedCount(listOf(Todo("a"), Todo("b", doneAt = "2026-11-01T00:00:00Z"), Todo("c", dueDate = "2026-11-06"),
             Todo("d", dueAt = "2026-11-06T01:00:00Z"))))

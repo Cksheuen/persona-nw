@@ -112,6 +112,15 @@ type a2aBody struct {
 	QueueAlerted      bool       `json:"queue_alerted,omitempty"`
 	QueueAlertSeq     int        `json:"queue_alert_seq,omitempty"`
 	PreemptedAt       time.Time  `json:"preempted_at,omitzero"`
+	// AuthStale fingerprints the turn end and reply seen before an approval; that reply must not complete the task.
+	AuthStale string `json:"auth_stale,omitempty"`
+	// AuthClearAt is when the stale reply was first observed without the card, allowing resume before explicit failure.
+	AuthClearAt time.Time `json:"auth_clear_at,omitzero"`
+	// AuthInteractions are the permission/question cards whose resolution may resume this task. Empty means legacy or
+	// unattributed cards: their pending state is conservatively followed at session scope.
+	AuthInteractions []string `json:"auth_interactions,omitempty"`
+	// AuthCardsCaptured prevents later unrelated-turn cards from joining this auth episode.
+	AuthCardsCaptured bool `json:"auth_cards_captured,omitempty"`
 }
 
 type a2aLaunch struct {

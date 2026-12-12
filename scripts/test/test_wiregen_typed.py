@@ -68,6 +68,24 @@ def run(cmd, cwd, env=None):
 
 
 class Model(unittest.TestCase):
+    def test_required_nullable_boolean_is_distinct_from_an_optional_boolean(self):
+        defs = definitions({
+            "Compatibility": {"type": "boolean", "x-tristate": "Compatibility"},
+            "Preview": {"type": "object", "required": ["compatible"], "x-decode": "strict",
+                        "properties": {"compatible": {"anyOf": [{"$ref": "#/$defs/Compatibility"}, {"type": "null"}]},
+                                       "previous": {"$ref": "#/$defs/Compatibility"}}}
+        })
+        go = generate("go", defs)
+        self.assertRegex(go, r'Compatible\s+Compatibility\s+`json:"compatible"`')
+        self.assertRegex(go, r'Previous\s+Compatibility\s+`json:"previous,omitzero"`')
+        self.assertIn("compatible: boolean | null;", generate("ts", defs))
+        self.assertIn("compatible: boolean | null;", generate("arkts", defs))
+        swift = generate("swift", defs)
+        self.assertIn("try c.decode(Bool?.self, forKey: .compatible)", swift)
+        self.assertIn("try c.encode(self.compatible, forKey: .compatible)", swift)
+        self.assertIn("val compatible: Boolean?,", generate("kotlin", defs))
+        self.assertIn("pub compatible: Option<bool>,", generate("rust", defs))
+
     def test_the_fixture_loads_each_keyword(self):
         defs = fixture_defs()
         self.assertEqual(defs["SessionID"].kind, "id")

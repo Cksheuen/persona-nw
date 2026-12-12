@@ -23,13 +23,13 @@ const presetsWait = 8 * time.Second
 
 // computerPresets is one computer's presets as presetsOn read them, or why they could not be read.
 type computerPresets struct {
-	presets []workerPreset
+	presets []models.WorkerPreset
 	err     error
 }
 
 // presetsOn reads at once, by device id, the Agent presets each of machines can start where its new Agents start
-// (machinePresets in its default host, as New Agent lists them), within presetsWait. No computer is asked when the
-// profile in use has no tiers.
+// (the models' MachinePresets in its default host, as New Agent lists them), within presetsWait. No computer is asked
+// when the profile in use has no tiers.
 func (s *Service) presetsOn(ctx context.Context, machines []Device) map[string]computerPresets {
 	out := map[string]computerPresets{}
 	if p, err := s.models().ActiveTiers(ctx); err != nil || p == nil || len(p.Tiers) == 0 || len(machines) == 0 {
@@ -41,7 +41,7 @@ func (s *Service) presetsOn(ctx context.Context, machines []Device) map[string]c
 	var wg sync.WaitGroup
 	for _, m := range machines {
 		wg.Go(func() {
-			presets, err := s.machinePresets(ctx, m.ID, models.AgentStartHost(m, ""))
+			presets, err := s.models().MachinePresets(ctx, m.ID, models.AgentStartHost(m, ""))
 			mu.Lock()
 			out[m.ID] = computerPresets{presets: presets, err: err}
 			mu.Unlock()
@@ -49,16 +49,6 @@ func (s *Service) presetsOn(ctx context.Context, machines []Device) map[string]c
 	}
 	wg.Wait()
 	return out
-}
-
-// runs is what preset p runs on, in a line (ModelTier.runs without a permission mode, which Agent-started Agents do
-// not take from a tier).
-func (p workerPreset) runs() string {
-	run := models.ModelTier{Launcher: p.Launcher, Model: cmp.Or(p.Model, p.ResolvedModel), Effort: cmp.Or(p.Effort, p.ResolvedEffort), Speed: p.Speed}.Runs()
-	if len(p.FallbackModels) > 0 {
-		run += " (fallback: " + strings.Join(p.FallbackModels, " / ") + ")"
-	}
-	return run
 }
 
 // writePresets puts the presets read for machine under its line in dispatch_read's overview: one line each, with
@@ -73,7 +63,7 @@ func writePresets(b *strings.Builder, read map[string]computerPresets, machine s
 		return
 	}
 	for _, p := range r.presets {
-		fmt.Fprintf(b, "  - tier %s: %s", p.Name, p.runs())
+		fmt.Fprintf(b, "  - tier %s: %s", p.Name, p.Runs())
 		if p.Description != "" {
 			fmt.Fprintf(b, " (%s)", p.Description)
 		}
@@ -90,7 +80,7 @@ type a2aComputer struct {
 	Machine  string                               `json:"machine_id"`
 	Name     string                               `json:"name,omitempty"`
 	Online   bool                                 `json:"online"`
-	Presets  []workerPreset                       `json:"presets,omitempty"`
+	Presets  []models.WorkerPreset                `json:"presets,omitempty"`
 	Runtimes []assistantwire.LaunchCatalogRuntime `json:"runtimes,omitempty"`
 	// Unread: the computer is online but its launcher list could not be read this time.
 	Unread bool `json:"presets_unread,omitempty"`

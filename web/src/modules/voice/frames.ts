@@ -3,9 +3,10 @@
 // default, so a newer extension never breaks an older page. Only a call uses them, so they load with its code
 // (call-stack.ts, #3461), not with the first screen.
 import { otherManager } from "../../lib/manager-choice";
+import { AVATAR_VIDEO_CALL_PARAM } from "./avatar-wire";
 import {
   DEFAULT_INPUT_RATE, DEFAULT_OUTPUT_RATE,
-  type VoiceFrame, type VoiceStart, type VoiceTargetInfo,
+  type VoiceAvatarReady, type VoiceFrame, type VoiceStart, type VoiceTargetInfo,
 } from "./wire";
 
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
@@ -21,6 +22,24 @@ const nonBlank = (v: unknown): string | undefined => {
 const whole = (v: unknown): number | undefined => (typeof v === "number" && Number.isSafeInteger(v) ? v : undefined);
 /** A rate must yield at least one sample per 20 ms frame (50 Hz) and stay below a million. */
 const rate = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) && v >= 50 && v < 1_000_000 ? Math.floor(v) : undefined);
+
+/** An unsigned 32-bit whole number (generation counter). */
+const uint32 = (v: unknown): number | undefined =>
+  typeof v === "number" && Number.isSafeInteger(v) && v >= 0 && v <= 0xffff_ffff ? v : undefined;
+
+function readyAvatar(v: unknown): VoiceAvatarReady | undefined {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
+  const a = v as Record<string, unknown>;
+  const token = nonBlank(a.token);
+  const state = nonBlank(a.state);
+  if (!token || !state) return undefined;
+  return { state, token, reason: nonBlank(a.reason), poster: posterVersion(a.poster) };
+}
+
+/** The avatar's poster version (docs/assistant/voice.md 5.13 "Poster"); anything else is no poster. */
+function posterVersion(v: unknown): string | undefined {
+  return typeof v === "string" && /^[0-9A-Za-z_-]{1,64}$/.test(v) ? v : undefined;
+}
 
 function target(v: unknown): VoiceTargetInfo | undefined {
   if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
@@ -56,11 +75,14 @@ export function parseFrame(text: string): VoiceFrame | null {
           voice: str(o.voice),
           target: target(o.target),
           streamingTTS: typeof o.streaming_tts === "boolean" ? o.streaming_tts : undefined,
+          avatar: readyAvatar(o.avatar),
         },
       };
     }
-    case "clear":
-      return { type };
+    case "clear": {
+      const gen = uint32(o.gen);
+      return gen !== undefined ? { type, gen } : { type };
+    }
     case "transcript":
       return { type, transcript: { id: str(o.id) ?? "", role: str(o.role) ?? "", text: str(o.text) ?? "", final: o.final === true, before: nonBlank(o.before) } };
     case "tool":
@@ -98,6 +120,10 @@ export function parseFrame(text: string): VoiceFrame | null {
       const state = str(o.state);
       return state === "start" || state === "end" ? { type, state } : { type: "other", name: type };
     }
+    case "avatar": {
+      const state = nonBlank(o.state);
+      return state ? { type, avatar: { state, reason: nonBlank(o.reason), poster: posterVersion(o.poster) } } : { type: "other", name: type };
+    }
     case "error":
       return { type, failure: { code: nonBlank(o.code), message: str(o.message) ?? "", fatal: o.fatal === true } };
     default:
@@ -125,7 +151,13 @@ export function startFrame(s: VoiceStart): string {
   }
   if (s.echoCancellation !== undefined) frame.echo_cancellation = s.echoCancellation;
   if (s.speechGate !== undefined) frame.speech_gate = s.speechGate;
+  if (s.avatar) frame.avatar = { video: [...s.avatar.video], audio: [...s.avatar.audio] };
   return JSON.stringify(frame);
+}
+
+/** Tells the extension whether the call video UI is currently visible (`avatar_view`, docs/assistant/voice.md 5.13). */
+export function avatarViewFrame(on: boolean): string {
+  return JSON.stringify({ type: "avatar_view", on });
 }
 
 /** Stops what the voice is saying (never the agent). */
@@ -155,4 +187,21 @@ export function voiceSocketURL(loc: { protocol: string; host: string }, base: st
   const other = otherManager(manager);
   const query = other ? `?manager=${encodeURIComponent(other)}` : "";
   return `${scheme}//${loc.host}${cleanPrefix(base)}/api/v1${cleanPrefix(root)}/${encodeURIComponent(extensionID)}/ws${query}`;
+}
+
+/** The call's avatar video socket (`/avatar/ws?call=<ready.avatar.token>`, plus `&manager=` on non-default managers). */
+export function avatarVideoSocketURL(
+  loc: { protocol: string; host: string },
+  base: string,
+  root: string,
+  extensionID: string,
+  callToken: string,
+  manager?: string,
+): string {
+  const scheme = loc.protocol === "https:" ? "wss:" : "ws:";
+  const params = new URLSearchParams();
+  params.set(AVATAR_VIDEO_CALL_PARAM, callToken);
+  const other = otherManager(manager);
+  if (other) params.set("manager", other);
+  return `${scheme}//${loc.host}${cleanPrefix(base)}/api/v1${cleanPrefix(root)}/${encodeURIComponent(extensionID)}/avatar/ws?${params.toString()}`;
 }

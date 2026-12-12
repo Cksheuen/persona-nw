@@ -109,6 +109,7 @@ kb_history_resume
 todo_split
 todo_merge
 todo_external_run
+todo_evidence_add
 task_list
 task_get
 task_create

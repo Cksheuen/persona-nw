@@ -151,6 +151,61 @@ class NewAgentModelTest {
         assertEquals(effortLevels, effortChoices(null))
     }
 
+    @Test fun serverSuppliedEffortRuleAndOptionsDriveCursorWithoutAgentHardcoding() = test {
+        val service = Service().apply {
+            available = listOf(AgentLauncher("cursor", agentType = "cursor"))
+            lists = mapOf(
+                "cursor" to LauncherModels(
+                    agent = "cursor",
+                    effortRule = "listed",
+                    models = listOf(
+                        AgentModel(id = "auto", name = "Auto", isDefault = true),
+                        AgentModel(
+                            id = "gpt-5.3-codex",
+                            name = "Codex 5.3",
+                            defaultEffort = "high",
+                            efforts = listOf("minimal", "low", "medium", "high", "xhigh"),
+                            effortOptions = listOf(
+                                ModelEffortOption("minimal", "gpt-5.3-codex-minimal"),
+                                ModelEffortOption("low", "gpt-5.3-codex-low"),
+                                ModelEffortOption("medium", "gpt-5.3-codex"),
+                                ModelEffortOption("high", "gpt-5.3-codex-high"),
+                                ModelEffortOption("xhigh", "gpt-5.3-codex-xhigh"),
+                            ),
+                            effortModels = mapOf(
+                                "minimal" to "gpt-5.3-codex-minimal",
+                                "low" to "gpt-5.3-codex-low",
+                                "medium" to "gpt-5.3-codex",
+                                "high" to "gpt-5.3-codex-high",
+                                "xhigh" to "gpt-5.3-codex-xhigh",
+                            ),
+                        ),
+                    ),
+                ),
+            )
+        }
+        val model = NewAgentViewModel(service, MemoryStore().apply { saved["first"] = AgentDefaults("/code", "cursor") }, machines)
+        try {
+            advanceUntilIdle()
+            assertTrue(model.state.value.listedEffortControl)
+            // Default "auto" has no effort_options under effort_rule == "listed": no effort levels offered.
+            assertEquals(emptyList<String>(), model.state.value.providerEfforts)
+
+            // Selecting a model with effort_options exposes every server-supplied level (including "minimal").
+            model.pickModel("gpt-5.3-codex")
+            assertEquals(listOf("minimal", "low", "medium", "high", "xhigh"), model.state.value.providerEfforts)
+            assertEquals(listOf("", "minimal", "low", "medium", "high", "xhigh"), effortChoices(model.state.value.providerEfforts).map { it.first })
+            assertEquals("gpt-5.3-codex", model.state.value.pickedModel?.modelForEffort("medium"))
+            assertEquals("gpt-5.3-codex-xhigh", model.state.value.pickedModel?.modelForEffort("xhigh"))
+
+            model.providerEffort("minimal")
+            model.submit()
+            advanceUntilIdle()
+            assertEquals("gpt-5.3-codex", service.request?.model)
+            assertEquals("minimal", service.request?.effort)
+        } finally { model.viewModelScope.cancel() }
+    }
+
     @Test fun codexSendsTheModelAndNeverAnEffort() = test {
         val service = service()
         val model = NewAgentViewModel(service, MemoryStore().apply { saved["first"] = AgentDefaults("/code", "codex", effort = "high") }, machines)

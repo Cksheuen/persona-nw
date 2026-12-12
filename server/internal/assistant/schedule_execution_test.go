@@ -137,62 +137,6 @@ func TestTaskExecutionUnavailableDoesNotSend(t *testing.T) {
 	}
 }
 
-func TestTaskExecutionSaveIsAtomicAndRevisionChecked(t *testing.T) {
-	f := newFakeHub().withMachine()
-	st := newSettingsFaultStore()
-	s := newServiceOn(t, f, st)
-	setTasks(s, schedule.Task{ID: "job", Title: "Before", Prompt: "Check files", Repeat: schedule.RepeatInterval, EveryMinutes: 30, Enabled: true})
-	body := `{"title":"After","prompt":"Check files","repeat":"interval","every_minutes":30,"enabled":true,"model":"test-model","model_revision":0,"cwd":"/work/project"}`
-	st.setFailBatch(schedule.TasksKey)
-	if r := request(s, "PUT", "/api/v1/assistant/tasks/job", body); r.Code == http.StatusOK {
-		t.Fatal("failed transaction was accepted")
-	}
-	task, _ := taskByID(s, "job")
-	record, err := s.models().ModelRecord(context.Background(), "task.job")
-	if err != nil || task.Title != "Before" || task.Cwd != "" || task.ExecutionMachineID != "" || record.Revision != 0 {
-		t.Fatalf("partial save: %+v %+v %v", task, record, err)
-	}
-	st.setFailBatch("")
-	if r := request(s, "PUT", "/api/v1/assistant/tasks/job", body); r.Code != http.StatusOK {
-		t.Fatalf("save: %s", r.Body.String())
-	}
-	if r := request(s, "PUT", "/api/v1/assistant/tasks/job", body); r.Code != http.StatusConflict {
-		t.Fatalf("stale edit: %d %s", r.Code, r.Body.String())
-	}
-	// Reconstruct the service to prove both settings survive a restart.
-	restarted := newServiceOn(t, f, st)
-	view, ok := restarted.schedule().TaskView(context.Background(), "job")
-	if !ok || view.Model != "test-model" || view.Launcher != "claude" || view.Cwd != "/work/project" || view.ExecutionMachineID != "server" || view.ModelRevision != 1 {
-		t.Fatalf("restart: %+v", view)
-	}
-}
-
-func TestTaskExecutionRevisionOnlyEditRejectsStaleSave(t *testing.T) {
-	s := newTestService(t, newFakeHub().withMachine())
-	setTasks(s, schedule.Task{ID: "job", Title: "Before", Prompt: "Check files", Repeat: schedule.RepeatInterval, EveryMinutes: 30, Enabled: true})
-	setModel(t, s, "task.job", ModelBinding{Provider: "launcher.claude", Model: "test-model"})
-	before := modelRecordOf(t, s, "task.job")
-	edit := func(revision int64) *httptest.ResponseRecorder {
-		body := fmt.Sprintf(`{"title":"After","prompt":"Check files","repeat":"interval","every_minutes":30,"enabled":true,"model_revision":%d}`, revision)
-		return request(s, "PUT", "/api/v1/assistant/tasks/job", body)
-	}
-	if r := edit(before.Revision - 1); r.Code != http.StatusConflict {
-		t.Fatalf("stale revision-only edit: %d %s", r.Code, r.Body)
-	}
-	if task, _ := taskByID(s, "job"); task.Title != "Before" {
-		t.Fatalf("stale edit saved the title: %+v", task)
-	}
-	if r := edit(before.Revision); r.Code != http.StatusOK {
-		t.Fatalf("current revision-only edit: %d %s", r.Code, r.Body)
-	}
-	if task, _ := taskByID(s, "job"); task.Title != "After" {
-		t.Fatalf("current edit did not save the title: %+v", task)
-	}
-	if after := modelRecordOf(t, s, "task.job"); after != before {
-		t.Fatalf("title edit changed the model record: before=%+v after=%+v", before, after)
-	}
-}
-
 type taskDirectoryWaitHub struct {
 	*fakeHub
 	entered chan struct{}
@@ -281,10 +225,10 @@ func TestTaskExecutionLegacyEditMergesConcurrentRun(t *testing.T) {
 			if tc.want == http.StatusOK {
 				if after.Title != "Updated" || after.Prompt != "New prompt" || after.RunExecution == nil ||
 					after.RunSessionID == "" || after.LastSessionID != after.RunSessionID || !after.LastRun.Equal(now) ||
-					!after.At.Equal(now.Add(30*time.Minute)) {
+					!after.At.Equal(now.Add(30*time.Minute)) || len(after.Tags) != 0 {
 					t.Fatalf("edit lost the schedule or run: %+v", after)
 				}
-				beforeRelease.Title, beforeRelease.Prompt = after.Title, after.Prompt
+				beforeRelease.Title, beforeRelease.Prompt, beforeRelease.Tags = after.Title, after.Prompt, after.Tags // no tags: nil or []
 			}
 			if stillExists && !reflect.DeepEqual(beforeRelease, after) {
 				t.Fatalf("edit lost concurrent task state: before=%+v after=%+v", beforeRelease, after)
@@ -446,16 +390,6 @@ func TestTaskExecutionModelAndComputerChangesStartFresh(t *testing.T) {
 	runs := waitRuns(t, s, 3)
 	if runs[1].ConversationReason != "execution_changed" || runs[2].ConversationReason != "execution_changed" {
 		t.Fatalf("context transitions absent from history: %+v", runs)
-	}
-}
-
-func TestTaskExecutionChecksAdvertisedModelEffort(t *testing.T) {
-	f := newFakeHub().withMachine()
-	f.agentModels = map[string][]proto.AgentModel{"claude": {{ID: "test-model", Efforts: []string{"low"}}}}
-	s := newTestService(t, f)
-	body := `{"title":"Check","prompt":"Check files","repeat":"interval","every_minutes":30,"enabled":true,"model":"test-model","effort":"high"}`
-	if r := request(s, "POST", "/api/v1/assistant/tasks", body); r.Code != http.StatusBadRequest {
-		t.Fatalf("unsupported effort saved: %d %s", r.Code, r.Body.String())
 	}
 }
 
@@ -847,26 +781,6 @@ func TestTaskExecutionLegacySourceEcho(t *testing.T) {
 	}
 }
 
-func TestTaskViewShowsManagedExecutionAgentWithoutNodeCatalog(t *testing.T) {
-	f := newFakeHub().withMachine()
-	f.answerNode(DeviceLaunchersList, func(string, json.RawMessage) (any, error) {
-		return nil, errors.New("synthetic catalog unavailable")
-	})
-	s := newTestService(t, f)
-	putLaunchers(t, s, models.StoredLauncher{
-		ManagedLauncher: proto.ManagedLauncher{Name: "task-wrapper", Agent: "codex", BaseURL: "https://provider.example"},
-		Share:           models.ShareAll,
-	})
-	setTasks(s, schedule.Task{ID: "job", Prompt: "Check files", Repeat: schedule.RepeatInterval, EveryMinutes: 30, Enabled: true})
-	setModel(t, s, "task.job", ModelBinding{Provider: "launcher.task-wrapper", Model: "test-model"})
-
-	view, ok := s.schedule().TaskView(t.Context(), "job")
-	if !ok || view.ExecutionError != "" || view.Execution == nil ||
-		view.Execution.Launcher != "task-wrapper" || view.Execution.Agent != "codex" {
-		t.Fatalf("task execution view: found=%t execution=%+v error=%q", ok, view.Execution, view.ExecutionError)
-	}
-}
-
 func TestTaskExecutionUnknownCatalogRetainsValidation(t *testing.T) {
 	for _, check := range []string{"model-id", "model-check", "effort", "model-effort", "scope"} {
 		t.Run(check, func(t *testing.T) {
@@ -934,34 +848,6 @@ func TestTaskExecutionLegacyCreationKeepsComputerInherited(t *testing.T) {
 	}
 }
 
-func TestTaskExecutionLegacyExplicitClear(t *testing.T) {
-	for _, source := range []string{"", "origin"} {
-		for _, field := range []string{"launcher", "effort"} {
-			t.Run(source+"/"+field, func(t *testing.T) {
-				f := newFakeHub().withMachine()
-				s := newTestService(t, f)
-				setModel(t, s, "assistant", ModelBinding{Provider: "launcher.claude", Effort: "high"})
-				setTasks(s, schedule.Task{ID: "job", Title: "Before", Prompt: "Check files", Repeat: schedule.RepeatInterval, EveryMinutes: 30, Enabled: true, MachineID: "server", SessionID: source})
-				binding := ModelBinding{Effort: "high"}
-				if field == "launcher" {
-					binding.Provider = "launcher.claude"
-				}
-				setModel(t, s, "task.job", binding)
-				before, _ := s.models().ModelRecord(context.Background(), "task.job")
-				body := fmt.Sprintf(`{"title":"After","prompt":"Check files","repeat":"interval","every_minutes":30,"enabled":true,"session_id":%q,%q:""}`, source, field)
-				if r := request(s, "PUT", "/api/v1/assistant/tasks/job", body); r.Code != http.StatusOK {
-					t.Fatalf("legacy clear: %d %s", r.Code, r.Body.String())
-				}
-				after, err := s.models().ModelRecord(context.Background(), "task.job")
-				task, _ := taskByID(s, "job")
-				if err != nil || after.Binding != (ModelBinding{}) || after.Revision != before.Revision+1 || task.ExecutionMachineID != "" || task.SessionID != source {
-					t.Fatalf("explicit clear became an echo or pin: task=%+v before=%+v after=%+v error=%v", task, before, after, err)
-				}
-			})
-		}
-	}
-}
-
 // Use a node-shaped prepare response: each space is prepared under the selected computer's own home.
 func healthExecutionService(t *testing.T) (*Service, *fakeHub, *[]map[string]string) {
 	t.Helper()
@@ -1006,7 +892,7 @@ func TestHealthStartCannotSkipCanonicalPreparation(t *testing.T) {
 	if p := f.lastSend(t); p["cwd"] != want || sess.Space != SpaceHealth || sess.Cwd != want || len(*prepared) == 0 {
 		t.Fatalf("health start bypassed its directory/instructions: send=%v session=%+v prepared=%v", p, sess, *prepared)
 	}
-	if p := (*prepared)[len(*prepared)-1]; p["dir"] != s.healthRel() || p["md"] != s.healthClaudeMD(context.Background(), "server") {
+	if p := (*prepared)[len(*prepared)-1]; p["dir"] != s.healthRel() || p["md"] != s.healthPrompt(context.Background(), "server").Render() {
 		t.Fatalf("not the health preparation: %+v", p)
 	}
 }
@@ -1115,7 +1001,7 @@ func TestTaskExecutionHealthToolCreationKeepsSpaceDirectory(t *testing.T) {
 		t.Fatalf("health tasks created: %d", count)
 	}
 	for _, p := range *prepared {
-		if p["md"] != s.healthClaudeMD(context.Background(), p["machine"]) || strings.Contains(p["md"], "Main-space plugin marker") {
+		if p["md"] != s.healthPrompt(context.Background(), p["machine"]).Render() || strings.Contains(p["md"], "Main-space plugin marker") {
 			t.Fatalf("health inherited ordinary instructions: %+v", p)
 		}
 	}

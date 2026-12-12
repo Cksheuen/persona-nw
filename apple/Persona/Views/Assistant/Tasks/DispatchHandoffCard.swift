@@ -39,6 +39,16 @@ struct DispatchHandoffCard: View {
     /// Two Agents of one task need different accessibility ids. One keeps `dispatch.task.<todo>`.
     var disambiguate = false
     private var store: TasksStore { .shared }
+    private var todoStore: TodoStore { .shared }
+
+    /// The facts a missing to-do id is judged against. `syncedWriteSeq` comes from the list read; older hubs leave it 0.
+    nonisolated struct MissingTodoSync: Equatable, Sendable {
+        var loaded: Bool
+        var syncedWriteSeq: UInt64 = 0
+        var refreshing: Bool = false
+        var legacyRefetchDone: Bool = false
+        var legacyElapsed: TimeInterval = 0
+    }
 
     /// What the meta line under the title says.
     nonisolated enum Meta: Equatable, Sendable {
@@ -66,7 +76,11 @@ struct DispatchHandoffCard: View {
         let shown = enriched(session: session, superseded: superseded)
         let meta = meta(entry: shown, todo: todo, session: session, superseded: superseded)
         let binding = Self.bindingLine(entry: shown, session: session, showsRoles: showsRoles)
+        let missingTodoID = todo == nil ? entry.todoID : nil
         DispatchHandoffCardBody(entry: shown, meta: meta, binding: binding, disambiguate: disambiguate).equatable()
+            .task(id: missingTodoID) {
+                if let missingTodoID { todoStore.ensureTodo(missingTodoID, writeSeq: entry.todoWriteSeq) }
+            }
     }
 
     nonisolated static func bindingLine(entry: DispatchedTasks.Entry, session: Session?, showsRoles: Bool) -> String? {
@@ -137,13 +151,22 @@ struct DispatchHandoffCard: View {
             }
             return .agent(at: at, state: state, limit: limit)
         }
+        let missingID = todo == nil ? entry.todoID : nil
+        _ = todoStore.legacyRefetchVersion // a second legacy read can confirm without changing the set
+        let missingSync = MissingTodoSync(
+            loaded: todoStore.readAt != nil,
+            syncedWriteSeq: todoStore.syncedWriteSeq,
+            refreshing: todoStore.loading,
+            legacyRefetchDone: missingID.map { todoStore.legacyRefetchDone.contains($0) } ?? false,
+            legacyElapsed: missingID.map { todoStore.missingElapsed($0) } ?? 0
+        )
         return Self.resolveUnstartedMeta(
             entry: entry,
             todo: todo,
             superseded: superseded,
             startFailureCard: todo.flatMap { store.startFailureCard($0, canOpen: entry.detailTodoID != nil) },
             fallbackFailure: failure(todo),
-            hasLoadedTodos: !store.todos.isEmpty,
+            sync: missingSync,
             waitingFor: DispatchedTasks.waitingPrerequisites(todo: todo, planned: entry.prerequisites,
                                                              plannedAfter: entry.after, lookup: { store.todos[$0] })
         )
@@ -173,7 +196,7 @@ struct DispatchHandoffCard: View {
         superseded: TodoSupersededInfo?,
         startFailureCard: String?,
         fallbackFailure: String?,
-        hasLoadedTodos: Bool,
+        sync: MissingTodoSync,
         waitingFor: [String]? = nil
     ) -> Meta {
         if let line = coveredLine(entry: entry, superseded: superseded) { return .covered(line) }
@@ -182,10 +205,20 @@ struct DispatchHandoffCard: View {
             return .failed(StartFailureWords.cardLine(fallbackFailure, canOpen: entry.detailTodoID != nil))
         }
         if todo?.doneAt != nil { return .closedEarly }
-        if todo == nil, entry.todoID != nil, hasLoadedTodos { return .gone }
-        if let waitingFor { return .waitingPrerequisites(waitingFor) }
         if let reason = entry.placementWait, !reason.isEmpty { return .placementWait(reason) }
+        if let waitingFor { return .waitingPrerequisites(waitingFor) }
+        if todo == nil, entry.todoID != nil, Self.confirmedMissing(entry: entry, sync: sync) { return .gone }
         return .starting
+    }
+
+    /// A missing row is proof of deletion only after a current list read with no read in flight. A hub without write
+    /// sequences uses the explicit refetch and grace window instead; a non-empty cached list is never enough.
+    nonisolated static func confirmedMissing(entry: DispatchedTasks.Entry, sync: MissingTodoSync) -> Bool {
+        guard sync.loaded, !sync.refreshing, let id = entry.todoID, !id.isEmpty else { return false }
+        if let seq = entry.todoWriteSeq, seq > 0, sync.syncedWriteSeq > 0 {
+            return sync.syncedWriteSeq >= seq
+        }
+        return sync.legacyRefetchDone && sync.legacyElapsed >= DispatchedTasks.todoLegacyGrace
     }
 
     /// The reason an open task's Agent was interrupted. Returns nil for usage limits and deferred work.

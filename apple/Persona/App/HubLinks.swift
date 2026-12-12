@@ -1,5 +1,9 @@
 import Foundation
 import Observation
+#if os(iOS)
+import PersonaModuleAPI
+import UIKit
+#endif
 import PersonaWire
 
 /// One group of paired hubs as the app runs it (docs/protocol/multi-hub.md): its socket, the hello of the hub it is on, and the
@@ -28,6 +32,55 @@ final class HubLink: Identifiable {
     /// The last good workspace snapshot for this group's @ menus; replaced, never accumulated, and dropped with the link.
     @ObservationIgnored let workspaceMentions = MentionWorkspaceCache()
     #if os(iOS)
+    static var placementScope: AppleUIPlacementScope { UIDevice.current.userInterfaceIdiom == .pad ? .iPad : .iPhone }
+
+    @ObservationIgnored lazy var uiPlacements = UIPlacementReader(
+        scope: Self.placementScope, region: ConversationHeaderPlacement.region,
+        additionalRegions: [MessageFooterPlacement.region, ComposerActionPlacement.region,
+                            MessageProcessBlock.registration(on: Self.placementScope)]
+            + (Self.placementScope == .iPhone ? [PhoneTabPlacement.region] : [])
+            + SecondaryPlacementRegion.registrations(on: Self.placementScope)
+    )
+    private var placementsCredential: String?
+
+    var uiPlacementProjection: UIPlacementProjection? {
+        placementsCredential == config.token ? uiPlacements.projection : nil
+    }
+
+    func uiPlacementProjection(in region: UIPlacementRegionID) -> UIPlacementProjection? {
+        guard placementsCredential == config.token else { return nil }
+        return uiPlacements.currentProjection(in: region)
+    }
+
+    var messageProcessProjection: UIPlacementProjection? {
+        placementsCredential == config.token ? uiPlacements.projection(in: MessageProcessBlock.regionID) : nil
+    }
+
+    var uiPlacementEditor: UIPlacementReader? {
+        guard !isDemo, placementsCredential == nil || placementsCredential == config.token else { return nil }
+        return uiPlacements
+    }
+
+    private func receiveUIPlacementsHello(_ hello: HubHello) {
+        // Separate credentials even when a replacement pairing reuses this HubLink's group.
+        if placementsCredential != config.token {
+            placementsCredential = config.token
+            uiPlacements.reset()
+        }
+        // Bind edits to the authenticated route that supplied the owner and revision.
+        let client = placementAPI
+        let placements = UIPlacementHello(features: hello.features, owner: hello.readOnly ? nil : hello.uiPlacementsOwner)
+        uiPlacements.hello(placements, write: { try await client.requestUIPlacements($0, hello: placements) }) {
+            try await client.requestUIPlacements(hello: placements)
+        }
+    }
+
+    var placementAPI: APIClient {
+        var client = api
+        client.requestRoute = nil
+        return client
+    }
+
     private(set) var questionReads: ChatQuestionReads?
     @ObservationIgnored private var questionReadPairings: [QuestionReadPairing] = []
 
@@ -72,6 +125,7 @@ final class HubLink: Identifiable {
         live.usesSessionList = true
         #if os(iOS)
         live.usesExtensionUIStream = true
+        live.usesUIPlacements = true
         #endif
     }
 
@@ -147,6 +201,9 @@ final class HubLink: Identifiable {
         let f = Set(hello.features)
         let changed = f != features
         if changed { features = f }
+        #if os(iOS)
+        receiveUIPlacementsHello(hello)
+        #endif
         // The sources are read again when the hub's features change (a source coming or going changes `messaging`), or
         // while none is known; not on every reconnect.
         if changed || messagingSources.isEmpty { Task { await refreshMessagingSources() } }
@@ -157,7 +214,36 @@ final class HubLink: Identifiable {
     }
 }
 
+#if os(iOS)
+extension APIClient {
+    func requestUIPlacements(_ patch: UIPlacementPatch? = nil, hello: UIPlacementHello? = nil,
+                             privateManager: UIPlacementManagerID? = nil) async throws -> Data {
+        do {
+            let path = try privateManager.map(UIPlacementHello.privatePath) ?? UIPlacementHello.path
+            let view = privateManager == nil ? hello?.publicView : nil
+            return try await request(patch == nil ? "GET" : "PATCH", path, query: view.map { ["view": $0] } ?? [:],
+                                     body: patch, followRedirects: false)
+        } catch let error as APIError {
+            throw UIPlacementReader.HTTPFailure(status: error.status, code: error.code)
+        }
+    }
+}
+#endif
+
 extension AppModel {
+    #if os(iOS)
+    /// This comes from the assistant roster. The fixed public layout owner can be another assistant.
+    var promptPlacementManager: String? {
+        guard let hub, !hub.isDemo, !rostersKept.contains(hub.group),
+              hub.surfaceCapabilitiesConfig == hub.config else { return nil }
+        return managerRoster?.owner(assistantManagerID)
+    }
+
+    func refreshSavedPromptPlacements(reconnect: Bool = false) {
+        SavedPromptStore.shared.followPlacements(hub: hub, manager: promptPlacementManager, reconnect: reconnect)
+    }
+    #endif
+
     /// Sends the error reports kept on disk to `group`'s hub (the caller passes the hub-level one), or deletes them when its last hello has no
     /// `error_reports` (#5621, docs/protocol/protocol.md "Error reports"). The watch and visionOS do not report yet.
     func flushErrorReports(_ group: String) {

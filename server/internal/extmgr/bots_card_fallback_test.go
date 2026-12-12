@@ -274,3 +274,101 @@ func TestFeishuUpdateCardStripsLinkButtonsOnRejection(t *testing.T) {
 		}
 	})
 }
+
+// The observed 230001 wording "This message is NOT a card" is a target-type error: the update
+// handler must not strip images/buttons or retry the PATCH.
+func TestFeishuUpdateCardNotCardWordingHasNoContentRetries(t *testing.T) {
+	needsLarkModule(t)
+	f := newFakeFallbackAPI(t, func(c fakeFallbackCall) (int, string) {
+		if c.method == http.MethodPatch {
+			return 230001, "This message is NOT a card"
+		}
+		return 0, ""
+	})
+	h := newTestManager(t)
+	h.bots.mu.Lock()
+	h.bots.loaded = true
+	h.bots.api = botport.New("cli", "sec", f.srv.URL)
+	h.bots.set.Enabled = true
+	h.bots.set.Owner = &BotOwner{OpenID: "ou_1", ChatID: "oc_dm"}
+	h.bots.mu.Unlock()
+
+	params, _ := json.Marshal(map[string]any{"message_id": "om_fallback", "card": cardWithOpenURL()})
+	_, err := h.feishuCall(context.Background(), assistantwire.FeishuUpdateCard, params)
+	if !botcard.NotCard(err) {
+		t.Fatalf("err = %v, want botcard.NotCard", err)
+	}
+	var patches int
+	for _, c := range f.snapshot() {
+		if c.method == http.MethodPatch {
+			patches++
+		}
+	}
+	if patches != 1 {
+		t.Fatalf("PATCH calls = %d, want exactly 1 (no image/button content retries)", patches)
+	}
+}
+
+// When the card post itself degrades to rich text (230099 table limit -> post fallback), the hub
+// remembers the landed id as post. A later card update on that id must fail locally with NotCard
+// and send zero PATCH requests, so the digest coalescer never burns retries on a known non-card.
+func TestFeishuUpdateCardKnownFallbackKindNeverPatched(t *testing.T) {
+	needsLarkModule(t)
+	f := newFakeFallbackAPI(t, func(c fakeFallbackCall) (int, string) {
+		if c.method == http.MethodPatch {
+			t.Errorf("a known fallback message must never receive a PATCH, got path %s", c.path)
+			return 230001, "This message is NOT a card"
+		}
+		if c.msgType == botcard.TypeInteractive {
+			// The summary card breaches Feishu's table limit; both the original and the
+			// button-stripped card are refused, so the chain degrades to rich text.
+			return 230099, "card table limit exceeded"
+		}
+		return 0, "" // the post fallback lands
+	})
+	h := newTestManager(t)
+	api := botport.New("cli", "sec", f.srv.URL)
+
+	mid, err := h.botPostJSONKeyedOpt(context.Background(), api, "oc_dm", "", cardWithOpenURL(), "rich fallback body", "", false, false)
+	if err != nil || mid != "om_ok" {
+		t.Fatalf("degraded post: id=%q err=%v", mid, err)
+	}
+	if kind := h.messageKind(mid); kind != botcard.TypePost {
+		t.Fatalf("landed kind for %s = %q, want %s", mid, kind, botcard.TypePost)
+	}
+	postsBefore := len(f.snapshot())
+
+	h.bots.mu.Lock()
+	h.bots.loaded = true
+	h.bots.api = api
+	h.bots.set.Enabled = true
+	h.bots.set.Owner = &BotOwner{OpenID: "ou_1", ChatID: "oc_dm"}
+	h.bots.mu.Unlock()
+
+	params, _ := json.Marshal(map[string]any{"message_id": mid, "card": cardWithOpenURL()})
+	_, updErr := h.feishuCall(context.Background(), assistantwire.FeishuUpdateCard, params)
+	if !botcard.NotCard(updErr) {
+		t.Fatalf("update on known fallback err = %v, want NotCard", updErr)
+	}
+	calls := f.snapshot()
+	for _, c := range calls[postsBefore:] {
+		if c.method == http.MethodPatch {
+			t.Fatalf("PATCH reached Feishu for known fallback %s: %+v", mid, c)
+		}
+	}
+}
+
+// A successful card send records interactive, so an update on that id still reaches Feishu.
+func TestMessageKindRingRecordsInteractiveCard(t *testing.T) {
+	needsLarkModule(t)
+	f := newFakeFallbackAPI(t, func(fakeFallbackCall) (int, string) { return 0, "" })
+	h := newTestManager(t)
+	api := botport.New("cli", "sec", f.srv.URL)
+	mid, err := h.botPostJSONKeyedOpt(context.Background(), api, "oc_dm", "", cardWithOpenURL(), "fb", "", false, false)
+	if err != nil || mid != "om_ok" {
+		t.Fatalf("id=%q err=%v", mid, err)
+	}
+	if kind := h.messageKind(mid); kind != botcard.TypeInteractive {
+		t.Fatalf("kind = %q, want interactive", kind)
+	}
+}

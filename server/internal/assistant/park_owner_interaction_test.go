@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -116,29 +115,6 @@ func requireOneOwnerInteraction(t *testing.T, view map[string]any, interactionID
 	}
 }
 
-func TestTaskReviewSchemaOffersExternalEventInteractionID(t *testing.T) {
-	var schema struct {
-		Properties struct {
-			Evidence struct {
-				Properties map[string]json.RawMessage `json:"properties"`
-			} `json:"evidence"`
-		} `json:"properties"`
-	}
-	if err := json.Unmarshal(prompts.Tool("task_review").InputSchema, &schema); err != nil {
-		t.Fatal(err)
-	}
-	raw, ok := schema.Properties.Evidence.Properties["interaction_id"]
-	if !ok {
-		t.Fatal("task_review's external-event evidence cannot name the existing pending interaction")
-	}
-	var field struct {
-		Type string `json:"type"`
-	}
-	if err := json.Unmarshal(raw, &field); err != nil || field.Type != "string" {
-		t.Fatalf("evidence.interaction_id schema = %s, %v", raw, err)
-	}
-}
-
 func TestParkEvidenceRefusesUnknownResolvedOrIneligibleInteractionIDs(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -204,6 +180,27 @@ func TestParkEvidenceRecordsTheVerifiedInteractionWithoutSendingAnotherPrompt(t 
 	}
 	if len(f.pushed()) != pushes || len(f.notices()) != notices || len(sentToAgent(f)) != sends || len(s.pendingInteractions()) != cards {
 		t.Fatal("linking the existing prompt generated a card, notification or Agent instruction")
+	}
+}
+
+func TestParkLinksSupervisorOwnerCardWithoutExternalEvidence(t *testing.T) {
+	s, _, todo, _ := newParkOwnerService(t)
+	ix := parkOwnerPrompt()
+	ix.MachineID, ix.SessionID = "server", supervisorOf(todo)
+	putPending(s, &pending{ix: ix, done: make(chan proto.Resolution, 1), told: true})
+	args := map[string]any{"verdict": "parked", "waiting_on": "external_event", "reason": "Waiting for your approval",
+		"evidence": map[string]any{"kind": "external_event", "interaction_id": ix.ID, "next_actor": "owner"}}
+	if _, err := reviewErr(s, todo.ID, args); err != nil {
+		t.Fatal(err)
+	}
+	_, view := listedParkEvidence(t, s, todo.ID)
+	requireOneOwnerInteraction(t, view, ix.ID)
+	if err := s.resolve(ix.ID, proto.Resolution{Answers: map[string]string{ix.Questions[0].Question: "Allow read-only"}}); err != nil {
+		t.Fatal(err)
+	}
+	_, view = listedParkEvidence(t, s, todo.ID)
+	if view["asks"] != nil {
+		t.Fatalf("resolved card still appears on to-do: %v", view)
 	}
 }
 

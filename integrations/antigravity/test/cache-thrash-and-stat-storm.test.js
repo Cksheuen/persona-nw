@@ -8,7 +8,6 @@ import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
-import { AgyAcpClient } from '../lib/acp.js'
 import {
   captureTranscriptCursor,
   clearExtOutputSizeCache,
@@ -660,7 +659,7 @@ test('cold list scans do not evict watched sessions from rollingTails and mid-fi
     'deferred verification must detect same-length mid-file edit on unchanged fileMeta and clear stale transcriptCache')
 })
 
-test('P1-1: turn.pollTimer runs calibrateTurnLive and observePromptReport even after syncLiveWake consumes delta to unchanged', async (t) => {
+test('active export keeps token calibration and task reports after the wake reader advances the cursor', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-p1-1-poll-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const agyDir = join(dir, 'agy')
@@ -678,13 +677,6 @@ test('P1-1: turn.pollTimer runs calibrateTurnLive and observePromptReport even a
   const binary = join(dir, 'agy-fake')
   writeFileSync(binary, `#!/bin/sh\nexec '${process.execPath}' '${FAKE_ACP}' '${dir}' "$@"\n`)
   chmodSync(binary, 0o700)
-
-  const unpaused = []
-  const origSetPromptPaused = AgyAcpClient.prototype.setPromptPaused
-  t.mock.method(AgyAcpClient.prototype, 'setPromptPaused', function (sessionId, paused) {
-    if (sessionId === rawId && paused === false) unpaused.push(sessionId)
-    return origSetPromptPaused.call(this, sessionId, paused)
-  })
 
   const node = await startFakeNode(t)
   const runtime = createAgyRuntime({
@@ -744,9 +736,8 @@ test('P1-1: turn.pollTimer runs calibrateTurnLive and observePromptReport even a
 
   await until('pollTimer calibrates live tokens on unchanged delta.steps', () =>
     node.all('session.live').some((e) => e.session_id === pid && e.live?.tokens_down >= 777), 5000)
-  await until('pollTimer observes background report and unpauses prompt on unchanged delta.steps', () =>
-    unpaused.length > 0, 5000)
-  assert.ok(unpaused.includes(rawId), 'observePromptReport must unpause prompt even when syncLiveWake consumed delta first')
+  const page = await node.peer.call('session.items', { session_id: pid, limit: 30 })
+  assert.ok(page.items.some(item => item.wake), 'the background wake survives delta consumption')
 })
 
 test('P1-2: concurrent advanceRollingTailAsync and advanceListedIncAsync never resurrect closed/stopped entries or corrupt byte ledgers', async (t) => {

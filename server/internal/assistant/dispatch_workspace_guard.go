@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistant/spaceprofile"
 	"github.com/nwverse/persona/server/internal/assistant/spaceprofile/spaceprofileadapt"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -48,7 +49,7 @@ func workdirCatalog(m Device, tracks []trackEntry) spaceprofileadapt.Catalog {
 	return cat
 }
 
-// agentWorkdirBlocked is the unified SpaceProfile workdir check (G24): refuses assistant/space roots, allows <space>/work/.
+// agentWorkdirBlocked is the unified SpaceProfile workdir check: refuses assistant/space roots, allows <space>/work/.
 func (s *Service) agentWorkdirBlocked(ctx context.Context, m Device, cwd string) bool {
 	cat := workdirCatalog(m, s.tracks(ctx))
 	return cat.JudgeWorkdir(identity.NodePath(cwd)).Rejected()
@@ -57,6 +58,26 @@ func (s *Service) agentWorkdirBlocked(ctx context.Context, m Device, cwd string)
 func assistantWorkspace(m Device, cwd string) bool {
 	cat := workdirCatalog(m, nil)
 	return cat.JudgeWorkdir(identity.NodePath(cwd)).Rejected()
+}
+
+// mainAssistantWorkspace distinguishes the main control directory from a Space root on a computer with a custom data
+// directory, where identity's default-layout predicates cannot see it.
+func mainAssistantWorkspace(m Device, cwd string) bool {
+	cat := workdirCatalog(m, nil)
+	return cat.JudgeWorkdir(identity.NodePath(cwd)) == spaceprofile.WorkdirVerdictRejectAssistant()
+}
+
+// spaceSlugAt identifies the Space owning cwd, including a registered custom directory under this machine's data dir.
+func (s *Service) spaceSlugAt(ctx context.Context, m Device, cwd string) string {
+	if slug := identity.SpaceAt(cwd); slug != "" {
+		return slug
+	}
+	for _, track := range s.tracks(ctx) {
+		if root := spaceDirOn(m, track.DirName); root != "" && nodePathWithin(cwd, root) {
+			return track.Slug
+		}
+	}
+	return ""
 }
 
 // checkPlanDirectory checks the submitted directory before saving a plan. An

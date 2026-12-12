@@ -62,6 +62,8 @@ let Settings: typeof import("./settings-v2/SettingsV2Shell")["SettingsV2Shell"];
 beforeAll(async () => {
   await initI18n("en");
   ({ SettingsV2Shell: Settings } = await import("./settings-v2/SettingsV2Shell"));
+  // Each Settings category is a chunk of its own (settings-v2/category-pages.ts): load them so a render draws the page.
+  await (await import("../lib/lazy-page")).loadPages();
 });
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

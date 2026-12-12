@@ -790,7 +790,7 @@ func (s *Service) refreshOpenPlanSuspectedOverlaps(ctx context.Context, conversa
 			if t.Brief != nil {
 				req = t.Brief.Request
 			}
-			if err := s.checkDispatchReuseAt(ctx, p.Conversation, p.ID, i, t, req); err != nil {
+			if err := s.checkDispatchReuseAt(ctx, p.Conversation, p.ID, i, t, req, false); err != nil {
 				var ov dispatchOverlap
 				if errors.As(err, &ov) && ov.todoID != "" {
 					suspected = append(suspected, assistantwire.PlanTaskOverlap{
@@ -843,7 +843,7 @@ func (s *Service) planConflictsToOverlapsHelper(ctx context.Context, conflicts [
 }
 
 // overlapAuthorizedAgentSendTarget returns the agent_send target label and whether caller is authorized to send to
-// todo's active agent(s) (design G12). Callers without authorization are not advised to use agent_send.
+// todo's active agent(s). Callers without authorization are not advised to use agent_send.
 func (s *Service) overlapAuthorizedAgentSendTarget(ctx context.Context, caller string, todo Todo) (string, bool) {
 	var active []TodoAgent
 	for _, agent := range todo.Agents {
@@ -989,7 +989,7 @@ func (s *Service) resolvePlanStartOverlaps(ctx context.Context, p *TaskPlan, fro
 		if p.Tasks[i].Brief != nil {
 			req = p.Tasks[i].Brief.Request
 		}
-		if err := s.checkDispatchReuseAt(ctx, p.Conversation, p.ID, i, p.Tasks[i], req); err != nil {
+		if err := s.checkDispatchReuseAt(ctx, p.Conversation, p.ID, i, p.Tasks[i], req, true); err != nil {
 			var ov dispatchOverlap
 			if errors.As(err, &ov) {
 				conflicts = append(conflicts, planOverlapConflict{

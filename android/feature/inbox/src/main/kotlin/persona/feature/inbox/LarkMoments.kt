@@ -141,8 +141,7 @@ fun LarkMomentsScreen(
         onRefresh = ::reload,
         actions = {
             if (record != null) {
-                JIconButton(
-                    PhIcons.CheckCircle,
+                InboxStatusAction(
                     stringResource(if (record.item.isDone) R.string.inbox_move_back else R.string.inbox_done),
                     enabled = !markingDone,
                     onClick = {

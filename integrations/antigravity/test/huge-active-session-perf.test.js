@@ -1203,6 +1203,9 @@ test('Pass 1 regressions: P1-2 racy metaStable non-promotion + same-fileMeta has
   // Rewrite identical content so fileMeta changes from M1 -> M2, keeping fake clock inside M2's racy tick (ageMs = 2 ms < 25 ms).
   const rawBytes = readFileSync(file)
   writeFileSync(file, rawBytes)
+  // Make M2 distinct even when both writes land on the same filesystem clock tick.
+  const rewritten = new Date(Number(st1.mtimeMs) - 1_000)
+  utimesSync(file, rewritten, rewritten)
   const st2 = statSync(file, { bigint: true })
   assert.notEqual(`${st1.mtimeNs}:${st1.ctimeNs}`, `${st2.mtimeNs}:${st2.ctimeNs}`)
   clock.set(Math.max(Number(st2.mtimeMs), Number(st2.ctimeMs)) + 2)

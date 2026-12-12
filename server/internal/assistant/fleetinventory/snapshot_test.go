@@ -81,3 +81,18 @@ func TestSameListViewUndelivered(t *testing.T) {
 		})
 	}
 }
+
+func TestWithProvisionalKeepsUnseededViewsAndPrefersTheSeed(t *testing.T) {
+	seeded := map[string]assistantwire.SessionView{"chat": {MachineID: "mac", SessionID: "chat", Title: "Saved title"}}
+	cached := map[string]assistantwire.SessionView{
+		"chat":        {MachineID: "mac", SessionID: "chat", Title: "Earlier seed"},
+		"provisional": {MachineID: "mac", SessionID: "provisional"},
+	}
+	got := fleetinventory.WithProvisional(seeded, cached)
+	if len(got) != 2 || got["chat"].Title != "Saved title" || got["provisional"].SessionID != "provisional" {
+		t.Fatalf("merged views: %+v", got)
+	}
+	if empty := fleetinventory.WithProvisional(map[string]assistantwire.SessionView{}, nil); len(empty) != 0 {
+		t.Fatalf("an empty seed with no cache: %+v", empty)
+	}
+}

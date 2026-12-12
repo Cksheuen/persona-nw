@@ -2,14 +2,13 @@
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import * as esbuild from 'esbuild'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const PKG_ROOT = resolve(__dirname, '..')
 const SRC_DIR = join(PKG_ROOT, 'src')
-const LIB_DIR = join(PKG_ROOT, 'lib')
 const TSCONFIG_PATH = join(PKG_ROOT, 'tsconfig.json')
 const BUILD_SCRIPT_PATH = join(PKG_ROOT, 'scripts', 'build.mjs')
 const MANIFEST_PATH = join(PKG_ROOT, '.build-manifest.json')
@@ -50,9 +49,9 @@ function collectInputs() {
         typeDeclarations.push(rel)
         continue
       }
-      if (!entry.name.endsWith('.ts')) continue
+      if (!/\.(?:ts|js)$/.test(entry.name)) continue
       if (rel.includes('/')) {
-        throw new Error(`Unexpected nested TypeScript source src/${rel}; migrated modules must sit directly under src/<name>.ts`)
+        throw new Error(`Unexpected nested source src/${rel}; place build inputs directly under src/`)
       }
       sources.push(entry.name)
     }
@@ -78,15 +77,20 @@ function runTypecheck() {
 
 async function compileSources(sources) {
   const outputs = []
+  const destinations = new Set()
   for (const name of sources) {
+    const extension = extname(name)
     const relSrc = `src/${name}`
-    const relOut = `lib/${basename(name, '.ts')}.js`
+    const relOut = `lib/${basename(name, extension)}.js`
+    if (destinations.has(relOut)) throw new Error(`Multiple sources build to ${relOut}`)
+    destinations.add(relOut)
     const absSrc = join(SRC_DIR, name)
     const srcBuf = readFileSync(absSrc)
-    // The Windows window check inspects child_process calls in the shipped JS.
-    const keepProcessCallNames = srcBuf.includes('node:child_process')
+    const loader = extension === '.ts' ? 'ts' : 'js'
+    // Keep the established TypeScript artifacts reproducible. The Windows check follows named import aliases.
+    const keepProcessCallNames = loader === 'ts' && srcBuf.includes('node:child_process')
     const result = await esbuild.transform(srcBuf.toString('utf8'), {
-      loader: 'ts',
+      loader,
       sourcefile: relSrc,
       format: 'esm',
       platform: 'node',
@@ -101,7 +105,7 @@ async function compileSources(sources) {
     outputs.push({
       relSrc,
       relOut,
-      absOut: join(LIB_DIR, `${basename(name, '.ts')}.js`),
+      absOut: join(PKG_ROOT, relOut),
       srcSha256: sha256(srcBuf),
       outBuf,
       outSha256: sha256(outBuf),

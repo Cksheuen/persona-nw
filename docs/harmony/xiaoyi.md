@@ -1,6 +1,6 @@
 # HarmonyOS 7 XiaoYi integration
 
-Persona integrates with HarmonyOS 7 (API 26) and Huawei XiaoYi across four complementary tracks, all talking to the user's paired Persona Hub without introducing a separate backend.
+Persona integrates with HarmonyOS 7 (API 26) and Huawei XiaoYi across six complementary tracks, all talking to the user's paired Persona Hub without introducing a separate backend.
 
 ## Architecture overview
 
@@ -8,7 +8,7 @@ Persona integrates with HarmonyOS 7 (API 26) and Huawei XiaoYi across four compl
 | --- | --- | --- |
 | On-Device A2A Agent | `harmony/entry/src/main/ets/xiaoyi/agent/PersonaAgentExtensionAbility.ets` + `harmony/entry/src/main/resources/base/profile/agent_config.json` | Native `@kit.AgentFrameworkKit` A2A v1.0 server with streaming dialogue, multimodal drag/share parts, `CancelTask`, and `PerceptionSuggest` chips |
 | In-XiaoYi ArkUI Cards | `harmony/entry/src/main/ets/xiaoyi/agent/PersonaAgentUIAbility.ets` + `harmony/entry/src/main/ets/pages/AgentCardPage.ets` | Embedded `AgentUIExtensionAbility` cards (`status`, `approval`, `answer`, `receipt`) with inline two-step confirmation (no sub-windows) |
-| Intents Kit & Suggestions | `harmony/entry/src/main/ets/xiaoyi/intents/` + `harmony/entry/src/main/resources/base/profile/insight_intent.json` | Ten `@InsightIntentEntry` executors, API 26 `AppIntentEntity` queries (`PersonaMachineEntity`, `PersonaSessionEntity`), and opt-in `IntentSuggestionsService` |
+| Intents Kit & Suggestions | `harmony/entry/src/main/ets/xiaoyi/intents/` + `harmony/entry/src/main/resources/base/profile/insight_intent.json` | Twelve `@InsightIntentEntry` executors, API 26 `AppIntentEntity` queries (`PersonaMachineEntity`, `PersonaSessionEntity`), and opt-in `IntentSuggestionsService` |
 | API 26 Skills & System Share | `harmony/entry/skills/persona-assistant/` + `harmony/entry/skills/persona-workspace/` + `harmony/entry/src/main/ets/xiaoyi/ShareReceiver.ets` | Declared `skillProfiles` (`SKILL.md` + ArkTS scripts) and `ohos.want.action.sendData` share-to-draft handoff |
 | OpenClaw Outbound WS Bridge | `harmony/scripts/xiaoyi-openclaw-bridge.mjs` | Zero-dependency Node 24 outbound WebSocket bridge for immediate personal developer account testing via XiaoYi Open Platform OpenClaw mode |
 | Cloud A2A v1.0 & Streamable HTTP MCP Server | `harmony/scripts/xiaoyi-cloud-server.mjs` | Zero-dependency Node 24 HTTPS-proxy-ready A2A v1.0 (`/.well-known/agent-card.json`, `/a2a` JSON-RPC + SSE) and Streamable HTTP MCP (`/mcp`) server backed by Persona Hub |
@@ -75,7 +75,7 @@ For XiaoYi Cloud Agent (A2A v1.0) and Cloud MCP (Streamable HTTP) integrations b
 ## HarmonyOS developer publishing checklist (On-Device A2A, Intents Kit, Skills)
 
 1. Replace the development bundle ID (`com.example.persona.harmony`) and `agentId` (`persona_harmony_agent`) through your private signing/release configuration before AppGallery Connect submission.
-2. Register the 10 intents from `harmony/entry/src/main/resources/base/profile/insight_intent.json` and the on-device AgentCard from `harmony/entry/src/main/resources/base/profile/agent_config.json` in Xiaoyi Open Platform (**Intents Framework & MCP** and **On-Device Agent**).
+2. Register the 12 intents from `harmony/entry/src/main/resources/base/profile/insight_intent.json` and the on-device AgentCard from `harmony/entry/src/main/resources/base/profile/agent_config.json` in Xiaoyi Open Platform (**Intents Framework & MCP** and **On-Device Agent**).
 3. Verify the in-app diagnostics screen at **Settings › Advanced › XiaoYi** (`persona://open?dest=settings_xiaoyi`): confirm paired Hub, Asset Store credential readability, direct HTTPS reachability, and `skillManager.getSkillInfosForSelf()` reporting both `persona-assistant` and `persona-workspace`.
 
 ## Verification

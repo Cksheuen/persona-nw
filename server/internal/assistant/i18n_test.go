@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -57,10 +58,10 @@ func TestAnsweredInLanguage(t *testing.T) {
 		got[0].Question != "Persona · mail sendを使用" || got[0].Answer != "承認しました\nPassword：（入力済み、保存しません）" {
 		t.Fatalf("ja permission = %+v", got)
 	}
-	if got := resolutionAnswer(i18n.En, perm, proto.Resolution{Allow: &no, Message: "later"}); got != "Denied: later" {
+	if got := cardanswer.Answer(i18n.En, perm, proto.Resolution{Allow: &no, Message: "later"}); got != "Denied: later" {
 		t.Fatalf("en denied = %q", got)
 	}
-	if got := resolutionAnswer("", perm, proto.Resolution{Dismiss: true}); got != "忽略了" {
+	if got := cardanswer.Answer("", perm, proto.Resolution{Dismiss: true}); got != "忽略了" {
 		t.Fatalf("default dismissed = %q", got)
 	}
 }

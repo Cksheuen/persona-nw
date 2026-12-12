@@ -20,12 +20,12 @@ function method(name) {
   return source.slice(start, i);
 }
 const Composer = new Function('Tokens', 'Edge', 'restingComposerSize', 'composerReadingSize', 'return ' + stripTypeScriptTypes('class Composer { get readingSize() { return composerReadingSize(this.environment.fontScale); } get restingSize() { return restingComposerSize(this.environment.fontScale); }' +
-  ['hasComposerAction', 'trailingActionWidth', 'leftActionWidth', 'expandedComposer', 'composerColumns', 'sendColumns',
+  ['hasComposerAction', 'hasInlineDictation', 'trailingActionWidth', 'leftActionWidth', 'expandedComposer', 'composerColumns', 'sendColumns',
     'restingComposer', 'composerActionSize', 'restingStrokePx', 'composerPadding', 'controlsPadding', 'composerAvailable',
     'leftColumns', 'inlineKeyboardAction', 'verticalActions', 'maxControlsHeight', 'inlineEditorMaxHeight', 'revealOverflowingActions'].map(method).join('\n') + '}'))(Tokens, { Bottom: 'bottom' }, restingComposerSize, composerReadingSize);
 function fixture(density = 3, width = 372) {
   return Object.assign(new Composer(), {
-    composerWidth: width, fieldFocused: false, primaryStop: () => false, sending: false, active: true,
+    composerWidth: width, orderedComposerTools: [], composerPinned: () => true, fieldFocused: false, primaryStop: () => false, sending: false, active: true,
     composerStroke: Number(source.match(/private readonly composerStroke: number = ([\d.]+);/)[1]),
     model: { demo: false, draft: '', selected: {kind:'session'}, canCompose: () => true, decisionBlocksMessage: () => true },
     attachments: { attachments: [] }, environment: { fontScale: 1, keyboardHeightPx: 0 }, showContextMenu: true,
@@ -275,13 +275,13 @@ test('pending Agent cards derive the half page from the compact portrait window 
 });
 
 test('draft wrapping uses the full text width and measures before reserving the corner button', () => {
-  const methods = ['offersDraftEditor','expandedFieldHeight','nativeDraftLines'].map(method).join('\n')+
+  const methods = ['offersDraftEditor','hasInlineDraftExpand','expandedFieldHeight','nativeDraftLines'].map(method).join('\n')+
     source.match(/@Computed (get unreservedDraftLines\(\): number \{[^}]+\})/)[1]+
     source.match(/@Computed (get visibleDraftLines\(\): number \{[\s\S]*?\n  \})/)[1];
   const Editor = new Function('Tokens', 'WordBreak', 'return '+stripTypeScriptTypes('class Editor {'+methods+'}'))(Tokens,{BREAK_WORD:'break-word'});
   const calls = [];
   const state = Object.assign(new Editor(), {composerWidth:370, model:{draft:'Review note 42'}, fieldFocused:false,
-    restingSize:{target:68}, readingSize:composerReadingSize(3.2), draftTracking:-1, inlineEditorMaxHeight:()=>380,
+    orderedComposerTools:[], composerPinned:()=>true, restingSize:{target:68}, readingSize:composerReadingSize(3.2), draftTracking:-1, inlineEditorMaxHeight:()=>380,
     getUIContext:()=>({px2vp:px=>px/3, getMeasureUtils:()=>({measureTextSize:o=>{
       calls.push(o);
       return {height:3*state.readingSize.line*(Number.parseFloat(o.constraintWidth)<300?2:1)};

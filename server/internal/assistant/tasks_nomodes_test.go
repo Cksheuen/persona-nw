@@ -59,7 +59,7 @@ func TestWritableNonClaudeTaskGetsNoDefaultModeOrEffort(t *testing.T) {
 		{"traex", ""},
 		{"omp", ""},
 		{"pi", ""},
-		{"cursor", ""},
+		{"cursor", "acceptEdits"},
 		{"codex", "acceptEdits"},
 		{"claude", "bypassPermissions"},
 	} {
@@ -105,6 +105,12 @@ func TestWritableNonClaudeTaskGetsNoDefaultModeOrEffort(t *testing.T) {
 				}
 				return
 			}
+			if tc.agent == "cursor" {
+				if start["permission_mode"] != tc.wantMode {
+					t.Fatalf("cursor task lost its permission mode: %v", start)
+				}
+				return
+			}
 			if start["permission_mode"] != tc.wantMode || start["effort"] != "high" {
 				t.Fatalf("%s lost its mode or effort: %v", tc.agent, start)
 			}
@@ -114,10 +120,10 @@ func TestWritableNonClaudeTaskGetsNoDefaultModeOrEffort(t *testing.T) {
 
 // A mode for TRAE CLI or omp, or an effort for omp, is refused by task_plan, saying why, before a plan is saved or
 // anything starts. A read-only task's permission is replaced by read-only, so it is not one the call asked for. For pi
-// and cursor (work agents, #8151) neither is refused: the plan saves none and the task starts without them, as the node
-// would start it anyway; a read-only task for them is refused as read-only (#8316), whatever it names.
+// (work agent without permission modes, #8151) neither is refused: the plan saves none and the task starts without
+// them; a read-only task for pi is refused as read-only (#8316), whatever it names.
 func TestNonClaudeTaskRefusesAskedModeOrEffort(t *testing.T) {
-	for _, agent := range []string{"traex", "omp", "pi", "cursor"} {
+	for _, agent := range []string{"traex", "omp", "pi"} {
 		refuses := !proto.IsWorkAgentType(agent)
 		for _, tc := range []struct {
 			name, permission, effort, want string

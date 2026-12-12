@@ -30,11 +30,13 @@ final class ReplyMotionUITests: XCTestCase {
 
     @MainActor func testSettingsShot() {
         launch(["-tab", "settings"])
-        XCTAssertTrue(app.openSettingsAdvancedPage(), "no Settings › Advanced:\n\(app.debugDescription)")
-        let row = app.settingsAdvancedRow("settings-appearance")
-        XCTAssertTrue(row.waitForExistence(timeout: 20), "no Appearance row:\n\(app.debugDescription)")
+        let row = app.settingsEntry("settings-appearance")
+        XCTAssertTrue(row.waitForExistence(timeout: 20), "no Appearance & Navigation on the Settings home:\n\(app.debugDescription)")
         row.tap()
         let toggle = app.descendants(matching: .any).matching(identifier: "settings-reply-motion").firstMatch
+        // The page starts with the sidebar's section now, the switch further down: scroll to it once the page is there.
+        _ = app.descendants(matching: .any)["settings-color"].firstMatch.waitForExistence(timeout: 10)
+        for _ in 0..<6 where !(toggle.exists && toggle.isHittable) { app.swipeUp() }
         let found = toggle.waitForExistence(timeout: 10)
         sleep(1)
         shot("settings") // also without the switch: the same page of an app from before it

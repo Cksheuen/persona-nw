@@ -1,5 +1,8 @@
 import SwiftUI
 import PersonaWire
+#if os(iOS)
+import PersonaModuleAPI
+#endif
 
 /// The listed row for a saved pick: exact IDs before the hub's folded aliases, without adding an "Other Model" row.
 nonisolated func assistantModelOption(_ id: String?, in models: [AgentModelOption]) -> AgentModelOption? {
@@ -106,6 +109,55 @@ struct AssistantTopBar: View {
     private var session: Session? { key.flatMap { model.session($0) } }
     private var machineID: String { model.assistantMachineID(key) }
     private var canShare: Bool { key != nil && !model.isDemo }
+
+    #if os(iOS)
+    private func headerVisibility(_ action: ConversationHeaderPlacement) -> UIPlacementVisibility? {
+        guard let link = key.map({ model.link($0.group) }) ?? model.hub else { return nil }
+        return link.uiPlacementProjection?.visibility(of: action.id)
+    }
+    #endif
+
+    private var showsShareShortcut: Bool {
+        #if os(iOS)
+        canShare && (headerVisibility(.share) ?? .pinned) == .pinned
+        #else
+        canShare
+        #endif
+    }
+
+    private var showsNewChatShortcut: Bool {
+        #if os(iOS)
+        HubLink.placementScope != .iPhone || (headerVisibility(.newChat) ?? .pinned) == .pinned
+        #else
+        true
+        #endif
+    }
+
+    private func showsKnowledgeShortcut(shares: Bool) -> Bool {
+        #if os(iOS)
+        headerVisibility(.knowledge) == .pinned && (HubLink.placementScope == .iPad || !shares)
+        #else
+        false
+        #endif
+    }
+
+    @ViewBuilder private func knowledgeShortcut(shares: Bool) -> some View {
+        #if os(iOS)
+        if showsKnowledgeShortcut(shares: shares) {
+            ShellCircleButton(symbol: Theme.Icon.knowledge, label: String(localized: "Knowledge"),
+                              id: "assistant-top-knowledge", action: openKnowledge)
+        }
+        #endif
+    }
+
+    @ViewBuilder private var newChatShortcut: some View {
+        if showsNewChatShortcut {
+            ShellCircleButton(symbol: Theme.Icon.compose, label: String(localized: "New Chat [Quick Actions ea4b29]"),
+                              id: "assistant-new", action: newConversation)
+                .disabled(key == nil)
+                .opacity(key == nil ? 0.4 : 1)
+        }
+    }
 
     var body: some View {
         #if DEBUG || PERF_SIGNPOST
@@ -220,15 +272,17 @@ struct AssistantTopBar: View {
 
     /// The Sidebar layout's bar on a phone (#6332), the shell's without the switch: the persona's face opens the drawer
     /// (the inbox's mark on it, how many Agents need the user at its corner), the conversation's name in the middle with
-    /// the face's menu (Knowledge, details, copy…), New Chat.
+    /// the face's menu (Share conversation first, Knowledge, details, copy…), New Chat. No Share button of its own
+    /// (#29040): the title takes its room, as wide as the name up to the space between the face and New Chat.
     private var drawerRow: some View {
         let link = model.connection.shown
+        let shares = canShare && headerVisibility(.share) == .pinned
         return HStack(alignment: .top) {
             sidebarFace
                 .overlay(alignment: .topTrailing) { SidebarWaitingBadge() }
             Spacer(minLength: Theme.Space.s)
             Menu { menuItems(link) } label: {
-                Self.pill {
+                Self.pill(fillsRoom: true) {
                     if link != .online {
                         ConnectionLabel(phase: link, compact: true)
                     } else {
@@ -244,17 +298,15 @@ struct AssistantTopBar: View {
             .accessibilityIdentifier("persona-avatar")
             .connectionDetails($showLink)
             .overlay(alignment: .bottom) { AssistantWorkingSubtitle(key: key, connection: link) }
+            // Offered the row less the face, New Chat and the spacers' least, before they share what is left.
+            .layoutPriority(1)
             Spacer(minLength: Theme.Space.s)
-            HStack(spacing: Theme.Space.s) {
-                if canShare {
-                    ShellCircleButton(symbol: Theme.Icon.share, label: String(localized: "Share conversation [Assistant Sharing]"), id: "assistant-top-share") {
-                        showShare = true
-                    }
-                }
-                ShellCircleButton(symbol: Theme.Icon.compose, label: String(localized: "New Chat [Quick Actions ea4b29]"), id: "assistant-new", action: newConversation)
-                    .disabled(key == nil)
-                    .opacity(key == nil ? 0.4 : 1)
+            if shares {
+                ShellCircleButton(symbol: Theme.Icon.share, label: String(localized: "Share conversation [Assistant Sharing]"),
+                                  id: "assistant-top-share") { showShare = true }
             }
+            knowledgeShortcut(shares: shares)
+            newChatShortcut
         }
         .shellTopBarScaled()
         .padding(.horizontal, Theme.Space.l)
@@ -292,14 +344,13 @@ struct AssistantTopBar: View {
         let link = model.connection.shown
         return ShellSideRail(edge: edge) {
             sidebarFace
-            if canShare {
+            if showsShareShortcut {
                 ShellCircleButton(symbol: Theme.Icon.share, label: String(localized: "Share conversation [Assistant Sharing]"), id: "assistant-top-share") {
                     showShare = true
                 }
             }
-            ShellCircleButton(symbol: Theme.Icon.compose, label: String(localized: "New Chat [Quick Actions ea4b29]"), id: "assistant-new", action: newConversation)
-                .disabled(key == nil)
-                .opacity(key == nil ? 0.4 : 1)
+            knowledgeShortcut(shares: showsShareShortcut)
+            newChatShortcut
         } switcher: {
             ShellSwitch(tab: $model.selectedTab, axis: .vertical) { menuItems(link) }
         }
@@ -321,14 +372,13 @@ struct AssistantTopBar: View {
                 #endif
             Spacer(minLength: Theme.Space.s)
             HStack(spacing: Theme.Space.s) {
-                if canShare {
+                if showsShareShortcut {
                     ShellCircleButton(symbol: Theme.Icon.share, label: String(localized: "Share conversation [Assistant Sharing]"), id: "assistant-top-share") {
                         showShare = true
                     }
                 }
-                ShellCircleButton(symbol: Theme.Icon.compose, label: String(localized: "New Chat [Quick Actions ea4b29]"), id: "assistant-new", action: newConversation)
-                    .disabled(key == nil)
-                    .opacity(key == nil ? 0.4 : 1)
+                knowledgeShortcut(shares: showsShareShortcut)
+                newChatShortcut
             }
         }
         .shellTopBarScaled()
@@ -366,11 +416,16 @@ struct AssistantTopBar: View {
             if faceInColumn { namePill } else { face }
             Spacer(minLength: 8)
             if newChatInSidebar {
-                if canShare {
-                    GlassGroup {
-                        Self.circle(Theme.Icon.share, label: String(localized: "Share conversation [Assistant Sharing]"), id: "assistant-top-share") {
-                            Haptics.tap()
-                            showShare = true
+                if showsShareShortcut || showsKnowledgeShortcut(shares: showsShareShortcut) {
+                    GlassGroup(spacing: Theme.Space.s) {
+                        HStack(spacing: Theme.Space.s) {
+                            if showsShareShortcut {
+                                Self.circle(Theme.Icon.share, label: String(localized: "Share conversation [Assistant Sharing]"), id: "assistant-top-share") {
+                                    Haptics.tap()
+                                    showShare = true
+                                }
+                            }
+                            knowledgeShortcut(shares: showsShareShortcut)
                         }
                     }
                 } else {
@@ -380,17 +435,20 @@ struct AssistantTopBar: View {
             } else {
                 GlassGroup(spacing: Theme.Space.s) {
                     HStack(spacing: Theme.Space.s) {
-                        if canShare {
+                        if showsShareShortcut {
                             Self.circle(Theme.Icon.share, label: String(localized: "Share conversation [Assistant Sharing]"), id: "assistant-top-share") {
                                 Haptics.tap()
                                 showShare = true
                             }
                         }
-                        Self.circle(Theme.Icon.compose, label: String(localized: "New Chat [Quick Actions ea4b29]"), id: "assistant-new") {
-                            Haptics.tap()
-                            newConversation()
+                        knowledgeShortcut(shares: showsShareShortcut)
+                        if showsNewChatShortcut {
+                            Self.circle(Theme.Icon.compose, label: String(localized: "New Chat [Quick Actions ea4b29]"), id: "assistant-new") {
+                                Haptics.tap()
+                                newConversation()
+                            }
+                            .disabled(key == nil)
                         }
-                        .disabled(key == nil)
                     }
                 }
             }
@@ -467,16 +525,18 @@ struct AssistantTopBar: View {
         .task(id: hint) { await clearHint() }
     }
 
-    /// The capsule of a name pill: one line, at most 240 pt, a finger's height.
-    static func pill<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        HStack(spacing: Theme.Space.xs) { content() }
+    /// The capsule of a name pill: one line, a finger's height, at most 240 pt. `fillsRoom` (the phone's drawer bar):
+    /// no cap, as wide as its name up to what the row offers it, the name truncated past that.
+    static func pill<Content: View>(fillsRoom: Bool = false, @ViewBuilder _ content: () -> Content) -> some View {
+        let capsule = HStack(spacing: Theme.Space.xs) { content() }
             .padding(.horizontal, Theme.Space.l)
             .scaledFrame(height: Theme.Size.tapTarget)
-            .scaledFrame(maxWidth: Theme.Size.box240)
-            .fixedSize()
-            // Not the glass `surface`: inside a Menu's label it spreads over the whole label (the face's menu).
-            .background(.regularMaterial, in: .capsule)
-            .contentShape(.capsule)
+        return Group {
+            if fillsRoom { capsule } else { capsule.scaledFrame(maxWidth: Theme.Size.box240).fixedSize() }
+        }
+        // Not the glass `surface`: inside a Menu's label it spreads over the whole label (the face's menu).
+        .background(.regularMaterial, in: .capsule)
+        .contentShape(.capsule)
     }
 
     /// The face over the name pill. A copy's confirmation covers the pill for a moment.
@@ -729,8 +789,10 @@ struct AssistantTopBar: View {
             canInterrupt: current?.status.isActive == true && current?.canInterrupt == true
         )
         ForEach(actions) { action in
-            sessionAction(action, key: key)
-                .accessibilityIdentifier(action.accessibilityID)
+            if action != .info || headerVisibility(.overview) != .hidden {
+                sessionAction(action, key: key)
+                    .accessibilityIdentifier(action.accessibilityID)
+            }
         }
     }
 
@@ -782,13 +844,29 @@ struct AssistantTopBar: View {
         }
     }
 
+    private var showsShareInMenu: Bool {
+        #if os(iOS)
+        canShare && headerVisibility(.share) != .hidden
+        #else
+        canShare
+        #endif
+    }
+
+    private var showsKnowledgeInMenu: Bool {
+        #if os(iOS)
+        headerVisibility(.knowledge) != .hidden
+        #else
+        true
+        #endif
+    }
+
     @ViewBuilder private func menuItems(_ link: ConnectionStatus.Phase, inlineSessionActions: Bool = false) -> some View {
         #if os(iOS)
         if inlineSessionActions, let key { Section { sessionActions(key) } }
         #endif
         // Only this conversation's things: the hub is picked in the sidebar's assistant switcher, with its assistants (#12594).
         Section(menuTitle) {
-            if canShare {
+            if showsShareInMenu {
                 Button { showShare = true } label: {
                     Label("Share conversation [Assistant Sharing]", systemImage: Theme.Icon.share)
                 }
@@ -811,7 +889,17 @@ struct AssistantTopBar: View {
             if link != .online {
                 Button { showLink = true } label: { Label("Connection Details", systemImage: Theme.Icon.offline) }
             }
-            Button(action: openKnowledge) { Label("Knowledge", systemImage: Theme.Icon.knowledge) }
+            #if os(iOS)
+            if HubLink.placementScope == .iPhone, headerVisibility(.newChat) == .more, key != nil {
+                Button(action: newConversation) {
+                    Label("New Chat [Quick Actions ea4b29]", systemImage: Theme.Icon.compose)
+                }
+                .accessibilityIdentifier("assistant-new-more")
+            }
+            #endif
+            if showsKnowledgeInMenu {
+                Button(action: openKnowledge) { Label("Knowledge", systemImage: Theme.Icon.knowledge) }
+            }
             Button(action: openProfile) { Label("Details [Assistant Top Bar 1932da]", systemImage: Theme.Icon.person) }
             if key != nil, key == model.assistantMain {
                 #if os(iOS)

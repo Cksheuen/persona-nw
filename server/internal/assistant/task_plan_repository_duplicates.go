@@ -4,20 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"slices"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistant/dispatchmatch"
+	"github.com/nwverse/persona/server/internal/assistant/duphints"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/wireids"
-)
-
-var (
-	unsafePlanRepositoryURL = errors.New("unsafe repository issue/PR URL: remove credentials or invalid query parameters; nothing was dispatched")
-	// A malformed authority, path or fragment may keep net/url from exposing the link's route.
-	planRepositoryURLShape = lazyre.New(`(?i)^https?://[^/]+/(?:[^/]+/[^/]+/(?:issues|pull)|(?:[^/]+/){2,}(?:-/)?merge_requests|(?:[^/]+/){2,}-/issues)/[1-9][0-9]{0,19}/?$`)
 )
 
 // TaskDistinctFrom explains why a new task is separate from an existing to-do
@@ -28,34 +22,136 @@ type TaskDistinctFrom struct {
 }
 
 func planRepositoryReferences(t PlanTask) (map[string]bool, error) {
-	refs := map[string]bool{}
-	for _, raw := range inboxTaskURL.FindAllString(t.Title+"\n"+t.Goal+"\n"+t.Prompt, -1) {
-		raw = strings.TrimRight(raw, ".,;:!?)]}，。；：！）》」』") // i18n-ignore: URL punctuation, not displayed text
-		u, err := url.Parse(raw)
-		if err != nil {
-			address := raw
-			if i := strings.IndexAny(raw, "?#"); i >= 0 {
-				address = raw[:i]
-			}
-			if planRepositoryURLShape.MatchString(address) {
-				return nil, unsafePlanRepositoryURL
-			}
+	return repository.PlanReferences(t.Title + "\n" + t.Goal + "\n" + t.Prompt)
+}
+
+// previewPlanParents reads the relationship signals before the normal plan can save a card or dispatch.
+func (s *Service) previewPlanParents(ctx context.Context, machine, self string, tasks []PlanTask) (string, error) {
+	result := make([]assistantwire.ParentPreview, len(tasks))
+	refs := make([]map[string]bool, len(tasks))
+	var needsCandidates, needsLinks bool
+	for i, task := range tasks {
+		result[i].TaskNumber = i + 1
+		result[i].PartOf = wireids.TodoID(strings.TrimSpace(task.PartOf))
+		if task.ReuseTodo != "" || strings.TrimSpace(task.Continues) != "" || result[i].PartOf != "" {
 			continue
 		}
-		// Identify the link without credentials, then validate the original before admitting it.
-		u.User = nil
-		u.RawQuery, u.Fragment, u.RawFragment, u.ForceQuery = "", "", "", false
-		u.Path = strings.TrimRight(u.Path, "/")
-		identity, link, err := repository.ParseTaskLink(u.String())
+		links, err := planRepositoryReferences(task)
 		if err != nil {
-			continue
+			return "", fmt.Errorf("task %d: %w", i+1, err)
 		}
-		if _, err := repository.Parse(raw, identity.Provider); err != nil {
-			return nil, unsafePlanRepositoryURL
-		}
-		refs[link.CanonicalURL] = true
+		refs[i] = links
+		needsCandidates = true
+		needsLinks = needsLinks || len(links) > 0
 	}
-	return refs, nil
+	if needsCandidates {
+		if err := s.findPlanParents(ctx, machine, self, tasks, refs, needsLinks, result); err != nil {
+			return "", fmt.Errorf("verify parent candidate visibility: %w; nothing was dispatched", err)
+		}
+	}
+	return dispatchmatch.ParentPreviewReceipt(result)
+}
+
+func (s *Service) findPlanParents(ctx context.Context, machine, self string, tasks []PlanTask, refs []map[string]bool, needsLinks bool, result []assistantwire.ParentPreview) error {
+	if self == "" {
+		return nil
+	}
+	current, _ := s.todoOfSession(ctx, machine, self)
+	request := s.briefOrigin(ctx, machine, self).Request
+	isHost := s.hostDirs(ctx)
+	isLeader := s.isLeader(ctx, self)
+	// Match within the caller's task scope. Follow only part_of to a root within that same scope.
+	book := map[string]Todo{}
+	s.todos.mu.RLock()
+	var matchIDs []string
+	for id, todo := range s.todos.todos {
+		if todo.Cancelled() {
+			continue
+		}
+		supervisor := supervisorOf(*todo)
+		owned := id == current.ID || todo.Origin == self || supervisor == self ||
+			(supervisor == "" && todo.DirectionID == self && isLeader)
+		if owned || (todo.Origin == "" && supervisor == "" && todo.DirectionID == "") {
+			book[id] = copyTodoLocked(todo)
+		}
+		if owned {
+			matchIDs = append(matchIDs, id)
+		}
+	}
+	s.todos.mu.RUnlock()
+	slices.Sort(matchIDs)
+	candidates := make([][]assistantwire.ParentCandidate, len(tasks))
+	var checkIDs []string
+	seen := map[string]bool{}
+	for _, id := range matchIDs {
+		todo := book[id]
+		root := planParentRoot(book, todo)
+		if root == "" {
+			continue
+		}
+		var links []string
+		if needsLinks {
+			links, _ = s.savedPlanRepositoryLinks(ctx, id) // A missing signal cannot turn into a suggestion.
+			slices.Sort(links)
+		}
+		var source string
+		if id == current.ID {
+			source = "Source session is bound to this open task."
+		} else if request != nil && request.MessageID != "" && request.Conversation != "" {
+			if brief, ok := s.briefOfTodo(id); ok && brief.Request != nil &&
+				brief.Request.Conversation == request.Conversation && brief.Request.MessageID == request.MessageID {
+				source = "Task brief cites the same owner message."
+			}
+		}
+		for i, task := range tasks {
+			if refs[i] == nil || slices.Contains(cleanIDs(task.After), root) {
+				continue
+			}
+			similar, sameDir := duphints.SimilarTodoTitle(dupTask(task), dupTodo(&todo), isHost)
+			evidence := dispatchmatch.ParentSignals(source, links, refs[i], todo.DoneAt == nil && similar, sameDir)
+			if len(evidence) == 0 {
+				continue
+			}
+			candidates[i] = append(candidates[i], assistantwire.ParentCandidate{
+				TodoID: wireids.TodoID(id), Title: todo.Title, SuggestedPartOf: wireids.TodoID(root), Evidence: evidence,
+			})
+			for _, check := range []string{id, root} {
+				if !seen[check] {
+					checkIDs = append(checkIDs, check)
+					seen[check] = true
+				}
+			}
+		}
+	}
+	if len(checkIDs) == 0 {
+		return nil
+	}
+	visible, err := s.todoVerdictsReadFor(ctx, checkIDs, nil, nil, func(policy TrackPolicy) bool {
+		return policy.DenyMainRead
+	})
+	if err != nil {
+		return err
+	}
+	for i, matches := range candidates {
+		result[i].ParentCandidates = dispatchmatch.SelectParents(matches, func(id wireids.TodoID) bool {
+			return visible[string(id)] == todoShown
+		})
+		result[i].ConfirmParent = len(result[i].ParentCandidates) > 0
+	}
+	return nil
+}
+
+func planParentRoot(book map[string]Todo, todo Todo) string {
+	for hops := 0; hops < len(book); hops++ {
+		if todo.PartOf == "" {
+			return todo.ID
+		}
+		todo = book[todo.PartOf]
+		if todo.ID == "" {
+			return ""
+		}
+	}
+	return ""
 }
 
 // checkPlanRepositoryDuplicates uses saved associations only, never the legacy
@@ -128,21 +224,11 @@ func (s *Service) scanPlanRepositoryDuplicates(ctx context.Context, tasks []Plan
 			s.todos.mu.RUnlock()
 			slices.SortFunc(open, func(a, b Todo) int { return strings.Compare(a.ID, b.ID) })
 			for _, todo := range open {
-				st, ok := s.store().(todoRepositoryStore)
-				if !ok {
-					return nil, nil, fmt.Errorf("task %d: repository links are unavailable; nothing was dispatched", i+1)
-				}
-				set, err := st.TodoRepositories(ctx, todo.ID)
+				links, err := s.savedPlanRepositoryLinks(ctx, todo.ID)
 				if err != nil {
-					return nil, nil, fmt.Errorf("task %d: read repository links for to-do %s: %w; nothing was dispatched", i+1, todo.ID, err)
+					return nil, nil, fmt.Errorf("task %d: %w; nothing was dispatched", i+1, err)
 				}
-				row := linkedTodo{todo: todo}
-				for _, repo := range set.Repositories {
-					for _, link := range repo.Links {
-						row.refs = append(row.refs, link.CanonicalURL)
-					}
-				}
-				linked = append(linked, row)
+				linked = append(linked, linkedTodo{todo: todo, refs: links})
 			}
 			loaded = true
 		}
@@ -215,4 +301,22 @@ func (s *Service) scanPlanRepositoryDuplicates(ctx context.Context, tasks []Plan
 		}
 	}
 	return warnings, foundConflicts, nil
+}
+
+func (s *Service) savedPlanRepositoryLinks(ctx context.Context, id string) ([]string, error) {
+	st, ok := s.store().(todoRepositoryStore)
+	if !ok {
+		return nil, errors.New("repository links are unavailable")
+	}
+	set, err := st.TodoRepositories(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("read repository links for to-do %s: %w", id, err)
+	}
+	var links []string
+	for _, repo := range set.Repositories {
+		for _, link := range repo.Links {
+			links = append(links, link.CanonicalURL)
+		}
+	}
+	return links, nil
 }

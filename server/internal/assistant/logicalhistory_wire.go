@@ -92,17 +92,9 @@ func (h logicalHistoryHost) HistoryRewound(machine string, sid string) {
 
 func (h logicalHistoryHost) Hub() Hub { return h.s.hub }
 
-func (h logicalHistoryHost) InputPreviews(ctx context.Context, st logicalConversationStore, c *db.LogicalConversation, raw json.RawMessage) (json.RawMessage, error) {
-	return h.s.logicalInputPreviews(ctx, st, c, raw)
-}
-
 func (h logicalHistoryHost) IsMain(ctx context.Context, machine string, sid string) bool {
 	cfg := h.s.settings(ctx)
 	return sid == cfg.Main && (machine == "" || machine == cfg.mainRouteMachine())
-}
-
-func (h logicalHistoryHost) ItemsWindow(ctx context.Context, st logicalConversationStore, c *db.LogicalConversation, raw json.RawMessage) (json.RawMessage, error) {
-	return h.s.logicalItemsWindow(ctx, st, c, raw)
 }
 
 func (h logicalHistoryHost) ListedSession(ctx context.Context, machine string, sid string) (proto.Session, bool) {

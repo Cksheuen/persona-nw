@@ -12,11 +12,11 @@ import { stampedHeaders } from "./manager-choice";
 import type { ScopedAssistantClient } from "./scoped-assistant-api";
 import { extRoot } from "./extension-api";
 import { colorOf } from "./extension-ui-colors";
-import { imageLoadable } from "./extension-ui-v6";
+import { imageLoadable, isImagePath } from "./extension-ui-v6";
 import { readV6 } from "./extension-ui-v6-read";
 import { isHttps, isObject, readAction, readPush } from "./extension-ui-read";
 import { decodeSettingsPrefill } from "./settings-prefill";
-import { t } from "../i18n";
+import { currentLanguage, t } from "../i18n";
 import type { Comment, Hunk, Thread, TreeEntry } from "./code-view";
 import type { UIColor, UIImageSource, UIRowAction, UIRowControl, UISpark, UITile } from "./extension-ui-v6";
 import { HEALTH_INTAKE_UI } from "./health-intake-ui";
@@ -30,10 +30,10 @@ export * from "./extension-ui-slots";
 export * from "./extension-ui-presentation";
 
 /**
- * The UI version the web advertises for HTTP extension views, including v15 visibility,
- * graph annotations and steps, and sortable tables with cell styles.
+ * The UI version the web advertises for HTTP extension views, including v16 header thumbnails,
+ * v15 visibility, graph annotations and steps, and sortable tables with cell styles.
  */
-export const UI_VERSION = 15;
+export const UI_VERSION = 16;
 
 export interface UIAction {
   id: string;
@@ -97,7 +97,7 @@ export interface UIItem {
   stats?: UIStat[];
   /** UI version 3. Any item: what it is in this view, kept across draws (the list keeps its place, an item its state). */
   key?: string;
-  /** row: one of an icon (ROW_ICONS), a picture with initials to fall back on, a thumbnail; empty: also its icon */
+  /** row: one of an icon (ROW_ICONS), a picture with initials to fall back on, a thumbnail; header: avatar or thumbnail (v16); empty: also its icon */
   icon?: string;
   avatar?: { url?: string; text?: string; ref?: string; path?: string };
   thumbnail?: { url?: string; aspect?: "square" | "wide" | string; ref?: string; path?: string };
@@ -487,7 +487,7 @@ export interface UIContextSent extends UIContext {
   unsupported?: string[];
 }
 
-/** The context sent: the place's, with the browser's time zone and language. */
+/** The context sent: the place's, with the browser's time zone and the app's language. */
 export function uiContext(context?: UIContext): UIContextSent {
   let tz: string | undefined;
   try {
@@ -495,7 +495,7 @@ export function uiContext(context?: UIContext): UIContextSent {
   } catch {
     tz = undefined;
   }
-  const locale = typeof navigator !== "undefined" ? navigator.language || undefined : undefined;
+  const locale = currentLanguage() || undefined;
   // REST headers identify the Web renderer. Keep the desktop surface hint in
   // the existing render context for compatibility with older hubs and pages.
   const platform = typeof window !== "undefined" && window.personaDesktop ? "desktop" : CLIENT_PLATFORM;
@@ -597,7 +597,7 @@ export function submitValues(view: UIView | null | undefined, values: Record<str
  * drawn for); `settings`: an intent to open its own settings, with optional prefill. The host owns the destination.
  * `ask`: the text for the assistant's main conversation (open_url persona://ask?text=…), taken only from the manager's
  * own subscription pages (`extension` SUBSCRIPTIONS_UI, docs/extensions/subscriptions.md "Pages"); `compose`: the text
- * of one of this extension's own quick prompts, to put in the main conversation's composer without sending it
+ * of one of this extension's own quick prompts, to prefill a new conversation without sending it
  * (open_url persona://compose?prompt=<id>&text=<text>, docs/extensions/extensions.md "Declarative UI").
  */
 export function outcome(
@@ -1111,6 +1111,16 @@ export function readMap(raw: unknown): UIMap | undefined {
   };
 }
 
+function readThumbnail(raw: unknown): UIItem["thumbnail"] {
+  if (!isObject(raw)) return undefined;
+  const url = typeof raw.url === "string" && isHttps(raw.url) ? raw.url : undefined;
+  const ref = typeof raw.ref === "string" && raw.ref ? raw.ref : undefined;
+  const path = typeof raw.path === "string" && isImagePath(raw.path) ? raw.path : undefined;
+  if (!url && !ref && !path) return undefined;
+  const aspect = raw.aspect === "wide" || raw.aspect === "square" ? raw.aspect : undefined;
+  return { ...(url ? { url } : {}), ...(ref ? { ref } : {}), ...(path ? { path } : {}), ...(aspect ? { aspect } : {}) };
+}
+
 /** An item with its actions read; an empty's button (`action: {title, action}`) under `button`. */
 function readItem(it: UIItem): UIItem {
   const raw = it as unknown as Record<string, unknown>;
@@ -1121,6 +1131,16 @@ function readItem(it: UIItem): UIItem {
     return out;
   }
   const out: UIItem = { ...it };
+  if (it.type === "header") {
+    // UI version 16: header.thumbnail is mutually exclusive with header.avatar.
+    if (isObject(raw.avatar)) {
+      delete out.thumbnail;
+    } else if ("thumbnail" in raw) {
+      const thumbnail = readThumbnail(raw.thumbnail);
+      if (thumbnail) out.thumbnail = thumbnail;
+      else delete out.thumbnail;
+    }
+  }
   if (isObject(raw.action)) out.action = readAction(raw.action);
   // UI version 10: a graph's nodes, edges and folds, read as a view's actions are
   if (it.type === "graph") {

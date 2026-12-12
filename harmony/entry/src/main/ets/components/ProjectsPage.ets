@@ -1,3 +1,7 @@
+import { secondaryAction, secondaryActions, secondaryPlacementLayout } from '../core/SecondaryPlacements';
+import type { SecondaryAction } from '../core/SecondaryPlacements';
+import type { NativePlacementActions, UIPlacementFormFactor } from '../core/UIPlacementProjection';
+import { SecondaryMenuItems, SecondaryPinned } from './SecondaryPlacementActions';
 import { PhoneGroupingGlyph } from './PhoneGroupingGlyph';
 import { AgentTaskGrouping } from '../models/AgentTaskGrouping';
 import { LengthMetrics } from '@kit.ArkUI';
@@ -29,6 +33,8 @@ import { Haptics } from '../platform/Haptics';
 @ComponentV2
 export struct ProjectsPage {
   @Require @Param model: ClientModel;
+  @Param placementFormFactor: UIPlacementFormFactor = 'compact';
+  @BuilderParam pinnedAgentActions?:(row:ResourceRow)=>void;
   @Require @Param catalog: ProjectCatalog;
   @Param familyWorkspace: AgentWorkspace | undefined = undefined;
   @Param agentRepositories: PersonaProject[] | undefined = undefined;
@@ -398,25 +404,66 @@ export struct ProjectsPage {
       onSubmit: () => this.complete(), onReconcile: (replay: boolean) => this.complete(true,replay),
       onRetry: () => this.retryEditor() })
   }
-  @Builder actionMenu(key: string) {
-    Menu() {
-      ForEach(this.menuEntries(key), (tree: ProjectWorktree) => {
-        MenuItemGroup() {
-          if (this.page !== 'project_tree') MenuItem({ content: tr('project_view_worktree') })
-            .onClick(() => this.chooseTree(tree.key)).id('tree.action.open')
-          if (tree.canStart) MenuItem({content:tr('project_start_here')}).onClick(() => this.startFromTree(tree.key)).id('tree.action.start')
-          if (tree.cwd) MenuItem({content:tr('project_copy_path')}).onClick(() => this.copyWorktree(tree,true)).id('tree.action.copy')
-          MenuItem({content:tr('project_copy_name')}).onClick(() => this.copyWorktree(tree,false)).id('tree.action.copy_name')
-          if (tree.parentKey) MenuItem({content:tr('project_open_parent')}).onClick(() => this.chooseParent(tree.key)).id('tree.action.parent')
-          if (tree.permits('create')) MenuItem({ content: tr('tree_create') }).onClick(() => this.openEditor(tree, 'create')).id('tree.action.create')
-          if (tree.permits('rename')) MenuItem({ content: tr('tree_rename') }).onClick(() => this.openEditor(tree, 'rename')).id('tree.action.rename')
-          if (tree.permits('clean')) MenuItem({ content: tr('tree_cleanup') }).contentFontColor(Colors.danger).onClick(() => this.openEditor(tree, 'clean')).id('tree.action.clean')
-        }
-      }, (tree: ProjectWorktree) => this.headerIdentity(tree))
+  @Computed get directoryPlacement(): NativePlacementActions {
+    return secondaryPlacementLayout(this.model.publicPlacementRead, this.placementFormFactor, 'agentDirectory');
+  }
+
+  @Computed get worktreePlacement(): NativePlacementActions {
+    return secondaryPlacementLayout(this.model.publicPlacementRead, this.placementFormFactor, 'worktree');
+  }
+
+  private worktreeActions(tree: ProjectWorktree, position: 'pinned' | 'more'): SecondaryAction[] {
+    const identity = this.headerIdentity(tree);
+    const items: SecondaryAction[] = [];
+    if (this.page !== 'project_tree') items.push(secondaryAction('core/agents.worktree-open', tr('project_view_worktree'), true, identity));
+    if (tree.canStart) items.push(secondaryAction('core/agents.worktree-new-agent', tr('project_start_here'), true, identity));
+    if (tree.cwd) items.push(secondaryAction('core/agents.worktree-copy-path', tr('project_copy_path'), true, identity));
+    items.push(secondaryAction('core/agents.worktree-copy-name', tr('project_copy_name'), true, identity));
+    if (tree.parentKey) items.push(secondaryAction('core/agents.worktree-parent', tr('project_open_parent'), true, identity));
+    if (tree.permits('create')) items.push(secondaryAction('core/agents.worktree-new-child', tr('tree_create'), !this.editor.busy, identity));
+    if (tree.permits('rename')) items.push(secondaryAction('core/agents.worktree-rename', tr('tree_rename'), !this.editor.busy, identity));
+    if (tree.permits('clean')) items.push(secondaryAction('core/agents.worktree-delete', tr('tree_cleanup'),
+      !this.editor.busy, identity, undefined, true));
+    return secondaryActions(this.worktreePlacement, position, items);
+  }
+
+  private runWorktreeAction(key: string, item: SecondaryAction, position: 'pinned' | 'more'): void {
+    const tree = this.menuTarget(key);
+    if (!tree || item.identity !== this.headerIdentity(tree) || !this.worktreeActions(tree, position).some((current: SecondaryAction) =>
+      current.id === item.id && current.enabled)) return;
+    switch (item.id) {
+      case 'core/agents.worktree-open': this.chooseTree(tree.key); break;
+      case 'core/agents.worktree-new-agent': this.startFromTree(tree.key); break;
+      case 'core/agents.worktree-copy-path': this.copyWorktree(tree, true); break;
+      case 'core/agents.worktree-copy-name': this.copyWorktree(tree, false); break;
+      case 'core/agents.worktree-parent': this.chooseParent(tree.key); break;
+      case 'core/agents.worktree-new-child': this.openEditor(tree, 'create'); break;
+      case 'core/agents.worktree-rename': this.openEditor(tree, 'rename'); break;
+      case 'core/agents.worktree-delete': this.openEditor(tree, 'clean'); break;
     }
   }
+
+  private worktreeMenuItems(key: string): SecondaryAction[] {
+    const tree = this.menuTarget(key);
+    return tree ? this.worktreeActions(tree, 'more') : [];
+  }
+
+  @Builder actionMenu(key: string) {
+    if (this.worktreeMenuItems(key).length > 0) Menu() {
+      MenuItemGroup() {
+        SecondaryMenuItems(this.worktreeMenuItems(key), (item: SecondaryAction) => this.runWorktreeAction(key, item, 'more'))
+      }
+    }
+  }
+
+  @Builder pinnedWorktreeActions(tree: ProjectWorktree) {
+    SecondaryPinned({ items: this.worktreeActions(tree, 'pinned'),
+      run: (item: SecondaryAction) => this.runWorktreeAction(tree.key, item, 'pinned') })
+  }
+
   @Builder more(tree: ProjectWorktree) {
-    if (tree.cwd || tree.canStart || tree.permits('create') || tree.permits('rename') || tree.permits('clean')) {
+    if ((tree.cwd || tree.canStart || tree.permits('create') || tree.permits('rename') || tree.permits('clean')) &&
+      this.worktreeActions(tree, 'more').length > 0) {
       Button({ type: ButtonType.Circle }) {
         Row({space:2}) {
           ForEach([0,1,2], (_dot:number) => { Circle().width(4).height(4).fill(Colors.link) }, (dot:number) => String(dot))
@@ -630,16 +677,47 @@ export struct ProjectsPage {
         .outlineWidth(0.5).outlineColor(Colors.divider).outlineRadius(Tokens.radiusCapsule)
     }.width('100%').padding({bottom:8})
   }
-  @Builder projectMenu(key: string) {
-    Menu() {
-      MenuItem({content:tr('project_open')}).onClick(() => this.onProject(key)).id('projects.open_project')
-      ForEach(this.projectMenuRoots(key), (tree: ProjectWorktree) => {
+  private projectActions(key: string, groupPosition: 'pinned' | 'more'): SecondaryAction[] {
+    const items: SecondaryAction[] = [];
+    if (this.directoryPlacement.visibility.get('core/agents.directory-group-actions') === groupPosition) {
+      items.push(secondaryAction('core/agents.directory-group-actions', tr('project_open'), true, key));
+    }
+    for (const tree of this.projectMenuRoots(key)) {
+      if (this.worktreePlacement.visibility.get('core/agents.worktree-open') === groupPosition) {
+        items.push(secondaryAction('core/agents.worktree-open', tr('project_view_worktree'), true, tree.key));
+      }
+      if (tree.canStart && this.directoryPlacement.visibility.get('core/agents.directory-new-in-group') === groupPosition) {
+        items.push(secondaryAction('core/agents.directory-new-in-group', tr('project_start_here'), true, tree.key));
+      }
+      if (tree.permits('create') && this.worktreePlacement.visibility.get('core/agents.worktree-new-child') === groupPosition) {
+        items.push(secondaryAction('core/agents.worktree-new-child', tr('tree_create'), true, tree.key));
+      }
+    }
+    return items;
+  }
+
+  private runProjectAction(key: string, item: SecondaryAction, position: 'pinned' | 'more'): void {
+    if (!this.projectActions(key, position).some((current: SecondaryAction) =>
+      current.id === item.id && current.identity === item.identity)) return;
+    if (item.id === 'core/agents.directory-group-actions') this.onProject(key);
+    else if (item.id === 'core/agents.worktree-open') this.chooseTree(item.identity);
+    else if (item.id === 'core/agents.directory-new-in-group') this.startFromTree(item.identity);
+    else {
+      const tree = this.menuTarget(item.identity);
+      if (tree) this.openEditor(tree, 'create');
+    }
+  }
+
+  @Builder projectMenu(key: string, position: 'pinned' | 'more') {
+    if (this.projectActions(key, position).length > 0) Menu() {
+      SecondaryMenuItems(this.projectActions(key, position).filter((item: SecondaryAction) => item.id === 'core/agents.directory-group-actions'),
+        (item: SecondaryAction) => this.runProjectAction(key, item, position))
+      if (this.projectActions(key, position).some((item: SecondaryAction) => item.id !== 'core/agents.directory-group-actions')) {
         MenuItemGroup() {
-          MenuItem({content:tr('project_view_worktree')}).onClick(() => this.chooseTree(tree.key)).id('tree.action.open')
-          if (tree.canStart) MenuItem({content:tr('project_start_here')}).onClick(() => this.startFromTree(tree.key)).id('tree.action.start')
-          if (tree.permits('create')) MenuItem({content:tr('tree_create')}).onClick(() => this.openEditor(tree,'create')).id('tree.action.create')
+          SecondaryMenuItems(this.projectActions(key, position).filter((item: SecondaryAction) => item.id !== 'core/agents.directory-group-actions'),
+            (item: SecondaryAction) => this.runProjectAction(key, item, position))
         }
-      }, (tree: ProjectWorktree) => this.headerIdentity(tree))
+      }
     }
   }
   private agentContext(agent: ProjectAgent, paneName: string = '', starter: boolean = false): string {
@@ -669,19 +747,22 @@ export struct ProjectsPage {
     return this.treeInset(line.level) + 6 + this.familyIndent(line.agent!.row) + (avatar ? 36 * this.outlineControlScale() + 12 : 16);
   }
   @Builder agentCell(agent:ProjectAgent, treeKey:string, level:number, paneName:string = '', starter:boolean = false, hasDisclosure:boolean = false) {
-    Row() {
-      AgentDirectoryRowContent({agent:agent,hasFamilyControl:hasDisclosure,display:this.agentRepositories?
-        (deviceLook.agentDisplay==='list'?'list':this.model.style==='beautiful'?'beautiful':deviceLook.agentDisplay):'avatar',
-        activityList:!!this.agentRepositories,nestedSession:this.familyIndent(agent.row)>0,muted:this.agentRepositories?this.isMuted(agent.row):false, age:this.age(agent),
-        place:deduplicateAgentPlace(this.displayAgentTitle(agent), paneName || agent.tab), showsSource:!!(agent.tab || agent.runtime) && agent.sourceKind!=='subagent_transcript',
-        starter:starter,narrow:this.narrowOutline(),
-        leftInset:this.familyIndent(agent.row) + (this.agentRepositories && deviceLook.agentDisplay==='list' ? PhoneStyle.inset+6+18*this.outlineControlScale()*Math.min(level,3) : this.treeInset(level)+6),
-        controlScale:this.outlineControlScale(),
-        fontScale:nativeEnvironment.fontScale,tint:this.tint(agent),useHerdrTabName:this.useHerdrTabFor(agent),subordinate:true})
+    Column() {
+      Row() {
+        AgentDirectoryRowContent({agent:agent,hasFamilyControl:hasDisclosure,display:this.agentRepositories?
+          (deviceLook.agentDisplay==='list'?'list':this.model.style==='beautiful'?'beautiful':deviceLook.agentDisplay):'avatar',
+          activityList:!!this.agentRepositories,nestedSession:this.familyIndent(agent.row)>0,muted:this.agentRepositories?this.isMuted(agent.row):false, age:this.age(agent),
+          place:deduplicateAgentPlace(this.displayAgentTitle(agent), paneName || agent.tab), showsSource:!!(agent.tab || agent.runtime) && agent.sourceKind!=='subagent_transcript',
+          starter:starter,narrow:this.narrowOutline(),
+          leftInset:this.familyIndent(agent.row) + (this.agentRepositories && deviceLook.agentDisplay==='list' ? PhoneStyle.inset+6+18*this.outlineControlScale()*Math.min(level,3) : this.treeInset(level)+6),
+          controlScale:this.outlineControlScale(),
+          fontScale:nativeEnvironment.fontScale,tint:this.tint(agent),useHerdrTabName:this.useHerdrTabFor(agent),subordinate:true})
+      }.width('100%')
+        .accessibilityGroup(true).accessibilityText([this.displayAgentTitle(agent),agent.isCodexWaiting ? tr('agent_preview_first_message') : agent.preview,tr(agent.stateLabel),this.agentContext(agent,paneName,starter),agent.todoTitle,this.age(agent)].filter((v:string) => !!v).join(' · '))
+        .accessibilitySelected(this.adjacentItem === 'session:' + agent.row.key())
+        .onClick(() => this.chooseAgent(agent)).bindContextMenu(this.cellActions(agent,treeKey),ResponseType.LongPress).id(this.agentRepositories ? 'agents.repo.session' : 'projects.inline_session')
+      if (this.agentRepositories && this.pinnedAgentActions) this.pinnedAgentActions(agent.row)
     }.width('100%')
-      .accessibilityGroup(true).accessibilityText([this.displayAgentTitle(agent),agent.isCodexWaiting ? tr('agent_preview_first_message') : agent.preview,tr(agent.stateLabel),this.agentContext(agent,paneName,starter),agent.todoTitle,this.age(agent)].filter((v:string) => !!v).join(' · '))
-      .accessibilitySelected(this.adjacentItem === 'session:' + agent.row.key())
-      .onClick(() => this.chooseAgent(agent)).bindContextMenu(this.cellActions(agent,treeKey),ResponseType.LongPress).id(this.agentRepositories ? 'agents.repo.session' : 'projects.inline_session')
   }
   @Builder foldChevron(open:boolean) {
     SymbolGlyph(Symbols.down).fontSize('12vp').fontColor([Colors.secondary])
@@ -761,55 +842,57 @@ export struct ProjectsPage {
     return !this.filteringText() && !line.tree!.source && (line.count > 0 || line.tree!.children.length > 0);
   }
   @Builder treeLine(line:ProjectLine) {
-    Row({space:0}) {
-      Row({space:6}) {
-        Stack() {
-          if (line.tree!.main) SymbolGlyph($r('sys.symbol.house')).fontSize('14vp').fontColor([Colors.secondary])
-          else if (line.level === 0) SymbolGlyph(Symbols.folder).fontSize('16vp').fontColor([Colors.secondary])
-        }.width(18)
-        if (this.narrowOutline()) {
-          Column({space:3}) {
-            Row({space:5}) {
-              Text(line.tree!.title).fontSize(Tokens.typeSize('secondary', this.isCompact)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).fontWeight(FontWeight.Medium).fontColor(line.tree!.online && line.tree!.activeCount ? Colors.ink : Colors.secondary).layoutWeight(1)
-              if (line.tree!.pinnedAt > 0) SymbolGlyph($r('sys.symbol.pin')).fontSize('12vp').fontColor([Colors.link])
-            }.width('100%')
-            if (this.treeSummary(line)) Text(this.treeSummary(line)).fontSize(Tokens.typeSize('label', this.isCompact)).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label')).fontFeature(Tokens.tabularNumerals).fontColor(Colors.secondary).maxLines(4)
-          }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-        } else {
-          Text(line.tree!.title).fontSize(Tokens.typeSize('secondary', this.isCompact)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).fontWeight(FontWeight.Medium).fontColor(line.tree!.online && line.tree!.activeCount ? Colors.ink : Colors.secondary)
-            .constraintSize({maxWidth:this.treeDetail(line.tree!) ? '56%' : '74%'}).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
-          if (line.tree!.pinnedAt > 0) SymbolGlyph($r('sys.symbol.pin')).fontSize('12vp').fontColor([Colors.link])
-          if (line.tree!.main) Text(tr('project_checkout_primary')).fontSize(Tokens.typeSize('badge', this.isCompact)).minFontScale(Tokens.typeMinScale('badge')).maxFontScale(Tokens.typeMaxScale('badge'))
-            .fontWeight(FontWeight.Medium).fontColor(Colors.secondary)
-            .backgroundColor(Colors.control).borderRadius(Tokens.radiusBadge).padding({left:6,right:6,top:2,bottom:2}).maxLines(1)
-          if (this.treeDetail(line.tree!)) {
-            Row() {
-              Text(this.treeDetail(line.tree!)).fontSize(Tokens.typeSize('badge', this.isCompact)).minFontScale(Tokens.typeMinScale('badge')).maxFontScale(Tokens.typeMaxScale('badge'))
-                .fontFamily(line.tree!.workspaceKind === 'git' ? 'monospace' : 'sans-serif')
-                .fontWeight(FontWeight.Medium)
-                .fontColor(line.tree!.workspaceKind === 'git' && !line.tree!.branch ? Colors.working : Colors.secondary)
-                .padding({left:6,right:6,top:1.5,bottom:1.5})
-                .backgroundColor(Colors.control)
-                .border({width:0.5,color:Colors.divider,radius:7})
-                .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
-            }.layoutWeight(1).justifyContent(FlexAlign.Start).clip(true)
-          } else Blank().layoutWeight(1)
-          if (line.count) Text(!line.tree!.activeCount ? tr('project_worktree_idle') : this.agentCountText(line.count))
-            .fontSize(Tokens.typeSize('label', this.isCompact)).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label')).fontFeature(Tokens.tabularNumerals).fontWeight(FontWeight.Medium).fontColor(Colors.secondary).maxLines(1)
-        }
-        if (this.treeRowFolds(line)) this.foldChevron(line.open)
-      }.layoutWeight(1).constraintSize({minHeight:44*this.outlineControlScale()})
-        .padding({left:this.treeInset(line.level),right:this.treeRowFolds(line) || this.filteringText() ? PhoneStyle.inset : 3})
-        .accessibilityGroup(true)
-        .accessibilityText([line.tree!.title,this.treeDetail(line.tree!),line.tree!.cwd,this.count(line.count,'project_sessions'),
-          this.treeRowFolds(line) ? tr(line.open ? 'agent_collapse' : 'agent_expand') : ''].filter((v:string) => !!v).join(' · '))
-        .onClick(() => { Haptics.tap(); if (this.treeRowFolds(line)) this.toggle(line); else this.openTree(line.tree!); })
-        .bindContextMenu(this.actionMenu(line.tree!.key),ResponseType.LongPress).id(this.agentRepositories ? 'agents.worktree' : 'projects.worktree')
-      if (line.tree!.source && !this.filteringText() && (line.count || line.tree!.children.length)) Button({type:ButtonType.Normal}) { this.foldChevron(line.open) }
-        .width(44*this.outlineControlScale()).height(44*this.outlineControlScale()).padding(0).backgroundColor(Color.Transparent).accessibilityText(tr(line.open ? 'agent_collapse' : 'agent_expand'))
-        .onClick(() => { Haptics.tap(); this.toggle(line); }).id('projects.fold')
-    }.width('100%')
-      .id('projects.tree_owner.' + line.tree!.machine + '.' + line.tree!.source + '.' + line.tree!.sourceId)
+    Column() {
+      Row({space:0}) {
+        Row({space:6}) {
+          Stack() {
+            if (line.tree!.main) SymbolGlyph($r('sys.symbol.house')).fontSize('14vp').fontColor([Colors.secondary])
+            else if (line.level === 0) SymbolGlyph(Symbols.folder).fontSize('16vp').fontColor([Colors.secondary])
+          }.width(18)
+          if (this.narrowOutline()) {
+            Column({space:3}) {
+              Row({space:5}) {
+                Text(line.tree!.title).fontSize(Tokens.typeSize('secondary', this.isCompact)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).fontWeight(FontWeight.Medium).fontColor(line.tree!.online && line.tree!.activeCount ? Colors.ink : Colors.secondary).layoutWeight(1)
+                if (line.tree!.pinnedAt > 0) SymbolGlyph($r('sys.symbol.pin')).fontSize('12vp').fontColor([Colors.link])
+              }.width('100%')
+              if (this.treeSummary(line)) Text(this.treeSummary(line)).fontSize(Tokens.typeSize('label', this.isCompact)).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label')).fontFeature(Tokens.tabularNumerals).fontColor(Colors.secondary).maxLines(4)
+            }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+          } else {
+            Text(line.tree!.title).fontSize(Tokens.typeSize('secondary', this.isCompact)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).fontWeight(FontWeight.Medium).fontColor(line.tree!.online && line.tree!.activeCount ? Colors.ink : Colors.secondary)
+              .constraintSize({maxWidth:this.treeDetail(line.tree!) ? '56%' : '74%'}).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
+            if (line.tree!.pinnedAt > 0) SymbolGlyph($r('sys.symbol.pin')).fontSize('12vp').fontColor([Colors.link])
+            if (line.tree!.main) Text(tr('project_checkout_primary')).fontSize(Tokens.typeSize('badge', this.isCompact)).minFontScale(Tokens.typeMinScale('badge')).maxFontScale(Tokens.typeMaxScale('badge'))
+              .fontWeight(FontWeight.Medium).fontColor(Colors.secondary)
+              .backgroundColor(Colors.control).borderRadius(Tokens.radiusBadge).padding({left:6,right:6,top:2,bottom:2}).maxLines(1)
+            if (this.treeDetail(line.tree!)) {
+              Row() {
+                Text(this.treeDetail(line.tree!)).fontSize(Tokens.typeSize('badge', this.isCompact)).minFontScale(Tokens.typeMinScale('badge')).maxFontScale(Tokens.typeMaxScale('badge'))
+                  .fontFamily(line.tree!.workspaceKind === 'git' ? 'monospace' : 'sans-serif')
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(line.tree!.workspaceKind === 'git' && !line.tree!.branch ? Colors.working : Colors.secondary)
+                  .padding({left:6,right:6,top:1.5,bottom:1.5})
+                  .backgroundColor(Colors.control)
+                  .border({width:0.5,color:Colors.divider,radius:7})
+                  .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
+              }.layoutWeight(1).justifyContent(FlexAlign.Start).clip(true)
+            } else Blank().layoutWeight(1)
+            if (line.count) Text(!line.tree!.activeCount ? tr('project_worktree_idle') : this.agentCountText(line.count))
+              .fontSize(Tokens.typeSize('label', this.isCompact)).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label')).fontFeature(Tokens.tabularNumerals).fontWeight(FontWeight.Medium).fontColor(Colors.secondary).maxLines(1)
+          }
+          if (this.treeRowFolds(line)) this.foldChevron(line.open)
+        }.layoutWeight(1).constraintSize({minHeight:44*this.outlineControlScale()})
+          .padding({left:this.treeInset(line.level),right:this.treeRowFolds(line) || this.filteringText() ? PhoneStyle.inset : 3})
+          .accessibilityGroup(true)
+          .accessibilityText([line.tree!.title,this.treeDetail(line.tree!),line.tree!.cwd,this.count(line.count,'project_sessions'),
+            this.treeRowFolds(line) ? tr(line.open ? 'agent_collapse' : 'agent_expand') : ''].filter((v:string) => !!v).join(' · '))
+          .onClick(() => { Haptics.tap(); if (this.treeRowFolds(line)) this.toggle(line); else this.openTree(line.tree!); })
+          .bindContextMenu(this.actionMenu(line.tree!.key),ResponseType.LongPress).id(this.agentRepositories ? 'agents.worktree' : 'projects.worktree')
+        if (line.tree!.source && !this.filteringText() && (line.count || line.tree!.children.length)) Button({type:ButtonType.Normal}) { this.foldChevron(line.open) }
+          .width(44*this.outlineControlScale()).height(44*this.outlineControlScale()).padding(0).backgroundColor(Color.Transparent).accessibilityText(tr(line.open ? 'agent_collapse' : 'agent_expand'))
+          .onClick(() => { Haptics.tap(); this.toggle(line); }).id('projects.fold')
+      }.width('100%')
+        .id('projects.tree_owner.' + line.tree!.machine + '.' + line.tree!.source + '.' + line.tree!.sourceId)
+      this.pinnedWorktreeActions(line.tree!)    }.width('100%')
   }
   @Builder subsidiaryLine(line:ProjectLine) {
     Row({space:8}) {
@@ -829,7 +912,11 @@ export struct ProjectsPage {
     if (line.kind === 'host') this.headerLine(line)
     else if (line.kind === 'idle-projects') Text(tr('project_idle_repositories')).fontSize(Tokens.typeSize('secondary', this.isCompact)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).fontColor(Colors.secondary)
       .padding({left:6,right:8,top:10,bottom:5})
-    else if (line.kind === 'project') Row() { this.headerLine(line) }.width('100%').bindContextMenu(this.projectMenu(line.project.key),ResponseType.LongPress)
+    else if (line.kind === 'project') Column() {
+      Row() { this.headerLine(line) }.width('100%').bindContextMenu(this.projectMenu(line.project.key, 'more'),ResponseType.LongPress)
+      SecondaryPinned({ items: this.projectActions(line.project.key, 'pinned'),
+        run: (item: SecondaryAction) => this.runProjectAction(line.project.key, item, 'pinned') })
+    }.width('100%')
     else if (line.kind === 'tree') this.treeLine(line)
     else if (line.kind === 'tab') this.tabLine(line.key)
     else if (line.kind === 'session' && this.familyWorkspace) {
@@ -945,7 +1032,8 @@ export struct ProjectsPage {
             .id('projects.detail_owner.' + tree.machine + '.' + tree.source + '.' + tree.sourceId)
           if (!this.compact) this.more(tree)
         }.width('100%')
-        if (tree.parentKey) Button({type:ButtonType.Normal}) {
+        this.pinnedWorktreeActions(tree)
+        if (tree.parentKey && this.worktreePlacement.visibility.get('core/agents.worktree-parent') === 'more') Button({type:ButtonType.Normal}) {
           Row({space:5}) {
             SymbolGlyph(Symbols.collapse).fontSize('12vp').fontColor([Colors.link])
             Text(tree.breadcrumb).fontColor(Colors.link).fontSize(Tokens.typeSize('caption', this.isCompact)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).maxLines(2)
@@ -1066,7 +1154,8 @@ export struct ProjectsPage {
           ForEach(this.detailSessions,(line:ProjectLine) => {
             this.spaceCard(line.agent!,line.paneName,line.starter,this.target)
           },(line:ProjectLine) => line.key + ':' + fastTextHash(line.agent?.row.raw || '') + ':' + (line.agent?.state || '') + ':' + (line.agent?.stateLabel || '') + ':' + String(line.agent?.rank || 0) + ':' + (line.agent?.tab || '') + ':' + (line.agent?.runtime || '') + ':' + (line.agent?.model || '') + ':' + (line.agent?.preview || '') + ':' + line.paneName + ':' + line.starter + ':' + (line.agent ? this.pendingDescription(line.agent!) : ''))
-          if (this.catalog.tree(this.target)?.canStart) GridCol({span:1}) {
+          if (this.catalog.tree(this.target)?.canStart &&
+            this.worktreePlacement.visibility.get('core/agents.worktree-new-agent') === 'more') GridCol({span:1}) {
             Column({space:8}) {
               SymbolGlyph(Symbols.plus).fontSize('22vp').fontColor([Colors.link])
               Text(tr('new_agent')).fontSize(Tokens.typeSecondary * this.spaceCardScale()).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary)).fontWeight(600).fontColor(Colors.link)

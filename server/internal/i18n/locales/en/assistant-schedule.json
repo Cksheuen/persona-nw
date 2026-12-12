@@ -1,4 +1,6 @@
 {
+  "tag_too_long": "A tag can have at most 64 characters.",
+  "too_many_tags": "A task can have at most 16 tags.",
   "skip_next_changed": "The next occurrence changed. Refresh the schedule and try again.",
   "skip_next_forbidden": "Only the owner can skip a scheduled occurrence.",
   "skip_next_invalid": "Enter a valid occurrence time.",
@@ -30,6 +32,7 @@
   "previous_round_task_running": "The previous run's task \"{title}\" is still going, so this one was skipped",
   "busy_wait": "The last run is still going. Try again when it’s done.",
   "run_failed": "Scheduled task failed: {name}",
+  "run_unconfirmed": "Result unconfirmed for {name}",
   "run_failed_changed": "The error changed after {previous} failed runs; {total} runs have failed in a row.",
   "run_recovered": "Scheduled task is running again: {name}",
   "run_recovered_body": "It completed successfully after {count} failed run(s) in a row.",

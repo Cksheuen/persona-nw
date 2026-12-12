@@ -101,6 +101,11 @@ func (d ToolVisibilityDecision) Allows(name string) bool {
 	}
 }
 
+// AllowsAdapter requires permission for the underlying operation and honors an explicit denial of its adapter.
+func (d ToolVisibilityDecision) AllowsAdapter(name, authority string) bool {
+	return d.Allows(authority) && !slices.Contains(d.Denylist, name)
+}
+
 func (d ToolVisibilityDecision) Filter(tools []proto.Tool, canonicalName func(string) string) []proto.Tool {
 	if d.Mode == ToolVisibilityOpen || d.Mode == ToolVisibilityUnattributed {
 		return tools
@@ -121,15 +126,19 @@ func (d ToolVisibilityDecision) Filter(tools []proto.Tool, canonicalName func(st
 // VisibilityOnly skips catalog work on an attributed local call whose decision needs to be checked.
 type MCPToolsQuery struct {
 	// These caller fields are explicit on the wire, including for an unattributed non-assistant caller.
-	SessionID      wireids.SessionID `json:"session_id"`
-	Assistant      bool              `json:"assistant"`
-	Guest          bool              `json:"guest"`
-	CallerCwd      string            `json:"caller_cwd,omitempty"`
-	Revision       string            `json:"revision,omitempty"`
-	ToolSet        string            `json:"tool_set,omitempty"`
-	LeaderOnly     bool              `json:"leader_only,omitempty"`
-	WithVisibility bool              `json:"with_visibility,omitempty"`
-	VisibilityOnly bool              `json:"visibility_only,omitempty"`
+	SessionID       wireids.SessionID `json:"session_id"`
+	Assistant       bool              `json:"assistant"`
+	Guest           bool              `json:"guest"`
+	CallerCwd       string            `json:"caller_cwd,omitempty"`
+	Revision        string            `json:"revision,omitempty"`
+	ToolSet         string            `json:"tool_set,omitempty"`
+	LeaderOnly      bool              `json:"leader_only,omitempty"`
+	WithSOTASurface bool              `json:"with_sota_surface,omitempty"`
+	// WithSOTASurfaceScene opts into scene-aware selection and the expanded compact dispatch schema.
+	WithSOTASurfaceScene bool              `json:"with_sota_surface_scene,omitempty"`
+	SOTAClient           *SOTAClientBudget `json:"sota_client,omitempty"`
+	WithVisibility       bool              `json:"with_visibility,omitempty"`
+	VisibilityOnly       bool              `json:"visibility_only,omitempty"`
 }
 
 type MCPToolsReply struct {
@@ -141,13 +150,42 @@ type MCPToolsReply struct {
 	ToolLanguage string `json:"tool_language,omitempty"`
 	// Folding is true when the scene's loading policy engages. The MCP server advertises the eager tools plus
 	// persona_tools_search and persona_tool_call when it is set.
+	SOTASurface    bool                    `json:"sota_surface,omitempty"`
+	SOTAScene      string                  `json:"sota_scene,omitempty"`
+	SOTALoading    []SOTALoadingHint       `json:"sota_loading,omitempty"`
 	Folding        bool                    `json:"folding,omitempty"`
 	Error          MCPDiscoveryFailure     `json:"error,omitempty"`
 	ToolVisibility *ToolVisibilityDecision `json:"tool_visibility,omitempty"`
 }
 
-// MCPCallViaFold is the optional mcp.call via marker for a validated Persona folded dispatch. It carries no authority.
-const MCPCallViaFold = "fold"
+// SOTAClientBudget identifies the budget negotiated by one MCP connection.
+type SOTAClientBudget struct {
+	Client      CapabilityBudgetClient   `json:"client"`
+	BudgetBytes int                      `json:"budget_bytes"`
+	Advertised  *SOTAClientAdvertisement `json:"advertised,omitempty"`
+}
+
+// SOTAClientAdvertisement is the last complete list written to the MCP peer.
+type SOTAClientAdvertisement struct {
+	Session       wireids.SessionID `json:"session"`
+	Revision      string            `json:"revision"`
+	UsedBytes     int               `json:"used_bytes"`
+	PromotedCount int               `json:"promoted_count"`
+}
+
+// SOTALoadingHint carries policy for an already-authorized catalog candidate.
+type SOTALoadingHint struct {
+	Name      string            `json:"name"`
+	Requested CapabilityPinMode `json:"requested,omitempty"`
+	Locked    bool              `json:"locked,omitempty"`
+}
+
+type MCPCallVia = proto.MCPCallVia
+
+const (
+	MCPCallViaFold       = proto.MCPCallViaFold
+	MCPCallViaDiscovered = proto.MCPCallViaDiscovered
+)
 
 // MCPLocalToolsReply is the node.sock reply. The MCP process synthesizes Work Guide search from the listed tools.
 type MCPLocalToolsReply struct {

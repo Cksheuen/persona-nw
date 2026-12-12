@@ -1099,9 +1099,7 @@ func TestBackgroundSupervisorModelPurpose(t *testing.T) {
 	}
 	// The catalog lists it once, after the other built-in uses but the two meeting purposes (#5806, #7980), as the one
 	// read by its own id: an app that still asks for it apart finds it listed and draws one row.
-	var catalog struct {
-		Purposes []models.ModelPurpose `json:"purposes"`
-	}
+	var catalog struct{ Purposes []models.ModelPurpose }
 	if r := modelRequest(s, "GET", "", ""); r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &catalog) != nil {
 		t.Fatalf("catalog: %d %s", r.Code, r.Body.String())
 	}
@@ -1109,7 +1107,9 @@ func TestBackgroundSupervisorModelPurpose(t *testing.T) {
 	if len(listed) != 1 || catalog.Purposes[len(catalog.Purposes)-6].ID != models.PurposeSupervise || catalog.Purposes[len(catalog.Purposes)-5].ID != purposeMeetingRoom {
 		t.Fatalf("the catalog's rows for it: %+v", listed)
 	}
-	if own := purposeOf(t, s, models.PurposeSupervise); !reflect.DeepEqual(listed[0], own) || own.Description == "" || own.Launch != "headless" {
+	own := purposeOf(t, s, models.PurposeSupervise)
+	own.Inheritance = nil // Compare the legacy fields shared by the catalog and detail.
+	if !reflect.DeepEqual(listed[0], own) || own.Description == "" || own.Launch != "headless" {
 		t.Fatalf("listed %+v, by its id %+v", listed[0], own)
 	}
 }
@@ -1117,7 +1117,10 @@ func TestBackgroundSupervisorModelPurpose(t *testing.T) {
 // A Persona-managed provider only the background supervisor runs on is not deleted underneath it: 409 with the
 // "still used" error naming the use, in the request's language, and nothing changed (#5806).
 func TestProviderOfBackgroundSupervisorIsNotDeleted(t *testing.T) {
-	s, _, _ := modelService(t)
+	s, f, _ := modelService(t)
+	f.mu.Lock()
+	f.launcherList = []proto.Launcher{{Name: "claude", Source: "builtin"}}
+	f.mu.Unlock()
 	ctx := context.Background()
 	putLaunchers(t, s, models.StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "supervise-only"}}, models.StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "unused"}})
 	if uses, err := s.models().ProviderModelUses(ctx, "launcher.supervise-only"); err != nil || len(uses) != 0 {

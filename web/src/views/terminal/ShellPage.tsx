@@ -42,7 +42,8 @@ import { usePanes, type Listing } from "../../lib/terminal-panes";
 import { SHELL_SHORTCUTS } from "../../lib/terminal";
 import { buildTerminalTree, paneCwd, sameTerminal, type OpenTerminal, type TermSpace } from "../../lib/terminals";
 import type { Machine } from "../../lib/types";
-import { PHONE, SHORT, useFinePointer, useMedia } from "../../lib/viewport";
+import { usePublicUIPlacements } from "../../lib/ui-placements-client";
+import { NARROW, PHONE, SHORT, useFinePointer, useMedia } from "../../lib/viewport";
 import { Button, cx, IconButton, Loading, Menu, type MenuItem } from "../../ui/atoms";
 import { Empty } from "../../ui/Empty";
 import { Icon } from "../../ui/icons";
@@ -52,6 +53,7 @@ import type { TerminalFeed } from "../session/terminal/feed";
 import { useKeptTerminals } from "./kept-terminals";
 import { Strip, useTabActions } from "./ShellTabs";
 import { usePendingPaste } from "./pending-paste";
+import { projectTerminalActions, TERMINAL_NEW } from "./terminal-actions-placements";
 
 type ShellRoute = Extract<Route, { name: "shell" }>;
 
@@ -102,6 +104,12 @@ export function ShellPage({ route, onToggleSidebar }: { route: ShellRoute; onTog
   const { listing, refresh, reload } = usePanes(targets, hub);
   const fine = useFinePointer();
   const phone = useMedia(PHONE);
+  const narrow = useMedia(NARROW);
+  const publicPlacements = usePublicUIPlacements();
+  const newTerminalVis = useMemo(
+    () => projectTerminalActions(publicPlacements, narrow ? "compact" : "regular").visibility[TERMINAL_NEW],
+    [publicPlacements, narrow],
+  );
   // a phone on its side has no row to spare under the terminal: the header, there anyway, holds them
   const short = useMedia(SHORT);
   const bottom = (!fine || phone) && !short;
@@ -276,11 +284,23 @@ export function ShellPage({ route, onToggleSidebar }: { route: ShellRoute; onTog
   );
   // the open tab's menu in the header's ⋯ too, reachable with any pointer; its "Close tab" stands for the pane's "Close
   // this pane" on a tab of one pane
-  const currentItems = current ? tabs.items(current) : [];
-  const soleCloses = Boolean(current && mid && currentItems.some((it) => it.key === "shell-tab-close") && tabTerminals(listing[mid]?.data, current.tabId).length <= 1);
-  const plus = (big: boolean) => (
-    <IconButton icon="plus" label={t("terminal-shellpage.new")} onClick={add} disabled={!canAdd} size={big ? 44 : 28} iconSize={big ? 18 : 15} />
-  );
+  const currentTabItems = current ? tabs.items(current) : [];
+  const currentItems: MenuItem[] = [
+    ...(newTerminalVis === "more" && mid
+      ? [
+          // ui-placement-ok: overflow row for tucked core/terminal.new
+          { key: "shell-new-terminal", label: t("terminal-shellpage.new"), icon: "plus" as const, disabled: !canAdd, onSelect: () => { void add(); } },
+        ]
+      : []),
+    ...currentTabItems,
+  ];
+  const soleCloses = Boolean(current && mid && currentTabItems.some((it) => it.key === "shell-tab-close") && tabTerminals(listing[mid]?.data, current.tabId).length <= 1);
+  const plus = (big: boolean) => newTerminalVis === "pinned" ? (
+    <span data-ui-placement={TERMINAL_NEW} className="inline-flex shrink-0 items-center">
+      {/* ui-placement-ok: projected core/terminal.new button */}
+      <IconButton icon="plus" label={t("terminal-shellpage.new")} onClick={add} disabled={!canAdd} size={big ? 44 : 28} iconSize={big ? 18 : 15} />
+    </span>
+  ) : null;
   // a hub from before Terminal offers no computer to switch to and no shell to add: the page only says so
   const offered = r?.kind !== "hub_outdated";
   const bar = bottom && offered ? (
@@ -297,10 +317,12 @@ export function ShellPage({ route, onToggleSidebar }: { route: ShellRoute; onTog
       <Icon name={out.error ? "warning" : "info"} size={13} className="shrink-0 text-ink-3" />
       <span className="min-w-0 flex-1 basis-48 break-words">{out.error ? openError(out.error, computer) : t("terminal-shellpage.still_opening")}</span>
       {out.error?.kind === "outdated" ? (
+        // ui-placement-ok: error recovery link to update computer node
         <Button size="sm" tone="secondary" icon="machine" className="pointer-coarse:min-h-11" onClick={() => navigate({ name: "machine", mid: mid! })}>
           {t("terminal-shellpage.open_computer", { computer })}
         </Button>
       ) : out.error?.kind !== "forbidden" && (
+        // ui-placement-ok: error recovery retry for slow/failed terminal open
         <Button size="sm" tone="secondary" icon="retry" className="pointer-coarse:min-h-11" onClick={retryOpen}>
           {t("terminal-shellpage.retry")}
         </Button>
@@ -312,6 +334,7 @@ export function ShellPage({ route, onToggleSidebar }: { route: ShellRoute; onTog
     <div data-shell-page className="flex h-full min-w-0 flex-1 flex-col">
       {/* over the terminal: what opens from it (the saved commands) is drawn over the terminal too */}
       <header data-shell-header className="relative z-10 flex h-11 shrink-0 items-center gap-2 border-b border-line bg-page/85 px-3 backdrop-blur-md">
+        {/* ui-placement-ok: host-protected mobile sidebar drawer toggle */}
         <IconButton icon="sidebar" label={t("shellswitch.sidebar")} onClick={onToggleSidebar} className="lg:hidden" />
         {bottom ? (
           <div className="flex min-w-0 flex-1 items-baseline gap-1.5 overflow-hidden text-meta" title={[current?.label, computer].filter(Boolean).join(" · ") || undefined}>
@@ -394,11 +417,16 @@ function State({ r, waited, out, computer, name, machines, listing, onRetryOpen,
   const adding = useAddComputer();
   // a finger's reach on a touch screen, as the pick buttons and the bottom bar have
   const reach = "pointer-coarse:min-h-11";
-  const toMachines = <Button className={reach} onClick={() => navigate({ name: "machines" })}>{t("sidebar.nav_machines")}</Button>;
+  const toMachines = (
+    // ui-placement-ok: empty-state navigation to computers page
+    <Button className={reach} onClick={() => navigate({ name: "machines" })}>{t("sidebar.nav_machines")}</Button>
+  );
   const toComputer = (mid: string) => (
+    // ui-placement-ok: empty-state navigation to computer details
     <Button icon="machine" className={reach} onClick={() => navigate({ name: "machine", mid })}>{t("terminal-shellpage.open_computer", { computer })}</Button>
   );
   const retry = (onClick: () => void) => (
+    // ui-placement-ok: empty-state retry action
     <Button icon="retry" className={reach} onClick={onClick}>{t("terminal-shellpage.retry")}</Button>
   );
   // a request of the page's that failed, said with what to do: update Persona there, nothing (403), or Retry it
@@ -448,6 +476,7 @@ function State({ r, waited, out, computer, name, machines, listing, onRetryOpen,
           action={
             <div className="flex flex-wrap justify-center gap-2">
               {capable.map((m) => (
+                // ui-placement-ok: empty-state computer selection button
                 <Button key={m.id} icon="machine" onClick={() => onPick(m.id)} className={reach}>
                   {name(m.id)}
                 </Button>
@@ -479,7 +508,10 @@ function State({ r, waited, out, computer, name, machines, listing, onRetryOpen,
       // a new one that failed is said here too, with Retry asking for a new one again
       return failed(r.mid) ?? (
         <Empty icon="terminal" title={t("terminal-shellpage.closed_title")} detail={t("terminal-shellpage.closed_detail", { computer })}
-          action={<Button tone="primary" icon="plus" className={reach} busy={Boolean(out && !out.error && !out.opened)} onClick={onNew}>{t("terminal-shellpage.new")}</Button>} />
+          action={
+            // ui-placement-ok: closed-state recovery action to open a terminal
+            <Button tone="primary" icon="plus" className={reach} busy={Boolean(out && !out.error && !out.opened)} onClick={onNew}>{t("terminal-shellpage.new")}</Button>
+          } />
       );
     case "create":
     case "show":
@@ -506,6 +538,7 @@ function ComputerSwitch({ machines, current, listing, rec, name, onPick, big }: 
   });
   return (
     <>
+      {/* ui-placement-ok: host-protected computer switcher in terminal header */}
       <button
         type="button"
         data-shell-switcher
@@ -524,7 +557,10 @@ function ComputerSwitch({ machines, current, listing, rec, name, onPick, big }: 
         <span className="min-w-0 truncate font-medium">{current ? name(current) : t("terminal-shellpage.computer")}</span>
         <Icon name="chevron" size={12} className="shrink-0 text-ink-3" />
       </button>
-      {anchor && <Menu items={items} anchor={anchor} onClose={() => setAnchor(null)} side={big ? "top" : "bottom"} width={248} header={t("terminal-shellpage.computer")} />}
+      {anchor && (
+        // ui-placement-ok: computer switcher dropdown menu
+        <Menu items={items} anchor={anchor} onClose={() => setAnchor(null)} side={big ? "top" : "bottom"} width={248} header={t("terminal-shellpage.computer")} />
+      )}
     </>
   );
 }

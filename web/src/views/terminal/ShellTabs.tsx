@@ -16,12 +16,19 @@ import { askText } from "../../lib/node-ask";
 import { defaultNodeDeps, nodeActions, termTabNode, type NodeActionDeps } from "../../lib/node-actions";
 import { href, navigate, type Route } from "../../lib/router";
 import type { TermSpace } from "../../lib/terminals";
+import { usePublicUIPlacements } from "../../lib/ui-placements-client";
+import { NARROW, useMedia } from "../../lib/viewport";
 import { cx, Menu, Spinner, toast, type MenuItem } from "../../ui/atoms";
 import { askConfirm } from "../../ui/confirm";
 import { contextMenuProps } from "../../ui/context-menu";
 import { Icon } from "../../ui/icons";
 import type { MenuAt } from "../../ui/menu-model";
 import { useSidewaysRow } from "../../ui/use-sideways-row";
+import {
+  projectTerminalActions,
+  TERMINAL_CLOSE_TAB,
+  TERMINAL_RENAME_TAB,
+} from "./terminal-actions-placements";
 
 // ── what a tab's menu does ───────────────────────────────
 
@@ -61,6 +68,12 @@ export interface TabActions {
 
 export function useTabActions(input: TabActionsInput): TabActions {
   const { mid, online, listing, space, shells, shownId, reload, onShownClosed, onClosed, closed, setClosed, onGone, deps: given } = input;
+  const publicPlacements = usePublicUIPlacements();
+  const narrow = useMedia(NARROW);
+  const terminalPlacement = useMemo(
+    () => projectTerminalActions(publicPlacements, narrow ? "compact" : "regular"),
+    [publicPlacements, narrow],
+  );
   const [edits, setEdits] = useState<TabEdits>(NO_EDITS);
   // the hub calls; reading the listing again is the page's own (after the answer, so the strip has it)
   const deps = useMemo(() => given ?? defaultNodeDeps(() => {}), [given]);
@@ -181,12 +194,23 @@ export function useTabActions(input: TabActionsInput): TabActions {
   const items = useCallback(
     (s: StripShell): MenuItem[] => {
       const out: MenuItem[] = [];
-      if (actionOf(s, "node-rename")) out.push({ key: "shell-tab-rename", label: t("terminal-shellpage.rename_tab"), icon: "pencil", accel: "r", disabled: s.closing, onSelect: () => void rename(s) });
-      if (actionOf(s, "node-close-tab"))
-        out.push({ key: "shell-tab-close", label: t("lib-node-actions.close_tab"), icon: "x", danger: true, divider: out.length > 0, disabled: s.closing, onSelect: () => void close(s) });
+      const vis = terminalPlacement.visibility;
+      for (const id of terminalPlacement.order) {
+        if (id === TERMINAL_RENAME_TAB && vis[TERMINAL_RENAME_TAB] !== "hidden" && actionOf(s, "node-rename")) {
+          out.push(
+            // ui-placement-ok: projected core/terminal.rename-tab row
+            { key: "shell-tab-rename", label: t("terminal-shellpage.rename_tab"), icon: "pencil", accel: "r", disabled: s.closing, onSelect: () => void rename(s) },
+          );
+        } else if (id === TERMINAL_CLOSE_TAB && vis[TERMINAL_CLOSE_TAB] !== "hidden" && actionOf(s, "node-close-tab")) {
+          out.push(
+            // ui-placement-ok: projected core/terminal.close-tab row
+            { key: "shell-tab-close", label: t("lib-node-actions.close_tab"), icon: "x", danger: true, divider: out.length > 0, disabled: s.closing, onSelect: () => void close(s) },
+          );
+        }
+      }
       return out;
     },
-    [actionOf, rename, close],
+    [terminalPlacement, actionOf, rename, close],
   );
 
   return { shells: strip, items };
@@ -319,6 +343,7 @@ export function Strip({ mid, shells, shownId, pending, big, fine, items }: {
               {on && !fine && has && <Icon name="more" size={big ? 15 : 13} className="shrink-0 text-ink-3" />}
             </a>
             {fine && has && (
+              // ui-placement-ok: opens governed shell tab actions menu
               <button
                 type="button"
                 aria-haspopup="menu"
@@ -344,6 +369,7 @@ export function Strip({ mid, shells, shownId, pending, big, fine, items }: {
         </span>
       )}
       {menu && shown && menuItems.length > 0 && (
+        // ui-placement-ok: dropdown container for governed shell tab actions
         <Menu
           items={menuItems}
           anchor={menu.at.anchor ?? null}

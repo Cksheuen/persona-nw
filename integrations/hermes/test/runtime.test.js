@@ -348,6 +348,11 @@ test('worker exit drains its final response and stop settles without a close eve
   })
   await worker.initialize()
   worker.child.removeAllListeners('close')
+  // Without its close event the drain settles on HermesAcp's bounded drain timer, which is unref'd: a runtime's
+  // connection to the node keeps its process alive meanwhile. Stand in for it, or Node 22's test runner sees an
+  // empty event loop and cancels this test and every one after it.
+  const keepAlive = setInterval(() => {}, 1_000)
+  t.after(() => clearInterval(keepAlive))
   worker.child.stdout.pause()
   const exit = once(worker.child, 'exit')
   const reply = worker.call('session/list', {})

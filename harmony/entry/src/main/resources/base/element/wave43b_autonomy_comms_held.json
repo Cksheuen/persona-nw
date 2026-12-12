@@ -36,7 +36,7 @@
     { "name": "autonomy_audit_title", "value": "Autonomous action log" },
     { "name": "autonomy_audit_subtitle", "value": "Inspect actions Persona executed without a card and undo reversible ones." },
     { "name": "autonomy_audit_entry_hint", "value": "View cardless autonomous actions and undo changes" },
-    { "name": "autonomy_autopull_hint", "value": "Wake idle directions cleanly during model-led or autonomous orchestration" },
+    { "name": "autonomy_autopull_hint", "value": "Wake idle directions cleanly during autonomous orchestration" },
     { "name": "autonomy_filter_all", "value": "All" },
     { "name": "autonomy_filter_reversible", "value": "Rollbackable" },
     { "name": "autonomy_filter_kind_label", "value": "Action kind" },

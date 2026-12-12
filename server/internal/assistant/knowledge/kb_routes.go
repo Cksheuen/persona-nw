@@ -213,8 +213,16 @@ func (s *Component) routes() {
 		}
 		var u kb.UserUpdate
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&u); err != nil {
+		var payload json.RawMessage
+		if err := decoder.Decode(&payload); err != nil {
+			apierr.Write(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := DecodeParams("kb_update", payload, &u); err != nil {
+			apierr.Write(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := kb.ValidateTimelineAckPayload(payload); err != nil {
 			apierr.Write(w, http.StatusBadRequest, err)
 			return
 		}

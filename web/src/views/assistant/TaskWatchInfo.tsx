@@ -1,16 +1,25 @@
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { api, errorText } from "../../lib/api";
 import { formatDate, t } from "../../i18n";
 import type { Todo } from "../../lib/todos";
 import type { TodoWaitWatch } from "../../lib/todo-wait-wire";
+import { usePublicUIPlacements } from "../../lib/ui-placements-client";
+import { ONE_PANE, useMedia } from "../../lib/viewport";
 import { Button } from "../../ui/atoms";
 import { Disclosure } from "../../ui/Disclosure";
 import { ErrorDetailsText } from "../../ui/ErrorNotice";
+import { projectTasksDetailToolbar, TASKS_WATCH_INFO } from "../tasks/tasks-detail-toolbar-placements";
 
 /** Command controls load only when a watch card is rendered, never at startup or idle. */
 export function TaskWatchInfo({ todo, watch, condition, until, expanded }: {
   todo: Todo; watch: TodoWaitWatch; condition?: string; until?: number; expanded: boolean;
 }) {
+  const publicPlacements = usePublicUIPlacements();
+  const narrow = useMedia(ONE_PANE);
+  const detailPlacement = useMemo(
+    () => projectTasksDetailToolbar(publicPlacements, narrow ? "compact" : "regular"),
+    [publicPlacements, narrow],
+  );
   const [busy, setBusy] = useState<"check" | "stop">();
   const pending = useRef(false);
   const watchIdentity = useRef("");
@@ -36,10 +45,11 @@ export function TaskWatchInfo({ todo, watch, condition, until, expanded }: {
     } catch (error) { if (watchIdentity.current === identity) setWatchError(errorText(error)); }
     finally { pending.current = false; setBusy(undefined); }
   };
+  if (!detailPlacement.showWatchInfo) return null;
   const watchCondition = watch && (watch.trigger === "exit_code" ? t("task-wait.watch_exit", { code: watch.exit_code ?? "—" }) :
     watch.trigger === "changed" ? t("task-wait.watch_changed") : watch.trigger === "match" ? t("task-wait.watch_match", { match: watch.match ?? "" }) : watch.trigger);
   return <>
-    <div data-watch-summary className="space-y-1 break-words">
+    <div data-watch-summary data-ui-placement={TASKS_WATCH_INFO} className="space-y-1 break-words">
       <p>{t("task-wait.wake", { wake: condition || watchCondition || "" })}</p>
       <p>{t("task-wait.watch_machine", { machine: watch.machine, seconds: watch.interval_s })}</p>
       <p>{t("task-wait.watch_risk", { risk: t(`task-wait.watch_risk_${watch.risk}`, { defaultValue: watch.risk }) })}</p>
@@ -50,7 +60,9 @@ export function TaskWatchInfo({ todo, watch, condition, until, expanded }: {
         {observation.hit && <> · {t("task-wait.watch_hit")}</>}
       </> : t("task-wait.watch_pending")}</p>
       {watchStopped ? <p role="status">{t("task-wait.watch_stopped")}</p> : <div className="flex flex-wrap gap-2" aria-busy={!!busy}>
+        {/* ui-placement-ok: runs an immediate check inside projected core/tasks.watch-info */}
         <Button className="pointer-coarse:min-h-11" testId="watch-check" disabled={!!busy || !watch.park_at} onClick={() => void controlWatch("check")}>{t(busy === "check" ? "task-wait.watch_checking" : "task-wait.watch_check")}</Button>
+        {/* ui-placement-ok: stops the active watch inside projected core/tasks.watch-info */}
         <Button className="pointer-coarse:min-h-11" testId="watch-stop" disabled={!!busy || !watch.park_at} onClick={() => void controlWatch("stop")}>{t(busy === "stop" ? "task-wait.watch_stopping" : "task-wait.watch_stop")}</Button>
       </div>}
       {watchError && noticeIdentity === watchIdentity.current && <p role="alert" className="text-red">{watchError}</p>}

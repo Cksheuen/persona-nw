@@ -4,13 +4,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
-	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
-	"github.com/nwverse/persona/server/internal/connectorwire"
-	"github.com/nwverse/persona/server/internal/i18n"
 )
 
 // publishReviewConflict supplements missing forge notifications, without a second
@@ -45,60 +44,68 @@ func (s *Service) publishReviewConflict(ctx context.Context, todoID string, stat
 	if err != nil || link.Kind != "pull_request" {
 		return nil
 	}
-	if err := s.inboxReady(ctx); err != nil {
-		return err
-	}
-	b := &s.inbox
-	b.running.Lock()
-	defer b.running.Unlock()
-	key := fmt.Sprintf("inbox.review_conflict.%x", sha256.Sum256([]byte(link.CanonicalURL+"\n"+status.HeadOID)))
-	st := s.store()
-	if st == nil {
-		return fmt.Errorf("conflict notification requires persistent storage")
-	}
-	var receipt time.Time
-	if _, err := st.Setting(ctx, key, &receipt); err != nil {
-		return err
-	}
-	if !receipt.IsZero() {
-		// Publication is durable, but its asynchronous forwarding kick is not.
-		// Re-observation resumes pending rows after restart; the persisted
-		// forwarding receipt still prevents duplicate accepted deliveries.
-		if s.inboxTodoForwardOn(ctx) {
-			s.forwardInboxSoon(ctx)
-		}
-		return nil
-	}
-	source := identity.Provider
-	b.srcMu.RLock()
-	name := b.names[source]
-	b.srcMu.RUnlock()
-	lang := s.lang(ctx)
 	at := status.CheckedAt
 	if at.IsZero() {
 		at = time.Now().UTC()
 	}
-	// The base is the tip observed by the forge, not a claim about which single
-	// commit caused the conflict. Both commits are evidence for the Agent to verify.
-	body := i18n.T(lang, "assistant-review_conflict.body", i18n.Args{"url": link.CanonicalURL, "head": status.HeadOID, "base": status.BaseOID})
-	thing := connector.InboxThing{Thread: "review-conflict:" + link.CanonicalURL + "@" + status.HeadOID,
-		Kind: "review_conflict", Label: i18n.T(lang, "assistant-review_conflict.label"),
-		Title: status.Title, Sender: i18n.T(lang, "assistant-review_conflict.sender"),
-		Preview: body, Context: body, At: at, Last: status.HeadOID, URL: link.CanonicalURL,
-		Tags:        []connector.Tag{{Key: connector.TagRepo, Value: strings.ToLower(identity.Path), Name: identity.Path}, {Key: connector.TagSender, Value: "persona-review-monitor", Name: i18n.T(lang, "assistant-review_conflict.sender")}},
-		ThreadState: "open", HeadOID: connectorwire.ConnectorCommitOID(status.HeadOID), Tier: connector.TierAction, Why: i18n.T(lang, "assistant-review_conflict.reason")}
+	thing := inboxcontext.ReviewConflict(s.lang(ctx), link.CanonicalURL, identity.Path, status.Title, status.HeadOID, status.BaseOID, at)
+	_, err = s.publishSyntheticInbox(ctx, identity.Provider, "review_conflict", link.CanonicalURL+"\n"+status.HeadOID, thing)
+	return err
+}
+
+func (s *Service) publishDeploymentSkip(ctx context.Context, f assistantwire.DeploymentFailure, now time.Time) (string, error) {
+	identityKey, thing, err := inboxcontext.DeploymentSkip(f, now, s.lang(ctx))
+	if err != nil {
+		return "", err
+	}
+	added, err := s.publishSyntheticInbox(ctx, inboxPostSource, inboxcontext.DeploymentSkipKind, identityKey, thing)
+	if err != nil {
+		return "", err
+	}
+	if added {
+		return "inbox_recorded", nil
+	}
+	return "inbox_duplicate", nil
+}
+
+func (s *Service) publishSyntheticInbox(ctx context.Context, source, kind, identity string, thing connector.InboxThing) (bool, error) {
+	if err := s.inboxReady(ctx); err != nil {
+		return false, err
+	}
+	b := &s.inbox
+	b.running.Lock()
+	defer b.running.Unlock()
+	key := fmt.Sprintf("inbox.%s.%x", kind, sha256.Sum256([]byte(identity)))
+	st := s.store()
+	if st == nil {
+		return false, fmt.Errorf("synthetic Inbox item requires persistent storage")
+	}
+	var receipt time.Time
+	if _, err := st.Setting(ctx, key, &receipt); err != nil {
+		return false, err
+	}
+	forward := s.inboxTodoForwardOn(ctx)
+	if !receipt.IsZero() {
+		if forward {
+			s.forwardInboxSoon(ctx)
+		}
+		return false, nil
+	}
+	b.srcMu.RLock()
+	name := b.names[source]
+	b.srcMu.RUnlock()
 	b.mu.Lock()
 	b.externalCapture = s.externalInboxDB() != nil
 	b.batch = newInboxBatch()
 	// This hub-generated, already-tiered activity is admitted immediately even
 	// when the forge connector is an extension. Never strand it in batch.items.
 	b.batch.only = map[string]bool{}
-	changed := b.applyConnector(source, name, []connector.InboxThing{thing}, at)
+	changed := b.applyConnector(source, name, []connector.InboxThing{thing}, thing.At)
 	// Keep the ordinary mute and rollback rules, scoped to this new activity.
 	for _, it := range changed {
 		b.batch.only[it.ID] = true
 	}
-	changed = append(changed, b.roundMuted(b.applyMutes(at, b.batch.only))...)
+	changed = append(changed, b.roundMuted(b.applyMutes(thing.At, b.batch.only))...)
 	b.mu.Unlock()
 	// Resolve scoped-source admission just like an ordinary collection. Until
 	// this finishes, externalChecking deliberately excludes legacy forwarding.
@@ -108,19 +115,18 @@ func (s *Service) publishReviewConflict(ctx context.Context, todoID string, stat
 	writes := b.roundSaved(changed)
 	b.batch = nil
 	b.mu.Unlock()
-	if failed := s.saveInboxUndo(ctx, changed, s.undoWrites(writes, "synthetic review conflict")); len(failed) != 0 {
-		return fmt.Errorf("conflict notification could not be saved")
+	if failed := s.saveInboxUndo(ctx, changed, s.undoWrites(writes, "synthetic Inbox item")); len(failed) != 0 {
+		return false, fmt.Errorf("synthetic Inbox item could not be saved")
 	}
 	s.observeCriterionInboxEvents(ctx, changed)
-	if err := st.PutSetting(ctx, key, at); err != nil {
-		return err
+	if err := st.PutSetting(ctx, key, thing.At); err != nil {
+		return false, err
 	}
-	forward := s.inboxTodoForwardOn(ctx)
-	s.logf("inbox: synthesized review conflict %s head=%s base=%s item=%s forwarding=%t", link.CanonicalURL, status.HeadOID, status.BaseOID, connectorInboxItemID(source, thing.Thread, thing.Last), forward)
+	s.logf("inbox: synthesized %s %s item=%s forwarding=%t", kind, thing.URL, connectorInboxItemID(source, thing.Thread, thing.Last), forward)
 	if forward {
 		s.forwardInboxSoon(ctx)
 	}
-	return nil
+	return true, nil
 }
 
 func reviewConflictPublishable(status TodoPRStatus) bool {

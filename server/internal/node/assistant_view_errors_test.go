@@ -13,7 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The hub's answer when the conversation's last reply drew a view that failed its check (assistant/context_view_errors.go).
+// The hub's answer when the conversation's last reply drew a view that failed its check (assistant/views/view_errors.go).
 var viewErrorsAnswer = map[string]any{
 	"text":                "- 现在：测试时间",
 	"view_errors":         "<persona-view-errors>\nexample problem\n</persona-view-errors>",

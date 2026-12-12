@@ -6,9 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -41,7 +39,21 @@ const voiceExtensionID = "voice"
 const voiceSecretKey = "key"
 
 // voiceTTSSecretKey is the optional secret holding the streaming TTS endpoint's key, sent only to tts_url as Authorization: Bearer.
+// Neither key goes with its address: changing or clearing url or tts_url keeps it until the owner clears it (#28946);
+// with no address the key is unused.
 const voiceTTSSecretKey = "tts_key"
+
+// The avatar stage's secrets (#29340, docs/assistant/voice.md "Avatar"): the avatar service's optional key, sent only
+// to avatar_url, and the LiveKit server's API key and secret, which only sign tokens on the hub's machine and are never
+// sent anywhere.
+const (
+	voiceAvatarSecretKey       = "avatar_key"
+	voiceAvatarRoomKeySecret   = "avatar_room_api_key"
+	voiceAvatarRoomSecretValue = "avatar_room_api_secret"
+)
+
+// voiceAvatarSecrets are the avatar's secrets, in the order the settings page lists them.
+var voiceAvatarSecrets = []string{voiceAvatarSecretKey, voiceAvatarRoomKeySecret, voiceAvatarRoomSecretValue}
 
 // voiceBasePropertiesSchema are the settings form's upstream and archive fields (kept in order before the TTS
 // fields) as the canonical English schema; voiceTranslations supplies zh-Hans/ja text. One upstream (models
@@ -98,7 +110,35 @@ func voiceConfigSchema() json.RawMessage {
 		`,"tts_url":` + string(ttsURL) +
 		`,"tts_model":` + string(ttsModel) +
 		`,"tts_default_voice":` + string(ttsDefaultVoice) +
-		`,"tts_sample_rate":` + string(ttsSampleRate) + `}}`)
+		`,"tts_sample_rate":` + string(ttsSampleRate) +
+		voiceAvatarPropertiesSchema() + `}}`)
+}
+
+// voiceAvatarPropertiesSchema are the avatar stage's form fields (#29340), after the TTS fields, as the canonical
+// English schema (voiceTranslations has zh-Hans and ja). Each is optional: without avatar_url a call has no avatar.
+func voiceAvatarPropertiesSchema() string {
+	t := func(key string) string { return i18n.T(i18n.En, "hub-voice_extension.manifest_avatar_"+key) }
+	type field = map[string]any
+	out := ""
+	for _, f := range []struct {
+		name string
+		spec field
+	}{
+		{"avatar_url", field{"type": "string", "title": t("url_title"), "description": t("url_description"),
+			"pattern": `^https?://[^/?#@\s]+(/[^?#\s]*)?$`}},
+		{"avatar_dialect", field{"type": "string", "title": t("dialect_title"), "description": t("dialect_description"),
+			"oneOf": []field{{"const": "generic", "title": t("dialect_choice_generic")}}, "default": "generic"}},
+		{"avatar_id", field{"type": "string", "title": t("id_title"), "description": t("id_description"),
+			"pattern": `^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`}},
+		{"avatar_room_url", field{"type": "string", "title": t("room_url_title"), "description": t("room_url_description"),
+			"pattern": `^wss?://[^/?#@\s]+(/[^?#\s]*)?$`}},
+		{"avatar_video", field{"type": "string", "title": t("video_title"), "description": t("video_description"),
+			"pattern": `^[0-9]{3,4}@[0-9]{1,2}$`}},
+	} {
+		b, _ := json.Marshal(f.spec)
+		out += `,"` + f.name + `":` + string(b)
+	}
+	return out
 }
 
 // voiceTranslations translates the manifest's name and description and the localized manifest fields (TTS settings
@@ -128,10 +168,18 @@ func voiceTranslations() extension.Translations {
 				"tts_model":         {Title: t("tts_model_title"), Description: t("tts_model_description")},
 				"tts_default_voice": {Title: t("tts_default_voice_title"), Description: t("tts_default_voice_description")},
 				"tts_sample_rate":   {Title: t("tts_sample_rate_title"), Description: t("tts_sample_rate_description")},
+				"avatar_url":        {Title: t("avatar_url_title"), Description: t("avatar_url_description")},
+				"avatar_dialect":    {Title: t("avatar_dialect_title"), Description: t("avatar_dialect_description"), Choices: map[string]string{"generic": t("avatar_dialect_choice_generic")}},
+				"avatar_id":         {Title: t("avatar_id_title"), Description: t("avatar_id_description")},
+				"avatar_room_url":   {Title: t("avatar_room_url_title"), Description: t("avatar_room_url_description")},
+				"avatar_video":      {Title: t("avatar_video_title"), Description: t("avatar_video_description")},
 			},
 			Secrets: map[string]*extension.SecretText{
-				voiceSecretKey:    {Title: "API Key", Description: ct("key_description")},
-				voiceTTSSecretKey: {Title: t("tts_key_title"), Description: t("tts_key_description")},
+				voiceSecretKey:             {Title: "API Key", Description: ct("key_description")},
+				voiceTTSSecretKey:          {Title: t("tts_key_title"), Description: t("tts_key_description")},
+				voiceAvatarSecretKey:       {Title: t("avatar_key_title"), Description: t("avatar_key_description")},
+				voiceAvatarRoomKeySecret:   {Title: t("avatar_room_api_key_title"), Description: t("avatar_room_api_key_description")},
+				voiceAvatarRoomSecretValue: {Title: t("avatar_room_api_secret_title"), Description: t("avatar_room_api_secret_description")},
 			},
 		}
 	}
@@ -163,10 +211,19 @@ func voiceManifest(h *Manager, voice builtinext.Voice, id, name string) *extensi
 		ActivationEvents: []string{extension.OnStartup}, Permissions: extension.Permissions{HubAPI: true},
 		Contributes:   map[string]json.RawMessage{"voice": items, transcriptionPoint: transcription},
 		Configuration: voiceConfigSchema(),
-		Secrets: []extension.SecretSpec{
+		Secrets: append([]extension.SecretSpec{
 			{Name: voiceSecretKey, Title: "API Key", Description: i18n.T(i18n.En, "hub-voice_extension.cfg_key_description")},
 			{Name: voiceTTSSecretKey, Title: t("tts_key_title"), Description: t("tts_key_description")},
-		}}
+		}, voiceAvatarSecretSpecs(t)...)}
+}
+
+// voiceAvatarSecretSpecs are the avatar's secrets as the manifest declares them (t: the English text of a key).
+func voiceAvatarSecretSpecs(t func(string) string) []extension.SecretSpec {
+	out := make([]extension.SecretSpec, 0, len(voiceAvatarSecrets))
+	for _, name := range voiceAvatarSecrets {
+		out = append(out, extension.SecretSpec{Name: name, Title: t(name + "_title"), Description: t(name + "_description")})
+	}
+	return out
 }
 
 // takesOverVoice says whether a hub.json entry runs `personad voice`: its first such entry becomes the built-in
@@ -259,9 +316,8 @@ func voiceModule() (modapi.ExtensionModule, bool) {
 
 // isVoiceProvider says whether p provides the voice extension the host keeps its guarantees for: the built-in, or the
 // official package of its id (approvedModuleProvider), which the owner may have upgraded the built-in to or installed
-// fresh in a build without it. Its key follows its address (voiceKeyFollowsURL) as the built-in's does. A local upload
-// or a private market's package of the id never is. Called by the registry's BoundSecrets and SecretNeeds outside its
-// lock: the markets' lock it may take never waits for the registry's.
+// fresh in a build without it. A local upload or a private market's package of the id never is. It may take the
+// markets' lock.
 func (ps *extensions) isVoiceProvider(p *extension.Extension) bool {
 	if p == nil {
 		return false
@@ -435,11 +491,20 @@ func (ps *extensions) voiceState(ctx context.Context, p *extension.Extension) (s
 	if secretsSet[voiceTTSSecretKey] {
 		ttsKey = "set"
 	}
+	avatar := map[string]string{}
+	for _, name := range voiceAvatarSecrets {
+		if secretsSet[name] {
+			avatar[name] = "set"
+		}
+	}
 	voice, ok := builtinext.VoiceExtension(ps.modules())
 	if !ok {
 		return "", nil
 	}
-	setup, warnings, err := voice.State(builtinext.VoiceSources{Form: ps.reg.Config(p), Key: key, TTSKey: ttsKey, HubJSON: ps.voiceHubJSON(), Gateway: ps.voiceGatewayState(ctx), Volc: ps.voiceVolcSpec(ctx, false)})
+	setup, warnings, err := voice.State(builtinext.VoiceSources{Form: ps.reg.Config(p), Key: key, TTSKey: ttsKey,
+		AvatarKey: avatar[voiceAvatarSecretKey], AvatarRoomAPIKey: avatar[voiceAvatarRoomKeySecret],
+		AvatarRoomAPISecret: avatar[voiceAvatarRoomSecretValue],
+		HubJSON:             ps.voiceHubJSON(), Gateway: ps.voiceGatewayState(ctx), Volc: ps.voiceVolcSpec(ctx, false)})
 	if err != nil {
 		return "", nil // the extension does not start and says why itself
 	}
@@ -463,105 +528,6 @@ func (ps *extensions) voiceView(ctx context.Context, p *extension.Extension, v *
 			v.Warnings = append(v.Warnings, i18n.T(l, "hub-voice_extension.warn_"+w))
 		}
 	}
-}
-
-// voiceKeyFollowsURL keeps each secret bound to the address it was set for (the registry's BoundSecrets,
-// docs/assistant/voice.md "Manifest"): a configuration that moves url or tts_url to another origin (scheme, host, port)
-// deletes its bound key before saving, whoever saves it, in the same registry operation a key is set in, so neither key
-// is ever sent as a Bearer to a host it was not given for.
-func (ps *extensions) voiceKeyFollowsURL(p *extension.Extension, old, next json.RawMessage) []string {
-	if !ps.isVoiceProvider(p) {
-		return nil
-	}
-	var cleared []string
-	if !sameOrigin(voiceURL(ps.modules(), old), voiceURL(ps.modules(), next)) {
-		cleared = append(cleared, voiceSecretKey)
-	}
-	if !sameOrigin(voiceTTSURL(ps.modules(), old), voiceTTSURL(ps.modules(), next)) {
-		cleared = append(cleared, voiceTTSSecretKey)
-	}
-	return cleared
-}
-
-// keyNeedsURLError is the refusal of a key while the settings have no address (the route answers needs_url).
-type keyNeedsURLError struct{ error }
-
-func (e keyNeedsURLError) Unwrap() error { return e.error }
-
-// voiceKeyNeedsURL refuses a key for the voice extension (isVoiceProvider) while its bound address is empty (the
-// registry's SecretNeeds): each key is set for its own address (voiceKeyFollowsURL).
-func (ps *extensions) voiceKeyNeedsURL(p *extension.Extension, name string, config json.RawMessage) error {
-	if name != voiceSecretKey && name != voiceTTSSecretKey || !ps.isVoiceProvider(p) {
-		return nil
-	}
-	switch name {
-	case voiceSecretKey:
-		if voiceURL(ps.modules(), config) != "" {
-			return nil
-		}
-		return keyNeedsURLError{i18n.Err("hub-voice_extension.key_needs_url")}
-	case voiceTTSSecretKey:
-		if voiceTTSURL(ps.modules(), config) != "" {
-			return nil
-		}
-		return keyNeedsURLError{i18n.Err("hub-voice_extension.tts_key_needs_url")}
-	default:
-		return nil
-	}
-}
-
-// voiceURL is the settings' realtime address ("" none), as the module reads its form; in a build without it, read
-// here, so the official package's key stays with its address too (its settings are the built-in's, url the same key).
-func voiceURL(s moduleswitch.Set, config json.RawMessage) string {
-	if voice, ok := builtinext.VoiceExtension(s); ok {
-		return voice.FormURL(config)
-	}
-	var f struct {
-		URL string `json:"url"`
-	}
-	_ = json.Unmarshal(config, &f)
-	return strings.TrimSpace(f.URL)
-}
-
-// voiceTTSURL is the settings' streaming TTS endpoint address ("" none), read as voiceURL is (tts_url).
-func voiceTTSURL(s moduleswitch.Set, config json.RawMessage) string {
-	if voice, ok := builtinext.VoiceExtension(s); ok && voice.FormTTSURL != nil {
-		return voice.FormTTSURL(config)
-	}
-	var f struct {
-		TTSURL string `json:"tts_url"`
-	}
-	_ = json.Unmarshal(config, &f)
-	return strings.TrimSpace(f.TTSURL)
-}
-
-// sameOrigin says whether two addresses have the same scheme, host and port (a default port written or not); two
-// empty ones do, an empty one and another do not.
-func sameOrigin(a, b string) bool {
-	if a == "" || b == "" {
-		return a == b
-	}
-	oa, ok1 := originOf(a)
-	ob, ok2 := originOf(b)
-	return ok1 && ok2 && oa == ob
-}
-
-func originOf(raw string) (string, bool) {
-	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" {
-		return "", false
-	}
-	scheme := strings.ToLower(u.Scheme)
-	port := u.Port()
-	if port == "" {
-		switch scheme {
-		case "wss", "https":
-			port = "443"
-		case "ws", "http":
-			port = "80"
-		}
-	}
-	return scheme + "://" + net.JoinHostPort(strings.ToLower(u.Hostname()), port), true
 }
 
 // ErrNoVoice reports that no enabled voice extension is running for in-process full-duplex meeting voice.

@@ -1040,17 +1040,20 @@ public nonisolated struct TodoDecisionOption: Codable, Hashable, Sendable {
     public var id: TodoDecisionOptionID?
     public var label: String
     public var leadsTo: String
+    public var grantsExecute: Bool?
 
-    public init(id: TodoDecisionOptionID? = nil, label: String = "", leadsTo: String = "") {
+    public init(id: TodoDecisionOptionID? = nil, label: String = "", leadsTo: String = "", grantsExecute: Bool? = nil) {
         self.id = id
         self.label = label
         self.leadsTo = leadsTo
+        self.grantsExecute = grantsExecute
     }
 
     enum CodingKeys: String, CodingKey {
         case id
         case label
         case leadsTo = "leads_to"
+        case grantsExecute = "grants_execute"
     }
 
     public init(from decoder: Decoder) throws {
@@ -1058,6 +1061,7 @@ public nonisolated struct TodoDecisionOption: Codable, Hashable, Sendable {
         self.id = try? c.decodeIfPresent(TodoDecisionOptionID.self, forKey: .id)
         self.label = (try? c.decodeIfPresent(String.self, forKey: .label)) ?? ""
         self.leadsTo = (try? c.decodeIfPresent(String.self, forKey: .leadsTo)) ?? ""
+        self.grantsExecute = try? c.decodeIfPresent(Bool.self, forKey: .grantsExecute)
     }
 }
 

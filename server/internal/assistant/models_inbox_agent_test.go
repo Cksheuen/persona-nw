@@ -115,6 +115,9 @@ func TestInboxReplyKeepsSessionLauncherAndModel(t *testing.T) {
 // node is started with, not only through resolution.
 func TestInboxAgentModelOverrideAndReset(t *testing.T) {
 	s, f, st := modelService(t)
+	f.mu.Lock()
+	f.launcherList = []proto.Launcher{{Name: "claude", Source: "builtin"}}
+	f.mu.Unlock()
 	f.inbox = newFakeInbox()
 	f.inbox.cfg.Agent.Enabled = true
 	ctx := context.Background()

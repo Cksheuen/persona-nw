@@ -126,6 +126,7 @@ import persona.core.designsystem.Status
 import persona.core.designsystem.StatusColors
 import persona.core.designsystem.Tokens
 import persona.core.designsystem.icons.PhIcons
+import persona.core.domain.tasks.CalendarDaySheetOrder
 import persona.core.domain.tasks.CalendarEntry
 import persona.core.domain.tasks.CalendarMode
 import persona.core.domain.tasks.calendarDays
@@ -780,7 +781,7 @@ internal fun TodoCalendarUndatedBar(todos: List<Todo>, onShowList: () -> Unit, m
 }
 
 /**
- * A day's to-dos, all of them in the month's order: state, title, when, high priority and reminder; a tap opens one,
+ * A day's to-dos, with unfinished work first: state, title, when, high priority and reminder; a tap opens one,
  * and TalkBack's "Change Due Date…" moves one ([onReschedule], #2045).
  */
 @Composable
@@ -805,7 +806,8 @@ private fun TodoCalendarDaySheet(
                 Text(stringResource(R.string.agents_todo_calendar_nothing_due), style = PersonaTheme.type.body, color = PersonaTheme.palette.ink3,
                     modifier = Modifier.padding(vertical = Tokens.Space.m))
             }
-            for (e in entries) DayEntryRow(e, locale, onReschedule?.let { { it(e.todoId) } }) { onOpen(e.todoId) }
+            val ordered = remember(entries) { entries.sortedWith(CalendarDaySheetOrder) }
+            for (e in ordered) DayEntryRow(e, locale, onReschedule?.let { { it(e.todoId) } }) { onOpen(e.todoId) }
         }
     }
 }

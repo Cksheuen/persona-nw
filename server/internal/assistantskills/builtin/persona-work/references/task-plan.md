@@ -2,10 +2,13 @@
 
 Use `task_plan(tasks, supervisor?, wait_seconds?)` within Persona's approval and supervision flow. If planning is unavailable or refused, report the blocker and keep the request pending.
 
+When the matter is unclear, call `task_plan` with the proposed tasks and `preview_parents: true`. The receipt lists possible matter roots and their evidence. Check scope before dispatch. Use `continues` and `continues_why` for the original delivery, `part_of` for a new separately accepted delivery under the same matter, and `after` only for a prerequisite. For independent work, leave `part_of` unset. If the duplicate guard finds separate work with a shared reference, explain the scope difference using `distinct_from`. Dispatch with a second call that omits `preview_parents`.
+
 ## Before planning
 
 - Check machines, existing Agents and the owner's preferences. Use the owner's repository URL or path when given, and resolve `machine` and `cwd` separately from bindings.
-- Main or lead plans, read-only, explicitly requested and preapproved tasks can start immediately. Plans with `owner_step` need Start, unless the `autonomous` orchestration tier starts them with an audit entry. Use the task record to distinguish waiting for Start, queued, running and awaiting review.
+- Main or lead plans, read-only, explicitly requested and preapproved tasks can start immediately. Plans with `owner_step` need Start. Autonomous mode can release eligible money or outward plans with an audit entry. Every irreversible plan requires its own Start. Use the task record to distinguish waiting for Start, queued, running and awaiting review.
+- After a completed read-only inventory, if the owner wants to consider execution, use `task_plan` with `owner_step: irreversible` to propose the cleanup as its own writable task. Put the reviewed targets, execution bounds and effects in the task prompt and the card's brief (`goal`, `done_when`, `out_of_bounds`). Use `ask_user` for facts the owner still needs to supply. For a change to these targets, bounds or effects, withdraw the pending plan with `task_plan_withdraw` and propose a fresh Start card. Respect a dismissal or cancellation.
 
 ## Placement
 
@@ -40,10 +43,11 @@ Use `task_plan(tasks, supervisor?, wait_seconds?)` within Persona's approval and
 ## Brief and completion
 
 - `title` names the deliverable. `prompt` holds the goal, bounds and new facts, and the manager adds project context, criteria and rules. `context` holds extra facts outside project background. `skip_project_memory: true` leaves project and direction memory out of the prompt.
+- `agent_notes`: project or topic note slugs whose full text joins the Agent's first message when the owner has turned on `assistant.agent_notes_dispatch`, within that block's byte budget; with the switch off it adds nothing.
 - Writable tasks need `done_when` (up to 6 checkable results, shared with the Agent; ignored with `continues`). Read-only tasks need `goal`; a writable task's goal defaults to its title.
 - `out_of_bounds`: optional forbidden actions or areas, one per entry (up to 6).
 - `completion_mode` (new task): `inherit` uses the assistant settings, `draft` is a draft artifact, `ready` is ready for review, `landed` is merged or published, `verified` is confirmed live.
-- `user_requested` is true only when the owner's latest message asked for it. `started_why` saves the reason for a start the owner did not request. `owner_step` is `money`, `outward` (speaking for the owner) or `irreversible` (an irreversible step not yet agreed).
+- `user_requested` is true only when the owner's latest message asked for it. `started_why` saves the reason for a start the owner did not request. `owner_step` is `money`, `outward` (speaking for the owner) or `irreversible` (including deletion).
 - `why`: one line on the machine, directory and model choice.
 - `due`: a date, RFC 3339, or `2h`/`3d`; omit to keep or auto-set. `expect_minutes` overrides the expected minutes (0 or omitted: automatic or 60 minutes).
 - `attachments`: up to 8 absolute paths of chat files (Claude or app); they are copied and mentions updated.
@@ -51,7 +55,7 @@ Use `task_plan(tasks, supervisor?, wait_seconds?)` within Persona's approval and
 
 ## Overlap, continuations and pieces
 
-{{if .TasksKernel}}Find tasks with `task_list(query?)` and check the matching ID with `task_get`. {{end}}For legacy to-dos, use `todo_get(id)` or `todo_list(query?)`, omitting `with_agents` when looking for unassigned items.
+{{if .TasksKernel}}Find tasks with `task_list(query?)` and check the matching ID with `task_get`. {{else}}Find items with `todo_list(query?)` and inspect them with `todo_get(id)`. {{end}}
 
 - Use separate tasks for independent deliverables. For overlap or scope changes with a live Agent, use `task_scope`, then `agent_send` (this restarts `user_check`).
 - `distinct_from` (new tasks only) explains each conflicting open to-do (`todo_id` plus a nonblank `reason`, kept in the brief). It needs separate scope or independent validation; "not deployed yet" or new requirements do not count.

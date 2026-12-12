@@ -90,8 +90,8 @@ func (ps *extensions) widgetPlaces(platform string) []WidgetPlace {
 	return out
 }
 
-// shortcutPlaces are the shortcuts of the extensions that are on and running.
-func (ps *extensions) shortcutPlaces() []ShortcutPlace {
+// shortcutPlaces are the shortcuts of the extensions that are on and running, localized in l.
+func (ps *extensions) shortcutPlaces(l i18n.Lang) []ShortcutPlace {
 	out := []ShortcutPlace{}
 	if ps == nil {
 		return out
@@ -103,8 +103,10 @@ func (ps *extensions) shortcutPlaces() []ShortcutPlace {
 		if hp := ps.get(p.Record.ID); hp == nil || hp.proc == nil {
 			continue
 		}
+		extName := p.L10n.Name(l, p.Manifest.Name)
 		for _, s := range p.Manifest.Shortcuts() {
-			out = append(out, ShortcutPlace{Extension: p.Record.ID, ExtensionName: p.Manifest.Name, ID: s.ID, Title: s.Title,
+			s = p.L10n.Shortcut(l, s)
+			out = append(out, ShortcutPlace{Extension: p.Record.ID, ExtensionName: extName, ID: s.ID, Title: s.Title,
 				Description: s.Description, Params: s.Params, UI: s.UI})
 		}
 	}
@@ -451,7 +453,7 @@ func (h *Manager) extensionSystemRoutes(api *http.ServeMux) {
 		}
 	})
 	api.HandleFunc("GET /api/v1/extensions/-/shortcuts", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, wire.ShortcutPlaces{Shortcuts: h.extensions.shortcutPlaces()})
+		writeJSON(w, wire.ShortcutPlaces{Shortcuts: h.extensions.shortcutPlaces(h.requestLang(r))})
 	})
 	api.HandleFunc("POST /api/v1/extensions/{id}/-/shortcut/{sid}", func(w http.ResponseWriter, r *http.Request) {
 		var in wire.ShortcutRequest

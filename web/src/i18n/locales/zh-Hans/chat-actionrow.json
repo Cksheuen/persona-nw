@@ -41,5 +41,7 @@
   "status_done": "完成",
   "verb_denied": "已拒绝",
   "no_content": "无内容",
-  "diff_skipped_other": "省略 {count} 行"
+  "diff_skipped_other": "省略 {count} 行",
+  "borrow_chip": "仅本轮借阅 · {space}",
+  "borrow_note": "仅本轮临时只读借阅你的「{space}」空间，不写入记忆、知识库和搜索。"
 }

@@ -12,29 +12,101 @@ import { Switch } from "../../views/settings/SettingsParts";
 import { AdminError, errorText, getExtensions, getMetricsOverview, installExtension, previewExtension, rollbackExtension, setExtensionEnabled, uninstallExtension, upgradeExtension, uploadExtension } from "../api";
 import { AdminIcon, type AdminIconName } from "../icons";
 import { canRollBack, canUpgrade, extensionRunNote, extensionSourceLabel, extensionStatus, pointLabel, rollbackTargetVersion, sourceProblem, uploadProblem } from "../logic";
-import { devDialog } from "../router";
+import { devDialog, setAdminAssistant, useAdminAssistant } from "../router";
+import { AssistantScopeBar, AssistantScopeRecovery, assistantScopeProblem, useAdminManagers, type AssistantScopeProblem } from "../AssistantScopeBar";
 import { ExtensionMarkets } from "./ExtensionMarket";
 import { Permissions, PreviewBody } from "./ExtensionPreview";
 import { ExtensionRunning, RunColumns } from "./ExtensionRunning";
 import { AdminExtensionAssistant, useAdminExtensionAssistant } from "../extension-scope";
-import { linkedAssistant, linkedExtension, NetworkBlock } from "./ExtensionNetwork";
-import type { AdminExtension, ExtensionOverview, ExtensionPreview } from "../types";
+import { linkedExtension, NetworkBlock } from "./ExtensionNetwork";
+import type { AdminExtension, AdminManagersView, ExtensionOverview, ExtensionPreview } from "../types";
 import { Card, Dot, EmptyState, ErrorBox, Field, Loader, Notice, PageHeader, Segmented, Tag, useLoad, useVisiblePoll } from "../parts";
 
 export function Extensions() {
-  const assistantId = linkedAssistant();
-  return <AdminExtensionAssistant.Provider value={assistantId}>
-    <ExtensionList key={JSON.stringify(assistantId ?? null)} />
-  </AdminExtensionAssistant.Provider>;
+  const assistantId = useAdminAssistant();
+  const scopeKey = JSON.stringify(assistantId ?? null);
+  const { roster, reload: reloadManagers } = useAdminManagers();
+  const [installable, setInstallable] = useState<{ key: string; allowed: boolean }>({ key: scopeKey, allowed: false });
+  const [problem, setProblem] = useState<{ key: string; kind: AssistantScopeProblem | null }>({ key: scopeKey, kind: null });
+  const openInstallRef = useRef<(() => void) | null>(null);
+  const showInstall = installable.key === scopeKey && installable.allowed;
+  const activeProblem = problem.key === scopeKey ? problem.kind : null;
+  const handleSelect = useCallback((id?: string) => setAdminAssistant(id), []);
+  const handleCanInstall = useCallback((allowed: boolean) => setInstallable({ key: scopeKey, allowed }), [scopeKey]);
+  const handleProblem = useCallback((kind: AssistantScopeProblem | null) => setProblem({ key: scopeKey, kind }), [scopeKey]);
+
+  return (
+    <AdminExtensionAssistant.Provider value={assistantId}>
+      <PageHeader
+        title={t("admin-nav.extensions")}
+        subtitle={t("admin-pages-extensions.subtitle")}
+        right={
+          showInstall && (
+            <Button tone="primary" onClick={() => openInstallRef.current?.()}>
+              <AdminIcon name="plus" size={13} />
+              {t("admin-pages-extensions.install_extension")}
+            </Button>
+          )
+        }
+      />
+      <AssistantScopeBar
+        roster={roster}
+        selectedId={assistantId}
+        onSelect={handleSelect}
+        scopeNote={t("admin-pages-extensions.non_default_scope_note")}
+        suppressNotice={activeProblem !== null}
+      />
+      <ExtensionList
+        key={scopeKey}
+        roster={roster}
+        onSelectAssistant={handleSelect}
+        onReloadManagers={reloadManagers}
+        onCanInstallChange={handleCanInstall}
+        onProblemChange={handleProblem}
+        openInstallRef={openInstallRef}
+      />
+    </AdminExtensionAssistant.Provider>
+  );
 }
 
-function ExtensionList() {
+function ExtensionList({
+  roster,
+  onSelectAssistant,
+  onReloadManagers,
+  onCanInstallChange,
+  onProblemChange,
+  openInstallRef,
+}: {
+  roster: AdminManagersView | null | undefined;
+  onSelectAssistant: (id?: string) => void;
+  onReloadManagers: () => void;
+  onCanInstallChange: (allowed: boolean) => void;
+  onProblemChange: (kind: AssistantScopeProblem | null) => void;
+  openInstallRef: React.MutableRefObject<(() => void) | null>;
+}) {
   const assistantId = useAdminExtensionAssistant();
   const { data, error, loading, reload, set } = useLoad(() => getExtensions(assistantId), [assistantId]);
   const [installing, setInstalling] = useState(() => ["install", "upload", "preview"].includes(devDialog()));
   const [upgrading, setUpgrading] = useState<AdminExtension | null>(null);
   const [removing, setRemoving] = useState<AdminExtension | null>(null);
   const [rolling, setRolling] = useState<AdminExtension | null>(null);
+
+  useEffect(() => {
+    openInstallRef.current = () => setInstalling(true);
+    return () => {
+      openInstallRef.current = null;
+    };
+  }, [openInstallRef]);
+
+  const scopeProblem = !data && !loading ? assistantScopeProblem(error, assistantId) : null;
+
+  useEffect(() => {
+    onCanInstallChange(Boolean(data?.can_install));
+  }, [data?.can_install, onCanInstallChange]);
+
+  useEffect(() => {
+    onProblemChange(scopeProblem);
+  }, [scopeProblem, onProblemChange]);
 
   // Dev only (screenshots): ?dialog=upgrade / uninstall opens it on the first extension it fits.
   const [devOpened, setDevOpened] = useState(false);
@@ -66,25 +138,17 @@ function ExtensionList() {
       live.current = false;
     };
   }, [loadRunning]);
-  useVisiblePoll(loadRunning, 60_000);
+  useVisiblePoll(loadRunning, 60_000, Boolean(data));
 
   const replace = (p: AdminExtension) => set((cur) => cur && { ...cur, extensions: cur.extensions.map((x) => (x.id === p.id ? p : x)) });
   const missing = assistantId === undefined && error instanceof AdminError && (error.status === 404 || error.code === "no_plugins");
+  const retryAll = () => {
+    onReloadManagers();
+    reload();
+  };
 
   return (
     <>
-      <PageHeader
-        title={t("admin-nav.extensions")}
-        subtitle={t("admin-pages-extensions.subtitle")}
-        right={
-          data?.can_install && (
-            <Button tone="primary" onClick={() => setInstalling(true)}>
-              <AdminIcon name="plus" size={13} />
-              {t("admin-pages-extensions.install_extension")}
-            </Button>
-          )
-        }
-      />
       {missing ? (
         <Card>
           <EmptyState icon="puzzle" title={t("admin-pages-extensions.unsupported_title")}>
@@ -92,7 +156,19 @@ function ExtensionList() {
           </EmptyState>
         </Card>
       ) : !data ? (
-        loading ? <Loader /> : <ErrorBox error={error} onRetry={reload} />
+        loading ? (
+          <Loader />
+        ) : scopeProblem ? (
+          <AssistantScopeRecovery
+            problem={scopeProblem}
+            roster={roster}
+            selectedId={assistantId}
+            onSelect={onSelectAssistant}
+            onRetry={retryAll}
+          />
+        ) : (
+          <ErrorBox error={error} onRetry={retryAll} />
+        )
       ) : (
         <>
           {/* A failed poll keeps the last list on screen; say so, or its states look live. */}

@@ -19,6 +19,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import coil3.compose.AsyncImagePainter
+import persona.core.moduleapi.SecondaryAction.FileReload
+import persona.core.moduleapi.SecondaryAction.FileViewMode
+import persona.core.moduleapi.SecondaryPlacementRegion
+import persona.core.moduleapi.rememberSecondaryPlacement
 import persona.core.contracts.api.SessionFileContent
 import persona.core.contracts.api.InlineFileBudget
 import persona.core.contracts.api.SessionFiles
@@ -74,6 +78,44 @@ internal fun FilePreview(
         is FileSelection.Diff -> selection.file.name
         else -> file?.name?.ifEmpty { null } ?: path?.let(FilesPaths::name) ?: stringResource(R.string.files_title)
     }
+    val placement = rememberSecondaryPlacement(SecondaryPlacementRegion.FilePreview)
+    val options = placement.menu(buildList {
+        if (markdown) add(FileViewMode to JAction(if (source) stringResource(R.string.files_render_markdown) else stringResource(R.string.files_view_source), if (source) PhIcons.FileText else PhIcons.Code) { source = !source })
+        if (delimited) add(FileViewMode to JAction(if (source) stringResource(R.string.files_view_table) else stringResource(R.string.files_view_source), if (source) PhIcons.SquaresFour else PhIcons.Code) { source = !source })
+        if (notebook) add(FileViewMode to JAction(if (source) stringResource(R.string.files_view_notebook) else stringResource(R.string.files_view_source), if (source) PhIcons.BookOpen else PhIcons.Code) { source = !source })
+        if (html) {
+            add(FileViewMode to JAction(if (source) stringResource(R.string.files_preview_web) else stringResource(R.string.files_view_source), if (source) PhIcons.GlobeSimple else PhIcons.Code) { source = !source })
+            if (!source) {
+                add(null to JAction(stringResource(R.string.files_allow_scripts), PhIcons.Lightning, checked = policy.scripts) { policy = policy.copy(scripts = !policy.scripts) })
+                add(null to JAction(stringResource(R.string.files_allow_network), PhIcons.WifiHigh, checked = policy.network) { policy = policy.copy(network = !policy.network) })
+            }
+        }
+        if (path != null) add(null to JAction(stringResource(R.string.files_copy_path), PhIcons.Copy) { copy(path, resources.getString(R.string.files_path_copied)) })
+        file?.text?.let { text -> add(null to JAction(stringResource(R.string.files_copy_content), PhIcons.Copy) { copy(text, resources.getString(R.string.files_content_copied)) }) }
+        state.diff?.diff?.takeIf { it.isNotEmpty() }?.let { text -> add(null to JAction(stringResource(R.string.files_copy_diff), PhIcons.Copy) { copy(text, resources.getString(R.string.files_diff_copied)) }) }
+        if (downloadTarget != null) {
+            val gallery = FileDownload.isGalleryMedia(downloadTarget)
+            add(null to JAction(
+                stringResource(if (gallery) R.string.files_save_to_photos else R.string.files_save_to_downloads),
+                if (gallery) PersonaIcons.photo else PersonaIcons.down,
+                enabled = !downloadBusy,
+                separatorBefore = true,
+            ) { downloads.saveDefault(downloadTarget) })
+            add(null to JAction(
+                stringResource(R.string.files_save_as),
+                PersonaIcons.folder,
+                enabled = !downloadBusy,
+            ) { downloads.saveAs(downloadTarget) })
+            if (file != null && FileShare.canShare(file)) {
+                add(null to JAction(
+                    stringResource(R.string.files_share),
+                    PersonaIcons.share,
+                    enabled = !downloadBusy,
+                ) { downloads.share(downloadTarget) })
+            }
+        }
+        add(FileReload to JAction(stringResource(R.string.files_refresh), PhIcons.ArrowClockwise, separatorBefore = true) { controller.reload() })
+    })
     JPage(
         title,
         subtitle = path,
@@ -89,7 +131,7 @@ internal fun FilePreview(
                     onShare = downloads.share,
                 )
             }
-            JIconButton(PhIcons.DotsThree, stringResource(R.string.files_preview_options), { menu = true })
+            if (options.isNotEmpty()) JIconButton(PhIcons.DotsThree, stringResource(R.string.files_preview_options), { menu = true })
         },
         bottomBar = activeDownload?.let { progress -> ({ FileDownloadBar(progress, downloads.coordinator::cancel) }) },
     ) { padding ->
@@ -140,43 +182,7 @@ internal fun FilePreview(
             else -> LazyColumn(contentPadding = padding) { item { Loading() } }
         }
     }
-    if (menu) JActionSheet(buildList {
-        if (markdown) add(JAction(if (source) stringResource(R.string.files_render_markdown) else stringResource(R.string.files_view_source), if (source) PhIcons.FileText else PhIcons.Code) { source = !source })
-        if (delimited) add(JAction(if (source) stringResource(R.string.files_view_table) else stringResource(R.string.files_view_source), if (source) PhIcons.SquaresFour else PhIcons.Code) { source = !source })
-        if (notebook) add(JAction(if (source) stringResource(R.string.files_view_notebook) else stringResource(R.string.files_view_source), if (source) PhIcons.BookOpen else PhIcons.Code) { source = !source })
-        if (html) {
-            add(JAction(if (source) stringResource(R.string.files_preview_web) else stringResource(R.string.files_view_source), if (source) PhIcons.GlobeSimple else PhIcons.Code) { source = !source })
-            if (!source) {
-                add(JAction(stringResource(R.string.files_allow_scripts), PhIcons.Lightning, checked = policy.scripts) { policy = policy.copy(scripts = !policy.scripts) })
-                add(JAction(stringResource(R.string.files_allow_network), PhIcons.WifiHigh, checked = policy.network) { policy = policy.copy(network = !policy.network) })
-            }
-        }
-        if (path != null) add(JAction(stringResource(R.string.files_copy_path), PhIcons.Copy) { copy(path, resources.getString(R.string.files_path_copied)) })
-        file?.text?.let { text -> add(JAction(stringResource(R.string.files_copy_content), PhIcons.Copy) { copy(text, resources.getString(R.string.files_content_copied)) }) }
-        state.diff?.diff?.takeIf { it.isNotEmpty() }?.let { text -> add(JAction(stringResource(R.string.files_copy_diff), PhIcons.Copy) { copy(text, resources.getString(R.string.files_diff_copied)) }) }
-        if (downloadTarget != null) {
-            val gallery = FileDownload.isGalleryMedia(downloadTarget)
-            add(JAction(
-                stringResource(if (gallery) R.string.files_save_to_photos else R.string.files_save_to_downloads),
-                if (gallery) PersonaIcons.photo else PersonaIcons.down,
-                enabled = !downloadBusy,
-                separatorBefore = true,
-            ) { downloads.saveDefault(downloadTarget) })
-            add(JAction(
-                stringResource(R.string.files_save_as),
-                PersonaIcons.folder,
-                enabled = !downloadBusy,
-            ) { downloads.saveAs(downloadTarget) })
-            if (file != null && FileShare.canShare(file)) {
-                add(JAction(
-                    stringResource(R.string.files_share),
-                    PersonaIcons.share,
-                    enabled = !downloadBusy,
-                ) { downloads.share(downloadTarget) })
-            }
-        }
-        add(JAction(stringResource(R.string.files_refresh), PhIcons.ArrowClockwise, separatorBefore = true) { controller.reload() })
-    }, { menu = false }, title)
+    if (menu && options.isNotEmpty()) JActionSheet(options, { menu = false }, title)
 }
 
 /** CSV / TSV (as text or bytes) and xlsx (bytes) open in the table viewer ([SheetFile]). */

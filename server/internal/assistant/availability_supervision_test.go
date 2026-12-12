@@ -18,7 +18,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -352,31 +351,6 @@ func TestSwitchingTheSuperviseModelChangesOnlyTheModel(t *testing.T) {
 		}
 		if picked[i]["launcher"] != base[i]["launcher"] {
 			t.Errorf("send %d: the launcher moved with the model: %v, %v", i+1, picked[i], base[i])
-		}
-	}
-}
-
-// The main chat's rule for a task's model picks a collaboration role by kind of work,
-// passes explicit user-requested models verbatim, and says what to do when no role fits.
-func TestTaskModelRuleNamesNoModel(t *testing.T) {
-	md := prompts.RenderAssistantClaudeMD(prompts.AssistantClaudeMD{})
-	_, rest, ok := strings.Cut(md, "按工作选协作角色 `tier`")
-	if !ok {
-		t.Fatal("CLAUDE.md has no rule for a task's model")
-	}
-	rule, _, ok := strings.Cut(rest, "说明 `why`。")
-	if !ok {
-		t.Fatal("the rule does not end with stating the choice in why")
-	}
-	for _, want := range []string{"`medium`", "返工先加档", "省略 `effort`", "无合适角色用默认", "`model` 原样传", "保留模型"} {
-		if !strings.Contains(rule, want) {
-			t.Errorf("the rule lacks %q", want)
-		}
-	}
-	lower := strings.ToLower(rule)
-	for _, name := range []string{"claude", "opus", "sonnet", "haiku", "fable", "gpt", "gemini", "codex", "deepseek"} {
-		if strings.Contains(lower, name) {
-			t.Errorf("the rule names %q", name)
 		}
 	}
 }

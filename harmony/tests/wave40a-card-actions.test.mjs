@@ -31,6 +31,7 @@ registerHooks({
     if (
       context.parentURL?.endsWith('.ets') &&
       [
+        '../core/ChatDiagnostics',
         '../core/OutboundSenders',
         '../core/TransportPolicy',
         '../core/SurfaceStream',

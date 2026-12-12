@@ -18,6 +18,10 @@
   "skills": "スキル",
   "files": "ファイルとフォルダ",
   "sessions": "セッション",
+  "this_chat": "このチャット",
+  "directions": "方向",
+  "direction_context": "方向：{title}",
+  "search_assistant": "追加する項目を検索",
   "workspaces": "ワークスペース",
   "repositories": "リポジトリ",
   "repo_context_title": "リポジトリ：{title}",
@@ -25,5 +29,9 @@
   "repo_context_url": "URL：{url}",
   "repo_context_purpose": "用途：{purpose}",
   "search_skills": "スキル、ファイル、セッションを検索",
-  "roles": "協力ロール"
+  "roles": "協力ロール",
+  "more_type_to_filter": "ほか {count} 件、入力して絞り込み",
+  "more_keep_typing": "ほか {count} 件、さらに絞り込むには続けて入力",
+  "announce_shown_more": "{shown} 件表示、ほか {more} 件",
+  "announce_shown": "{shown} 件表示"
 }

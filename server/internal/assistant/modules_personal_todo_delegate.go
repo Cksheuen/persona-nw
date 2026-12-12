@@ -4,7 +4,7 @@ import (
 	"context"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/modapi"
 )
@@ -51,41 +51,12 @@ func (p personalTodoPort) delegateLocked(ctx context.Context, store personalTodo
 		task.ItemType = db.ItemTypeTask
 		s.setCreatedDirection(ctx, &task)
 	}
-	var taskID string
+	var result modapi.PersonalTodoDelegation
 	var created bool
 	err = store.Transaction(ctx, func(tx pgx.Tx) error {
-		// Serialize delegations on the source row. The durable reference is the receipt for a retry.
-		source, err := db.LockTodoTx(ctx, tx, string(id))
-		if err != nil {
-			return err
-		}
-		links := db.TaskLinksTx(tx)
-		role := db.TaskLinkReference()
-		previous, err := links.ListForExternalRef(ctx, personalTodoLinkKind, source.ID, &role)
-		if err != nil {
-			return err
-		}
-		if len(previous) > 0 {
-			taskID = previous[0].TaskID
-			return nil
-		}
-		if item.ScheduleOnly {
-			taskID = source.ID
-			return nil
-		}
-		task.Title, task.Notes = source.Title, source.Notes
-		task.OwnerRequested, task.OwnerPriorityOverride = source.OwnerRequested, source.OwnerPriorityOverride
-		if err := db.CreateTodoTx(ctx, tx, task); err != nil {
-			return err
-		}
-		if _, err := links.CreateLink(ctx, db.TaskLinkRow{
-			ID: "link_" + randomHex(8), TaskID: task.ID, Kind: personalTodoLinkKind, ExternalRef: source.ID,
-			TaskLinkAttributes: db.TaskLinkAttributes{Role: role}, CreatedAt: task.CreatedAt, UpdatedAt: task.CreatedAt,
-		}); err != nil {
-			return err
-		}
-		taskID, created = task.ID, true
-		return nil
+		var err error
+		result, created, err = taskapp.DelegatePersonalTodo(ctx, tx, id, &task)
+		return err
 	})
 	if err != nil {
 		return modapi.PersonalTodoDelegation{}, false, personalTodoError(err)
@@ -95,5 +66,5 @@ func (p personalTodoPort) delegateLocked(ctx context.Context, store personalTodo
 		s.addTodoRowLocked(task)
 		s.todos.mu.Unlock()
 	}
-	return modapi.PersonalTodoDelegation{TaskID: assistantwire.TaskID(taskID)}, created, nil
+	return result, created, nil
 }

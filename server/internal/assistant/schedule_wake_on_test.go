@@ -69,6 +69,66 @@ func followupArgs(t *testing.T, args map[string]any) json.RawMessage {
 	return raw
 }
 
+func TestLarkxReceiptRegistersDirectReplyWait(t *testing.T) {
+	s, f, todo := newSupervisedService(t)
+	holdDigest(s)
+	f.mu.Lock()
+	f.inbox = nil // Use the thread-page response installed by wakeChat.
+	f.mu.Unlock()
+	chat := &wakeChat{}
+	chat.answer(f)
+	now := time.Now().UTC()
+	chat.set("dm")
+	args := map[string]any{"verdict": "parked", "todo_id": todo.ID, "reason": "Waiting for Sam",
+		"waiting_on": "someone_else", "until": "1h", "evidence": map[string]any{
+			"kind": "person_reply", "next_actor": "external", "target": "Sam", "wake": "Sam replies",
+			"contact": map[string]any{"channel": "direct chat", "url": "larkx://c1/message-1", "sender": "Me",
+				"sent_at": now.Add(-time.Minute), "request": "Please confirm", "status": "sent"},
+			"wake_on": map[string]any{"source": "larkx", "chat": "c1"},
+		}}
+	if _, err := s.runTool(t.Context(), "server", "conv1", "task_review", followupArgs(t, args)); err != nil {
+		t.Fatal(err)
+	}
+	park := todoNow(s, todo.ID).Supervision.parking()
+	if park == nil || park.Evidence.WakeOn == nil || !park.Evidence.WakeOn.Direct {
+		t.Fatalf("reply wait was not attached: %+v", park)
+	}
+	own := chatMsg("own", "me", "Me", "Following up", now)
+	own.Mine = true
+	chat.add(own)
+	s.schedule().CheckWakeOns(t.Context(), now.Add(time.Second))
+	if got := todoNow(s, todo.ID).Supervision.State; got != reviewParked {
+		t.Fatalf("own message changed wait to %q", got)
+	}
+	chat.add(chatMsg("reply", "u-sam", "Sam", "Confirmed", now.Add(time.Second)))
+	s.schedule().CheckWakeOns(t.Context(), now.Add(2*time.Second))
+	if got := todoNow(s, todo.ID).Supervision.State; got != reviewPending {
+		t.Fatalf("reply did not wake park: %q", got)
+	}
+}
+
+func TestOneOffFollowupLinksTodo(t *testing.T) {
+	s, _, todo := newSupervisedService(t)
+	out, err := s.schedule().ToolScheduleFollowup(t.Context(), "server", "conv1", followupArgs(t, map[string]any{
+		"at": "1h", "prompt": "Check the result", "todo_id": todo.ID,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, task := range s.schedule().TasksView(t.Context(), nil) {
+		if task.TodoID == todo.ID && task.Repeat == schedule.RepeatOnce && task.TodoProgress == nil && strings.Contains(out, task.ID) {
+			s.schedule().RunDue(t.Context(), task.At)
+			waitFor(t, "the linked run receipt", func() bool {
+				return slices.ContainsFunc(scheduleRuns(s), func(run schedule.ScheduleRun) bool {
+					return run.RefID == task.ID && run.TodoID == todo.ID && run.TodoProgress == nil
+				})
+			})
+			return
+		}
+	}
+	t.Fatalf("missing one-off follow-up association: %q", out)
+}
+
 // schedule_followup's wake_on is checked before anything is saved: a one-off only, a source it knows, a chat it can
 // read now, and in a group the people whose reply it waits for.
 func TestScheduleFollowupWakeOnIsChecked(t *testing.T) {
@@ -85,7 +145,7 @@ func TestScheduleFollowupWakeOnIsChecked(t *testing.T) {
 	}{
 		"every":          {map[string]any{"every": "30m", "prompt": "p", "wake_on": wake}, "one-off"},
 		"cron":           {map[string]any{"cron": "0 9 * * *", "prompt": "p", "wake_on": wake}, "one-off"},
-		"unknown source": {map[string]any{"at": "2h", "prompt": "p", "wake_on": map[string]any{"source": "mail", "chat": "c1"}}, "larkx or larkcli"},
+		"unknown source": {map[string]any{"at": "2h", "prompt": "p", "wake_on": map[string]any{"source": "mail", "chat": "c1"}}, "larkcli or whatsapp"},
 		"no chat":        {map[string]any{"at": "2h", "prompt": "p", "wake_on": map[string]any{"source": "larkx"}}, "chat is required"},
 		"larkx topic":    {map[string]any{"at": "2h", "prompt": "p", "wake_on": map[string]any{"source": "larkx", "chat": "c1", "thread": "t1"}}, "leave thread out"},
 		"not an object":  {map[string]any{"at": "2h", "prompt": "p", "wake_on": "c1"}, "must be an object"},

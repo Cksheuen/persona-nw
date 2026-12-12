@@ -11509,6 +11509,174 @@
       "value": "Speech recognition is unavailable in local demo mode."
     },
     {
+      "name": "phone_look_conversation_layout",
+      "value": "Interface layout"
+    },
+    {
+      "name": "conversation_layout_sidebar",
+      "value": "Sidebar"
+    },
+    {
+      "name": "conversation_layout_chat",
+      "value": "Chat"
+    },
+    {
+      "name": "conversation_layout_other",
+      "value": "Other areas"
+    },
+    {
+      "name": "conversation_layout_attach_local",
+      "value": "Add photos or files"
+    },
+    {
+      "name": "conversation_layout_reference_file",
+      "value": "Reference a file"
+    },
+    {
+      "name": "conversation_layout_reference_session",
+      "value": "Reference a conversation"
+    },
+    {
+      "name": "conversation_layout_header",
+      "value": "Conversation header"
+    },
+    {
+      "name": "conversation_layout_messages",
+      "value": "Message actions"
+    },
+    {
+      "name": "conversation_layout_composer",
+      "value": "Composer tools"
+    },
+    {
+      "name": "conversation_layout_below_message",
+      "value": "Below the message"
+    },
+    {
+      "name": "conversation_layout_in_message_menu",
+      "value": "In the message menu"
+    },
+    {
+      "name": "conversation_layout_in_composer",
+      "value": "In the composer"
+    },
+    {
+      "name": "conversation_layout_in_tool_menu",
+      "value": "In the tool menu"
+    },
+    {
+      "name": "conversation_layout_sample_model",
+      "value": "Sample model"
+    },
+    {
+      "name": "conversation_layout_model_hint",
+      "value": "Preview the picker and choose where it appears. This won’t change your model."
+    },
+    {
+      "name": "conversation_layout_full_hint",
+      "value": "Shows the model name and effort level."
+    },
+    {
+      "name": "conversation_layout_compact_hint",
+      "value": "Shows only the Model label."
+    },
+    {
+      "name": "conversation_layout_restore_style",
+      "value": "Restore default style"
+    },
+    {
+      "name": "conversation_layout_model_style",
+      "value": "Model picker style"
+    },
+    {
+      "name": "conversation_layout_model_full",
+      "value": "Full"
+    },
+    {
+      "name": "conversation_layout_model_compact",
+      "value": "Compact"
+    },
+    {
+      "name": "conversation_layout_restore_section",
+      "value": "Restore section defaults"
+    },
+    {
+      "name": "conversation_layout_scope_compact",
+      "value": "Current window: compact. These layouts apply to compact HarmonyOS windows on this Hub."
+    },
+    {
+      "name": "conversation_layout_scope_regular",
+      "value": "Current window: wide. These layouts apply to wide HarmonyOS windows on this Hub."
+    },
+    {
+      "name": "conversation_layout_position_hint",
+      "value": "Choose where this item appears."
+    },
+    {
+      "name": "conversation_layout_in_title",
+      "value": "In the top bar"
+    },
+    {
+      "name": "conversation_layout_in_more",
+      "value": "In More"
+    },
+    {
+      "name": "conversation_layout_hidden",
+      "value": "Hidden"
+    },
+    {
+      "name": "conversation_layout_prompt_shortcuts",
+      "value": "Saved Prompt shortcuts"
+    },
+    {
+      "name": "conversation_layout_prompt_scope",
+      "value": "These shortcuts belong to the current assistant."
+    },
+    {
+      "name": "conversation_layout_no_prompts",
+      "value": "No Saved Prompts yet."
+    },
+    {
+      "name": "conversation_layout_above_draft",
+      "value": "Above the draft"
+    },
+    {
+      "name": "conversation_layout_in_quick_commands",
+      "value": "In Quick Commands"
+    },
+    {
+      "name": "conversation_layout_fill_prompt",
+      "value": "Insert {name} into draft"
+    },
+    {
+      "name": "conversation_layout_title_overflow",
+      "value": "When the top bar is full, extra actions appear in More."
+    },
+    {
+      "name": "conversation_layout_restore",
+      "value": "Restore default"
+    },
+    {
+      "name": "conversation_layout_checking",
+      "value": "Checking layout…"
+    },
+    {
+      "name": "conversation_layout_legacy",
+      "value": "This Hub version only lets you view the layout. Update your Hub to edit it."
+    },
+    {
+      "name": "conversation_layout_offline",
+      "value": "The layout is read-only until your Hub can load it."
+    },
+    {
+      "name": "conversation_layout_conflict",
+      "value": "The layout changed elsewhere. Review the current setting before editing again."
+    },
+    {
+      "name": "conversation_layout_unconfirmed",
+      "value": "We couldn’t confirm the change. Check the current setting before trying again."
+    },
+    {
       "name": "topics_title",
       "value": "What we talked about"
     },

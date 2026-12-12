@@ -4,7 +4,7 @@
 // polling of Settings › Devices › Connect a new device) and asks, on the same screen, whether it is yours (…/confirm | …/reject). With
 // `confirm` it opens straight at that question for a computer already waiting to be confirmed (the main conversation's
 // "Confirm computer"), and offers a new link if that computer is not online.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n";
 import {
   addBody,
@@ -31,12 +31,20 @@ import { clock, secondsLeft } from "../../lib/connect-device";
 import { BUILTIN_MANAGER, useChosenManager, useKnownDefault, useShownManager } from "../../lib/manager-choice";
 import { useRoster } from "../../lib/managers";
 import { useStore } from "../../lib/store";
+import { usePublicUIPlacements } from "../../lib/ui-placements-client";
+import type { UIPlacementVisibility } from "../../lib/ui-placements-wire";
 import { documentPage, visiblePoll } from "../../lib/visible-poll";
 import type { Machine } from "../../lib/types";
-import { Button, copyText, Dialog, Spinner } from "../../ui/atoms";
+import { Button, copyText, Dialog, IconButton, Menu, Spinner, useMenu, type MenuItem } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
+import { NARROW, useMedia } from "../../ui/media-query";
 import { Field, inputClass, Segmented } from "../assistant/parts";
 import { useShownOffline } from "../ManagerParts";
+import {
+  DEVICES_COPY_SETUP,
+  DEVICES_SHARE_SETUP,
+  projectDevicesActions,
+} from "./devices-actions-placements";
 import { SSHSetup } from "./SSHSetup";
 
 const POLL_MS = 3000;
@@ -85,6 +93,12 @@ export function AddComputer({ open, onClose, onSSHAdded, again, confirm }: { ope
   const rosterKnown = Boolean(roster) || Boolean(knownDefault);
   const target = roster ? shownManager : (picked ?? undefined);
   const offline = useShownOffline();
+  const publicPlacements = usePublicUIPlacements();
+  const narrow = useMedia(NARROW);
+  const devicesPlacement = useMemo(
+    () => projectDevicesActions(publicPlacements, narrow ? "compact" : "regular"),
+    [publicPlacements, narrow],
+  );
 
   const reset = () => {
     setCode(null);
@@ -207,6 +221,7 @@ export function AddComputer({ open, onClose, onSSHAdded, again, confirm }: { ope
   const showSSH = canSSH && !busy && !code && !again && !confirm;
   let body: React.ReactNode;
   let footer: React.ReactNode = (
+    /* ui-placement-ok: closes the add-computer dialog */
     <Button tone="quiet" onClick={onClose}>
       {t("machines-addcomputer.close")}
     </Button>
@@ -264,10 +279,12 @@ export function AddComputer({ open, onClose, onSSHAdded, again, confirm }: { ope
     );
     footer = (
       <>
+        {/* ui-placement-ok: cancels the add-computer form */}
         <Button tone="quiet" onClick={onClose}>
           {t("machines-addcomputer.cancel")}
         </Button>
         {/* busy until the roster says whose the computer will be (the first moments after a reload) */}
+        {/* ui-placement-ok: submits the add-computer form */}
         <Button tone="primary" disabled={!trimmed} busy={busy || !rosterKnown} onClick={submit}>
           {t("machines-addcomputer.next")}
         </Button>
@@ -275,7 +292,10 @@ export function AddComputer({ open, onClose, onSSHAdded, again, confirm }: { ope
     );
   } else if (outcome === "confirmed" || stage === "connected") {
     body = <Result icon="check" tone="text-green" title={t("machines-addcomputer.confirmed", { name: shown })} hint={t("machines-addcomputer.confirmed_hint")} />;
-    footer = <Button tone="primary" onClick={onClose}>{t("machines-addcomputer.done")}</Button>;
+    footer = (
+      /* ui-placement-ok: closes the add-computer dialog after confirmation */
+      <Button tone="primary" onClick={onClose}>{t("machines-addcomputer.done")}</Button>
+    );
   } else if (outcome === "rejected" || stage === "gone") {
     body = (
       <Result
@@ -285,7 +305,10 @@ export function AddComputer({ open, onClose, onSSHAdded, again, confirm }: { ope
         hint={t("machines-addcomputer.rejected_hint")}
       />
     );
-    footer = <Button tone="primary" onClick={onClose}>{t("machines-addcomputer.done")}</Button>;
+    footer = (
+      /* ui-placement-ok: closes the add-computer dialog after rejection */
+      <Button tone="primary" onClick={onClose}>{t("machines-addcomputer.done")}</Button>
+    );
   } else if (stage === "joined" && machine) {
     const about = [machine.system?.name || machine.os, machine.hostname].filter(Boolean).join(" · ");
     body = (
@@ -302,9 +325,11 @@ export function AddComputer({ open, onClose, onSSHAdded, again, confirm }: { ope
     );
     footer = (
       <>
+        {/* ui-placement-ok: host-protected pairing rejection inside confirmation dialog */}
         <Button tone="secondary" busy={answering === "reject"} disabled={!!answering} onClick={() => void answer("reject")}>
           {t("machines-addcomputer.reject")}
         </Button>
+        {/* ui-placement-ok: host-protected pairing confirmation inside confirmation dialog */}
         <Button tone="primary" busy={answering === "confirm"} disabled={!!answering} onClick={() => void answer("confirm")}>
           {t("machines-addcomputer.confirm")}
         </Button>
@@ -323,16 +348,16 @@ export function AddComputer({ open, onClose, onSSHAdded, again, confirm }: { ope
     );
     footer = (
       <>
+        {/* ui-placement-ok: closes the offline confirmation dialog */}
         <Button tone="quiet" onClick={onClose}>
           {t("machines-addcomputer.close")}
         </Button>
-        {/* not recognised: remove it here, as the machines page offers */}
+        {/* ui-placement-ok: host-protected removal of an unrecognised computer */}
         <Button tone="secondary" busy={answering === "reject"} disabled={!!answering || busy} onClick={() => void answer("reject")}>
           {t("machines-addcomputer.remove")}
         </Button>
         {canAdd && (
-          // a new link revokes the old pairing: the first choice only for a computer that never connected (one that is
-          // only asleep comes back by itself)
+          /* ui-placement-ok: requests a fresh pairing link for the offline computer */
           <Button tone={machine?.error_code === "never_connected" ? "primary" : "secondary"} busy={busy} disabled={!!answering} onClick={() => void make({ machine: id })}>
             {t("machines-addcomputer.new_link")}
           </Button>
@@ -344,6 +369,7 @@ export function AddComputer({ open, onClose, onSSHAdded, again, confirm }: { ope
       <div className="flex flex-col items-center gap-3 py-8 text-center">
         <p className="text-[13px] text-ink-2">{t("machines-addcomputer.expired")}</p>
         {error && <p role="alert" className="text-[12.5px] text-red">{error}</p>}
+        {/* ui-placement-ok: generates a replacement pairing code after expiry */}
         <Button tone="primary" busy={busy} onClick={() => void make({ machine: id })}>
           {t("machines-addcomputer.new_code")}
         </Button>
@@ -359,7 +385,14 @@ export function AddComputer({ open, onClose, onSSHAdded, again, confirm }: { ope
           // The hub does not know which system a computer that never connected runs: let the user switch.
           <Segmented<ComputerOS> label={t("machines-addcomputer.os")} value={os} onChange={setOS} options={COMPUTER_OSES.map((v) => ({ v, label: t(`machines-addcomputer.os_${v}`) }))} />
         )}
-        <Instructions os={os} code={code} />
+        <Instructions
+          os={os}
+          code={code}
+          copyVis={devicesPlacement.visibility[DEVICES_COPY_SETUP]}
+          shareVis={devicesPlacement.visibility[DEVICES_SHARE_SETUP]}
+          pinnedOrder={devicesPlacement.pinned}
+          moreOrder={devicesPlacement.more}
+        />
         <div className="flex items-center justify-between gap-3 rounded-[10px] bg-field px-3 py-2.5 text-[12.5px] text-ink-2">
           <span className="flex min-w-0 items-center gap-2">
             <Spinner />
@@ -398,7 +431,22 @@ function sshSetupError(error: unknown): string {
 }
 
 /** How to use the link on that system: one line on Linux and Windows, Persona Link on a Mac. */
-function Instructions({ os, code }: { os: ComputerOS; code: ComputerCodeReply }) {
+function Instructions({
+  os,
+  code,
+  copyVis,
+  shareVis,
+  pinnedOrder,
+  moreOrder,
+}: {
+  os: ComputerOS;
+  code: ComputerCodeReply;
+  copyVis: UIPlacementVisibility;
+  shareVis: UIPlacementVisibility;
+  pinnedOrder: readonly string[];
+  moreOrder: readonly string[];
+}) {
+  const macMenu = useMenu();
   if (os === "linux") {
     const { line, installs } = linuxCommand(code);
     return (
@@ -415,7 +463,7 @@ function Instructions({ os, code }: { os: ComputerOS; code: ComputerCodeReply })
             </>
           )}
         </Step>
-        <Command line={line} label={t("machines-addcomputer.copy_command")} />
+        <Command line={line} label={t("machines-addcomputer.copy_command")} copyVis={copyVis} />
         <Step n={2}>{t("machines-addcomputer.linux_step_done")}</Step>
       </Steps>
     );
@@ -425,12 +473,28 @@ function Instructions({ os, code }: { os: ComputerOS; code: ComputerCodeReply })
       <Steps>
         <Step n={1}>{t("machines-addcomputer.windows_step_get")}</Step>
         <Step n={2}>{t("machines-addcomputer.windows_step_run")}</Step>
-        <Command line={windowsCommand(code.pair_url)} label={t("machines-addcomputer.copy_command")} />
+        <Command line={windowsCommand(code.pair_url)} label={t("machines-addcomputer.copy_command")} copyVis={copyVis} />
         <p className="pl-7 text-[11.5px] leading-relaxed text-ink-3">{t("machines-addcomputer.windows_note")}</p>
       </Steps>
     );
   }
   const share = typeof navigator !== "undefined" && typeof navigator.share === "function";
+  const shareAction = () => void navigator.share({ title: t("machines-addcomputer.share_title"), text: code.pair_url }).catch(() => {});
+  const macPinned = pinnedOrder.filter((id) => id === DEVICES_COPY_SETUP || (id === DEVICES_SHARE_SETUP && share));
+  const macMoreItems: MenuItem[] = [];
+  for (const id of moreOrder) {
+    if (id === DEVICES_COPY_SETUP) {
+      macMoreItems.push(
+        // ui-placement-ok: overflow row for projected copy-setup action
+        { key: "copy-setup", label: t("machines-addcomputer.copy_link"), icon: "copy", onSelect: () => void copyText(code.pair_url) },
+      );
+    } else if (id === DEVICES_SHARE_SETUP && share) {
+      macMoreItems.push(
+        // ui-placement-ok: overflow row for projected share-setup action
+        { key: "share-setup", label: t("machines-addcomputer.share_link"), icon: "send", onSelect: shareAction },
+      );
+    }
+  }
   return (
     <Steps>
       <Step n={1}>
@@ -441,16 +505,39 @@ function Instructions({ os, code }: { os: ComputerOS; code: ComputerCodeReply })
         </a>
       </Step>
       <Step n={2}>{t("machines-addcomputer.mac_step_link")}</Step>
-      <div className="flex flex-wrap gap-2 pl-7">
-        <Button icon="copy" onClick={() => void copyText(code.pair_url)}>
-          {t("machines-addcomputer.copy_link")}
-        </Button>
-        {share && (
-          <Button icon="send" onClick={() => void navigator.share({ title: t("machines-addcomputer.share_title"), text: code.pair_url }).catch(() => {})}>
-            {t("machines-addcomputer.share_link")}
-          </Button>
-        )}
-      </div>
+      {(macPinned.length > 0 || macMoreItems.length > 0) && (
+        <div className="flex flex-wrap items-center gap-2 pl-7">
+          {macPinned.map((id) =>
+            id === DEVICES_COPY_SETUP ? (
+              copyVis === "pinned" && (
+                <span key={id} data-ui-placement={DEVICES_COPY_SETUP} className="inline-flex">
+                  {/* ui-placement-ok: projected copy-setup action */}
+                  <Button icon="copy" onClick={() => void copyText(code.pair_url)}>
+                    {t("machines-addcomputer.copy_link")}
+                  </Button>
+                </span>
+              )
+            ) : shareVis === "pinned" && share ? (
+              <span key={id} data-ui-placement={DEVICES_SHARE_SETUP} className="inline-flex">
+                {/* ui-placement-ok: projected share-setup action */}
+                <Button icon="send" onClick={shareAction}>
+                  {t("machines-addcomputer.share_link")}
+                </Button>
+              </span>
+            ) : null,
+          )}
+          {macMoreItems.length > 0 && (
+            <>
+              {/* ui-placement-ok: overflow menu trigger for tucked setup copy/share actions */}
+              <IconButton icon="more" label={t("machines-addcomputer.copy_link")} active={Boolean(macMenu.anchor)} onClick={macMenu.open} />
+              {macMenu.anchor && (
+                /* ui-placement-ok: overflow menu for projected setup copy/share actions */
+                <Menu anchor={macMenu.anchor} onClose={macMenu.close} align="right" items={macMoreItems} />
+              )}
+            </>
+          )}
+        </div>
+      )}
     </Steps>
   );
 }
@@ -469,13 +556,37 @@ function Step({ n, children }: { n: number; children: React.ReactNode }) {
 }
 
 /** A command to paste, whole, with its copy button (it carries the pairing link: no wrapping into a shell's two lines). */
-function Command({ line, label }: { line: string; label: string }) {
+function Command({ line, label, copyVis }: { line: string; label: string; copyVis: UIPlacementVisibility }) {
+  const menu = useMenu();
   return (
     <div className="ml-7 flex items-start gap-2 rounded-[16px] bg-inset p-2 pl-3">
       <code className="min-w-0 flex-1 select-all break-all py-1 font-mono text-[11.5px] leading-relaxed text-ink">{line}</code>
-      <Button icon="copy" onClick={() => void copyText(line)}>
-        {label}
-      </Button>
+      {copyVis === "pinned" && (
+        <span data-ui-placement={DEVICES_COPY_SETUP} className="inline-flex">
+          {/* ui-placement-ok: projected copy-setup command action */}
+          <Button icon="copy" onClick={() => void copyText(line)}>
+            {label}
+          </Button>
+        </span>
+      )}
+      {copyVis === "more" && (
+        <>
+          {/* ui-placement-ok: overflow menu trigger for tucked copy-setup command action */}
+          <IconButton icon="more" label={label} active={Boolean(menu.anchor)} onClick={menu.open} />
+          {menu.anchor && (
+            /* ui-placement-ok: overflow menu for projected copy-setup command action */
+            <Menu
+              anchor={menu.anchor}
+              onClose={menu.close}
+              align="right"
+              items={[
+                // ui-placement-ok: overflow row for projected copy-setup command action
+                { key: "copy-command", label, icon: "copy", onSelect: () => void copyText(line) },
+              ]}
+            />
+          )}
+        </>
+      )}
     </div>
   );
 }
@@ -497,6 +608,7 @@ function TooMany({ machines, removing, onRemove }: { machines: Machine[]; removi
             <span className="shrink-0 text-[11.5px] whitespace-nowrap text-ink-3">
               {neverConnected(m) ? t("machines-addcomputer.never_connected") : m.online ? t("machines-addcomputer.waiting_confirm") : t("machines-addcomputer.offline_short")}
             </span>
+            {/* ui-placement-ok: removes a blocking pending computer from the too-many-pending recovery list */}
             <Button tone="secondary" busy={removing === m.id} disabled={!!removing} onClick={() => onRemove(m)}>
               {t("machines-addcomputer.remove")}
             </Button>
@@ -529,6 +641,7 @@ function Failure({ text, onRetry }: { text: string; onRetry: () => void }) {
   return (
     <div className="flex flex-col items-center gap-3 py-6 text-center">
       <p role="alert" className="text-[13px] text-red">{text}</p>
+      {/* ui-placement-ok: retries failed pairing code request */}
       <Button onClick={onRetry}>{t("machines-addcomputer.retry")}</Button>
     </div>
   );

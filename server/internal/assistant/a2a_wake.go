@@ -145,8 +145,6 @@ func (b *a2aWakeBook) abort(target a2aRef, senderKey string, startedAt time.Time
 	b.book.RefundLastWake(a2aWakeKey(target), startedAt)
 }
 
-func a2aFormatWait(d time.Duration) string { return relaypriority.FormatWaitShort(d) }
-
 func a2aWakeSenderKey(t *a2aTask, request bool) string {
 	if request {
 		return t.Owner

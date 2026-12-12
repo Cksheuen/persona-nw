@@ -124,6 +124,7 @@ func (c *Component) knownGatewaylessLauncher(ctx context.Context, name, machine 
 }
 
 func (c *Component) LauncherQuotaRoutes() {
+	c.launcherQuotasRoute()
 	c.host.Handle("GET /api/v1/launchers/{name}/quota", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 		defer cancel()

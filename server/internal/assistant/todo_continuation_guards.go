@@ -5,8 +5,11 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -208,7 +211,7 @@ func (e handoffBlockerError) Text(l i18n.Lang) string {
 
 // checkContinuationBlockers enforces the unresolved-approval, unknown-agent-state,
 // and non-escalation invariants before a continuation or provider switch may proceed.
-func (s *Service) checkContinuationBlockers(ctx context.Context, todo Todo, targetPermission string, targetReadonly, isProviderSwitch, ownerWritableApproval bool) error {
+func (s *Service) checkContinuationBlockers(ctx context.Context, todo Todo, targetMachine, targetPermission string, targetReadonly, isProviderSwitch, ownerWritableApproval bool) error {
 	for _, a := range todo.Agents {
 		if !a.active() {
 			continue
@@ -231,7 +234,7 @@ func (s *Service) checkContinuationBlockers(ctx context.Context, todo Todo, targ
 		}
 		liveRow, isStopped, listed, listErr := s.todoAgentStopPresenceRow(ctx, a)
 		if listErr != nil {
-			return continuesAgentStateUnknownErr(todo.ID, a.MachineID, a.SessionID, listErr)
+			return continuesAgentStateUnknownErr("assistant-tools.continues_agent_state_unknown", todo.ID, a.MachineID, a.SessionID, listErr)
 		}
 		if !has {
 			if listed {
@@ -243,7 +246,7 @@ func (s *Service) checkContinuationBlockers(ctx context.Context, todo Todo, targ
 		if !isStopped && !listed {
 			if _, ok := s.device(ctx, a.MachineID); ok {
 				if s.probeUnlistedSession(ctx, a.MachineID, a.SessionID, false) != sessionPresenceMissing {
-					return continuesAgentStateUnknownErr(todo.ID, a.MachineID, a.SessionID, nil)
+					return continuesAgentStateUnknownErr("assistant-tools.continues_agent_state_unknown", todo.ID, a.MachineID, a.SessionID, nil)
 				}
 			}
 		}
@@ -257,24 +260,71 @@ func (s *Service) checkContinuationBlockers(ctx context.Context, todo Todo, targ
 	}
 	if isProviderSwitch {
 		if pred, ok := s.todoPredecessor(ctx, todo); ok {
-			return checkContinuationPermission(todo.ID, pred, targetPermission, targetReadonly, ownerWritableApproval)
+			return s.checkContinuationPermission(ctx, todo, pred, targetMachine, targetPermission, targetReadonly, ownerWritableApproval)
 		}
 	}
 	return nil
 }
 
-func checkContinuationPermission(todoID string, pred todoPredecessorInfo, permission string, readonly bool, ownerWritableApproval bool) error {
+func (s *Service) validContinuationDecision(ctx context.Context, todo Todo, pred todoPredecessorInfo, decisionID string, scopeAt time.Time) bool {
+	store := s.todoDB()
+	if store == nil || decisionID == "" || pred.agent.LinkedAt.IsZero() {
+		return false
+	}
+	decisions, err := store.ListTodoDecisions(ctx, todo.ID, false)
+	if err != nil {
+		return false
+	}
+	for _, decision := range decisions {
+		if decision.ID != decisionID || decision.TodoID != todo.ID || !decision.GrantsExecute || decision.Source != db.DecisionCard ||
+			decision.SourceMachine != pred.agent.MachineID || decision.SourceSession != pred.agent.SessionID ||
+			!decision.CreatedAt.After(pred.agent.LinkedAt) || decision.CreatedAt.After(scopeAt) {
+			continue
+		}
+		if stamp, ok := strings.CutPrefix(decision.SourceMessage, askDecisionPrefix); ok {
+			asked, err := time.Parse(time.RFC3339Nano, stamp)
+			return err == nil && asked.After(pred.agent.LinkedAt) && !asked.After(decision.CreatedAt)
+		}
+		return false
+	}
+	return false
+}
+
+func (s *Service) continuationExecuteApproved(ctx context.Context, todo Todo, pred todoPredecessorInfo) bool {
+	if pred.permission() != "plan" || pred.agent.LinkedAt.IsZero() {
+		return false
+	}
+	brief, ok := s.briefOfTodo(todo.ID)
+	if !ok || brief.WorkModeNow != assistantwire.WorkModeExecute {
+		return false
+	}
+	for i := len(brief.Log) - 1; i >= 0; i-- {
+		event := brief.Log[i]
+		if event.Kind != briefEventScope {
+			continue
+		}
+		return event.Todo == todo.ID && event.WorkMode == assistantwire.WorkModeExecute &&
+			event.At.After(pred.agent.LinkedAt) && event.ScopeRevision.Equal(brief.scopeRevision()) &&
+			s.validContinuationDecision(ctx, todo, pred, event.DecisionID, event.At)
+	}
+	return false
+}
+
+func (s *Service) checkContinuationPermission(ctx context.Context, todo Todo, pred todoPredecessorInfo, machine, permission string, readonly, ownerWritableApproval bool) error {
 	source := cmp.Or(pred.permission(), "default")
 	target := strings.TrimSpace(permission)
-	if ownerWritableApproval && pred.planReadonly && !readonly && taskapp.PermissionRank(target, false) > taskapp.PermissionRank(source, true) {
+	if (target == "" && !readonly) || taskapp.PermissionRank(target, readonly) <= taskapp.PermissionRank(source, pred.planReadonly) {
 		return nil
 	}
-	if (target != "" || readonly) && taskapp.PermissionRank(target, readonly) > taskapp.PermissionRank(source, pred.planReadonly) {
-		return handoffBlockerError{
-			code: "permission_escalation",
-			msg: fmt.Sprintf("provider switch cannot raise permissions on to-do %s from %q to %q",
-				todoID, source, cmp.Or(target, "default")),
-		}
+	if machine == pred.agent.MachineID && ownerWritableApproval && pred.planReadonly && !readonly {
+		return nil
 	}
-	return nil
+	if target == "default" && !readonly && s.continuationExecuteApproved(ctx, todo, pred) {
+		return nil
+	}
+	return handoffBlockerError{
+		code: "permission_escalation",
+		msg: fmt.Sprintf("permission_escalation: provider switch cannot raise permissions on to-do %s from %q to %q",
+			todo.ID, source, cmp.Or(target, "default")),
+	}
 }

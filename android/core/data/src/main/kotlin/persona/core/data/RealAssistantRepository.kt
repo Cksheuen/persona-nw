@@ -45,6 +45,7 @@ class RealAssistantRepository(
     private val preferences: HubPreferences? = null,
     /** The hub's pushes: `{"type":"directions"}` (#4352) and a new hello read the direction tree again. */
     events: Flow<ServerEvent> = emptyFlow(),
+    private val conversationHomesEnabled: StateFlow<Boolean> = MutableStateFlow(false),
 ) : AssistantConversations {
     private var base = AssistantSnapshot()
     private val current = MutableStateFlow(AssistantSnapshot())
@@ -61,6 +62,8 @@ class RealAssistantRepository(
     private var restoredScope: String? = null
     private val cached = mutableMapOf<String, AssistantSnapshot>()
     private var refreshVersion = 0L
+    private var nextDirectionRead = 0L
+    private var appliedDirectionRead = 0L
     private val mutationVersions = mutableMapOf<String, Long>()
     private val appliedVersions = mutableMapOf<String, Long>()
     private val labSettingsVersions = mutableMapOf<String, Long>()
@@ -137,37 +140,45 @@ class RealAssistantRepository(
      * all draw this. The hub answers it for the default manager alone; null where it cannot be read (an older hub answers
      * 404), which changes nothing.
      */
-    private suspend fun directionTree(request: Request): DirectionTree? {
+    private suspend fun directionTree(request: Request): DirectionRead? {
         if (request.manager != null) return null
-        return try {
-            directionTreeOf(request.transport.directionsTreeOf(request.manager))
+        val (version, conversationHomes) = lock.withLock { ++nextDirectionRead to conversationHomesEnabled.value }
+        val tree = try {
+            directionTreeOf(request.transport.directionsTreeOf(request.manager, conversationHomes))
+                ?.copy(conversationHomes = conversationHomes)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             null
         }
+        return DirectionRead(version, conversationHomes, tree)
     }
+
+    // A newer direction-only read can finish while a full assistant refresh is still in flight.
+    private fun DirectionRead.canApply() =
+        conversationHomes == conversationHomesEnabled.value && version >= appliedDirectionRead
 
     /**
      * What the drawer shows: the tree's ids in the hub's order, names and the tree itself where it answers. A hub without
      * the tree (an older one answers 404) keeps [held] and takes the leaders answer's names, which have no counts.
      */
     private suspend fun directionsOf(request: Request, held: LeaderInfo): LeaderInfo {
-        directionTree(request)?.let {
+        val read = directionTree(request)
+        read?.tree?.let {
             return LeaderInfo(it.ids, it.names, it, it.leaders.mapNotNull { d ->
                 d.external?.let { external -> d.id to external }
-            }.toMap())
+            }.toMap(), read)
         }
         val leaders = try {
             request.transport.assistantLeadersOf(request.owner)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            return held
+            return held.copy(read = read)
         }
         val names = directionNamesOf(leaders)
         // Null ids select the fresh assistant answer's leader order in refresh; held ids are only for a failed read.
-        return LeaderInfo(null, names.ifEmpty { held.names }, held.tree, directionExternalOf(leaders))
+        return LeaderInfo(null, names.ifEmpty { held.names }, held.tree, directionExternalOf(leaders), read)
     }
 
     private fun noteConversation(id: String, request: Request) {
@@ -250,15 +261,7 @@ class RealAssistantRepository(
             events.collect { event ->
                 when (event) {
                     DirectionsEvent, is Hello -> {
-                        try {
-                            applyDirections()
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            Logger.getLogger(RealAssistantRepository::class.java.name).log(
-                                Level.WARNING, "Directions update failed", e,
-                            )
-                        }
+                        refreshDirections()
                         if (event is Hello) detailRefreshes.trySend(Unit)
                     }
                     is SessionRowEvent -> applyCompleteRow(event.session)
@@ -270,6 +273,14 @@ class RealAssistantRepository(
                     }
                     else -> Unit
                 }
+            }
+        }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            // Startup already reads the persisted mode. Later changes refresh only the tree.
+            var refreshJob: Job? = null
+            conversationHomesEnabled.drop(1).collect {
+                refreshJob?.cancel()
+                refreshJob = launch { refreshDirections() }
             }
         }
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -432,6 +443,16 @@ class RealAssistantRepository(
         }
     }
 
+    private suspend fun refreshDirections() {
+        try {
+            applyDirections()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Logger.getLogger(RealAssistantRepository::class.java.name).log(Level.WARNING, "Directions update failed", e)
+        }
+    }
+
     private suspend fun applyDirections() {
         val request = lock.withLock {
             val transport = connection.current.value ?: return
@@ -441,9 +462,11 @@ class RealAssistantRepository(
             if (restoredScope != request.key || current.value.managerId != request.owner) return
             request
         }
-        val tree = directionTree(request) ?: return
+        val read = directionTree(request) ?: return
+        val tree = read.tree ?: return
         val missing = lock.withLock {
-            if (!selected(request)) return
+            if (!selected(request) || !read.canApply()) return
+            appliedDirectionRead = read.version
             val snapshot = base
             val main = snapshot.mainSession?.sessionId
             val ids = tree.ids.filter { it.isNotEmpty() && it != main }
@@ -452,7 +475,8 @@ class RealAssistantRepository(
                 externalDirections = tree.leaders.mapNotNull { d -> d.external?.let { d.id to it } }.toMap())
             cached[request.key] = next
             publish(next)
-            ids.any { it !in known && tree.direction(it)?.external == null }
+            tree.leaders.any { it.id != main && it.id !in known && it.external == null } ||
+                tree.conversations.any { it.id !in known }
         }
         if (missing) refresh(request)
     }
@@ -766,11 +790,17 @@ class RealAssistantRepository(
                         } else {
                             updateAssistantArchiveConvergence(request.key, fresh.conversations)
                             val newerLabSettings = (labSettingsVersions[request.key] ?: 0L) > version
+                            val directionInfo = if (info.read?.canApply() == false) {
+                                LeaderInfo(base.leaders, base.directionNames, base.directionTree, base.externalDirections)
+                            } else {
+                                info.read?.takeIf { it.tree != null }?.let { appliedDirectionRead = it.version }
+                                info
+                            }
                             val rawSnapshot = fresh.copy(
-                                leaders = info.ids ?: fresh.leaders,
-                                directionNames = info.names,
-                                directionTree = info.tree,
-                                externalDirections = info.external,
+                                leaders = directionInfo.ids ?: fresh.leaders,
+                                directionNames = directionInfo.names,
+                                directionTree = directionInfo.tree,
+                                externalDirections = directionInfo.external,
                                 collaborationRoles = if (newerLabSettings) base.collaborationRoles else fresh.collaborationRoles,
                                 tasksKernel = if (newerLabSettings) base.tasksKernel else fresh.tasksKernel,
                             )
@@ -1044,8 +1074,13 @@ internal fun directionExternalOf(data: JsonObject): Map<String, ExternalDirectio
  * conversation's, which is empty on a hub that has none yet, and it must still carry its tasks.
  */
 internal fun directionTreeOf(data: JsonObject): DirectionTree? {
-    val directions = data["directions"] as? JsonArray ?: return null
-    return DirectionTree(directions.mapNotNull { (it as? JsonObject)?.let(::directionOf) })
+    val rawDirections = data["directions"] as? JsonArray ?: return null
+    val directions = rawDirections.mapNotNull { (it as? JsonObject)?.let(::directionOf) }
+    val reserved = directions.mapTo(HashSet()) { it.id }
+    val conversations = data.array("conversations")
+        .mapNotNull { (it as? JsonObject)?.let(::directionOf) }
+        .filter { !it.secretary && it.external == null && it.id !in reserved }
+    return DirectionTree(directions, conversations)
 }
 
 private fun directionOf(data: JsonObject): Direction? {
@@ -1055,7 +1090,8 @@ private fun directionOf(data: JsonObject): Direction? {
     val counts = data.obj("counts")
     fun count(key: String) = counts?.number(key)?.toInt()?.coerceAtLeast(0) ?: 0
     return Direction(id, data.string("name").trim(), secretary,
-        DirectionCounts(count("working"), count("needs_you"), count("stuck"), count("review"), count("planned")),
+        DirectionCounts(count("working"), count("needs_you"), count("stuck"), count("review"), count("planned"),
+            userCheck = count("user_check")),
         data.array("tasks").mapNotNull { task ->
             (task as? JsonObject)?.let { t ->
                 t.string("id").takeIf { it.isNotEmpty() }?.let { taskId ->
@@ -1067,7 +1103,8 @@ private fun directionOf(data: JsonObject): Direction? {
         // #6626: the hub's; a hub without it (it always sends it, false too) spins on a working task, as before
         running = (data["running"] as? JsonPrimitive)?.booleanOrNull ?: (count("working") > 0),
         external = if (!secretary && data.flag("external"))
-            ExternalDirection(data.string("machine_id"), data.string("session_id")) else null)
+            ExternalDirection(data.string("machine_id"), data.string("session_id")) else null,
+        sessions = data.array("sessions").mapNotNull { (it as? JsonObject)?.let(::directionAgentOf) })
 }
 
 private fun directionAgentOf(data: JsonObject): DirectionAgent? {
@@ -1075,8 +1112,11 @@ private fun directionAgentOf(data: JsonObject): DirectionAgent? {
     val session = data.string("session_id")
     if (machine.isEmpty() || session.isEmpty()) return null
     return DirectionAgent(machine, session, data.string("title"), data.string("agent"), data.string("state"),
-        data.array("children").mapNotNull { (it as? JsonObject)?.let(::directionAgentOf) })
+        data.array("children").mapNotNull { (it as? JsonObject)?.let(::directionAgentOf) },
+        assistant = data.flag("assistant"))
 }
+
+private data class DirectionRead(val version: Long, val conversationHomes: Boolean, val tree: DirectionTree?)
 
 /**
  * The directions to show: their ids in the hub's order (null: not read, keep the ones we have), their names and the tree
@@ -1085,6 +1125,7 @@ private fun directionAgentOf(data: JsonObject): DirectionAgent? {
 private data class LeaderInfo(
     val ids: List<String>? = null, val names: Map<String, String> = emptyMap(),
     val tree: DirectionTree? = null, val external: Map<String, ExternalDirection> = emptyMap(),
+    val read: DirectionRead? = null,
 ) {
     companion object { val EMPTY = LeaderInfo() }
 }

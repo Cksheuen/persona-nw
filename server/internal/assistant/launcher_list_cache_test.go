@@ -8,7 +8,6 @@ import (
 	"errors"
 	"net/http"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -130,76 +129,6 @@ func testLauncherBackgroundRefreshReadsFreshDevices(t *testing.T, cached bool) {
 			t.Fatalf("saved background snapshot = %+v, found = %v, err = %v; want the newly online server's launchers", snapshot, found, err)
 		}
 	})
-}
-
-func TestLauncherListCacheExplicitRefreshBypassesAndBackfills(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		query string
-	}{
-		{name: "assistant refresh=1", query: "purpose=assistant&refresh=1"},
-		{name: "assistant refresh=true", query: "purpose=assistant&refresh=true"},
-		{name: "task refresh=1", query: "purpose=task&refresh=1"},
-		{name: "task refresh=true", query: "purpose=task&refresh=true"},
-		{name: "agent.new refresh=1", query: "purpose=agent.new&refresh=1"},
-		{name: "default refresh=true", query: "refresh=true"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newFakeHub().withMachine()
-			f.zshrc = map[string][]proto.Launcher{
-				"server": {{Name: "v1", Source: "zshrc"}},
-			}
-			s := newTestService(t, f)
-
-			baseQuery, _, _ := strings.Cut(tc.query, "refresh=")
-			baseQuery = strings.TrimSuffix(baseQuery, "&")
-			path := "/api/v1/machines/server/launchers"
-			if baseQuery != "" {
-				path += "?" + baseQuery
-			}
-			refreshPath := "/api/v1/machines/server/launchers?" + tc.query
-
-			// Initial ordinary read populates cache with v1.
-			r := request(s, "GET", path, "")
-			if r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"v1"`) {
-				t.Fatalf("initial %s: %d %s", path, r.Code, r.Body.String())
-			}
-
-			// Node changes to v2; ordinary read still serves cached v1.
-			f.mu.Lock()
-			f.zshrc["server"] = []proto.Launcher{{Name: "v2", Source: "zshrc"}}
-			f.mu.Unlock()
-			r = request(s, "GET", path, "")
-			if r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"v1"`) || strings.Contains(r.Body.String(), `"v2"`) {
-				t.Fatalf("cached read %s: %d %s", path, r.Code, r.Body.String())
-			}
-			if got := countLauncherListRPCs(f, "server"); got != 1 {
-				t.Fatalf("RPCs before refresh = %d, want 1", got)
-			}
-
-			// Explicit refresh bypasses cache, forwards refresh:true, returns v2, and backfills cache.
-			r = request(s, "GET", refreshPath, "")
-			if r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"v2"`) || strings.Contains(r.Body.String(), `"v1"`) {
-				t.Fatalf("refresh %s: %d %s", refreshPath, r.Code, r.Body.String())
-			}
-			if got := countLauncherListRPCs(f, "server"); got != 2 {
-				t.Fatalf("RPCs after refresh = %d, want 2", got)
-			}
-			params := launcherListCalls(f)
-			if len(params) < 2 || params[len(params)-1]["refresh"] != true {
-				t.Fatalf("refresh call params = %v, want refresh:true", params)
-			}
-
-			// Subsequent ordinary read sees backfilled v2 with no new RPC.
-			r = request(s, "GET", path, "")
-			if r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"v2"`) {
-				t.Fatalf("backfilled read %s: %d %s", path, r.Code, r.Body.String())
-			}
-			if got := countLauncherListRPCs(f, "server"); got != 2 {
-				t.Fatalf("RPCs after backfilled read = %d, want 2", got)
-			}
-		})
-	}
 }
 
 type stubConnectedAtDevices struct {

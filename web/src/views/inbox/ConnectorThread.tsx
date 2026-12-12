@@ -3,7 +3,7 @@
 // issue as GitHub's own timeline — with a box to answer in when the thread names its reply action (POST …/thread/reply).
 // A thread that cannot be read (a CI run, a rate limit, a connector without threads) shows what the hub collected
 // about the item instead, with "Open in X". Read-only otherwise: no pages for browsing the source (CLAUDE.md).
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, errorText, isAbort } from "../../lib/api";
 import {
   chatHeadline, checkLabel, githubStateLabel, isChatThread, isGitHubThread, labelColor, loadThread, mediaLine, mediaURL, mergeNewest, mergeOlder,
@@ -27,6 +27,9 @@ import { SignedImg } from "../../ui/SignedImg";
 import { imageAspectRatio, useIntrinsicImageSize } from "../../ui/use-intrinsic-image-size";
 import { LarkInboxContent } from "./LarkInboxContent";
 import { ConnectorReadNotice, ConnectorReplyTarget, conversationFailure, type ConversationFailure } from "./ConnectorReadNotice";
+import { usePublicUIPlacements } from "../../lib/ui-placements-client";
+import { PHONE, useMedia } from "../../lib/viewport";
+import { INBOX_REPLY_QUOTE, projectInboxDetailToolbar } from "./inbox-detail-toolbar-placements";
 
 const OPAQUE_SYSTEM_PROTOCOLS = new Set(["sms:", "mailto:", "tel:"]);
 
@@ -250,6 +253,7 @@ function ConnectorText({ item, problem, onRetry }: { item: InboxItem; problem?: 
         {(c?.url || (c?.reply_to && c.can_reply)) && (
           <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
             {c?.url && (
+              // ui-placement-ok: opens the connector item's external source page
               <Button tone="secondary" icon="external" onClick={() => openLink(c.url!, item.title, item.manager)}>
                 {item.source === "assistant" ? t("inbox-connectorthread.open_chat") : tightCJK(t("inbox-connectorthread.open_in", { name: item.account_name || item.source }))}
               </Button>
@@ -321,16 +325,17 @@ function ThreadComposer({ placeholder, replyTo, onClearReply, onSend, note }: {
     <div className="shrink-0 border-t border-line bg-surface px-3 py-2 sm:px-4">
       <div className="mx-auto max-w-[760px]">
         {replyTo && (
-          <div className="mb-2 flex items-center gap-1.5 rounded-[8px] bg-inset px-3 py-1.5 text-[12px] text-ink-2">
+          <div data-ui-placement={INBOX_REPLY_QUOTE} className="mb-2 flex items-center gap-1.5 rounded-[8px] bg-inset px-3 py-1.5 text-[12px] text-ink-2">
             <Icon name="quote" size={12} className="shrink-0 text-accent-ink" />
             <span className="shrink-0 font-medium text-ink">{t("inbox-connectorthread.quoted_sender", { name: replyTo.mine ? t("inbox-connectorthread.me") : replyTo.sender.name })}</span>
             <span className="min-w-0 flex-1 truncate text-ink-3">{replyTo.text || (replyTo.media?.length ? mediaLine(replyTo.media[0]) : "")}</span>
+            {/* ui-placement-ok: clears the active reply quote in the thread composer */}
             <button type="button" onClick={onClearReply} title={t("inbox-connectorthread.cancel_quote")} aria-label={t("inbox-connectorthread.cancel_quote")} className="shrink-0 rounded p-0.5 text-ink-3 hover:bg-hover hover:text-ink">
               <Icon name="x" size={12} />
             </button>
           </div>
         )}
-        <div className="flex items-end gap-2">
+        <div className="flex items-end gap-2" data-ui-protected="true" data-inbox-reply-delivery>
           <textarea
             ref={ref}
             value={text}
@@ -352,6 +357,7 @@ function ThreadComposer({ placeholder, replyTo, onClearReply, onSend, note }: {
             }}
             className="max-h-[140px] min-h-[36px] flex-1 resize-none rounded-[10px] bg-field px-3 py-1.5 text-[13px] leading-relaxed text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)]"
           />
+          {/* ui-placement-ok: host-protected core thread reply send action (core/inbox.reply-delivery) */}
           <Button tone="accent" icon="send" busy={sending} disabled={!text.trim()} onClick={() => void submit()} className="h-9">
             {t("inbox-connectorthread.send")}
           </Button>
@@ -365,6 +371,7 @@ function ThreadComposer({ placeholder, replyTo, onClearReply, onSend, note }: {
 function OlderButton({ busy, onClick }: { busy: boolean; onClick: () => void }) {
   return (
     <div className="flex justify-center pb-2">
+      {/* ui-placement-ok: pages older thread history in place */}
       <Button tone="quiet" busy={busy} onClick={onClick}>{t("inbox-connectorthread.older")}</Button>
     </div>
   );
@@ -384,6 +391,12 @@ function ChatThread({ id, page, older, readOnly = false, onOlder, onReach, onSen
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const [replyTo, setReplyTo] = useState<ThreadMessage | null>(null);
+  const publicPlacements = usePublicUIPlacements();
+  const phone = useMedia(PHONE);
+  const detailPlacement = useMemo(
+    () => projectInboxDetailToolbar(publicPlacements, phone ? "compact" : "regular"),
+    [publicPlacements, phone],
+  );
   // The message a quote led back to, lit for a moment (n tells a second jump to the same one apart).
   const [flash, setFlash] = useState<{ id: string; n: number } | null>(null);
   const last = page.messages[page.messages.length - 1]?.id;
@@ -431,7 +444,7 @@ function ChatThread({ id, page, older, readOnly = false, onOlder, onReach, onSen
           {!page.messages.length && <p className="py-10 text-center text-[12.5px] text-ink-3">{t("inbox-connectorthread.empty")}</p>}
           {page.messages.map((m, i) => (
             <Bubble key={m.id} id={id} m={m} head={startsGroup(m, page.messages[i - 1])} group={group} lit={flash?.id === m.id}
-              onQuote={m.reply_to?.id ? () => void jump(m.reply_to!.id) : undefined} onReply={!readOnly && page.chat.reply ? () => setReplyTo(m) : undefined} />
+              onQuote={m.reply_to?.id ? () => void jump(m.reply_to!.id) : undefined} onReply={!readOnly && page.chat.reply && detailPlacement.showReplyQuote ? () => setReplyTo(m) : undefined} />
           ))}
         </div>
       </div>
@@ -467,7 +480,9 @@ function Bubble({ id, m, head, group, lit, onQuote, onReply }: {
         {(head || larkCard) && (group || id === "larkcli") && !mine && <span className="mb-0.5 px-1 text-[11.5px] font-medium text-ink-2">{m.sender.name || t("inbox-connectorthread.unknown_sender")}</span>}
         {pictures.map((x, i) => <Picture key={i} id={id} media={x} />)}
         {larkCard ? <div className="w-full min-w-0">
-          {m.reply_to && <button type="button" onClick={onQuote} className="mb-2 block w-full truncate border-l-2 border-line-strong pl-2 text-left text-xs text-ink-3" aria-label={t("inbox-connectorthread.quote_jump", { text: m.reply_to.text || t("inbox-connectorthread.a_message") })}>{m.reply_to.from || m.reply_to.text || t("inbox-connectorthread.a_message")}</button>}
+          {m.reply_to &&
+            // ui-placement-ok: jumps to the quoted message in the thread
+            <button type="button" onClick={onQuote} className="mb-2 block w-full truncate border-l-2 border-line-strong pl-2 text-left text-xs text-ink-3" aria-label={t("inbox-connectorthread.quote_jump", { text: m.reply_to.text || t("inbox-connectorthread.a_message") })}>{m.reply_to.from || m.reply_to.text || t("inbox-connectorthread.a_message")}</button>}
           <LarkInboxContent key={m.id} text={m.text!} markdown />
         </div> : !bare && (
           <div className={cx("rounded-[16px] px-3 py-1.5 text-[13px] leading-relaxed break-words", mine ? "bg-user-bubble text-ink" : "bg-surface text-ink shadow-card", pictures.length > 0 && "mt-1")}>
@@ -475,6 +490,7 @@ function Bubble({ id, m, head, group, lit, onQuote, onReply }: {
               const quote = `${m.reply_to.from ? t("inbox-connectorthread.quoted_sender", { name: m.reply_to.from }) : ""}${m.reply_to.text || t("inbox-connectorthread.a_message")}`;
               const look = "mb-1 block w-full truncate border-l-2 border-line-strong pl-2 text-left text-[12px] text-ink-3";
               return onQuote ? (
+                // ui-placement-ok: jumps to the quoted message in the thread
                 <button type="button" onClick={onQuote} title={t("inbox-connectorthread.quote_jump", { text: quote })} aria-label={t("inbox-connectorthread.quote_jump", { text: quote })}
                   className={cx(look, "rounded-r-[4px] hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent")}>
                   {quote}
@@ -494,7 +510,8 @@ function Bubble({ id, m, head, group, lit, onQuote, onReply }: {
           {clock(m.at)}
           {m.edited && <span>{t("inbox-connectorthread.edited")}</span>}
           {onReply && (
-            <button type="button" onClick={onReply} className="touch-hit flex items-center gap-0.5 whitespace-nowrap rounded text-ink-3 opacity-0 hover:text-ink focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-accent group-hover/msg:opacity-100 group-focus-within/msg:opacity-100 [@media(hover:none)]:opacity-100">
+            // ui-placement-ok: renders projected core/inbox.reply-quote trigger on thread messages
+            <button type="button" data-ui-placement={INBOX_REPLY_QUOTE} onClick={onReply} className="touch-hit flex items-center gap-0.5 whitespace-nowrap rounded text-ink-3 opacity-0 hover:text-ink focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-accent group-hover/msg:opacity-100 group-focus-within/msg:opacity-100 [@media(hover:none)]:opacity-100">
               <Icon name="quote" size={10} />
               {t("inbox-connectorthread.reply")}
             </button>
@@ -533,6 +550,7 @@ function OtherPicture({ id, media }: { id: string; media: ThreadMedia }) {
   if (isImage) {
     return (
       <>
+        {/* ui-placement-ok: opens the thread image in the lightbox viewer */}
         <button
           type="button"
           onClick={() => setViewing(true)}
@@ -613,6 +631,7 @@ function GitHubHeader({ chat, reference }: { chat: ThreadChat; reference: string
         {chat.author && <span className="shrink-0 text-ink-3">{t("inbox-connectorthread.opened_by", { name: chat.author.name })}</span>}
         <span className="flex-1" />
         {chat.url && (
+          // ui-placement-ok: opens the GitHub pull request or issue on GitHub
           <Button tone="quiet" icon="external" onClick={() => openLink(chat.url!, chat.name)} className="h-7 px-2">
             {t("inbox-connectorthread.open_github")}
           </Button>
@@ -664,6 +683,7 @@ function Card({ id, who, at, title, tone, url, children }: {
           <span className="flex-1" />
           {at && <span className="shrink-0 text-[11px] text-ink-3 tabular-nums">{shortTime(at)}</span>}
           {url && (
+            // ui-placement-ok: opens the GitHub timeline comment on GitHub
             <button type="button" onClick={() => openLink(url)} title={t("inbox-connectorthread.open_github")} aria-label={t("inbox-connectorthread.open_github")} className="shrink-0 text-ink-3 hover:text-ink">
               <Icon name="external" size={12} />
             </button>
@@ -738,6 +758,7 @@ function CheckRow({ check, at }: { check: NonNullable<ThreadMessage["check"]>; a
         <span className="min-w-0 truncate text-ink">{check.name}</span>
         <span className={cx("shrink-0", tone)}>{checkLabel(check.state)}</span>
         {check.log && (
+          // ui-placement-ok: expands or collapses the CI check log inline
           <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="shrink-0 whitespace-nowrap text-[11.5px] text-accent-ink hover:underline">
             {open ? t("inbox-connectorthread.hide_log") : t("inbox-connectorthread.show_log")}
           </button>
@@ -745,6 +766,7 @@ function CheckRow({ check, at }: { check: NonNullable<ThreadMessage["check"]>; a
         <span className="flex-1" />
         <span className="shrink-0 text-[11px] text-ink-3 tabular-nums">{shortTime(at)}</span>
         {check.url && (
+          // ui-placement-ok: opens the CI check details on GitHub
           <button type="button" onClick={() => openLink(check.url!)} title={t("inbox-connectorthread.open_github")} aria-label={t("inbox-connectorthread.open_github")} className="shrink-0 text-ink-3 hover:text-ink">
             <Icon name="external" size={12} />
           </button>

@@ -122,6 +122,7 @@ struct InboxDocDetailView: View {
     var item: InboxItem
     @Environment(AppModel.self) private var model
     @Environment(\.feishuOpen) private var feishuOpen
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         let doc = item.doc
@@ -138,7 +139,12 @@ struct InboxDocDetailView: View {
                 .padding(.vertical, Theme.Space.xs)
                 if let doc, let url = URL(string: doc.url) {
                     Button {
-                        feishuOpen?(.doc(url: url.absoluteString, title: item.title, manager: model.linkManager(item.manager)))
+                        let lark = model.larkFeatures
+                        if let feishuOpen, lark.chats || (lark.docsOnly && FeishuLinks.hubReadable(url)) {
+                            feishuOpen(.doc(url: url.absoluteString, title: item.title, manager: model.linkManager(item.manager)))
+                        } else {
+                            openURL(url)
+                        }
                     } label: {
                         Label("Open \(doc.typeName) [Inbox Doc Views 4f91d8]", systemImage: Theme.Icon.openDocument).lineLimit(1)
                     }

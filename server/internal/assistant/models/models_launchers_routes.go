@@ -237,6 +237,23 @@ func (c *Component) LauncherRoutes() {
 		if old != nil && in.Agent == "" && in.Kind != "api" {
 			in.Agent = old.Agent
 		}
+		if old == nil && in.DefaultPermissionMode != nil && c.isCursorLauncher(r.Context(), in.Name) {
+			mode, err := c.SetCursorDefaultPermissionMode(r.Context(), *in.DefaultPermissionMode)
+			if err != nil {
+				apierr.Write(w, http.StatusBadRequest, err)
+				return
+			}
+			views := c.LauncherViewsFrom(r.Context(), c.ZshrcLaunchers(r.Context(), false), stored)
+			for _, v := range views {
+				if v.Name == in.Name {
+					v.DefaultPermissionMode = mode
+					apierr.WriteJSON(w, map[string]any{"launcher": v})
+					return
+				}
+			}
+			apierr.WriteJSON(w, map[string]any{"launcher": LauncherView{Name: in.Name, Agent: "cursor", DefaultPermissionMode: mode}})
+			return
+		}
 		if err := in.Check(); err != nil {
 			apierr.Write(w, http.StatusBadRequest, err)
 			return
@@ -454,12 +471,17 @@ type PickerTier struct {
 // (agy > Claude family > other non-Codex > Codex fallback). Tiers with no candidate the machine has (a direct API
 // provider is in no machine's list) or whose latest check failed are omitted.
 func (s *Component) PickerTiers(ctx context.Context, machine string, launchers []assistantwire.ConfiguredLauncher) (*ModelProfile, []PickerTier) {
+	return s.pickerTiersForPurpose(ctx, machine, launchers, "")
+}
+
+func (s *Component) pickerTiersForPurpose(ctx context.Context, machine string, launchers []assistantwire.ConfiguredLauncher, purpose string) (*ModelProfile, []PickerTier) {
 	p, err := s.ActiveTiers(ctx)
 	if err != nil || p == nil {
 		return nil, nil
 	}
 	hidden := s.HiddenLaunchers(ctx)
 	stored := s.StoredLaunchers(ctx)
+	decl := s.ExecDecl(ctx)
 	agentByLauncher := make(map[string]string, len(launchers))
 	for _, l := range launchers {
 		if l.Name != "" && agentByLauncher[l.Name] == "" {
@@ -489,6 +511,11 @@ func (s *Component) PickerTiers(ctx context.Context, machine string, launchers [
 			}
 			if slices.Contains(hidden, c.Launcher) {
 				if hiddenList, known, usable := s.hiddenLauncherInventory(ctx, machine, c.Launcher); usable { // hidden still runs (#4661)
+					if purpose == PurposeAgent {
+						if fit, _ := s.MainChatFit(context.WithValue(ctx, InboxAssistantFitKey{}, true), machine, c.Launcher); fit != MainChatFits {
+							continue
+						}
+					}
 					agent := s.CandidateAgentLookup(ctx, machine, hiddenList, known)(c.Launcher)
 					matched = append(matched, matchedCandidate{index: i, cand: c, agent: agent})
 					if t.Policy() == CandidatePolicyOrdered || len(list) <= 1 {
@@ -508,13 +535,15 @@ func (s *Component) PickerTiers(ctx context.Context, machine string, launchers [
 			chosen = ordered[0]
 		}
 		resolvedModel, resolvedEffort := s.ResolveConcreteModelAndEffortOn(ctx, machine, bindingForTierCandidate(chosen.cand), true, stored)
+		resolvedEffort = decl.tierDisplayEffort(machine, chosen.cand, resolvedModel, resolvedEffort)
 		var fallbacks []string
 		for i, c := range list {
 			if i == chosen.index {
 				continue
 			}
 			fbModel, fbEffort := s.ResolveConcreteModelAndEffortOn(ctx, machine, bindingForTierCandidate(c), true, stored)
-			if label := formatResolvedCandidateSummary(c, fbModel, fbEffort); label != "" {
+			c.Effort = decl.tierDisplayEffort(machine, c, fbModel, fbEffort)
+			if label := formatResolvedCandidateSummary(c, fbModel, c.Effort); label != "" {
 				fallbacks = append(fallbacks, label)
 			}
 		}
@@ -523,7 +552,7 @@ func (s *Component) PickerTiers(ctx context.Context, machine string, launchers [
 			Name:           name,
 			Candidate:      chosen.index,
 			ResolvedModel:  cmp.Or(resolvedModel, chosen.cand.Model),
-			ResolvedEffort: cmp.Or(resolvedEffort, chosen.cand.Effort),
+			ResolvedEffort: resolvedEffort,
 			FallbackModels: fallbacks,
 		})
 	}
@@ -600,6 +629,18 @@ func (c *Component) MachineLauncherRoutes() {
 					unavailable = c.mainChatUnavailable(ctx, mid, all, list, c.host.RequestLang(r))
 				}
 			}
+		case PurposeAgent:
+			callCtx := ctx
+			if refresh {
+				callCtx = WithLauncherRefresh(ctx)
+			}
+			all, err = c.PickerLaunchersOn(callCtx, mid, "")
+			if err == nil {
+				list, err = c.inboxLaunchersOf(ctx, mid, all)
+				if err == nil {
+					unavailable = c.purposeUnavailable(ctx, mid, PurposeAgent, all, list, c.host.RequestLang(r))
+				}
+			}
 		default:
 			callCtx := ctx
 			if refresh {
@@ -669,24 +710,27 @@ func (c *Component) MachineLauncherRoutes() {
 		if unavailable != nil {
 			out["unavailable"] = unavailable
 		}
-		if purpose == "" || purpose == "agent.new" {
-			// where a start that keeps the default opens, when the computer starts New Agents as Orca chats (#17650)
-			if opens := c.host.OrcaChatDefault(ctx, d, def, r.URL.Query().Get("host")); opens != nil {
-				out["default_opens"] = opens
+		if purpose == "" || purpose == "agent.new" || purpose == PurposeAgent {
+			if purpose == "" || purpose == "agent.new" {
+				// where a start that keeps the default opens, when the computer starts New Agents as Orca chats (#17650)
+				if opens := c.orcaChatDefault(ctx, d, def, r.URL.Query().Get("host")); opens != nil {
+					out["default_opens"] = opens
+				}
 			}
 			usable := make([]assistantwire.ConfiguredLauncher, 0, len(shown))
 			for _, l := range shown {
 				usable = append(usable, l.ConfiguredLauncher)
 			}
-			if p, tiers := c.PickerTiers(ctx, mid, usable); len(tiers) > 0 {
+			if p, tiers := c.pickerTiersForPurpose(ctx, mid, usable, purpose); len(tiers) > 0 {
 				out["tiers"], out["tiers_profile"] = tiers, map[string]string{"id": p.ID, "name": p.Name}
 			}
 		}
-		if purpose == "" || purpose == "agent.new" || purpose == "assistant" || purpose == PurposeSupervise {
+		if purpose == "" || purpose == "agent.new" || purpose == "assistant" || purpose == PurposeSupervise || purpose == PurposeAgent {
 			// The launchers whose latest check failed, and the providers left out here for their
 			// own-service rule (#8109), as the main chat's has them: listed off, with why
 			lang := c.host.RequestLang(r)
-			skipped := append(unavailable, UnhealthyUnavailable(lang, textfmt.FirstNonEmpty(d.Name, mid), left)...)
+			skipped := slices.Clone(unavailable)
+			skipped = append(skipped, UnhealthyUnavailable(lang, textfmt.FirstNonEmpty(d.Name, mid), left)...)
 			if purpose == "" || purpose == "agent.new" {
 				skipped = append(skipped, c.ownServiceSkipped(ctx, mid, list, lang)...)
 			}
@@ -947,6 +991,8 @@ func (c *Component) populateDefaultPermissionModes(ctx context.Context, mid stri
 		switch agent {
 		case "agy":
 			shown[i].DefaultPermissionMode = proto.ModeBypass
+		case "cursor":
+			shown[i].DefaultPermissionMode = c.CursorDefaultPermissionMode(ctx)
 		case "codex", "traex":
 			shown[i].DefaultPermissionMode = proto.ModeDefault
 		}

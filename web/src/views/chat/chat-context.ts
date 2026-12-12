@@ -29,6 +29,8 @@ export interface ChatContextValue {
   /** Conversation identity; both styles share the collapsed work-line default (#2602). */
   lineStyle?: WorkLineStyle;
   collaborationRoles?: boolean;
+  /** The Assistant whose role settings apply to this conversation. */
+  manager?: string;
   /** What runs the chat's subagents, as its agent is called ("Claude Code", "Codex", a Paseo provider's label, #8142);
    *  unset: Claude Code. */
   harness?: string;

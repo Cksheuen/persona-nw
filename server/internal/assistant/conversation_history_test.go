@@ -795,8 +795,8 @@ func TestHistoryRememberPersistsWhenCallerContextNearlyExpired(t *testing.T) {
 	callerCtx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
 	defer cancel()
 
-	if err := s.historyRemember(callerCtx, st, "server", "main-chat", nil, historyParams{SessionID: "main-chat"}, page, 7); err != nil {
-		t.Fatalf("historyRemember failed under short caller deadline: %v", err)
+	if err := s.durableHistory().Remember(callerCtx, st, "server", "main-chat", nil, historyParams{SessionID: "main-chat"}, page, 7); err != nil {
+		t.Fatalf("Remember failed under short caller deadline: %v", err)
 	}
 	if !errors.Is(callerCtx.Err(), context.DeadlineExceeded) {
 		t.Fatalf("expected caller context to have expired during the 40ms upgrade, got %v", callerCtx.Err())
@@ -828,7 +828,7 @@ func TestHistoryRememberHonorsServiceShutdown(t *testing.T) {
 		FromSeq: &fromSeq,
 		ToSeq:   &toSeq,
 	}
-	err := s.historyRemember(t.Context(), st, "server", "main-chat", nil, historyParams{SessionID: "main-chat"}, page, 1)
+	err := s.durableHistory().Remember(t.Context(), st, "server", "main-chat", nil, historyParams{SessionID: "main-chat"}, page, 1)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled when service runCtx is canceled, got %v", err)
 	}
@@ -1216,7 +1216,7 @@ func TestHistoryGenerationProbeDoesNotReturnAnIncrementalPage(t *testing.T) {
 
 	end := 1
 	page := historyPage{History: "h1", ToSeq: &end, Items: []proto.Item{{ID: "first", Seq: 1, Text: "preview", FullSize: 19}}}
-	if err := s.historyRemember(t.Context(), st, "server", agyHistoryTestSession, nil, historyParams{}, page, 100); err != nil {
+	if err := s.durableHistory().Remember(t.Context(), st, "server", agyHistoryTestSession, nil, historyParams{}, page, 100); err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("generation probe: %d bytes in %d responses", probeBytes, probes)
@@ -1256,7 +1256,7 @@ func TestAgyHistoryGenerationProbeKeepsLegacyFallback(t *testing.T) {
 				}
 				return nil, fmt.Errorf("unexpected probe: %s", raw)
 			})
-			generation, err := s.historyGeneration(t.Context(), "server", agyHistoryTestSession, 7)
+			generation, err := s.durableHistory().Generation(t.Context(), "server", agyHistoryTestSession, 7)
 			if err != nil || generation != "replacement" || older != 1 || after != 1 {
 				t.Fatalf("generation %q error %v, older %d after %d", generation, err, older, after)
 			}

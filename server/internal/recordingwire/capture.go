@@ -54,6 +54,10 @@ func (v CaptureChatID) String() string { return string(v) }
 // store pagination state, live card message identity, and recover active captures across restarts.
 // Apps do not read it, so its changes raise no live-view revision.
 type MeetingCapture struct {
+	// Participants is who the meeting platform says joined, by name: meeting rooms, the bot and people only called
+	// are left out; empty when it said nothing. The minutes list them as the attendees (#28751).
+	Participants []string `json:"participants,omitempty"`
+
 	Kind          CaptureKind      `json:"kind"`
 	MeetingID     CaptureMeetingID `json:"meeting_id,omitempty"`
 	MeetingNo     string           `json:"meeting_no,omitempty"`
@@ -266,9 +270,30 @@ type Capture interface {
 	// capture kind matches kind. Returning true indicates the capture provider delivered the minutes
 	// (for example, by updating its live card in place) and suppresses the legacy generic Feishu push.
 	RegisterMinutesHandler(kind CaptureKind, fn func(context.Context, Recording, Minutes) bool)
+	// RegisterDocReader registers a read-only cloud document reader for capture kind so a live meeting room
+	// can open shared document URLs on demand without importing platform-specific capture modules.
+	RegisterDocReader(kind CaptureKind, fn CaptureDocReader)
 	// UpsertArtifact persists or updates a shared meeting artifact (magic-share document or chat media/link)
 	// on recording id, deduplicated across retries and restart recovery.
 	UpsertArtifact(ctx context.Context, id string, in ArtifactUpsert) (Artifact, bool, error)
 	// Artifacts returns the shared artifacts already stored on recording id (used on restart recovery).
 	Artifacts(ctx context.Context, id string) ([]Artifact, error)
 }
+
+// CaptureDoc is the read-only text of a cloud document fetched by a capture module for a live meeting room.
+// UsedOwnerToken is true when the document was fetched through the owner's read-only user grant fallback
+// rather than the bot's own identity, so callers apply outward sensitivity filtering.
+type CaptureDoc struct {
+	Title            string
+	URL              string
+	Content          string
+	UnreadableReason string
+	UsedOwnerToken   bool
+}
+
+// CaptureDocReader reads a cloud document URL in read-only mode on behalf of a capture kind.
+// ok is false when rawURL is not recognized as a document URL for that capture kind.
+// When allowOwnerFallback is true (the URL matches a document or link captured in this meeting), the reader
+// may fall back to the owner's read-only user grant if the bot lacks access. When false, only the bot's own
+// identity is used.
+type CaptureDocReader func(ctx context.Context, rawURL string, allowOwnerFallback bool) (doc CaptureDoc, ok bool, err error)

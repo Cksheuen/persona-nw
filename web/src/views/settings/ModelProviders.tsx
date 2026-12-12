@@ -3,6 +3,7 @@ import { formatTokens } from "../../lib/tokens";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { api, enc, errorText } from "../../lib/api";
 import { agentName, isTraeCli } from "../../lib/agent-kind";
+import { modeTitle } from "../../lib/session-actions";
 import { useStore } from "../../lib/store";
 import { Button, cx, Dialog, EASE, IconButton, Loading, Menu, Spinner, toast, useMenu } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
@@ -22,6 +23,7 @@ import { ProviderLinkCopy } from "./ProviderLinkCopy";
 import { builtinRows, loadLaunchers, rcFilesOf, rcGroups, syncStateText, type LauncherSync } from "../../lib/launcher-list";
 import { lazyDialog, lazyOverlay, useOpened } from "../LazyOverlay";
 import { lazyPage } from "../../lib/lazy-page";
+import { AgyProfilesSection } from "../machines/AgyProfilesSection";
 import { formatDate, formatList, t } from "../../i18n";
 
 // ── types (docs/integrations/launchers.md) ───────────────────────────
@@ -57,6 +59,8 @@ interface LauncherView extends ProviderView {
   stale?: string[];
   /** builtin: Claude Code's version per machine. */
   versions?: Record<string, string>;
+  /** Cursor launcher: default permission mode for new sessions (default: bypassPermissions). */
+  default_permission_mode?: string;
   definitions?: Record<string, string>;
   details?: Record<string, LauncherDetail>;
 }
@@ -324,6 +328,7 @@ export function LauncherDetailDialog({ name, onClose, onChanged, onEdit, onCopyL
   const [showDef, setShowDef] = useState(false);
   const [refreshingModels, setRefreshingModels] = useState(false);
   const [modelRefreshFailed, setModelRefreshFailed] = useState(false);
+  const [savingDefaultMode, setSavingDefaultMode] = useState(false);
   const modelRefresh = useRef<AbortController | null>(null);
   const mname = (id: string) => machines.find((m) => m.id === id)?.name ?? id;
   // extensions draw a section here (docs/extensions/extensions.md "Declarative UI" launcher_section)
@@ -342,6 +347,7 @@ export function LauncherDetailDialog({ name, onClose, onChanged, onEdit, onCopyL
     setShowDef(false);
     setRefreshingModels(false);
     setModelRefreshFailed(false);
+    setSavingDefaultMode(false);
     more.close();
     if (!name) return;
     let live = true;
@@ -375,6 +381,27 @@ export function LauncherDetailDialog({ name, onClose, onChanged, onEdit, onCopyL
         modelRefresh.current = null;
         setRefreshingModels(false);
       }
+    }
+  };
+
+  const saveCursorDefaultMode = async (next: string) => {
+    if (!l || savingDefaultMode) return;
+    const asked = l.name;
+    setSavingDefaultMode(true);
+    setError("");
+    try {
+      const { launcher } = await api<{ launcher: LauncherView }>(enLauncher(l.name), {
+        method: "PUT",
+        json: { default_permission_mode: next },
+      });
+      if (shown.current !== asked) return;
+      setL((prev) => (prev ? { ...prev, ...launcher, default_permission_mode: launcher.default_permission_mode ?? next } : launcher));
+      toast(t("settings.cursor_default_permission_mode_saved"));
+      onChanged();
+    } catch (e) {
+      if (shown.current === asked) setError(errorText(e));
+    } finally {
+      if (shown.current === asked) setSavingDefaultMode(false);
     }
   };
 
@@ -507,6 +534,30 @@ export function LauncherDetailDialog({ name, onClose, onChanged, onEdit, onCopyL
             {l.hidden && <Pill>{t("settings.hidden")}</Pill>}
           </div>
 
+          {l.agent === "cursor" && (
+            <KV title={t("settings.cursor_default_permission_mode_title")}>
+              <div className="flex flex-wrap items-center justify-between gap-2 py-1.5">
+                <label htmlFor="cursor-default-permission-mode" className="text-submeta text-ink-2">
+                  {t("settings.cursor_default_permission_mode_label")}
+                </label>
+                <select
+                  id="cursor-default-permission-mode"
+                  value={l.default_permission_mode ?? "bypassPermissions"}
+                  disabled={savingDefaultMode}
+                  onChange={(e) => void saveCursorDefaultMode(e.target.value)}
+                  className="rounded-control border border-hairline bg-surface px-2.5 py-1.5 text-submeta text-ink"
+                >
+                  {(["bypassPermissions", "acceptEdits", "plan", "default"] as const).map((m) => (
+                    <option key={m} value={m}>{modeTitle(m)}</option>
+                  ))}
+                </select>
+              </div>
+              <p className="pb-1.5 text-label leading-relaxed text-ink-3">
+                {t("settings.cursor_default_permission_mode_hint")}
+              </p>
+            </KV>
+          )}
+
           {l.model_sync && (
             <KV title={t("settings.model_list")}>
               <div className="flex flex-wrap items-center justify-between gap-2 py-1.5">
@@ -623,9 +674,32 @@ export function LauncherDetailDialog({ name, onClose, onChanged, onEdit, onCopyL
                 ))}
             </div>
           )}
+          {l.name === "agy" && !managedProvider(l.source) && testOn.length > 0 && (
+            <AgyProfilesOnMachine machines={testOn} machineName={mname} />
+          )}
         </div>
       )}
     </Dialog>
+  );
+}
+
+function AgyProfilesOnMachine({ machines, machineName }: { machines: string[]; machineName: (id: string) => string }) {
+  const [selected, setSelected] = useState("");
+  const machine = machines.includes(selected) ? selected : machines[0];
+  return (
+    <div>
+      {machines.length > 1 && (
+        <label className="flex items-center justify-between gap-2 px-1 py-2 text-submeta text-ink-2">
+          {t("machines.computer_label")}
+          <select value={machine} onChange={(event) => setSelected(event.target.value)} className="rounded-control bg-inset px-2 py-1">
+            {machines.map((id) => <option value={id} key={id}>{machineName(id)}</option>)}
+          </select>
+        </label>
+      )}
+      <AgyProfilesSection key={machine} mid={machine} heading={
+        <h3 id="agy-profiles-heading" className="mb-2 text-sm font-medium text-ink">{t("machines-machinedetail.agy_profiles")}</h3>
+      } />
+    </div>
   );
 }
 

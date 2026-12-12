@@ -15,3 +15,17 @@ test "marking an entry done removes it" {
     expectCall("hub.post", args: ["/api/v1/inbox/m1/done", ["done": true]], count: 1)
     expect(!element("item-m1").exists)
 }
+
+test "history can move to More or be hidden while the Inbox stays usable" {
+    handle("appear")
+    advance(20)
+    expect(element("history").exists)
+    set(layout: ["history": "more"])
+    expect(!element("history").exists && element("inbox-more").exists)
+    tap("inbox-more")
+    tap("history")
+    expectCall("app.openWeb", args: ["/inbox?view=history"], count: 1)
+    set(layout: ["history": "hidden"])
+    expect(!element("history").exists && !element("inbox-more").exists)
+    expect(element("done-m1").exists)
+}

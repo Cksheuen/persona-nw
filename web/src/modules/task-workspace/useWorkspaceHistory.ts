@@ -38,7 +38,10 @@ export interface WorkspaceHistoryFeed {
   retry: () => void;
 }
 
+type FeedErrorSource = "initial" | "more" | null;
+
 interface FeedState {
+  scopeKey: string;
   filterKey: string;
   items: WorkspaceHistoryItem[];
   totalCount: number | null;
@@ -46,17 +49,22 @@ interface FeedState {
   loading: boolean;
   loadingMore: boolean;
   error: unknown;
+  errorSource: FeedErrorSource;
   fallback404: boolean;
 }
 
+const EMPTY_ITEMS: WorkspaceHistoryItem[] = [];
+
 const INITIAL_STATE: FeedState = {
+  scopeKey: "",
   filterKey: "",
-  items: [],
+  items: EMPTY_ITEMS,
   totalCount: null,
   nextCursor: undefined,
   loading: false,
   loadingMore: false,
   error: null,
+  errorSource: null,
   fallback404: false,
 };
 
@@ -93,11 +101,14 @@ export function useWorkspaceHistoryFeed({
     setState(INITIAL_STATE);
   }, [scopeKey]);
 
-  // Abort any in-flight pagination call on unmount or when disabled.
+  // Abort any in-flight pagination call on unmount or when disabled, clearing stale spinner flags.
   useEffect(() => {
     if (!enabled) {
       loadMoreAbortRef.current?.abort();
       loadMoreAbortRef.current = null;
+      setState((prev) =>
+        prev.loading || prev.loadingMore ? { ...prev, loading: false, loadingMore: false } : prev,
+      );
     }
     return () => {
       loadMoreAbortRef.current?.abort();
@@ -116,19 +127,22 @@ export function useWorkspaceHistoryFeed({
     const repoList = repositoriesKey ? repositoriesKey.split("\u0000") : undefined;
 
     setState((prev) => {
+      const sameScope = prev.scopeKey === scopeKey;
       const sameFilter = prev.filterKey === filterKey;
       // Clear stale items immediately when switching direction/repo/search so previous direction rows never flash.
       // Keep `fallback404` sticky within the same (owner, manager) scope until a 200 response clears it so
       // fallback title hydration is not aborted and re-fetched across filter changes on older hubs.
       return {
+        scopeKey,
         filterKey,
-        items: sameFilter ? prev.items : [],
+        items: sameFilter ? prev.items : EMPTY_ITEMS,
         totalCount: sameFilter ? prev.totalCount : null,
         nextCursor: sameFilter ? prev.nextCursor : undefined,
         loading: true,
         loadingMore: false,
         error: null,
-        fallback404: prev.fallback404,
+        errorSource: null,
+        fallback404: sameScope ? prev.fallback404 : false,
       };
     });
 
@@ -145,6 +159,7 @@ export function useWorkspaceHistoryFeed({
       .then((page) => {
         if (ac.signal.aborted || credentialOwner() !== owner || activeFilterRef.current !== filterKey) return;
         setState({
+          scopeKey,
           filterKey,
           items: page.items,
           totalCount: page.total_count,
@@ -152,6 +167,7 @@ export function useWorkspaceHistoryFeed({
           loading: false,
           loadingMore: false,
           error: null,
+          errorSource: null,
           fallback404: false,
         });
       })
@@ -161,32 +177,45 @@ export function useWorkspaceHistoryFeed({
         }
         if (isWorkspaceModuleUnavailableError(err)) {
           setState({
+            scopeKey,
             filterKey,
-            items: [],
+            items: EMPTY_ITEMS,
             totalCount: null,
             nextCursor: undefined,
             loading: false,
             loadingMore: false,
             error: null,
+            errorSource: null,
             fallback404: true,
           });
           return;
         }
         setState((prev) => ({
           ...prev,
+          scopeKey,
           filterKey,
           loading: false,
           loadingMore: false,
           error: err,
+          errorSource: "initial",
         }));
       });
 
     return () => ac.abort();
-  }, [enabled, filterKey, status, normalizedDirection, repositoriesKey, normalizedQ, manager, owner, refreshKey, retryTick, pageSize]);
+  }, [enabled, scopeKey, filterKey, status, normalizedDirection, repositoriesKey, normalizedQ, manager, owner, refreshKey, retryTick, pageSize]);
 
   const loadMore = useCallback(() => {
     const cur = stateRef.current;
-    if (!enabled || cur.loading || cur.loadingMore || cur.fallback404 || !cur.nextCursor) return;
+    if (
+      !enabled ||
+      cur.filterKey !== filterKey ||
+      cur.loading ||
+      cur.loadingMore ||
+      cur.fallback404 ||
+      !cur.nextCursor
+    ) {
+      return;
+    }
 
     const cursor = cur.nextCursor;
     const expectedFilter = activeFilterRef.current;
@@ -196,7 +225,11 @@ export function useWorkspaceHistoryFeed({
     const ac = new AbortController();
     loadMoreAbortRef.current = ac;
 
-    setState((prev) => ({ ...prev, loadingMore: true, error: null }));
+    setState((prev) =>
+      prev.filterKey === expectedFilter
+        ? { ...prev, loadingMore: true, error: null, errorSource: null }
+        : prev,
+    );
 
     fetchWorkspaceHistory({
       manager,
@@ -212,45 +245,58 @@ export function useWorkspaceHistoryFeed({
       .then((page) => {
         if (ac.signal.aborted || credentialOwner() !== owner || activeFilterRef.current !== expectedFilter) return;
         loadMoreAbortRef.current = null;
-        setState((prev) => ({
-          ...prev,
-          items: mergeWorkspaceHistoryItems(prev.items, page.items),
-          totalCount: page.total_count,
-          nextCursor: page.next_cursor,
-          loadingMore: false,
-          error: null,
-        }));
+        setState((prev) =>
+          prev.filterKey === expectedFilter
+            ? {
+                ...prev,
+                items: mergeWorkspaceHistoryItems(prev.items, page.items),
+                totalCount: page.total_count,
+                nextCursor: page.next_cursor,
+                loadingMore: false,
+                error: null,
+                errorSource: null,
+              }
+            : prev,
+        );
       })
       .catch((err) => {
         if (ac.signal.aborted || isAbortLikeError(err) || credentialOwner() !== owner || activeFilterRef.current !== expectedFilter) {
           return;
         }
         loadMoreAbortRef.current = null;
-        setState((prev) => ({
-          ...prev,
-          loadingMore: false,
-          error: err,
-        }));
+        setState((prev) =>
+          prev.filterKey === expectedFilter
+            ? {
+                ...prev,
+                loadingMore: false,
+                error: err,
+                errorSource: "more",
+              }
+            : prev,
+        );
       });
-  }, [enabled, status, normalizedDirection, repositoriesKey, normalizedQ, manager, owner, pageSize]);
+  }, [enabled, filterKey, status, normalizedDirection, repositoriesKey, normalizedQ, manager, owner, pageSize]);
 
   const retry = useCallback(() => {
     const cur = stateRef.current;
-    if (cur.items.length > 0 && cur.nextCursor) {
+    if (cur.filterKey === filterKey && cur.errorSource === "more" && cur.items.length > 0 && cur.nextCursor) {
       loadMore();
       return;
     }
     setRetryTick((n) => n + 1);
-  }, [loadMore]);
+  }, [filterKey, loadMore]);
+
+  const sameScope = state.scopeKey === scopeKey;
+  const sameFilter = state.filterKey === filterKey;
 
   return {
-    items: state.items,
-    totalCount: state.totalCount,
-    nextCursor: state.nextCursor,
-    loading: state.loading,
-    loadingMore: state.loadingMore,
-    error: state.error,
-    fallback404: state.fallback404,
+    items: sameFilter ? state.items : EMPTY_ITEMS,
+    totalCount: sameFilter ? state.totalCount : null,
+    nextCursor: sameFilter ? state.nextCursor : undefined,
+    loading: sameFilter ? state.loading : false,
+    loadingMore: sameFilter ? state.loadingMore : false,
+    error: sameFilter ? state.error : null,
+    fallback404: sameScope ? state.fallback404 : false,
     loadMore,
     retry,
   };

@@ -429,6 +429,63 @@ class AssistantSwitchIsolationTest {
         assertEquals(listOf("new-conversation"), repository.assistant.value.leaders)
     }
 
+    @Test fun conversationHomesToggleRefreshesTheTreeAndRejectsLateOptInReads() = runTest {
+        val events = MutableSharedFlow<persona.core.contracts.ServerEvent>()
+        val enabled = MutableStateFlow(false)
+        val delayedTree = CompletableDeferred<JsonObject>()
+        val transport = Transport().apply {
+            read = { manager -> buildJsonObject {
+                config(manager).forEach { (key, value) -> put(key, value) }
+                put("conversations", buildJsonArray {
+                    add(session(manager, "assistant-main"))
+                    add(session(manager, "chat"))
+                })
+            } }
+            treeForMode = { conversationHomeTree(it) }
+        }
+        val repository = RealAssistantRepository(Connection(transport), Sessions(), backgroundScope,
+            events = events, conversationHomesEnabled = enabled)
+        runCurrent()
+        assertEquals(listOf(false), transport.treeModes)
+        assertEquals(listOf("task"), repository.assistant.value.directionTree?.secretary?.tasks?.map { it.id })
+
+        enabled.value = true
+        runCurrent()
+        assertEquals(listOf(false, true), transport.treeModes)
+        assertTrue(repository.assistant.value.directionTree?.conversationHomes == true)
+        assertEquals(listOf("task"), repository.assistant.value.directionTree?.conversation("chat")?.tasks?.map { it.id })
+        assertTrue(repository.assistant.value.directionTree?.secretary?.tasks.orEmpty().isEmpty())
+        assertEquals(1, transport.readOwners.size)
+
+        transport.treeForMode = { if (it) delayedTree.await() else conversationHomeTree(false) }
+        events.emit(DirectionsEvent)
+        runCurrent()
+        assertEquals(listOf(false, true, true), transport.treeModes)
+
+        enabled.value = false
+        runCurrent()
+        val legacy = repository.assistant.value.directionTree
+        assertEquals(listOf(false, true, true, false), transport.treeModes)
+        assertFalse(legacy!!.conversationHomes)
+        assertTrue(legacy.conversations.isEmpty())
+        assertEquals(listOf("task"), legacy.secretary?.tasks?.map { it.id })
+        delayedTree.complete(conversationHomeTree(true))
+        runCurrent()
+        assertEquals(legacy, repository.assistant.value.directionTree)
+    }
+
+    @Test fun anAlreadyEnabledSettingUsesOptInOnTheFirstReadAndToleratesLegacyHomes() = runTest {
+        val transport = Transport().apply { treeForMode = { conversationHomeTree(false) } }
+        val repository = RealAssistantRepository(Connection(transport), Sessions(), backgroundScope,
+            conversationHomesEnabled = MutableStateFlow(true))
+        runCurrent()
+        assertEquals(listOf(true), transport.treeModes)
+        val tree = repository.assistant.value.directionTree!!
+        assertTrue(tree.conversationHomes)
+        assertTrue(tree.conversations.isEmpty())
+        assertEquals(listOf("task"), tree.secretary?.tasks?.map { it.id })
+    }
+
     private class Connection(transport: InboxAssistantTransport) : InboxAssistantConnection {
         override val current = MutableStateFlow<InboxAssistantTransport?>(transport)
     }
@@ -441,6 +498,8 @@ class AssistantSwitchIsolationTest {
         override val scope = "scope"
         var read: suspend (String?) -> JsonObject = { config(it, recentTaskChats = recentTaskChats) }
         var tree: suspend (String?) -> JsonObject = { throw UnsupportedOperationException("Direction tree unavailable") }
+        var treeForMode: (suspend (Boolean) -> JsonObject)? = null
+        val treeModes = mutableListOf<Boolean>()
         var leaders: suspend (String?) -> JsonObject = { buildJsonObject { } }
         var recentTaskChats: Boolean? = null
         val creates = mutableListOf<String?>()
@@ -451,7 +510,10 @@ class AssistantSwitchIsolationTest {
             return read(manager?.takeUnless { it == "assistant" })
         }
         override suspend fun assistant() = read(null)
-        override suspend fun directionsTreeOf(manager: String?) = tree(manager)
+        override suspend fun directionsTreeOf(manager: String?, conversationHomes: Boolean): JsonObject {
+            treeModes += conversationHomes
+            return treeForMode?.invoke(conversationHomes) ?: tree(manager)
+        }
         override suspend fun assistantLeadersOf(manager: String?) = leaders(manager)
         override suspend fun createConversationOf(manager: String?, main: Boolean, launcher: String?): JsonObject {
             createOwners += manager
@@ -469,6 +531,12 @@ class AssistantSwitchIsolationTest {
         override suspend fun media(ref: String): ByteArray = error("unused")
     }
     companion object {
+        private fun conversationHomeTree(unified: Boolean): JsonObject = Json.parseToJsonElement(
+            if (unified) """{"directions":[{"id":"assistant-main","secretary":true,"tasks":[]}],
+                "conversations":[{"id":"chat","running":true,"tasks":[{"id":"task"}]}]}"""
+            else """{"directions":[{"id":"assistant-main","secretary":true,"tasks":[{"id":"task"}]}]}""",
+        ).jsonObject
+
         private fun header(id: String) = AssistantManagerChoice.itemHeader(listOf("assistant", "conversations", id, "messages"), "hub")
         private fun config(manager: String?, main: String = "${manager ?: "assistant"}-main", recentTaskChats: Boolean? = null) = buildJsonObject {
             put("machine_id", "mac")

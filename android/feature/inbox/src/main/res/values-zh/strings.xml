@@ -25,6 +25,7 @@
     <string name="inbox_jump_to">跳到</string>
     <string name="inbox_fold_all">全部折叠</string>
     <string name="inbox_unfold_all">全部展开</string>
+    <string name="inbox_select_items">选择项目</string>
     <string name="inbox_select_all">全选</string>
     <string name="inbox_deselect_all">取消全选</string>
     <string name="inbox_end_selection">结束选择</string>

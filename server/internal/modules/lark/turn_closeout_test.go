@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -268,4 +269,69 @@ func TestFeishuAnswerSkipsCloseoutWhenGoneOrUnreachable(t *testing.T) {
 			t.Fatalf("FeishuUpdateCard calls = %d, want 1 (no premature closeout on unreachable)", updateCalls)
 		}
 	})
+}
+
+func TestAnswerWaitsForTopicDecision(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		cards, waiting bool
+	}{
+		{"enabled", true, true}, {"disabled", false, true}, {"different reply", true, false},
+		{"older", true, false}, {"private", true, false}, {"another session", true, false}, {"answered", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, posts := feishuHub("ou_a", time.Unix(100, 0))
+			f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) {
+				return FeishuStatus{Ready: true, Enabled: true, Owner: "ou_a", PairedAt: time.Unix(100, 0), Features: FeishuFeatures{Main: true, Cards: tc.cards}}, nil
+			})
+			s := newTestService(t, f)
+			s.lang = string(i18n.En)
+			ix := askQuestion("ix_wait")
+			ix.ToolName = "ask_user"
+			ix.CreatedAt = time.Now()
+			r := &channel.Run{ID: "run", Channel: channel.Feishu, MachineID: ix.MachineID, SessionID: ix.SessionID,
+				Started: ix.CreatedAt.Add(-time.Minute), ReplyTo: "om_request", Ext: map[string]string{"chat": "oc_group", "thread": "topic"}}
+			topic := &assistantwire.AskRun{ReplyTo: r.ReplyTo, To: feishuTarget{ChatID: "oc_group", InThread: true}}
+			switch tc.name {
+			case "different reply":
+				topic.ReplyTo = "om_other"
+			case "older":
+				ix.CreatedAt = r.Started.Add(-time.Minute)
+			case "private":
+				ix.Private = true
+			case "another session":
+				ix.SessionID = "other"
+			case "answered":
+				s.ch().state = func(string) (bool, bool) { return true, false }
+			}
+			s.ch().pending = []proto.Interaction{ix}
+			s.ch().route = func(proto.Interaction) assistantwire.AskRoute {
+				return assistantwire.AskRoute{Driven: true, Topic: topic}
+			}
+			if tc.waiting {
+				s.layer.AskAnnounced(ix)
+				if tc.cards {
+					if len(*posts) != 1 || (*posts)[0]["reply_to"] != r.ReplyTo || (*posts)[0]["in_thread"] != true || !strings.Contains((*posts)[0]["card"].(string), "ix_wait") {
+						t.Fatal("missing actionable topic card")
+					}
+				} else if len(*posts) != 0 {
+					t.Fatal("cards opt-out ignored")
+				}
+			}
+			_, err := s.layer.TurnAnswer(t.Context(), r, "Review the proposal.", "", time.Second, true, false, channel.EndDone, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(*posts) == 0 {
+				t.Fatal("missing answer")
+			}
+			body := (*posts)[len(*posts)-1]["card"].(string)
+			if strings.Contains(body, "Waiting for your decision") != tc.waiting || strings.Contains(body, "Questions and approvals") != (!tc.cards && tc.waiting) || strings.Contains(body, "Ship it?") {
+				t.Fatalf("wrong decision footer: %s", body)
+			}
+			if (len(f.appParams(AppFeishu, FeishuReact)) > 0) == tc.waiting {
+				t.Fatal("wrong completion reaction")
+			}
+		})
+	}
 }

@@ -606,6 +606,7 @@ data class TodoDecisionOption(
     val id: TodoDecisionOptionID? = null,
     val label: String = "",
     @SerialName("leads_to") val leadsTo: String = "",
+    @SerialName("grants_execute") val grantsExecute: Boolean? = null,
 )
 
 @Serializable

@@ -72,7 +72,7 @@ func (s *Service) todoDecisionsBatchRoute() {
 		}
 		ctx := r.Context()
 		if ownerFindingDropRequest(r) {
-			ctx = withOwnerFindingDrop(ctx)
+			ctx = context.WithValue(withOwnerFindingDrop(ctx), ownerDecisionCardKey{}, true)
 		}
 		if err := s.ensureTodosLoaded(ctx); err != nil {
 			apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
@@ -236,7 +236,7 @@ func batchDecisionErrStatus(err error) int {
 	switch {
 	case errors.Is(err, errBatchDecisionIneligible):
 		return http.StatusForbidden
-	case errors.Is(err, errAskStale), errors.Is(err, db.ErrTodoCompleted):
+	case errors.Is(err, errAskStale), errors.Is(err, db.ErrTodoCompleted), errors.As(err, new(answerRecorded)):
 		return http.StatusConflict
 	case errors.Is(err, errDecisionOption):
 		return http.StatusBadRequest

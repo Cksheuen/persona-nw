@@ -3,6 +3,7 @@ package taskapp
 import (
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 )
@@ -226,6 +227,53 @@ func (x *InboxTaskIndex) OutsideTaskScope(taskID, rawURL, repo string, itemNum u
 		return !x.IsBound(pr, taskID) && !x.IsStagePR(pr, taskID)
 	}
 	return repo != "" && !x.IsBound(link, taskID) && !taskInRepo && !BoundToRepo(rows, repo)
+}
+
+// MatchWithAcceptedPR matches an Inbox item against open tasks first, falling back to the newest accepted PR task
+// when no open task claims that PR reference.
+func (x *InboxTaskIndex) MatchWithAcceptedPR(
+	entry *InboxTaskLinkEntry,
+	closes map[string][]uint64,
+	openPR string,
+	acceptedPRTaskID func(pr string) string,
+) string {
+	if id := x.Match(entry.MatchItem(), closes); id != "" {
+		return id
+	}
+	if openPR != "" && acceptedPRTaskID != nil {
+		repo, n := entry.Scope()
+		if n != 0 && !x.HasPRTarget(GitHubRef(repo, n)) {
+			return acceptedPRTaskID(openPR)
+		}
+	}
+	return ""
+}
+
+// IndexLinkTasks indexes open tasks for direct matching and completed accepted tasks for PR feedback matching,
+// returning lookup maps by task ID and normalized accepted PR URL.
+func (x *InboxTaskIndex) IndexLinkTasks(
+	count int,
+	at func(i int) (id string, doneAt *time.Time, prs []string, match MatchTask),
+	repos map[string][]repository.TaskRepository,
+	normalizePR func(string) string,
+) (acceptedPRTaskID map[string]string) {
+	acceptedPRTaskID = map[string]string{}
+	acceptedAt := map[string]time.Time{}
+	for i := range count {
+		id, doneAt, prs, match := at(i)
+		rows := repos[id]
+		if doneAt != nil {
+			x.AddReferences(id, rows)
+			for _, u := range x.AcceptedPRRefs(id, prs, normalizePR) {
+				if prev, ok := acceptedAt[u]; !ok || doneAt.After(prev) {
+					acceptedPRTaskID[u], acceptedAt[u] = id, *doneAt
+				}
+			}
+			continue
+		}
+		x.Add(match, rows)
+	}
+	return acceptedPRTaskID
 }
 
 // AcceptedPRRefs extracts normalized PR URLs from a completed task that are not reference-only links.

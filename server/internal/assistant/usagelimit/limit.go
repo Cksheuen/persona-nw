@@ -39,6 +39,14 @@ func Waiting(sess proto.Session, now time.Time) bool {
 	return ok && now.Before(reset.Add(ResumeGrace))
 }
 
+// RefusedWithoutWork reports whether sess is stopped on a usage-limit failure that did no work and will not resume by
+// itself. A later such row is another refused turn, not the conversation going on: it cannot have repeated a failed
+// run's side effects, so a delayed retry still waits for the recovery it was scheduled against.
+func RefusedWithoutWork(sess proto.Session) bool {
+	return sess.TurnErrorKind == proto.TurnErrorUsageLimit && sess.TurnError != "" &&
+		!sess.TurnErrorAfterWork && !sess.TurnErrorResumes
+}
+
 // TakenUp: sess waits out its usage limit (Waiting) and something goes on with it after the reset: its CLI said it
 // would (TurnErrorResumes), or the manager is to continue it or has asked the user (its work's wake or card); a CLI
 // that said so goes on even when the reset is not known. Its turn is not told as finished or interrupted meanwhile

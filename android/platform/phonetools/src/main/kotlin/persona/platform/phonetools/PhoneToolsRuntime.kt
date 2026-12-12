@@ -6,6 +6,7 @@ import persona.core.contracts.api.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Semaphore
+import persona.platform.phonetools.control.PhoneControlRuntime
 
 /**
  * Owned by the paired hub scope, never by a settings screen or an Activity.
@@ -37,12 +38,28 @@ class PhoneToolsRuntime(
      * system providers. Defaults to the real `AndroidPhoneTools.execute`. */
     executeOverride: (suspend (String, kotlinx.serialization.json.JsonObject) -> PhoneToolResult)? = null,
     prepareConfirmationOverride: (suspend (String, kotlinx.serialization.json.JsonObject) -> PhonePreparedConfirmation)? = null,
+    /** The pairing's device relay transport; remote screen control registers `phone_control` on it. */
+    relayTransport: DeviceRelayTransport? = null,
+    /** Called with true while a remote screen control task needs the hub connection kept alive, false after. */
+    onControlKeepAliveChanged: (Boolean) -> Unit = {},
 ) : AutoCloseable {
     private val job = SupervisorJob(parentScope.coroutineContext[Job])
     private val scope = CoroutineScope(parentScope.coroutineContext + job + Dispatchers.Main.immediate)
     val settings = PhoneToolSettings(context.applicationContext, hubScope, scope)
     val permissions = PhonePermissions(context.applicationContext)
     val confirmations = PhoneConfirmations(context.applicationContext)
+    /** Remote screen control (Settings › Connectors › This phone › Remote control); off by default. */
+    val control = PhoneControlRuntime(
+        context = context.applicationContext,
+        deviceId = deviceId,
+        settings = settings,
+        connection = connection,
+        transport = relayTransport,
+        parentScope = scope,
+        automation = automation,
+        deviceName = deviceName,
+        onKeepAliveLeaseChanged = onControlKeepAliveChanged,
+    )
     /** An activity of the app is started (process lifecycle at least STARTED). */
     private val activityForeground = MutableStateFlow(false)
     /** The digital assistant overlay is open over an unlocked screen. */
@@ -146,9 +163,10 @@ class PhoneToolsRuntime(
      */
     fun setOverlayForeground(value: Boolean) { overlayForeground.value = value; refreshPermissions() }
     /** True only while the shared foreground service is actually keeping this connection alive. */
-    fun setResidentConnection(value: Boolean) { resident.value = value }
-    fun refreshPermissions() { permissionRevision.value += 1 }
+    fun setResidentConnection(value: Boolean) { resident.value = value; control.setResidentConnection(value) }
+    fun refreshPermissions() { permissionRevision.value += 1; control.refreshPermissions() }
     override fun close() {
+        control.close()
         transport.register(deviceId, deviceName, simulator, emptyList())
         confirmations.close(); outbox.close(); job.cancel(); transport.discardPending()
     }

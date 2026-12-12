@@ -75,6 +75,8 @@ type modelExecution struct {
 	SupervisionResolved     bool                          `json:"-"`
 	SupervisionRole         assistantwire.SupervisionRole `json:"-"`
 	SupervisionRoleResolved bool                          `json:"-"`
+	// DirectLeader: the manager names this leader for the direct launch (direct_leader; direct_prompt.go directRole).
+	DirectLeader bool `json:"-"`
 	// StyleInstructions is the manager's tone card block for this conversation (style_instructions): wording only,
 	// joined after the supervision policy into the one system-layer text (systemLayer). Omitted when empty, so a
 	// conversation without a card keeps every fingerprint it had; a change alone never refuses a send.
@@ -129,6 +131,10 @@ type modelExecution struct {
 	InPane string `json:"-"`
 	// taskSpace carries task placement into an asynchronous start; it is not execution or model state.
 	taskSpace *taskSpace `json:"-"`
+	// launcherGuessed: resumeLauncher found nothing that says which launcher the session ran on and fell back to plain
+	// claude. The sign-in gate then says so rather than only blaming sign-in (claude_start_signin.go, #30251). Per
+	// start, never part of a fingerprint.
+	launcherGuessed bool
 }
 
 // supervisionDeliveryKey marks a send that is the manager's own supervision message (message_source "supervision").
@@ -259,14 +265,22 @@ func (n *Node) processKey(launcher string, m modelExecution) string {
 	return n.fingerprintOf(launcher, m, false)
 }
 
-func (n *Node) fingerprintOf(launcher string, m modelExecution, turn bool) string {
+// fingerprintFields uses the same effective source as the process environment.
+// A prepared process can have an implicit role and no session ID until its first send.
+func fingerprintFields(m modelExecution, turn bool) modelExecution {
+	m.Source = assistantModelSource(m)
+	m.Source.Session = ""
 	m.Origin = assistantOriginToolPolicy(m.Origin)
-	m.Source.Session = "" // assigned once by the runtime; it cannot change the process role
-	model := m.Model
 	if !turn {
 		m.Model, m.Effort, m.UseEffort = "", "", false
 		m.Fingerprint = cmp.Or(m.ProcFingerprint, m.Fingerprint)
 	}
+	return m
+}
+
+func (n *Node) fingerprintOf(launcher string, m modelExecution, turn bool) string {
+	model := m.Model
+	m = fingerprintFields(m, turn)
 	raw, _ := json.Marshal(m)
 	if hosts := os.Getenv(modelhttp.SourceHostsEnv); hosts != "" {
 		raw = append(raw, []byte(hosts)...)
@@ -335,14 +349,7 @@ func modelStartEnv(l proto.ManagedLauncher, model string) (map[string]string, in
 // processKeyDiff returns a privacy-safe category naming why before and after produce different processKey values on
 // launcher, for liveSwitch fallback diagnostics.
 func (n *Node) processKeyDiff(launcher string, before, after modelExecution) string {
-	strip := func(m modelExecution) modelExecution {
-		m.Origin = assistantOriginToolPolicy(m.Origin)
-		m.Source.Session = ""
-		m.Model, m.Effort, m.UseEffort = "", "", false
-		m.Fingerprint = cmp.Or(m.ProcFingerprint, m.Fingerprint)
-		return m
-	}
-	b, a := strip(before), strip(after)
+	b, a := fingerprintFields(before, false), fingerprintFields(after, false)
 	if b.Fingerprint != a.Fingerprint {
 		return "proc_fingerprint"
 	}
@@ -422,6 +429,11 @@ func (m modelExecution) withSupervisionRole(role *assistantwire.SupervisionRole)
 	return m
 }
 
+func (m modelExecution) withDirectLeader(on bool) modelExecution {
+	m.DirectLeader = on
+	return m
+}
+
 // assistantModel is the launcher and model the hub runs conversation id's next message on (as a message from the phone
 // would be), for a message the node sends it by itself. Started on the model it last ran, the conversation's next message
 // from the phone would need another process (#1554). Nothing when the hub can't say (an older hub): the conversation's own.
@@ -453,13 +465,14 @@ func (n *Node) assistantModelDecision(ctx context.Context, id string) (string, m
 		PermissionModeExplicit  bool                           `json:"permission_mode_explicit"`
 		SupervisionInstructions *string                        `json:"supervision_instructions"`
 		SupervisionRole         *assistantwire.SupervisionRole `json:"supervision_role"`
+		DirectLeader            bool                           `json:"direct_leader"`
 		StyleInstructions       *string                        `json:"style_instructions"`
 		ClaudeInteractive       bool                           `json:"claude_interactive"` // #10058: a send's own flag, here for starts no send makes
 	}
 	if n.peer == nil || n.peer.Call(ctx, "assistant.model", map[string]any{"session_id": id}, &res) != nil {
 		return "", modelExecution{}, false
 	}
-	return res.Launcher, (modelExecution{Source: res.Source, Model: res.Model, Effort: res.Effort, UseEffort: res.ModelFingerprint != "", Fingerprint: res.ModelFingerprint, ProcFingerprint: res.ProcFingerprint, Runtime: n.externalRuntime(id, res.Launcher, res.Runtime), IsMain: res.IsMain, CacheKeepalive: res.CacheKeepalive, MainCompactWindow: res.MainCompact, External: res.External, Origin: res.Origin, OriginKnown: res.OriginKnown, InboxPermissionMode: res.InboxPermissionMode, DefaultPermissionMode: res.DefaultPermissionMode, PermissionModeExplicit: res.PermissionModeExplicit, Interactive: res.ClaudeInteractive}).withSupervision(res.SupervisionInstructions).withSupervisionRole(res.SupervisionRole).withStyle(res.StyleInstructions), true
+	return res.Launcher, (modelExecution{Source: res.Source, Model: res.Model, Effort: res.Effort, UseEffort: res.ModelFingerprint != "", Fingerprint: res.ModelFingerprint, ProcFingerprint: res.ProcFingerprint, Runtime: n.externalRuntime(id, res.Launcher, res.Runtime), IsMain: res.IsMain, CacheKeepalive: res.CacheKeepalive, MainCompactWindow: res.MainCompact, External: res.External, Origin: res.Origin, OriginKnown: res.OriginKnown, InboxPermissionMode: res.InboxPermissionMode, DefaultPermissionMode: res.DefaultPermissionMode, PermissionModeExplicit: res.PermissionModeExplicit, Interactive: res.ClaudeInteractive}).withSupervision(res.SupervisionInstructions).withSupervisionRole(res.SupervisionRole).withDirectLeader(res.DirectLeader).withStyle(res.StyleInstructions), true
 }
 
 // strictProtectedExecution identifies owner-facing conversations without changing worker/task retry policy.

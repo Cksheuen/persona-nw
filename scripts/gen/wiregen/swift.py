@@ -108,7 +108,7 @@ def gen_swift(defs: dict[str, Def], header: list[str] | None = None, prefix: str
         for f in d.fields:
             ft = sfield_type(f)
             lines += comment("    /// ", f.doc)
-            typ = stype(ft) + ("" if f.required else "?")
+            typ = stype(ft) + ("" if f.required and not f.nullable else "?")
             lines.append(f"    public var {swift_ident(lower_camel(f.name))}: {typ}")
         if d.extra:
             lines += ["    /// Extra keys stay at this object's level on the wire; declared fields always win.",
@@ -116,7 +116,7 @@ def gen_swift(defs: dict[str, Def], header: list[str] | None = None, prefix: str
         if d.fields:
             lines.append("")
             params = ", ".join(f"{swift_ident(lower_camel(f.name))}: {stype(sfield_type(f))}"
-                               + (f" = {zero(sfield_type(f))}" if f.required else "? = nil") for f in d.fields)
+                               + (f" = {zero(sfield_type(f))}" if f.required and not f.nullable else "? = nil") for f in d.fields)
             if d.extra:
                 params += ", additionalProperties: [String: JSONValue] = [:]"
             lines.append(f"    public init({params}) {{")
@@ -140,7 +140,9 @@ def gen_swift(defs: dict[str, Def], header: list[str] | None = None, prefix: str
                 key = swift_ident(n)
                 if d.extra:
                     value = f"{helper}.decode({stype(ft)}.self, from: raw[{json.dumps(f.name)}])"
-                    lines.append(f"        self.{n} = {value}" + (f" ?? {zero(ft)}" if f.required else ""))
+                    lines.append(f"        self.{n} = {value}" + (f" ?? {zero(ft)}" if f.required and not f.nullable else ""))
+                elif f.required and f.nullable:
+                    lines.append(f"        self.{n} = try c.decode({stype(ft)}?.self, forKey: .{key})")
                 elif d.strict:
                     # x-decode "strict": a missing required field or a mistyped one throws; a closed enum's unknown
                     # value still decodes, to .unknown.
@@ -175,6 +177,14 @@ def gen_swift(defs: dict[str, Def], header: list[str] | None = None, prefix: str
                         lines.append(f"        if let value = {n} {{ fields[{key}] = try {helper}.encode(value) }}")
                 lines += ["        var container = encoder.singleValueContainer()",
                           "        try container.encode(fields)", "    }"]
+            elif any(f.required and f.nullable for f in d.fields):
+                lines += ["", "    public func encode(to encoder: Encoder) throws {",
+                          "        var c = encoder.container(keyedBy: CodingKeys.self)"]
+                for f in d.fields:
+                    key = swift_ident(lower_camel(f.name))
+                    method = "encode" if f.required else "encodeIfPresent"
+                    lines.append(f"        try c.{method}(self.{key}, forKey: .{key})")
+                lines.append("    }")
         elif d.extra:
             lines += ["", "    public init(additionalProperties: [String: JSONValue] = [:]) {",
                       "        self.additionalProperties = additionalProperties", "    }", "",

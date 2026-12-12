@@ -251,7 +251,11 @@ function indentLevelFromCols(cols: number): number {
 }
 
 function formatSectionLabel(el: HTMLElement, fallback: string): string {
-  const raw = (el.textContent ?? "").replace(/\s+/g, " ").trim() || fallback.replace(/\s+/g, " ").trim();
+  // a table reads as its cells with a separator, not as its words run together
+  const text = el.tagName === "TABLE"
+    ? Array.from(el.querySelectorAll("th, td"), (cell) => (cell.textContent ?? "").trim()).filter(Boolean).join(" · ")
+    : el.textContent ?? "";
+  const raw = text.replace(/\s+/g, " ").trim() || fallback.replace(/\s+/g, " ").trim();
   const chars = Array.from(raw);
   if (chars.length <= 72) return raw;
   return `${chars.slice(0, 71).join("").trimEnd()}…`;

@@ -213,7 +213,7 @@ func (s *Service) leaderReportsSync(ctx context.Context, now time.Time, stuckToo
 		facts := make([]projection.Facts, len(listed))
 		for i := range listed {
 			f := projectionFacts(listed[i], sessions, loc)
-			applyTodosV2FactsConfig(&f, cfg)
+			applyTodoProjectionSettings(&f, cfg)
 			if listed[i].DoneAt == nil || listed[i].StartError != "" {
 				f.Unreached = !reached[listed[i].ID]
 				linked := hasParkInteractionLink(listed[i].Supervision)
@@ -429,20 +429,6 @@ func leaderTaskStuckAfter(t Todo) time.Duration {
 // (concerns.go) and keeps the rules it had.
 func notStarted(t Todo) bool {
 	return len(t.Agents) == 0 && t.Responsible == nil && !t.isConcern()
-}
-
-// leaderSessions finds the sessions of the tasks' agents as the apps get them, asking each machine once; reached says,
-// by to-do id, whether every machine its agents are on answered.
-func (s *Service) leaderSessions(ctx context.Context, tasks []Todo) (triageLookup, map[string]bool) {
-	lists, reached := s.agentSessionLists(ctx, tasks)
-	return func(machine, id string) (proto.Session, bool) {
-		for _, c := range lists[machine] {
-			if c.SessionID == id {
-				return c, true
-			}
-		}
-		return proto.Session{}, false
-	}, reached
 }
 
 // agentSessionLists are the session lists, by machine, of the machines the tasks' active agents are on, each asked

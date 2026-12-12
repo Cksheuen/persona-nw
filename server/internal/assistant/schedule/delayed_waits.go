@@ -393,12 +393,13 @@ func (s *Component) MarkScheduledRetryDispatching(ctx context.Context, id, token
 
 // markScheduledDispatchWatching records the delivered run identity on a claimed dispatch or retry wait so a restart
 // rebuilds its watcher instead of treating the claim as delivery_unknown or sending again.
-func (s *Component) markScheduledDispatchWatching(ctx context.Context, id, token string, run ScheduleRun, machineName, promptRunID string, quietOK bool, stateRunKey string, stateRevision uint64) error {
+func (s *Component) markScheduledDispatchWatching(ctx context.Context, id, token string, run ScheduleRun, machineName, promptRunID string, quietOK bool, stateRunKey string, stateRevision uint64, baseline scheduledrun.Baseline) error {
 	return s.UpdateDelayedWaits(ctx, func(doc *DelayedWaitDoc) (bool, error) {
 		for i := range doc.Waits {
 			w := &doc.Waits[i]
 			if (w.Kind == DelayedScheduledDispatch || w.Kind == DelayedScheduledRetry) && w.ID == id && w.Claim == token && !w.Unknown && w.Dispatch != nil {
 				w.Dispatch.SetWatching(run, machineName, promptRunID, quietOK, stateRunKey, stateRevision)
+				w.Dispatch.BaselineTurnErrorHash = baseline.PreviousTurnErrorHash()
 				return true, nil
 			}
 		}

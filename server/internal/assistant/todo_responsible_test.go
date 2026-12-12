@@ -51,7 +51,7 @@ func TestTodoResponsibleAPIAndPersistence(t *testing.T) {
 		if !strings.Contains(getOut, `responsible: session "deploy-watch" (host-1/sess-9)`) {
 			t.Fatalf("toolTodoGet missing responsible: %s", getOut)
 		}
-		listOut, err := e.s.toolTodoList(context.Background(), mustMarshalJSON(t, map[string]any{}))
+		listOut, err := e.s.toolTodoListFor(context.Background(), "", mustMarshalJSON(t, map[string]any{}))
 		if err != nil {
 			t.Fatalf("toolTodoList: %v", err)
 		}

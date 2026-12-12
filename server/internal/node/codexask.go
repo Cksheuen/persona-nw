@@ -163,6 +163,7 @@ func (n *Node) syncCodexCards(ctx context.Context) {
 	// (claudeoutside_ask.go). So do the commands waiting for input in agy panes (agyinput.go).
 	cards = append(cards, n.outsideAskCards()...)
 	cards = append(cards, n.commandInputCards(ctx)...)
+	cards = append(cards, n.cursorApprovalCards(ctx)...) // Cursor panes' approval boxes (cursorask.go)
 	cards = append(cards, n.runtimes.inputCards()...)
 	// Matching blocked folders may resolve a symlink on the filesystem.
 	cards = slices.DeleteFunc(cards, func(ix proto.Interaction) bool { return n.sessionBlocked(ix.SessionID, ix.Cwd) })
@@ -851,6 +852,9 @@ func (n *Node) codexAnswerAtDelivery(ctx context.Context, session, id string, cr
 	}
 	if strings.HasPrefix(id, proto.CommandInputPrefix) {
 		return n.commandInputAnswer(ctx, session, id, r) // a command waiting for input in an agy pane
+	}
+	if strings.HasPrefix(id, cursorApprovalPrefix) {
+		return n.cursorAnswer(ctx, session, id, createdAt, r) // an approval box in a Cursor pane (cursorask.go)
 	}
 	if r.Cancel {
 		return fmt.Errorf("question cancellation is unavailable for terminal-only questions")

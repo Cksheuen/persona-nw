@@ -4,9 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"fmt"
 
-	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -15,17 +13,6 @@ import (
 // Where an Agent the assistant starts opens (#13447). ResolveLaunch picks the connected Antigravity companion for
 // non-interactive starts with a launcher it runs. If it disconnects before start, writable starts sent there by
 // default retry on the default host while read-only starts fail with the node's reason.
-
-// checkHostLauncher refuses a start that names the companion for a launcher that does not start the Antigravity CLI:
-// the companion runs nothing else. An agent the hub could not tell ("") is the node's to judge.
-func checkHostLauncher(params map[string]any, fit models.StartAgent) error {
-	if host, _ := params["host"].(string); host != proto.HostAgy || fit.Agent == "" || fit.Agent == "agy" {
-		return nil
-	}
-	launcher, _ := params["launcher"].(string)
-	return fmt.Errorf("host agy (the Antigravity companion) runs only the Antigravity CLI, and launcher %s runs %s: "+
-		"leave host out or pick an agy launcher", launcher, models.KindName(fit.Agent))
-}
 
 // companionAway: err is the node's refusal of a start the hub sent to the companion by itself (chosen), because no
 // companion is connected there now; the start then goes to the computer's default host without the host.
@@ -60,6 +47,10 @@ func (s *Service) startResolvedFrom(ctx context.Context, r assistantwire.Resolve
 	return s.startResolved(ctx, r, params, launchCustodyMeta{Origin: origin})
 }
 
+func isSubagentOrigin(origin string) bool {
+	return origin == proto.SubagentOriginA2A || origin == proto.SubagentOriginDispatch || origin == proto.SubagentOriginSpawned
+}
+
 func (s *Service) recordCustodyResolvedLaunch(ctx context.Context, machine, session string, r assistantwire.ResolvedLaunchWire, meta launchCustodyMeta) {
 	if machine == "" || session == "" {
 		return
@@ -72,7 +63,10 @@ func (s *Service) recordCustodyResolvedLaunch(ctx context.Context, machine, sess
 	key := [2]string{machine, session}
 	cur := s.fleet.subagents[key]
 	cur.ResolvedLaunch, cur.Origin, cur.A2ATaskID = &cp, cmp.Or(cur.Origin, meta.Origin), cmp.Or(cur.A2ATaskID, meta.A2ATaskID)
-	if cur.ParentSession == "" && meta.ParentSession != "" {
+	// Only genuine subagent origins (a2a, dispatch, spawned) fold under a parent in the
+	// sidebar; top-level launches (assistant_start, task_plan, task_successor, review) keep
+	// their custody row in DB without setting ParentSession on the subagent fold index.
+	if isSubagentOrigin(meta.Origin) && cur.ParentSession == "" && meta.ParentSession != "" {
 		cur.ParentMachine, cur.ParentSession = meta.ParentMachine, meta.ParentSession
 	}
 	s.fleet.subagents[key] = cur

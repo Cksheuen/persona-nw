@@ -148,6 +148,7 @@ struct CallScreen: View {
             HStack(spacing: Theme.Space.s) {
                 minimise
                 Spacer(minLength: 0)
+                if let avatar = call.voice?.avatar { CallAvatarSwitch(avatar: avatar) }
             }
             CallScreenMiddle(call: call, state: state, page: height, covered: details != nil) { details = $0 }
             CallScreenControls(call: call, route: calls.route)
@@ -184,6 +185,16 @@ struct CallScreen: View {
         let points = min(Theme.Size.callAvatar * scale, page * Theme.Size.callAvatarShare, free)
         guard points >= Theme.Size.voiceOrb * scale else { return nil }
         return points / scale
+    }
+
+    /// The avatar's video's side while its pictures show (#29298): a square as wide as the middle (the page less its
+    /// margins), as tall as `free` (the room the name, the line and the caption leave), at most `callVideoMax` (never
+    /// stretched on a larger screen). Nil where it would be no larger than the round head (`round`, its box): the video
+    /// stays in the face then.
+    static func videoSide(width: CGFloat, free: CGFloat, round: CGFloat) -> CGFloat? {
+        guard width > 0, free.isFinite else { return nil }
+        let side = min(width, free, Theme.Size.callVideoMax).rounded(.down)
+        return side > round ? side : nil
     }
 
     /// `call`'s state; `activity`: what its conversation and voice do (`CallActivity.read`), for the avatar.
@@ -223,7 +234,9 @@ struct CallScreen: View {
 /// name and the line come first; the caption has at least `Theme.Call.captionLines` lines' room (kept while it is empty
 /// or short, so nothing moves as the assistant's words come); the face gives way to them (`CallScreen.avatarSize`), down
 /// to the voice bar's orb's size and then altogether (a short phone at the largest text size); what the face leaves the
-/// caption has too. Where the words alone do not fit, they scroll, and the controls stay. Once the call is over the
+/// caption has too. While the avatar's video shows (#29298) it takes the face's place as a large square
+/// (`CallScreen.videoSide`) in what the words leave, and the words move down under it; the controls never move (the
+/// middle's height is the page's). Where the words alone do not fit, they scroll, and the controls stay. Once the call is over the
 /// caption goes, and why it ended has its room. The heights it goes by (the middle's, the words', a caption line's)
 /// follow the page and the text size, never what is drawn from them (docs/apple/performance.md P7).
 private struct CallScreenMiddle: View {
@@ -235,11 +248,13 @@ private struct CallScreenMiddle: View {
     let covered: Bool
     /// The name or the caption tapped: their whole text.
     let open: (CallDetailsSheet.Opened) -> Void
-    /// The height the middle has, what the name and the line take of it, and the caption's least room.
+    /// The height the middle has and its width, what the name and the line take of it, and the caption's least room.
     @State private var room: CGFloat = 0
+    @State private var width: CGFloat = 0
     @State private var who: CGFloat = 0
     @State private var least: CGFloat = 0
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let scale = Theme.sizeScale(typeSize)
@@ -247,11 +262,17 @@ private struct CallScreenMiddle: View {
         let caption = ended ? 0 : least + Theme.Space.section
         let free = room > 0 ? room - who - caption - Theme.Space.l : .infinity
         let size = CallScreen.avatarSize(page: page, free: free, scale: scale)
+        // While the avatar's video shows large the caption keeps fewer lines' room (`captionLinesFilmed`): the video
+        // takes the rest. The round head in every other case, with the caption's whole least room.
+        let fewer = least * CGFloat(Theme.Call.captionLinesFilmed) / CGFloat(Theme.Call.captionLines)
+        let filmedFree = room > 0 ? room - who - (ended ? 0 : fewer + Theme.Space.section) - Theme.Space.l : .infinity
+        let stage = size.flatMap { CallScreen.videoSide(width: width, free: filmedFree, round: $0 * scale) }
+        let large = call.voice?.avatar?.showing == true ? stage : nil
         ScrollView {
             VStack(spacing: Theme.Space.section) {
                 VStack(spacing: Theme.Space.l) {
                     if let size {
-                        CallScreenAvatar(call: call, size: size, covered: covered)
+                        CallScreenAvatar(call: call, size: size, covered: covered, stage: stage)
                     }
                     VStack(spacing: Theme.Space.s) {
                         CallScreenName(call: call, lines: CallScreen.nameLines(typeSize)) { open(.name) }
@@ -262,18 +283,24 @@ private struct CallScreenMiddle: View {
                     }
                 }
                 if !ended {
-                    let face = size.map { $0 * scale + Theme.Space.l } ?? 0
+                    let face = (large ?? size.map { $0 * scale }).map { $0 + Theme.Space.l } ?? 0
                     let left = (room - face - who - Theme.Space.section).rounded(.down)
-                    CallCaptionLine(call: call, height: room > 0 && least > 0 ? max(least, left) : nil,
+                    CallCaptionLine(call: call, height: room > 0 && least > 0 ? max(large == nil ? least : fewer, left) : nil,
                                     least: { h in if abs(least - h) >= 1 { least = h } }) { open(.caption) }
                 }
             }
             .frame(maxWidth: .infinity, minHeight: room, alignment: .top)
+            .animation(reduceMotion ? nil : Theme.Motion.layout, value: large)
         }
         .scrollBounceBehavior(.basedOnSize)
         .scrollIndicators(.hidden)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
-            if abs(room - h) >= 1 { room = h }
+        // The width offered, whatever the content is: a vertical scroll view is as wide as what it holds, so a large
+        // video measured through it held its own width when the window narrowed (an iPad window resized during a call)
+        // and pushed the page past the window's edges. A minimum of zero makes the frame the proposal's.
+        .frame(minWidth: .zero, maxWidth: .infinity)
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+            if abs(room - size.height) >= 1 { room = size.height }
+            if abs(width - size.width) >= 1 { width = size.width }
         }
     }
 }
@@ -321,6 +348,8 @@ private struct CallScreenAvatar: View {
     let size: CGFloat
     /// The call's details over the page (`CallAvatar.covered`).
     let covered: Bool
+    /// The avatar's video's side while it shows (`CallAvatar.stage`).
+    let stage: CGFloat?
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var policy = CallMotionPolicy.shared
@@ -339,7 +368,8 @@ private struct CallScreenAvatar: View {
         CallAvatar(look: look, assistant: call.assistant, agent: call.conversation?.agent, level: { [levels = voice?.levels] in
             guard let levels else { return sample() }
             return Double(speaking ? levels.output : levels.input)
-        }, size: size, covered: covered, interrupt: speaking ? voice.map { voice in { voice.interruptSpeech() } } : nil)
+        }, size: size, covered: covered, interrupt: speaking ? voice.map { voice in { voice.interruptSpeech() } } : nil,
+           video: voice?.avatar, motion: motion, stage: stage)
     }
 }
 

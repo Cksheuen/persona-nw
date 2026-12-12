@@ -364,6 +364,7 @@ func (s *Service) deleteConversation(ctx context.Context, machine, id string) er
 // finishDeletedConversation is what a deletion takes along once its tombstone is committed: the conversation's chat
 // search index entries, the owner's queued lines, its tags and direction filing. A retry finishes it too.
 func (s *Service) finishDeletedConversation(ctx context.Context, machine, id string) error {
+	s.invalidateSpaceCatalog()
 	s.clearConversationOriginDevice(id)
 	s.logicalChanged()
 	s.historyWake()

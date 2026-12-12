@@ -445,7 +445,7 @@ export struct Wave40SheetHost {
     LookSheetScope({ model: this.model, look: this.look, env: this.env }) {
       HomeTerminalPage({
         model: this.model,
-        initialMachineId: this.homeTerminalMachineId,
+        initialMachineId: this.homeTerminalMachineId, placementFormFactor: this.isWide ? 'regular' : 'compact',
         onOpenSession: (row: ResourceRow) => {
           this.onCloseHomeTerminal();
           this.onOpenSession(row);

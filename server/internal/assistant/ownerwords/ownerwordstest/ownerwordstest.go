@@ -33,11 +33,14 @@ type Store struct {
 	// conversations' kinds by session id (settings assistant.guests).
 	Origins map[string]db.ConversationOrigin
 	Guests  map[string]string
+	// Settings are the manager's other settings by key, as stored (the triage reads the directions, #29256).
+	Settings map[string]json.RawMessage
 	// The triage's side (triage_store.go): the owner's open tasks, the turns around a line by its item id (before,
 	// after), whether another holder has the background lease, how many triage writes are to fail, and the Task
 	// Workspace's links. Quiet are the tasks that are quiet (todos.quiet), by id.
 	Tasks     []db.TriageTask
 	Quiet     map[string]bool
+	Waiting   map[string]string // what each task waits on (todos.waiting_kind), by id
 	Turns     map[string][2][]db.SearchItemRow
 	Later     map[string][]db.SearchItemRow // how a line's conversation went on after its reply, by item (SearchLaterTurns)
 	Busy      bool
@@ -213,6 +216,14 @@ type Host struct {
 type database struct {
 	*platformtest.MemStore
 	*Store
+}
+
+// Setting is the Store's Settings when they hold the key, else the in-memory settings'.
+func (d database) Setting(ctx context.Context, key string, out any) (bool, error) {
+	if ok, err := d.Store.Setting(ctx, key, out); ok || err != nil {
+		return ok, err
+	}
+	return d.MemStore.Setting(ctx, key, out)
 }
 
 // Store is Database, or none.

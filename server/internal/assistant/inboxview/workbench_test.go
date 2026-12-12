@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/larkhost"
 	"github.com/nwverse/persona/server/internal/modapi"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 var (
@@ -444,6 +445,20 @@ type workbenchTestHub struct {
 	inboxCfgJSON  json.RawMessage
 	inboxCfgErr   error
 	inboxCfgCalls int
+	sessions      []proto.Session
+}
+
+func (h *workbenchTestHub) DeviceCall(ctx context.Context, call assistant.DeviceCall) (json.RawMessage, error) {
+	if call.Method == assistant.DeviceSessionsList && call.Device == "mac-hub" {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.sessions != nil {
+			return json.Marshal(struct {
+				Sessions []proto.Session `json:"sessions"`
+			}{Sessions: h.sessions})
+		}
+	}
+	return h.testHub.DeviceCall(ctx, call)
 }
 
 func (h *workbenchTestHub) AppCall(ctx context.Context, call assistant.AppCall) (json.RawMessage, error) {
@@ -994,5 +1009,431 @@ func TestWorkbenchInboxVisibilityFailClosed(t *testing.T) {
 	if len(coldGot) != 0 || coldHub.configCalls() != 0 || coldStore.linkReads != 0 || coldStore.progressReads != 0 {
 		t.Fatalf("cold-start inboxReady error must fail closed: items=%d cfg=%d links=%d progress=%d",
 			len(coldGot), coldHub.configCalls(), coldStore.linkReads, coldStore.progressReads)
+	}
+}
+
+func TestProjectWorkbenchStatusLinesStaleStuckDoesNotHijack(t *testing.T) {
+	base := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	staleAt := base.Add(-9 * time.Hour)
+	coreMovedAt := base.Add(-1 * time.Hour)
+	freshAt := base.Add(-2 * time.Minute)
+
+	rows := []db.InboxTodoLink{
+		{InboxItem: "ib-multi", Todo: "task-stale-stuck", LinkID: "l-stale", State: db.TaskLinkStateConfirmed, SourceKind: db.TaskLinkSourceManual},
+		{InboxItem: "ib-multi", Todo: "task-working", LinkID: "l-work", State: db.TaskLinkStateConfirmed, SourceKind: db.TaskLinkSourceManual},
+		{InboxItem: "ib-single", Todo: "task-stale-stuck", LinkID: "l-single", State: db.TaskLinkStateConfirmed, SourceKind: db.TaskLinkSourceManual},
+	}
+	summaries := map[string]w.TaskSummary{
+		"task-stale-stuck": {
+			ID:    "task-stale-stuck",
+			Title: "Deploy service",
+			Phase: w.CoreTaskPhaseWaiting,
+			Wait:  &w.CoreTaskWait{Kind: w.TaskWaitKindExternal, Reason: "CI verification"},
+		},
+		"task-working": {
+			ID:    "task-working",
+			Title: "Run checks",
+			Phase: w.CoreTaskPhaseWorking,
+		},
+	}
+	wsProgress := map[string]db.TaskWorkspaceProgressRow{
+		"task-stale-stuck": {
+			TaskID:          "task-stale-stuck",
+			ProgressState:   string(w.TaskProgressStuck),
+			ProgressSummary: "Old deploy timeout",
+			ProgressAt:      staleAt,
+			LaneMachineID:   "mac-lane",
+			LaneSessionID:   "sess-lane",
+		},
+		"task-working": {
+			TaskID:          "task-working",
+			ProgressState:   string(w.TaskProgressWorking),
+			ProgressSummary: "Running regression suite",
+			ProgressAt:      freshAt,
+		},
+	}
+	taskHints := map[string]inboxview.TaskOwnerHints{
+		"task-stale-stuck": inboxview.NewTaskOwnerHints("", "", "", "", "").WithCoreProgressAt(coreMovedAt),
+		"task-working":     inboxview.NewTaskOwnerHints("", "", "", "", "").WithCoreProgressAt(staleAt),
+	}
+
+	for _, tc := range []struct {
+		lang       i18n.Lang
+		wantMulti  string
+		wantSingle string
+	}{
+		{i18n.En, "Working · Running regression suite", "Waiting externally · CI verification"},
+		{i18n.ZhHans, "处理中 · Running regression suite", "等待外部结果 · CI verification"},
+		{i18n.Ja, "作業中 · Running regression suite", "外部の反応待ち · CI verification"},
+	} {
+		items := []w.WorkbenchItem{{ID: "ib-multi"}, {ID: "ib-single"}}
+		if err := inboxview.ProjectWorkbenchStatusLines(
+			t.Context(),
+			tc.lang,
+			items,
+			[]string{"ib-multi", "ib-single"},
+			nil,
+			func(context.Context, []string) ([]db.InboxTodoLink, error) { return rows, nil },
+			nil,
+			func(context.Context, map[string]bool, map[string]bool) (inboxview.TaskBatch, error) {
+				return inboxview.NewTaskBatch(summaries, nil).WithProgress(wsProgress, taskHints, inboxview.OwnerDirectory{}), nil
+			},
+		); err != nil {
+			t.Fatalf("lang=%s: %v", tc.lang, err)
+		}
+		if items[0].TaskStatusLine != tc.wantMulti {
+			t.Fatalf("lang=%s: stale stuck hijacked multi-task workbench card: got %q, want %q", tc.lang, items[0].TaskStatusLine, tc.wantMulti)
+		}
+		if items[1].TaskStatusLine != tc.wantSingle {
+			t.Fatalf("lang=%s: stale stuck single-task card mismatch: got %q, want %q", tc.lang, items[1].TaskStatusLine, tc.wantSingle)
+		}
+	}
+}
+
+func TestWorkbenchAndInboxStaleWorkspaceProgressServiceIntegration(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Second)
+	staleAt := now.Add(-9 * time.Hour)
+	freshAt := now.Add(-2 * time.Minute)
+
+	st := newMemWorkbenchStore()
+	if err := st.PutSetting(ctx, "assistant", map[string]any{
+		"main":       "main-conv",
+		"machine_id": "mac-hub",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range []assistant.InboxItem{
+		newItem("ib-multi", now),
+		newItem("ib-stale-only", now.Add(-time.Second)),
+		newItem("ib-retitled", now.Add(-2*time.Second)),
+	} {
+		raw, err := json.Marshal(it)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.PutInboxItem(ctx, it.ID, raw, it.UpdatedAt, it.DoneAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	hub := &workbenchTestHub{}
+	svc := assistant.New(assistant.Options{
+		Hub:     hub,
+		Store:   func() assistant.Store { return st },
+		Modules: []modapi.Module{stubTaskWorkspaceModule{}},
+	})
+	host := captureLarkHost(t, svc)
+
+	createTask := func(title string) string {
+		t.Helper()
+		type created struct {
+			Todo struct {
+				ID string `json:"id"`
+			} `json:"todo"`
+		}
+		res := requestLang[created](t, svc, "POST", "/api/v1/todos", `{"title":"`+title+`","item_type":"task"}`, "", "en", 200)
+		if res.Todo.ID == "" {
+			t.Fatalf("POST /api/v1/todos returned empty id for %q", title)
+		}
+		return res.Todo.ID
+	}
+
+	staleID := createTask("Deploy release")
+	workingID := createTask("Run integration suite")
+	retitledID := createTask("Original task title")
+
+	// Move staleID into an external ledger wait AFTER its hours-old stuck snapshot.
+	requestLang[json.RawMessage](t, svc, "PATCH", "/api/v1/todos/"+staleID, `{"waiting_kind":"external","waiting_on":"CI verification"}`, "", "en", 200)
+	// Perform a harmless metadata edit (retitle) on retitledID after its fresh stuck snapshot timestamp.
+	requestLang[json.RawMessage](t, svc, "PATCH", "/api/v1/todos/"+retitledID, `{"title":"Renamed task title"}`, "", "en", 200)
+
+	st.progress[staleID] = db.TaskWorkspaceProgressRow{
+		TaskID:          staleID,
+		ProgressState:   string(w.TaskProgressStuck),
+		ProgressSummary: "Old deploy timeout",
+		ProgressOn:      "staging",
+		ProgressAt:      staleAt,
+		LaneMachineID:   "mac-lane",
+		LaneSessionID:   "sess-lane",
+	}
+	st.progress[workingID] = db.TaskWorkspaceProgressRow{
+		TaskID:          workingID,
+		ProgressState:   string(w.TaskProgressWorking),
+		ProgressSummary: "Running checks",
+		ProgressAt:      freshAt,
+	}
+	st.progress[retitledID] = db.TaskWorkspaceProgressRow{
+		TaskID:          retitledID,
+		ProgressState:   string(w.TaskProgressStuck),
+		ProgressSummary: "Waiting on sandbox",
+		ProgressOn:      "sandbox",
+		ProgressAt:      freshAt,
+	}
+
+	st.links = []db.InboxTodoLink{
+		{InboxItem: "ib-multi", Todo: staleID, LinkID: "l-multi-stale", State: db.TaskLinkStateConfirmed, SourceKind: db.TaskLinkSourceManual},
+		{InboxItem: "ib-multi", Todo: workingID, LinkID: "l-multi-work", State: db.TaskLinkStateConfirmed, SourceKind: db.TaskLinkSourceManual},
+		{InboxItem: "ib-stale-only", Todo: staleID, LinkID: "l-stale-only", State: db.TaskLinkStateConfirmed, SourceKind: db.TaskLinkSourceManual},
+		{InboxItem: "ib-retitled", Todo: retitledID, LinkID: "l-retitled", State: db.TaskLinkStateConfirmed, SourceKind: db.TaskLinkSourceManual},
+	}
+
+	// 1. Inbox detail for stale-only item: stale stuck cleared, Core waiting status shown, raw lane routing preserved.
+	staleDetail := requestLang[assistant.InboxItem](t, svc, "GET", "/api/v1/inbox/ib-stale-only", "", "", "en", 200)
+	if len(staleDetail.LinkedTasks) != 1 {
+		t.Fatalf("expected 1 linked task on ib-stale-only, got %+v", staleDetail.LinkedTasks)
+	}
+	gotStale := staleDetail.LinkedTasks[0]
+	if gotStale.ProgressState != "" || gotStale.ProgressSummary != "" || gotStale.ProgressOn != "" || !gotStale.ProgressAt.IsZero() {
+		t.Fatalf("stale workspace progress leaked on inbox detail: %+v", gotStale)
+	}
+	if gotStale.StatusLine != "Waiting externally · CI verification" {
+		t.Fatalf("ib-stale-only StatusLine = %q, want %q", gotStale.StatusLine, "Waiting externally · CI verification")
+	}
+	if gotStale.LeaderMachineID != "mac-lane" || gotStale.LeaderSessionID != "sess-lane" {
+		t.Fatalf("ib-stale-only lane routing lost: (%q, %q)", gotStale.LeaderMachineID, gotStale.LeaderSessionID)
+	}
+
+	// 2. Inbox detail for retitled item: harmless metadata edit bumping UpdatedAt preserves fresh stuck snapshot.
+	retitledDetail := requestLang[assistant.InboxItem](t, svc, "GET", "/api/v1/inbox/ib-retitled", "", "", "en", 200)
+	if len(retitledDetail.LinkedTasks) != 1 {
+		t.Fatalf("expected 1 linked task on ib-retitled, got %+v", retitledDetail.LinkedTasks)
+	}
+	gotRetitled := retitledDetail.LinkedTasks[0]
+	if gotRetitled.ProgressState != w.TaskProgressStuck || gotRetitled.ProgressSummary != "Waiting on sandbox" ||
+		gotRetitled.ProgressOn != "sandbox" || !gotRetitled.ProgressAt.Equal(freshAt) ||
+		gotRetitled.StatusLine != "Persona · Stuck · Waiting on sandbox" {
+		t.Fatalf("retitle edit unexpectedly suppressed fresh stuck snapshot: %+v", gotRetitled)
+	}
+
+	// 3. Workbench projection: multi-task card picks working task instead of stale stuck; single-task and retitled cards match.
+	wb := make(map[string]w.WorkbenchItem)
+	for _, it := range host.WorkbenchInbox(ctx, i18n.En, 6) {
+		wb[it.ID] = it
+	}
+	if wb["ib-multi"].TaskStatusLine != "Persona · Working · Running checks" {
+		t.Fatalf("ib-multi TaskStatusLine = %q, want %q", wb["ib-multi"].TaskStatusLine, "Persona · Working · Running checks")
+	}
+	if wb["ib-stale-only"].TaskStatusLine != "Waiting externally · CI verification" {
+		t.Fatalf("ib-stale-only TaskStatusLine = %q, want %q", wb["ib-stale-only"].TaskStatusLine, "Waiting externally · CI verification")
+	}
+	if wb["ib-retitled"].TaskStatusLine != "Persona · Stuck · Waiting on sandbox" {
+		t.Fatalf("ib-retitled TaskStatusLine = %q, want %q", wb["ib-retitled"].TaskStatusLine, "Persona · Stuck · Waiting on sandbox")
+	}
+}
+
+func TestWorkbenchParentChildOwnViewAndSupervisedParkedIntegration(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Second)
+	staleAt := now.Add(-9 * time.Hour)
+	freshAt := now.Add(-2 * time.Minute)
+	futureAt := now.Add(10 * time.Minute)
+
+	st := newMemWorkbenchStore()
+	if err := st.PutSetting(ctx, "assistant", map[string]any{
+		"main":        "main-conv",
+		"machine_id":  "mac-hub",
+		"agent_tasks": true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range []assistant.InboxItem{
+		newItem("ib-parent-fresh", now),
+		newItem("ib-parent-ledger", now.Add(-time.Second)),
+		newItem("ib-parked-stale", now.Add(-2*time.Second)),
+		newItem("ib-parked-fresh", now.Add(-3*time.Second)),
+	} {
+		raw, err := json.Marshal(it)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.PutInboxItem(ctx, it.ID, raw, it.UpdatedAt, it.DoneAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	hub := &workbenchTestHub{}
+	svc := assistant.New(assistant.Options{
+		Hub:     hub,
+		Store:   func() assistant.Store { return st },
+		Modules: []modapi.Module{stubTaskWorkspaceModule{}},
+	})
+	host := captureLarkHost(t, svc)
+
+	createTask := func(args map[string]any) string {
+		t.Helper()
+		raw, err := json.Marshal(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		type created struct {
+			Todo struct {
+				ID string `json:"id"`
+			} `json:"todo"`
+		}
+		res := requestLang[created](t, svc, "POST", "/api/v1/todos", string(raw), "", "en", 200)
+		if res.Todo.ID == "" {
+			t.Fatalf("POST /api/v1/todos returned empty id for %s", raw)
+		}
+		return res.Todo.ID
+	}
+
+	parkTask := func(todoID, reason string) {
+		t.Helper()
+		sessionID := "sess-worker-" + todoID
+		hub.mu.Lock()
+		hub.sessions = append(hub.sessions, proto.Session{SessionID: sessionID, Status: proto.StatusIdle})
+		hub.mu.Unlock()
+		if _, err := svc.TodoLink(ctx, assistant.TodoLinkParams{
+			TodoID:    todoID,
+			MachineID: "mac-hub",
+			SessionID: sessionID,
+			Title:     "Worker",
+		}); err != nil {
+			t.Fatalf("TodoLink(%s): %v", todoID, err)
+		}
+		raw, err := json.Marshal(map[string]any{
+			"todo_id":    todoID,
+			"verdict":    "parked",
+			"waiting_on": "external_event",
+			"until":      "2d",
+			"reason":     reason,
+			"evidence": map[string]any{
+				"kind":       "external_event",
+				"next_actor": "external",
+				"target":     "upstream release",
+				"url":        "https://example.com/releases/1",
+				"wake":       "Upstream release is published",
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := svc.Tool(ctx, assistant.ToolCall{
+			Name:      "task_review",
+			MachineID: "mac-hub",
+			SessionID: "main-conv",
+			Arguments: raw,
+		})
+		if res.IsError {
+			t.Fatalf("task_review parked failed for %s: %+v", todoID, res)
+		}
+	}
+
+	// 1. Parent with fresh stuck snapshot + child parked AFTER parent's snapshot:
+	// child progress must NOT roll into parent's CoreTaskProgressAt and suppress parent's fresh stuck.
+	parentFreshID := createTask(map[string]any{"title": "Parent initiative", "item_type": "task"})
+	childOfFreshID := createTask(map[string]any{"title": "Child subtask", "item_type": "task", "part_of": parentFreshID})
+	parkTask(childOfFreshID, "Waiting for child dependency")
+
+	// 2. Parent with ledgerWait + stale stuck snapshot + parked child:
+	// child's structured parked wait must NOT replace parent's own ledgerWait or block ledgerWait fallback.
+	parentLedgerID := createTask(map[string]any{"title": "Parent rollout", "item_type": "task"})
+	requestLang[json.RawMessage](t, svc, "PATCH", "/api/v1/todos/"+parentLedgerID, `{"waiting_kind":"external","waiting_on":"Parent deploy"}`, "", "en", 200)
+	childOfLedgerID := createTask(map[string]any{"title": "Child verification", "item_type": "task", "part_of": parentLedgerID})
+	parkTask(childOfLedgerID, "Waiting for child external check")
+
+	// 3. Supervised parked task with stale stuck snapshot vs supervised parked task with fresh stuck snapshot.
+	parkedStaleID := createTask(map[string]any{"title": "Release approval", "item_type": "task"})
+	parkTask(parkedStaleID, "Waiting for upstream release")
+	parkedFreshID := createTask(map[string]any{"title": "Canary verification", "item_type": "task"})
+	parkTask(parkedFreshID, "Waiting for upstream release")
+
+	st.progress[parentFreshID] = db.TaskWorkspaceProgressRow{
+		TaskID:          parentFreshID,
+		ProgressState:   string(w.TaskProgressStuck),
+		ProgressSummary: "Parent waiting on spec",
+		ProgressOn:      "spec",
+		ProgressAt:      freshAt,
+	}
+	st.progress[parentLedgerID] = db.TaskWorkspaceProgressRow{
+		TaskID:          parentLedgerID,
+		ProgressState:   string(w.TaskProgressStuck),
+		ProgressSummary: "Old rollout error",
+		ProgressAt:      staleAt,
+	}
+	st.progress[parkedStaleID] = db.TaskWorkspaceProgressRow{
+		TaskID:          parkedStaleID,
+		ProgressState:   string(w.TaskProgressStuck),
+		ProgressSummary: "Old pre-park timeout",
+		ProgressOn:      "deploy",
+		ProgressAt:      staleAt,
+		LaneMachineID:   "mac-lane",
+		LaneSessionID:   "sess-lane",
+	}
+	st.progress[parkedFreshID] = db.TaskWorkspaceProgressRow{
+		TaskID:          parkedFreshID,
+		ProgressState:   string(w.TaskProgressStuck),
+		ProgressSummary: "Fresh stuck after park",
+		ProgressOn:      "canary",
+		ProgressAt:      futureAt,
+	}
+
+	st.links = []db.InboxTodoLink{
+		{InboxItem: "ib-parent-fresh", Todo: parentFreshID, LinkID: "l-pf", State: db.TaskLinkStateConfirmed, SourceKind: db.TaskLinkSourceManual},
+		{InboxItem: "ib-parent-fresh", Todo: childOfFreshID, LinkID: "l-cf", State: db.TaskLinkStateSuggested, SourceKind: db.TaskLinkSourceJudge},
+		{InboxItem: "ib-parent-ledger", Todo: parentLedgerID, LinkID: "l-pl", State: db.TaskLinkStateConfirmed, SourceKind: db.TaskLinkSourceManual},
+		{InboxItem: "ib-parent-ledger", Todo: childOfLedgerID, LinkID: "l-cl", State: db.TaskLinkStateSuggested, SourceKind: db.TaskLinkSourceJudge},
+		{InboxItem: "ib-parked-stale", Todo: parkedStaleID, LinkID: "l-ps", State: db.TaskLinkStateConfirmed, SourceKind: db.TaskLinkSourceManual},
+		{InboxItem: "ib-parked-fresh", Todo: parkedFreshID, LinkID: "l-pkf", State: db.TaskLinkStateConfirmed, SourceKind: db.TaskLinkSourceManual},
+	}
+
+	// Verify Inbox detail projection.
+	pfDetail := requestLang[assistant.InboxItem](t, svc, "GET", "/api/v1/inbox/ib-parent-fresh", "", "", "en", 200)
+	var gotParentFresh *w.InboxLinkedTask
+	for i := range pfDetail.LinkedTasks {
+		if string(pfDetail.LinkedTasks[i].ID) == parentFreshID {
+			gotParentFresh = &pfDetail.LinkedTasks[i]
+		}
+	}
+	if gotParentFresh == nil || gotParentFresh.ProgressState != w.TaskProgressStuck ||
+		gotParentFresh.StatusLine != "Persona · Stuck · Parent waiting on spec" {
+		t.Fatalf("child progress wrongly suppressed parent's fresh workspace progress: %+v", gotParentFresh)
+	}
+
+	plDetail := requestLang[assistant.InboxItem](t, svc, "GET", "/api/v1/inbox/ib-parent-ledger", "", "", "en", 200)
+	var gotParentLedger *w.InboxLinkedTask
+	for i := range plDetail.LinkedTasks {
+		if string(plDetail.LinkedTasks[i].ID) == parentLedgerID {
+			gotParentLedger = &plDetail.LinkedTasks[i]
+		}
+	}
+	if gotParentLedger == nil || gotParentLedger.ProgressState != "" ||
+		gotParentLedger.StatusLine != "Persona · Waiting externally · Parent deploy" {
+		t.Fatalf("parent ledgerWait fallback mismatch with parked child: %+v", gotParentLedger)
+	}
+
+	psDetail := requestLang[assistant.InboxItem](t, svc, "GET", "/api/v1/inbox/ib-parked-stale", "", "", "en", 200)
+	if len(psDetail.LinkedTasks) != 1 {
+		t.Fatalf("expected 1 linked task on ib-parked-stale, got %+v", psDetail.LinkedTasks)
+	}
+	gotParkedStale := psDetail.LinkedTasks[0]
+	if gotParkedStale.ProgressState != "" || gotParkedStale.ProgressSummary != "" ||
+		gotParkedStale.ProgressOn != "" || !gotParkedStale.ProgressAt.IsZero() {
+		t.Fatalf("stale stuck leaked on supervised parked task: %+v", gotParkedStale)
+	}
+	if gotParkedStale.StatusLine != "Waiting externally · Waiting for upstream release" {
+		t.Fatalf("supervised parked task StatusLine = %q, want %q", gotParkedStale.StatusLine, "Waiting externally · Waiting for upstream release")
+	}
+	if gotParkedStale.LeaderMachineID != "mac-lane" || gotParkedStale.LeaderSessionID != "sess-lane" {
+		t.Fatalf("supervised parked task lane routing lost: (%q, %q)", gotParkedStale.LeaderMachineID, gotParkedStale.LeaderSessionID)
+	}
+
+	// Verify WorkbenchInbox matches all 4 cards.
+	wb := make(map[string]w.WorkbenchItem)
+	for _, it := range host.WorkbenchInbox(ctx, i18n.En, 6) {
+		wb[it.ID] = it
+	}
+	if wb["ib-parent-fresh"].TaskStatusLine != "Persona · Stuck · Parent waiting on spec" {
+		t.Fatalf("wb ib-parent-fresh = %q, want %q", wb["ib-parent-fresh"].TaskStatusLine, "Persona · Stuck · Parent waiting on spec")
+	}
+	if wb["ib-parent-ledger"].TaskStatusLine != "Persona · Waiting externally · Parent deploy" {
+		t.Fatalf("wb ib-parent-ledger = %q, want %q", wb["ib-parent-ledger"].TaskStatusLine, "Persona · Waiting externally · Parent deploy")
+	}
+	if wb["ib-parked-stale"].TaskStatusLine != "Waiting externally · Waiting for upstream release" {
+		t.Fatalf("wb ib-parked-stale = %q, want %q", wb["ib-parked-stale"].TaskStatusLine, "Waiting externally · Waiting for upstream release")
+	}
+	if wb["ib-parked-fresh"].TaskStatusLine != "Stuck · Fresh stuck after park" {
+		t.Fatalf("wb ib-parked-fresh = %q, want %q", wb["ib-parked-fresh"].TaskStatusLine, "Stuck · Fresh stuck after park")
 	}
 }

@@ -42,5 +42,7 @@
   "verb_denied": "Denied",
   "no_content": "No content",
   "diff_skipped_one": "{count} line omitted",
-  "diff_skipped_other": "{count} lines omitted"
+  "diff_skipped_other": "{count} lines omitted",
+  "borrow_chip": "One-time · {space}",
+  "borrow_note": "One-time, read-only borrow of your {space} space for this answer only. Not saved to memory, the knowledge base or search."
 }

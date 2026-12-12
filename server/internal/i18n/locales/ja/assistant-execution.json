@@ -59,6 +59,8 @@
   "refusal_alternatives": "他に実行できる組み合わせ：{alternatives}。",
   "refusal_effort_conflict": "モデル {model} と明示的な思考レベル {effort} が競合しています。",
   "refusal_effort_unsupported": "「{runtime}」は思考レベル {effort} に対応していません（対応：{supported}）。",
+  "tier_effort_fallback": "候補の思考レベルに互換性がないため、{launcher} / {model} を選択しました（思考レベル：{effort}）。",
+  "tier_effort_none": "{launcher} / {model} を選択しました（思考レベル：{effort}）。このモデルは思考なしでのみ実行できます。",
   "refusal_speed_unsupported": "「{runtime}」は速度「{speed}」に対応していません。",
   "refusal_capability_exceeded": "要求された権限レベル「{requested}」は呼び出し元の上限「{ceiling}」を超えています。",
   "refusal_readonly_unsupported": "{machine} の「{runtime}」は読み取り専用モードを強制できません。",

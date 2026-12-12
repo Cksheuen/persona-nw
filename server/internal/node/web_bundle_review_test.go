@@ -1,23 +1,46 @@
 package node
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/extwire"
 )
 
-func TestWebBundleReviewRequiresIsolatedStructuredCompletion(t *testing.T) {
-	id := string(extwire.WebBundleReviewSessionID([10]byte{1}))
+func decodeWebBundleReview(raw []byte, cliID string) extwire.WebBundleReviewResult {
+	result, _ := readWebBundleReview(bytes.NewReader(raw), "claude", cliID)
+	return result
+}
+
+func decodeCodexWebBundleReview(raw []byte) extwire.WebBundleReviewResult {
+	result, _ := readWebBundleReview(bytes.NewReader(raw), "codex", "")
+	return result
+}
+
+func decodeAgyWebBundleReview(raw []byte) extwire.WebBundleReviewResult {
+	result, _ := readWebBundleReview(bytes.NewReader(raw), agyAgent, "")
+	return result
+}
+
+func claudeReviewEvents(id string) (string, string) {
 	init := fmt.Sprintf(`{"type":"system","subtype":"init","session_id":%q,"tools":["StructuredOutput"],"mcp_servers":[],"skills":[]}`, id)
 	pass := fmt.Sprintf(`{"type":"result","subtype":"success","session_id":%q,"is_error":false,"stop_reason":"tool_use","structured_output":{"verdict":"PASS","summary":"Reviewed the sealed files.","findings":[]}}`, id)
+	return init, pass
+}
+
+func TestWebBundleReviewRequiresIsolatedStructuredCompletion(t *testing.T) {
+	id := string(extwire.WebBundleReviewSessionID([10]byte{1}))
+	init, pass := claudeReviewEvents(id)
 	for _, c := range []struct {
 		name, stream string
 		verdict      extwire.WebBundleVerdict
@@ -41,6 +64,119 @@ func TestWebBundleReviewRequiresIsolatedStructuredCompletion(t *testing.T) {
 			got := decodeWebBundleReview([]byte(c.stream), id)
 			if got.Verdict != c.verdict || got.Failure != c.failure {
 				t.Fatalf("got %+v, want %s/%s", got, c.verdict, c.failure)
+			}
+		})
+	}
+}
+
+func TestWebBundleReviewStreamsClaudeOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell CLI fixture")
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	node := &Node{home: dir}
+	req := webBundleReviewFixture()
+	req.Launcher = "claude"
+	id := string(req.Run.Job.Binding.SessionID)
+	init, pass := claudeReviewEvents(id)
+	thinking := fmt.Sprintf(`{"type":"system","subtype":"thinking_tokens","session_id":%q,"tokens":1,"padding":%q}`, id, strings.Repeat("x", 96))
+	tool := fmt.Sprintf(`{"type":"assistant","session_id":%q,"message":{"content":[{"type":"tool_use","name":"Bash"}]}}`, id)
+	const events = 16466
+	if events*(len(thinking)+1) <= 3<<20 {
+		t.Fatal("fixture must exceed 3 MiB")
+	}
+	noise := filepath.Join(dir, "thinking")
+	if err := os.WriteFile(noise, []byte(strings.Repeat(thinking+"\n", events)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	emit := func(line string) string { return "printf '%s\\n' " + shellQuote(line) + "\n" }
+	stream := "cat " + shellQuote(noise) + "\n"
+	for _, test := range []struct {
+		name, body string
+		failure    extwire.WebBundleReviewFailure
+	}{
+		{"long thinking", stream + emit(pass), ""},
+		{"foreign heartbeat", emit(strings.Replace(thinking, id, "other", 1)) + emit(pass), extwire.ReviewTruncated},
+		{"tool before flood", emit(tool) + strings.Repeat(stream, 12) + emit(pass), extwire.ReviewIsolation},
+		{"deadline before EOF", emit(pass) + "exec sleep 30", extwire.ReviewTimeout},
+		{"nonzero exit", emit(pass) + "exit 1", extwire.ReviewUnavailable},
+		{"isolation diagnostic", "echo 'unknown option: isolation' >&2\nexit 2", extwire.ReviewIsolation},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			script := "#!/bin/sh\nset -e\ncat >/dev/null\n" + emit(init) + test.body
+			if err := os.WriteFile(filepath.Join(dir, "claude"), []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			request := req
+			if test.failure == extwire.ReviewTimeout {
+				request.Run.Job.ExpiresAt = time.Now().Add(250 * time.Millisecond)
+			}
+			got, err := node.webBundleReview(t.Context(), request)
+			if err != nil || got.Result.Failure != test.failure || test.failure == "" && got.Result.Verdict != extwire.WebBundlePass {
+				t.Fatalf("review: %+v %v, want failure %q", got.Result, err, test.failure)
+			}
+		})
+	}
+}
+
+func TestWebBundleReviewStreamLimits(t *testing.T) {
+	init, pass := claudeReviewEvents("test")
+	prefix := init + "\n" + pass + "\n"
+	const event = `{"type":"system","subtype":"thinking_tokens","session_id":"test"}`
+	line := func(size int) string {
+		return event + strings.Repeat(" ", size-len(event))
+	}
+	maxLine := line(webBundleReviewLineLimit)
+	for _, test := range []struct {
+		name  string
+		input io.Reader
+		want  extwire.WebBundleReviewFailure
+	}{
+		{"exact line", strings.NewReader(maxLine + "\n"), ""},
+		{"oversized line", strings.NewReader(maxLine + " \n"), extwire.ReviewTruncated},
+		{"oversized final read with EOF", iotest.DataErrReader(strings.NewReader(maxLine + " ")), extwire.ReviewTruncated},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			input := io.MultiReader(strings.NewReader(prefix), test.input)
+			got, _ := readWebBundleReview(input, "claude", "test")
+			if got.Failure != test.want {
+				t.Fatalf("got %+v, want failure %q", got, test.want)
+			}
+		})
+	}
+	chunk := line(webBundleReviewLineLimit-1) + "\n"
+	for _, extra := range []int{0, 1} {
+		readers := []io.Reader{strings.NewReader(prefix)}
+		remaining := webBundleReviewStreamLimit + extra - len(prefix)
+		for remaining > len(chunk) {
+			readers = append(readers, strings.NewReader(chunk))
+			remaining -= len(chunk)
+		}
+		readers = append(readers, strings.NewReader(line(remaining-1)+"\n"))
+		got, _ := readWebBundleReview(io.MultiReader(readers...), "claude", "test")
+		if extra == 0 && got.Verdict != extwire.WebBundlePass || extra == 1 && got.Failure != extwire.ReviewTruncated {
+			t.Fatalf("stream limit + %d: %+v", extra, got)
+		}
+	}
+}
+
+func TestWebBundleReviewReasoningStreamsRequireCleanEOF(t *testing.T) {
+	const pass = `{"verdict":"PASS","summary":"Reviewed.","findings":[]}`
+	for _, test := range []struct{ agent, stream string }{
+		{"codex", codexReviewStream(pass, strings.Repeat(`{"type":"item.updated","item":{"type":"reasoning"}}`+"\n", 6000))},
+		{agyAgent, agyReviewStream(pass, strings.Repeat(`{"event":"step_update","step_update":{"step_type":"thinking"}}`+"\n", 6000))},
+	} {
+		t.Run(test.agent, func(t *testing.T) {
+			got, _ := readWebBundleReview(strings.NewReader(test.stream), test.agent, "")
+			if got.Verdict != extwire.WebBundlePass {
+				t.Fatalf("reasoning stream: %+v", got)
+			}
+			input := io.MultiReader(strings.NewReader(test.stream+"\n"), iotest.ErrReader(io.ErrUnexpectedEOF))
+			got, _ = readWebBundleReview(input, test.agent, "")
+			if got.Failure != extwire.ReviewTruncated {
+				t.Fatalf("read error after completion: %+v", got)
 			}
 		})
 	}
@@ -193,7 +329,9 @@ printf '%s' "$HOME" > ` + home
 						t.Errorf("missing Antigravity setting %q", setting)
 					}
 				}
-				if read("home") != filepath.Join(cwd, "agy-home") {
+				// The fake reports its working directory as found on disk and HOME as it was handed over: compare them
+				// with links resolved (/var is /private/var on macOS).
+				if home, want := read("home"), filepath.Join(cwd, "agy-home"); home == "" || evalPath(home) != evalPath(want) {
 					t.Fatal("Antigravity ran outside its disposable home")
 				}
 			} else if catalog := read("settings"); !strings.Contains(catalog, `"experimental_supported_tools":[]`) ||
@@ -246,5 +384,21 @@ func TestWebBundleReviewRejectsToolEventsFromCodexAndAgy(t *testing.T) {
 		if got := test.parse([]byte(test.raw)); got.Failure != extwire.ReviewIsolation {
 			t.Fatalf("verdict from a tool-enabled stream: %+v", got)
 		}
+	}
+}
+
+// evalPath is path with the links of its deepest existing ancestor resolved: the fake's directory is gone by the
+// time the test reads what it recorded.
+func evalPath(path string) string {
+	path = filepath.Clean(path)
+	rest := ""
+	for dir := path; ; dir = filepath.Dir(dir) {
+		if r, err := filepath.EvalSymlinks(dir); err == nil {
+			return filepath.Join(r, rest)
+		}
+		if filepath.Dir(dir) == dir {
+			return path
+		}
+		rest = filepath.Join(filepath.Base(dir), rest)
 	}
 }

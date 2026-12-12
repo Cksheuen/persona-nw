@@ -42,6 +42,8 @@ func TestAutonomousPromptAlignmentAndZeroGuidedModelLedDrift(t *testing.T) {
 				"privacy-space cross-boundary confirmations",
 				"outward messages/mail",
 				"durable structured audit log",
+				"Extension `SKILL.md` sets tool usage and domain rules only",
+				"never overrides this tier",
 			} {
 				if !strings.Contains(autonomous, want) {
 					t.Fatalf("autonomous supervision prompt (%s) missing %q:\n%s", role.name, want, autonomous)
@@ -71,6 +73,11 @@ func TestAutonomousPromptAlignmentAndZeroGuidedModelLedDrift(t *testing.T) {
 		}
 		if !strings.Contains(autonomous, "personal_unlock") || !strings.Contains(autonomous, "only_owner_knows") {
 			t.Fatalf("lang=%q: autonomous CLAUDE.md missing autonomous rule", lang)
+		}
+		// The extension-skill precedence rule rides only on the autonomous branch.
+		skillRule := map[string]string{"": "扩展 Skill 只管工具用法与领域规范", "English": "Extension skills (`SKILL.md`) set tool usage", "日本語": "拡張 Skill はツールの使い方"}[lang] // i18n-ignore: rendered prompt text
+		if !strings.Contains(autonomous, skillRule) || strings.Contains(guided, skillRule) || strings.Contains(modelLed, skillRule) {
+			t.Fatalf("lang=%q: extension-skill precedence rule must appear only in autonomous CLAUDE.md", lang)
 		}
 		// Removing the autonomous line from autonomous must leave model_led completely intact.
 		if !strings.Contains(autonomous, "task_plan") || !strings.Contains(modelLed, "task_plan") {

@@ -2,15 +2,18 @@ package node
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // Goal parking used to infer waiting from rollout reports and poll the manager every few seconds.
@@ -41,6 +44,7 @@ type codexGoalSyncState struct {
 	pauseOwned   bool
 	pauseGen     string
 	lastFailure  string
+	lastCode     assistantwire.GoalSyncErrorCode
 	failureSent  bool
 	reconciledAt time.Time
 }
@@ -91,20 +95,25 @@ func (n *Node) codexGoalSync(ctx context.Context, p assistantwire.GoalSyncParams
 		// An older manager or a reconnect asks for a state comparison, not a retry of a known failure.
 		generation = fmt.Sprintf("reconcile:%t:%d", p.Waiting, time.Now().UnixMilli())
 	}
-	if !p.Reconcile && state.attempted == generation && state.attemptWait == p.Waiting {
+	if !p.Reconcile && !p.Retry && state.attempted == generation && state.attemptWait == p.Waiting {
 		return goalSyncReply(state), nil
 	}
 
 	action, err := n.syncCodexGoal(ctx, id, p.Waiting, state.pauseOwned)
+	if err == nil && p.WakeCheck && !p.Waiting {
+		err = n.checkCodexGoalWakeInput(ctx, id)
+	}
 	now := time.Now()
 	n.goalSync.update(id, func(s *codexGoalSyncState) {
 		s.attempted, s.attemptWait = generation, p.Waiting
 		s.reconciledAt = now
 		if err != nil {
 			s.lastFailure = err.Error()
+			s.lastCode = codexGoalErrorCode(err)
 			return
 		}
 		s.lastFailure = ""
+		s.lastCode = ""
 		s.failureSent = false
 		switch action {
 		case assistantwire.GoalSyncPaused:
@@ -124,13 +133,38 @@ func (n *Node) codexGoalSync(ctx context.Context, p assistantwire.GoalSyncParams
 		n.saveCodexGoalPauseOwnership(id, next)
 	}
 	if err != nil {
+		code := codexGoalErrorCode(err)
 		n.logf("session %s: Codex goal sync (%s) failed once for generation %s: %v", id, goalDirection(p.Waiting), generation, err)
-		return assistantwire.GoalSyncReply{Action: assistantwire.GoalSyncFailed, Error: assistantwire.GoalSyncError(err.Error())}, nil
+		return assistantwire.GoalSyncReply{
+			Action: assistantwire.GoalSyncFailed,
+			Error:  assistantwire.GoalSyncError(err.Error()),
+			Code:   code,
+		}, nil
 	}
 	if action == assistantwire.GoalSyncPaused || action == assistantwire.GoalSyncResumed {
 		n.logf("session %s: Codex goal %sd for task wait generation %s", id, action, generation)
 	}
 	return assistantwire.GoalSyncReply{Action: action}, nil
+}
+
+// checkCodexGoalWakeInput distinguishes "no goal needs resuming" from "the terminal cannot accept a wake". It never
+// answers a trust, hooks, permission or usage dialog; the existing send policy owns those decisions.
+func (n *Node) checkCodexGoalWakeInput(ctx context.Context, id string) error {
+	if _, _, err := n.codexOwnerCtx(ctx, id); err == nil {
+		return nil // app-server delivery does not type into the terminal
+	} else if !errors.Is(err, errCodexNoOwner) && !errors.Is(err, errCodexMultipleOwners) {
+		return err
+	}
+	pane := n.paneOf(id)
+	if pane == "" {
+		return nil // engine/screenless sessions use their own send path
+	}
+	unlock, ok := n.typing.tryLock(id)
+	if !ok {
+		return errors.New("another message is being typed; wake delivery was not confirmed")
+	}
+	defer unlock()
+	return n.checkPane(ctx, pane, "codex", "")
 }
 
 func goalDirection(waiting bool) string {
@@ -140,9 +174,60 @@ func goalDirection(waiting bool) string {
 	return "resume"
 }
 
+// codexGoalErrorCode classifies a goal-sync failure into a stable wire code. Terminal classes
+// (the terminal is gone, the thread/goal no longer exists) are safe to suppress durably: retrying
+// them after a manager restart can never succeed until the session is reopened. Everything else
+// (busy writer, dialog, timeout, transport) stays transient.
+func codexGoalErrorCode(err error) assistantwire.GoalSyncErrorCode {
+	if err == nil {
+		return ""
+	}
+	if errors.Is(err, errTerminalFinished) {
+		return assistantwire.GoalSyncErrorTerminalFinished
+	}
+	var rpcErr *rpc.Error
+	if errors.As(err, &rpcErr) {
+		var data struct {
+			Reason string `json:"reason"`
+		}
+		if rpcErr.Data != nil {
+			_ = json.Unmarshal(rpcErr.Data, &data)
+		}
+		if data.Reason == "terminal_finished" {
+			return assistantwire.GoalSyncErrorTerminalFinished
+		}
+	}
+	var codexErr *codexError
+	if errors.As(err, &codexErr) {
+		if code := codexGoalTextCode(strings.ToLower(codexErr.Message)); code != "" {
+			return code
+		}
+	}
+	return codexGoalTextCode(strings.ToLower(err.Error()))
+}
+
+// codexGoalTextCode matches the stable English error shapes emitted by Codex app-server and the
+// host layers. The thread id may sit between "thread" and "not found".
+func codexGoalTextCode(lower string) assistantwire.GoalSyncErrorCode {
+	switch {
+	case strings.Contains(lower, "terminal finished"):
+		return assistantwire.GoalSyncErrorTerminalFinished
+	case strings.Contains(lower, "no goal exists"):
+		return assistantwire.GoalSyncErrorNoGoal
+	case strings.Contains(lower, "not found") && strings.Contains(lower, "thread"):
+		return assistantwire.GoalSyncErrorThreadMissing
+	default:
+		return ""
+	}
+}
+
 func goalSyncReply(s codexGoalSyncState) assistantwire.GoalSyncReply {
 	if s.lastFailure != "" {
-		return assistantwire.GoalSyncReply{Action: assistantwire.GoalSyncFailed, Error: assistantwire.GoalSyncError(s.lastFailure)}
+		return assistantwire.GoalSyncReply{
+			Action: assistantwire.GoalSyncFailed,
+			Error:  assistantwire.GoalSyncError(s.lastFailure),
+			Code:   s.lastCode,
+		}
 	}
 	if s.pauseOwned {
 		return assistantwire.GoalSyncReply{Action: assistantwire.GoalSyncPaused}
@@ -211,6 +296,16 @@ func (n *Node) syncCodexGoalRPC(ctx context.Context, c *codexRemote, thread stri
 	// Status-only mutation: objective and budget are absent so Codex preserves them.
 	if err := c.wire.call(ctx, "thread/goal/set", params, nil); err != nil {
 		return "", err
+	}
+	if action == "resume" {
+		// A set answer is not enough when a terminal/dialog race or a stale app-server state prevented the transition.
+		var confirmed codexGoalGetResponse
+		if err := c.wire.call(ctx, "thread/goal/get", map[string]any{"threadId": thread}, &confirmed); err != nil {
+			return "", fmt.Errorf("resume was sent but its active state could not be confirmed: %w", err)
+		}
+		if confirmed.Goal == nil || normalizeCodexGoalStatus(confirmed.Goal.Status) != proto.GoalActive {
+			return "", errors.New("resume was not confirmed: the Codex goal is not active")
+		}
 	}
 	if action == "pause" {
 		return assistantwire.GoalSyncPaused, nil

@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { registerHooks, stripTypeScriptTypes } from 'node:module';
+import { resolveArkTSImport } from './arkts-import.mjs';
 
 const worker = new URL('../../entry/src/main/ets/platform/SessionSnapshotWorker.ets', import.meta.url).href;
 
@@ -21,8 +22,14 @@ export function registerSnapshotTaskpool() {
   registerHooks({
     resolve(specifier, context, next) {
       if (context.parentURL?.endsWith('/ClientModel.ets') &&
-        (specifier === '../core/CollaborationRoles' || specifier === '../core/CollaborationTranscript'))
+        ['../core/CollaborationRoles', '../core/CollaborationTranscript', '../core/UIPlacementReads',
+          '../core/UIPlacementsLegacyCompat', '../core/ConversationPlacements', '../core/SecondaryPlacements', '../core/SavedPromptPlacements',
+          '../core/SavedPrompts', '../core/ChatDiagnostics'].includes(specifier))
         return { url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true };
+      if (context.parentURL && specifier.startsWith('.') &&
+        ['/UIPlacementReads.ts', '/ConversationPlacements.ts', '/UIPlacementProjection.ts',
+          '/SavedPromptPlacements.ts', '/SecondaryPlacements.ts'].some(path => context.parentURL.endsWith(path)))
+        return resolveArkTSImport(specifier, context.parentURL);
       if (context.parentURL?.endsWith('/Compatibility.ets') && specifier === '../core/EngineSwitch.ts')
         return { url: new URL(specifier, context.parentURL).href, shortCircuit: true };
       if (specifier === '../platform/SessionSnapshotWorker') return { url: worker, shortCircuit: true };

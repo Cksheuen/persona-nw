@@ -189,6 +189,9 @@ type pushPolicy struct {
 	derivedLevel bool
 	asked        bool
 	mainConv     bool
+	// scheduledBriefing marks a scheduled briefing's own first-turn notify_user, which push grading must let through
+	// so the briefing can deliver the owner-approved notice it was configured for.
+	scheduledBriefing bool
 	// link is the page the push opens (assistantwire.Notification.Link, checked): the payload carries it as `link`.
 	link string
 	// gateClass is the server-determined decision-rights gate class used when push grading and attention modes are off.

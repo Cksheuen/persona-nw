@@ -74,7 +74,17 @@ var botOutboundPaths = map[string]bool{
 
 var cliBoolFlags = map[string]bool{
 	"--help": true, "-h": true, "--version": true, "-v": true, "--dry-run": true,
-	"--reply-in-thread": true,
+	"--reply-in-thread": true, "--quiet": true, "--raw": true,
+}
+
+// cliValueFlags are unambiguous lark-cli message/reply value flags (present in larkCLIKnownValueFlags
+// and absent from larkCLIKnownBoolFlags) that always consume the next argv token, even when it starts
+// with "-" (e.g., Markdown bullet lists, YAML frontmatter, or negative numbers).
+var cliValueFlags = map[string]bool{
+	"--as": true, "--audio": true, "--chat-id": true, "--content": true,
+	"--file": true, "--format": true, "--idempotency-key": true, "--image": true,
+	"--markdown": true, "--message-id": true, "--msg-type": true, "--receive-id": true,
+	"--receive-id-type": true, "--text": true, "--user-id": true, "--uuid": true, "--video": true,
 }
 
 // CLIRead reports whether a lark-cli call only reads (its own read/missing risk level, or GET/HEAD via lark-cli api).
@@ -199,10 +209,10 @@ func flagValue(flags []string, name string) string {
 					// A trailing flag of unknown arity cannot change a --as value already parsed; keep it.
 					break
 				}
-				// An unknown flag followed by another dash token may be a value flag consuming that token as its
-				// value (so a later --as is not an option). Neither interpretation may retain an earlier bot
-				// identity as a bypass exemption.
-				if strings.HasPrefix(flags[i+1], "-") {
+				// An unknown or ambiguous flag followed by another dash token may be a value flag consuming that
+				// token as its value (so a later --as is not an option). Neither interpretation may retain an
+				// earlier bot identity as a bypass exemption.
+				if !cliValueFlags[key] && strings.HasPrefix(flags[i+1], "-") {
 					return ""
 				}
 			}

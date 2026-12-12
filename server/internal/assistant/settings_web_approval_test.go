@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"context"
+	"encoding/json"
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -106,4 +107,43 @@ func TestWebSettingApprovalWithDeadCallerWithdrawsBeforeFieldValidation(t *testi
 		t.Fatal("dead caller card remains answerable")
 	}
 	awaitPreparedTest(t, done)
+}
+
+func TestWebFontApprovalAndConcurrentBrowserChange(t *testing.T) {
+	s, _ := navigationService(t, &memStore{})
+	ctx := t.Context()
+	setting, ok, err := s.lookupManagedOwnSetting(ctx, "web.fonts.sans")
+	if err != nil || !ok {
+		t.Fatalf("missing setting: %v", err)
+	}
+	if _, err := setting.set(ctx, json.RawMessage(`{"preset":"fira"}`)); err == nil {
+		t.Fatal("code-only preset accepted for interface")
+	}
+	proposal, err := setting.set(ctx, json.RawMessage(`{"preset":"jetbrains"}`))
+	if err != nil || proposal.apply == nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	if current, err := setting.get(ctx); err != nil || current != `{"preset":"default"}` {
+		t.Fatalf("wrote before approval: %q, %v", current, err)
+	}
+	w := boardCall(s, "PUT", "/api/v1/settings/web-fonts", `{"sans":{"preset":"georgia"}}`, roleFull)
+	if w.Code != http.StatusOK {
+		t.Fatal(w.Code)
+	}
+	if _, err := proposal.apply(ctx); err == nil {
+		t.Fatal("stale proposal applied")
+	}
+	proposal, err = setting.set(ctx, json.RawMessage(`{"preset":"jetbrains"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := proposal.apply(ctx); err != nil {
+		t.Fatal(err)
+	}
+	w = boardCall(s, "GET", "/api/v1/settings/web-fonts", "", roleFull)
+	var got struct{ Sans, Mono struct{ Preset string } }
+	err = json.Unmarshal(w.Body.Bytes(), &got)
+	if w.Code != http.StatusOK || err != nil || got.Sans.Preset != "jetbrains" || got.Mono.Preset != "default" {
+		t.Fatalf("readback: %+v, %v", got, err)
+	}
 }

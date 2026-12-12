@@ -2,6 +2,7 @@ import BeautifulUI
 import MarkdownUI
 import OSLog
 import PersonaKit
+import PersonaModuleAPI
 import PhotosUI
 import SwiftUI
 #if os(iOS)
@@ -28,7 +29,7 @@ enum ChatStyle {
 
 nonisolated enum AssistantReplyPresentation {
     static let preferenceKey = "assistant.minimalReplies"
-    static let enabledByDefault = true
+    static let enabledByDefault = false
 }
 
 private struct RouteAttachmentPrompt: Equatable {
@@ -40,6 +41,9 @@ private struct RouteAttachmentPrompt: Equatable {
 
 struct ChatView: View {
     @Environment(AppModel.self) private var model
+    #if DEBUG
+    @Environment(\.streamScrollFixture) private var streamScrollFixture
+    #endif
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.inHorizontalShellPager) private var inHorizontalShellPager
@@ -198,7 +202,8 @@ struct ChatView: View {
     @State private var deletingAssistant = ConversationDeleteController()
     /// The plan sheet (`PlanSheet`), and whether the newest plan's line is on screen (if not, its pill shows).
     @State private var planOpen = Self.debugPlanSheet
-    @State private var planLineShown = false
+    @State private var historicalPlan: ChatPlan?
+    @State private var visiblePlanCallID: String?
     /// The page's dismiss action, read by `DismissReader` and kept unobserved: `@Environment(\.dismiss)` on this view
     /// changed each time the shell's page went behind or came back, and drew the whole chat again (#5438).
     @State private var dismissChat = DismissHolder()
@@ -246,6 +251,9 @@ struct ChatView: View {
     @State private var cardSources = CardSources()
     /// The assistant's pager over the composer and its To Decide entry (#12831).
     @State private var dock = QuestionDockState()
+    /// The composer's @ list is open (`MentionMenuOpen`): the cards over the composer step aside until it closes, as on the
+    /// new conversation's page; above the keyboard the cards, the list and the composer do not fit together.
+    @State private var mentionOpen = false
     @Environment(\.openSpace) private var openSpace
     @State private var link: LinkTarget?
     /// ⋯ › Preview's list of the session's dev servers, and the one picked there, opened once the list is gone (#150).
@@ -390,12 +398,22 @@ struct ChatView: View {
         Dictionary(subagents.compactMap { a in a.toolUseID.map { ($0, a) } }, uniquingKeysWith: { a, _ in a })
     }
     private var sessionWorks: Bool { session?.state == .working || session?.state == .needsYou }
-    /// The chat's newest plan (`ChatPlan.latest`), worked out once per change of its items.
+    /// Resolve the transcript once per change. Only an older node's task call needs the session checklist.
     private var latestPlan: ChatPlan? {
-        if let memo = scratch.plan, memo.version == store.version, memo.key == shownKey { return memo.plan }
-        let plan = ChatPlan.latest(store.items)
-        scratch.plan = (shownKey, store.version, plan)
-        return plan
+        if scratch.planSource?.key != shownKey || scratch.planSource?.version != store.version {
+            scratch.planSource = (shownKey, store.version, ChatPlan.newest(in: store.items))
+            scratch.sessionPlan = nil
+        }
+        guard let source = scratch.planSource?.source else { return nil }
+        switch source {
+        case .transcript(let plan): return plan
+        case .session:
+            let checklist = session?.checklist
+            if let memo = scratch.sessionPlan, memo.checklist == checklist { return memo.plan }
+            let plan = source.resolve(checklist)
+            scratch.sessionPlan = (checklist, plan)
+            return plan
+        }
     }
     /// The subagents the running exchange waits on (its work line says so).
     private var agentsWorking: AgentsWorking? { AgentsWorking.of(subagents, tasks: model.chat(key).tasks) }
@@ -695,7 +713,7 @@ struct ChatView: View {
             // The chat's scroll view is rebuilt when you come back to it: start at the latest message.
             if p == .chat {
                 scratch.scrollGesture.reset()
-                planLineShown = false
+                visiblePlanCallID = nil
                 position = ScrollPosition(edge: .top)
                 settled = false
                 setFollow { $0.follow() }
@@ -708,7 +726,7 @@ struct ChatView: View {
             dock = QuestionDockState()
             scratch.scrollGesture.reset()
             scratch.visibleLines.removeAll()
-            planLineShown = false
+            visiblePlanCallID = nil
             editBranches.resetForSessionSwitch()
             #if os(iOS)
             menu.clearCopyToast()
@@ -768,7 +786,7 @@ struct ChatView: View {
         .sheet(item: $openedKnowledge) { entry in
             NavigationStack { KnowledgeDetailView(entry: entry).toolbar { SheetClose { openedKnowledge = nil } } }
         }
-        .sheet(isPresented: $planOpen) { PlanSheet(plan: latestPlan) }
+        .sheet(isPresented: $planOpen, onDismiss: { historicalPlan = nil }) { PlanSheet(plan: historicalPlan ?? latestPlan) }
         .stackSegment()
     }
 
@@ -1125,9 +1143,11 @@ struct ChatView: View {
                                        quietAgents: quietSubagents, workflowCalls: workflowCalls,
                                        day: style == .assistant ? Calendar.current.startOfDay(for: .now) : nil,
                                        supervision: openSupervision, active: branchView?.viewingHistory == true ? false : shownRoundActive, background: foldsBackground,
+                                       compactBackgroundSources: style == .assistant && shownKey == model.assistantMain && !backgroundActivity,
                                        foldRoutineRelayReplies: foldRoutineRelayReplies, latestReplyNeedsAttention: latestReplyNeedsAttention,
                                        closeout: branchView?.viewingHistory == true ? false : (shownCloseout != nil), children: childStamp, modes: modes.map { "\($0.kind)@\($0.at.timeIntervalSince1970)" },
                                        turnChanges: showsTurnChanges, cwd: showsTurnChanges ? (session?.cwd ?? "") : "",
+                                       processLayout: messageProcessLayout,
                                        botmuxMode: botmuxMode, botmuxSession: isBotmuxSession, branchStamp: branchStamp,
                                        collaborationRoles: model.collaborationRolesEnabled(for: shownKey),
                                        engineHistoryKey: engineHistoryKey, engineHistoryVersion: engineHistoryVersion)
@@ -1141,6 +1161,7 @@ struct ChatView: View {
             blocks = built.blocks
         }
         var builder = lineBuilder
+        builder.processLayout = key.processLayout
         builder.collaborationRoles = key.collaborationRoles
         var seen = model.childIndex.seen
         builder.childPlaces = ChildSessions.places(kids, seen: &seen)
@@ -1211,10 +1232,11 @@ struct ChatView: View {
             } else {
                 // Dispatch links have no instruction list. Keep Persona's hand-offs as their own folded lines instead
                 // of hiding them as though a full task card still rendered them (#3711).
-                lines = ChatLines.daySections(ChatLines.quickResults(ChatLines.mergeFeed(lines, feed, earliest: feedEarliest)))
+                lines = ChatLines.mergeFeed(lines, feed, earliest: feedEarliest, compactBackgroundSources: key.compactBackgroundSources)
+                lines = ChatLines.daySections(ChatLines.quickResults(lines))
             }
         }
-        lines = ChatLines.sourceRuns(lines)
+        lines = ChatLines.sourceRuns(lines, compactBackgroundSources: key.compactBackgroundSources)
         // The card in the header says the closeout (#3612): the reply that carried the raw block shows without it.
         if key.closeout { lines = ChatLines.hidingCloseout(lines) }
         if key.minimalReplies, frozen == nil, !historyActive, !scratch.lines.isEmpty,
@@ -1224,6 +1246,9 @@ struct ChatView: View {
             scratch.revealingReply = (answer.id, .now.addingTimeInterval(Theme.Motion.revealTime))
         }
         scratch.lines = lines
+        scratch.planRowIDs = Dictionary(lines.compactMap { line in line.plan.map { ($0.callID, line.id) } },
+                                        uniquingKeysWith: { _, newer in newer })
+        scratch.liveReplyBefore = key.processLayout == nil ? nil : lines.last(where: \.liveReplyBefore)?.id
         scratch.cardReplyPlaces = CardReplyPlacement.places(in: lines)
         scratch.linesKey = key
         ChatTrace.shared.note(shownKey, ChatTrace.screen(lines, live: key.minimalReplies ? 0 : store.liveText.count,
@@ -1265,6 +1290,18 @@ struct ChatView: View {
     private var showsTurnChanges: Bool {
         style == .dev && session?.assistant == false && viewing == nil && model.link(key.group)?.agentsDisplay.turnChangesOn == true
     }
+
+    private var messageProcessLayout: MessageProcessLayout? {
+        #if os(iOS)
+        guard let projection = model.link(shownKey.group)?.messageProcessProjection else { return nil }
+        let layout = MessageProcessLayout(projection, on: HubLink.placementScope)
+        return layout == Self.nativeMessageProcessLayout ? nil : layout
+        #else
+        return nil
+        #endif
+    }
+
+    private static let nativeMessageProcessLayout = MessageProcessLayout(nil, on: .iPhone)
 
     /// Whether the Changed Files card can open branch review for this session.
     private var canReviewTurnChanges: Bool {
@@ -1586,7 +1623,10 @@ struct ChatView: View {
             }
         }
         h.openWorkflowAgent = { openWorkflowAgent($0) }
-        h.openPlan = { planOpen = true }
+        h.openPlan = { plan in
+            historicalPlan = plan.callID == latestPlan?.callID ? nil : plan
+            planOpen = true
+        }
         h.openFold = openFold
         h.jumpToCall = { jumpToCall($0) }
         h.jumpToCardLine = { jumpToLine($0) }
@@ -1860,7 +1900,8 @@ struct ChatView: View {
                     .unfolding(Unfolding(revealing: scratch.revealingReply?.id == line.id
                                          && (scratch.revealingReply?.until ?? .distantPast) > .now))
             } else {
-                rowView(r, isLatest: false, live: true, showsSource: line.showsSource, hidesPrompt: line.hidesPrompt)
+                rowView(r, isLatest: false, live: true, showsSource: line.showsSource, hidesPrompt: line.hidesPrompt,
+                        compactSourceLabel: line.compactSourceLabel)
             }
         case .answerPart(let item, let part, let index, let count):
             VStack(alignment: .leading, spacing: 0) {
@@ -1922,7 +1963,7 @@ struct ChatView: View {
             .equatable()
             .modifier(WorkHeadReport(id: id, moved: workHeadMoved))
         case .workStep(let group, let item, let first):
-            WorkStepView(item: item, first: first).equatable()
+            WorkStepView(item: item, first: first, plan: line.plan).equatable()
                 .unfolding(stepUnfolding(group))
         case .agentOut(_, let call):
             // A card of its own (no rail on the timeline: the line above is shut).
@@ -2526,6 +2567,9 @@ struct ChatView: View {
     }
 
     private func savedReadPosition() -> String? {
+        #if DEBUG
+        if streamScrollFixture != nil { return nil }
+        #endif
         if store.clearFloorSeq == nil { return UserDefaults.standard.string(forKey: readKey) }
         let saved = UserDefaults.standard.dictionary(forKey: readKey)
         return ChatStore.restoreReadingLine(history: store.history, savedHistory: saved?["history"] as? String,
@@ -2534,6 +2578,9 @@ struct ChatView: View {
 
     /// Remembers the top line on screen when leaving (nothing when at the newest: open at the newest again).
     private func rememberReadPosition() {
+        #if DEBUG
+        if streamScrollFixture != nil { return }
+        #endif
         guard viewing == nil, !store.showingEarlierHistory else { return }
         // Still on the way to the saved place (an older page loading): what is on screen is not where you read.
         if case .line = entry { return }
@@ -2581,9 +2628,9 @@ struct ChatView: View {
         #if DEBUG
         scratch.endJumps += 1
         #endif
-        // Already there, and the stored position says so: setting it again only re-evaluated the whole page (a
-        // streaming reply asks every 40 characters; the flipped list stays at its newest end by itself).
-        if !animated, scratch.atNewest, position.edge == .top { return }
+        // Reissuing the same SwiftUI edge is a no-op. Layout can move UIKit before its geometry callback, so
+        // read and restore the actual offset if an existing edge request is already in place.
+        if !animated, position.edge == .top, pin.restoreNewestEdge() { return }
         if animated {
             // On the list itself, as ↓ (`ChatJumpRun`): SwiftUI's animated scroll drew every text it passed again on
             // every frame (#5076). Its stored position is forgotten first, as ↓ does (#4788).
@@ -2748,27 +2795,30 @@ struct ChatView: View {
     }
 
     /// Streamed words are drawn after the lines (`ChatLiveText`'s rule: not once the message is in the rows).
-    private var liveShown: Bool { ChatLiveText.shows(store) }
+    private var liveShown: Bool { store.hasLiveText }
     /// The chat draws live text: the assistant's in the main chat, and an agent's as Claude shows it in any chat of it
     /// (docs/integrations/claude-integration.md "Live replies (MessageDisplay)"), the same way.
     private var drawsLive: Bool { !minimalReplies && !backgroundActivity && (style == .assistant || store.liveIsAgents) }
 
     private var minimalReplies: Bool {
         #if os(iOS)
-        style == .assistant && !backgroundActivity && horizontalSizeClass == .compact
+        #if DEBUG
+        if streamScrollFixture != nil { return false }
+        #endif
+        return style == .assistant && !backgroundActivity && horizontalSizeClass == .compact
             && UIDevice.current.userInterfaceIdiom == .phone && prefersMinimalReplies
         #else
         false
         #endif
     }
 
-    /// A delta can arrive before the session reports working. In that gap the same pill takes the live text slot.
+    /// A delta can arrive before the session reports working. In that gap a quiet status takes the live text slot.
     private var showsMinimalReplyProgress: Bool {
         minimalReplies && (frozen?.minimalReplyProgress ?? (liveTurnID == nil && sendPhase == nil && store.hasLiveText))
     }
 
     private var hasLiveTail: Bool {
-        showsMinimalReplyProgress || (drawsLive && !(frozen?.text ?? store.liveText).isEmpty)
+        showsMinimalReplyProgress || (drawsLive && (frozen.map { !$0.text.isEmpty } ?? store.hasLiveText))
     }
 
     /// Local feedback is per conversation, never a speculative change to the runtime's session state.
@@ -2888,13 +2938,31 @@ struct ChatView: View {
                     .padding(.top, style == .dev ? chrome.height - min(chrome.collapse, chrome.maxCollapse) : 0)
             } else { chatPane.stackSegment() }
         // Files and Git come in from the right (a swipe to the left), the chat back from the left.
-        case .git: GitPane(machineID: key.machineID, group: key.group, cwd: session?.cwd ?? "", status: sharedGit, review: openReview,
-                        commentKey: session?.canSend == false ? nil : key).padding(.top, headerRoom)
-            .transition(.move(edge: .trailing))
-        case .files: FilesPane(machineID: key.machineID, group: key.group, cwd: session?.cwd ?? "", git: git, key: key,
-                                     reloadGit: { await loadGit() }, reveal: $filesReveal, transfers: folderTransfers).padding(.top, headerRoom)
-            .transition(.move(edge: .trailing))
+        case .git: gitWorkspacePane()
+        case .files: fileWorkspacePane()
         }
+    }
+
+    @inline(never) private func gitWorkspacePane() -> AnyView {
+        GitPane(machineID: key.machineID, group: key.group, cwd: session?.cwd ?? "", status: sharedGit, review: openReview,
+                commentKey: session?.canSend == false ? nil : key)
+            #if os(iOS)
+            .safeAreaInset(edge: .top, spacing: Theme.Space.flush) { workspaceShortcuts() }
+            #endif
+            .padding(.top, headerRoom)
+            .transition(.move(edge: .trailing))
+            .stackSegment()
+    }
+
+    @inline(never) private func fileWorkspacePane() -> AnyView {
+        FilesPane(machineID: key.machineID, group: key.group, cwd: session?.cwd ?? "", git: git, key: key,
+                  reloadGit: { await loadGit() }, reveal: $filesReveal, transfers: folderTransfers)
+            #if os(iOS)
+            .safeAreaInset(edge: .top, spacing: Theme.Space.flush) { workspaceShortcuts() }
+            #endif
+            .padding(.top, headerRoom)
+            .transition(.move(edge: .trailing))
+            .stackSegment()
     }
 
     /// Typing on the terminal folds the header to its slim bar, so the rows over the keyboard go to the terminal; the
@@ -2997,7 +3065,7 @@ struct ChatView: View {
                     }
                     .overlay(alignment: .bottomTrailing) { arrowLayer.padding(.bottom, under) }
                     #if DEBUG
-                    .overlay(alignment: .topLeading) { if Self.scrollProbe { scrollState } }
+                    .overlay(alignment: .topLeading) { if Self.scrollProbe || streamScrollFixture != nil { scrollState } }
                     .screenProbe("chat", page: style == .assistant ? "assistant" : "agents",
                                  ChatShown(key: shownKey.machineID + "/" + shownKey.sessionID, appeared: appearCount, highlighted: quoteFlash?.line))
                     .overlay(alignment: .topLeading) {
@@ -3632,7 +3700,8 @@ struct ChatView: View {
             let newest = lines.last?.id ?? ""
             let shown = Set(scratch.visibleLines)
             let lastShown = lines.lastIndex { shown.contains($0.id) }.map { lines.count - 1 - $0 } ?? -1
-            Text("bottom=\(follow.near ? 1 : 0) follows=\(follow.follows ? 1 : 0) mode=\(follow.mode) frozen=\(frozen == nil ? 0 : 1) arrow=\(arrowShows ? 1 : 0) newestShown=\(shown.contains(newest) ? 1 : 0) behind=\(lastShown) items=\(store.items.count) withheld=\(store.items.count - (frozen.map { f in Self.prefixCount(store.items) { ($0.seq, $0.part) <= (f.seq, f.part) } } ?? store.items.count)) key=\(key.machineID)/\(key.sessionID)")
+            let handoff = streamScrollFixture?.handoff.summary.label ?? ""
+            Text("bottom=\(follow.near ? 1 : 0) follows=\(follow.follows ? 1 : 0) mode=\(follow.mode) frozen=\(frozen == nil ? 0 : 1) arrow=\(arrowShows ? 1 : 0) newestShown=\(shown.contains(newest) ? 1 : 0) behind=\(lastShown) items=\(store.items.count) withheld=\(store.items.count - (frozen.map { f in Self.prefixCount(store.items) { ($0.seq, $0.part) <= (f.seq, f.part) } } ?? store.items.count)) \(handoff)key=\(key.machineID)/\(key.sessionID)")
                 .font(Theme.Font.label).opacity(Self.scrollProbeVisible ? 1 : 0.01).allowsHitTesting(false)
                 .accessibilityIdentifier("chat.scrollState")
         }
@@ -3684,19 +3753,26 @@ struct ChatView: View {
         let tasks = TasksStore.shared
         // What waits for the owner, one card at a time behind To Decide (#12831): the conversation's own cards and its tasks'.
         let own = dockCards
-        QuestionDock(own: own, conversation: conversation, room: footerRoom, state: dock, inCall: model.voice?.isLive(on: key) ?? false)
-            .environment(\.cardSources, cardSources)
-            .task(id: CardSourceInputs(cards: own.map(\.id), count: store.items.count, last: store.items.last?.id)) {
-                if !own.isEmpty { findCardSources() }
-            }
-        DraftReader(key: key) { typed in
-            if let range = TaskMentionList.mention(in: typed) {
-                TaskMentionList(conversation: conversation) { todo in
-                    withAnimation(Theme.Motion.state) {
-                        var draft = model.drafts[key] ?? ""
-                        draft.removeSubrange(range)
-                        model.drafts[key] = draft
-                        tasks.routes[conversation] = todo.id
+        if !mentionOpen {
+            QuestionDock(own: own, conversation: conversation, room: footerRoom, state: dock, inCall: model.voice?.isLive(on: key) ?? false)
+                .environment(\.cardSources, cardSources)
+                .task(id: CardSourceInputs(cards: own.map(\.id), count: store.items.count, last: store.items.last?.id)) {
+                    if !own.isEmpty { findCardSources() }
+                }
+                .transition(.opacity)
+        }
+        // The shell's composer has its @ list right over it and the tasks lead it (`ComposerMentionMenu`); a composer with no
+        // list of its own (visionOS's) keeps this one, the same compact list.
+        if !usesShellComposer {
+            DraftReader(key: key) { typed in
+                if let range = TaskMentionList.mention(in: typed) {
+                    TaskMentionList(conversation: conversation, query: String(typed[range].dropFirst())) { todo in
+                        withAnimation(Theme.Motion.state) {
+                            var draft = model.drafts[key] ?? ""
+                            draft.removeSubrange(range)
+                            model.drafts[key] = draft
+                            tasks.routes[conversation] = todo.id
+                        }
                     }
                 }
             }
@@ -3706,7 +3782,11 @@ struct ChatView: View {
             // Needs You (always visible), In Progress and neutral Wrap Up in one row (#3393, #16165); Finished opens
             // from the tray header instead of staying persistent on the collapsed bar.
             if !NativeTemplateStore.shared.plainMainChat {
-                AssistantActionBar(conversation: conversation, key: key, computer: computerActivity, dock: dock, dockOwn: own)
+                // It steps aside with the cards while the @ list is open: above the keyboard they do not fit together.
+                if !mentionOpen {
+                    AssistantActionBar(conversation: conversation, key: key, computer: computerActivity, dock: dock, dockOwn: own)
+                        .transition(.opacity)
+                }
                 // When using `ShellComposerBar`, task routing lives in `ComposerTopSlot` fused to the composer's top edge.
                 if !usesShellComposer { RouteChip(conversation: conversation) }
             }
@@ -3817,7 +3897,7 @@ struct ChatView: View {
                     ModuleViews(place: .chatFooter, context: .init(from: key, activity: computerActivity))
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                if !cardsDocked, !pendingCards.isEmpty { footerPendingCards() }
+                if !cardsDocked, !pendingCards.isEmpty, !mentionOpen { footerPendingCards() }
                 // The latest question the assistant answered here (#544), until put away; Session Info lists them all.
                 if let answered = model.delegated(for: key).last {
                     DelegatedCard(answer: answered)
@@ -3832,13 +3912,14 @@ struct ChatView: View {
                         QueueStrip(key: key, queued: queued, own: session?.ownQueuedCount ?? queued.count, sending: sending,
                                    photoMarks: model.chat(key).queuePhotoMarks,
                                    sendsNow: session?.steersQueue == true, reorders: session?.reordersQueue == true,
+                                   edits: session?.canEditQueue == true,
                                    persona: session?.assistant == true ? model.assistantShownName : nil,
                                    agentName: session?.agentLabel ?? "Claude")
                     }
                 }
                 // The newest plan while its line is out of view (#5602): which step of how many; tap, the whole plan.
                 // Folded while a card asks something (#2970): it sat over the card's buttons.
-                if viewing == nil, let plan = latestPlan, !planLineShown, pendingCards.isEmpty || !ScreenStepsLogic.enabled {
+                if viewing == nil, let plan = latestPlan, visiblePlanCallID != plan.callID, pendingCards.isEmpty || !ScreenStepsLogic.enabled {
                     footerPlanPill(plan)
                 }
                 // The assistant takes modes on Codex too (the node maps them to Codex's sandbox / approvals); a Codex thread
@@ -3981,7 +4062,13 @@ struct ChatView: View {
                  openAssistantModel: openAssistantModel)
             // The shell's expanding field stays in the page's layout graph; so does BeautifulUI's prompt bar,
             // whose menus hang above it: an island's hosting view takes no touches outside its bounds.
-            .layoutIsland(enabled: !usesShellComposer && !AppStyle.current.usesBeautifulUI))
+            .layoutIsland(enabled: !usesShellComposer && !AppStyle.current.usesBeautifulUI)
+            // The page's height for the @ list, which takes at most 40% of it (the object, read only by the open list).
+            .environment(\.mentionRoom, footerRoom)
+            .onPreferenceChange(MentionMenuOpen.self) { open in
+                guard open != mentionOpen else { return }
+                withAnimation(Theme.Motion.standard) { mentionOpen = open }
+            })
     }
 
     /// The agent's "while you were away" recap shown open, while it is the newest thing in the chat and has not been
@@ -4060,47 +4147,20 @@ struct ChatView: View {
             if let err = store.error, !store.shouldShowItemsLoadError {
                 Label(err, systemImage: Theme.Icon.error).font(Theme.Font.label).foregroundStyle(Theme.danger).flippedBack()
             }
-            // Streamed text, the typing line and unsent messages sit at the newest end too: while you read
-            // history they wait with the rest, as they were drawn then (`Frozen`).
-            if !editBranches.viewingHistory, !ChatLines.hidesLiveSupervision(lines, open: openSupervision, openAll: Self.debugOpenSupervision) {
-                if showsMinimalReplyProgress {
-                    TypingIndicator(text: String(localized: "Working…"), compact: true)
-                        .accessibilityIdentifier("assistant-reply-progress")
-                        .id("live")
-                        .flippedBack()
-                } else if drawsLive {
-                    ChatLiveText(store: store, held: frozen?.text, hidesBotmuxSentinel: isBotmuxSession && botmuxMode == .decoded)
-                }
-            }
-            // Sent, and the agent not on it yet: the line the new-conversation page showed under the first message
-            // (`FirstMessagePending`), where the turn's work line comes in. Without it the chat that took over showed
-            // the message a line lower, then pushed it up when the turn began (#1911).
-            if !editBranches.viewingHistory, frozen == nil, let phase = sendPhase, phase == .sending || liveTurnID == nil {
-                TypingIndicator(text: phase.label)
-                    .flippedBack()
-                    .id("send-feedback")
-                    #if DEBUG
-                    .onAppear { store.traceSendFeedback(phase) }
-                    .onChange(of: phase) { _, phase in store.traceSendFeedback(phase) }
-                    #endif
-            } else if !editBranches.viewingHistory, frozen == nil, startingTurn(pending) {
-                TypingIndicator(text: String(localized: "\(style == .assistant ? model.assistantShownName : (session?.agentLabel ?? "Claude")) is getting ready…"))
-                    .flippedBack()
-                    .id("starting-turn")
-            }
             // Sent from here, not in the transcript yet (ones Claude queued show in the queue strip instead). One that
             // failed with messages sent after it sits before the first of them, among the lines below (#6023). While
             // history is read (`Frozen`) each stays where it was drawn when the freeze began: nothing moves under the
-            // reader then (#1243). Pending, undelivered, and transcript rows share one flat `ForEach` keyed by matching
-            // `String` scroll-target IDs so inserting a queued bubble above a long reply does not shift separate `ForEach`
-            // containers or mix UUID and String identities inside the flipped `LazyVStack` (#22618).
+            // reader then (#1243). Live, pending, undelivered, and saved rows share one flat `ForEach` and String IDs.
+            // A reply can replace live text with several saved parts while the sentinel and the rest of the stack
+            // keep their identities. An unsent bubble can enter the same stack above a long reply (#22618).
             let activePending = editBranches.viewingHistory ? [] : pending
             let placed = frozen.map { f in
                 ChatLines.placeFrozen(lines, activePending.filter { f.pending.contains(ChatLines.frozenKey($0)) }, at: f.failedAt)
             }
                 ?? ChatLines.placeFailed(lines, activePending, writtenAt: store.writtenAt)
             let kept = editBranches.viewingHistory ? [] : keptUndelivered
-            let stackRows = ChatLines.stackRows(lines: lines, placed: placed, kept: kept)
+            let stackRows = ChatLines.stackRows(lines: lines, placed: placed, kept: kept,
+                                               leading: transientRows(lines: lines, pending: pending), liveBefore: scratch.liveReplyBefore)
             let beforeNewestID = ChatLines.rowBeforeNewestID(in: stackRows, newestLineID: newestID)
             let _ = {
                 scratch.stackRows = stackRows
@@ -4195,6 +4255,23 @@ struct ChatView: View {
         .background { ChatPin.Finder(pin: pin) }
     }
 
+    private func transientRows(lines: [ChatLine], pending: [PendingMessage]) -> [ChatStackRow] {
+        guard !editBranches.viewingHistory else { return [] }
+        var rows: [ChatStackRow] = []
+        if hasLiveTail, !ChatLines.hidesLiveSupervision(lines, open: openSupervision, openAll: Self.debugOpenSupervision) {
+            rows.append(.live)
+        }
+        // Before the turn is running, keep feedback in the same list as the work line that will replace it.
+        if frozen == nil {
+            if let phase = sendPhase, phase == .sending || liveTurnID == nil || scratch.linesKey?.processLayout?.shows(.workSteps) == false {
+                rows.append(.sendFeedback(phase))
+            } else if startingTurn(pending) {
+                rows.append(.startingTurn)
+            }
+        }
+        return rows
+    }
+
     /// One direct row inside the flipped transcript `LazyVStack`. Split out of `chatRows` to keep `chatRows` small
     /// for Swift type-checking and Debug stack depth (`MainPagesStackTests`).
     @ViewBuilder private func stackRowView(
@@ -4205,6 +4282,24 @@ struct ChatView: View {
         questionLayout: ChatQuestionReadLayout?
     ) -> some View {
         switch row {
+        case .live:
+            if showsMinimalReplyProgress {
+                TypingIndicator(text: String(localized: "Working…"), compact: true)
+                    .accessibilityIdentifier("assistant-reply-progress")
+                    .flippedBack()
+            } else {
+                ChatLiveText(store: store, held: frozen?.text, hidesBotmuxSentinel: isBotmuxSession && botmuxMode == .decoded)
+            }
+        case .sendFeedback(let phase):
+            TypingIndicator(text: phase.label)
+                .flippedBack()
+                #if DEBUG
+                .onAppear { store.traceSendFeedback(phase) }
+                .onChange(of: phase) { _, phase in store.traceSendFeedback(phase) }
+                #endif
+        case .startingTurn:
+            TypingIndicator(text: String(localized: "\(style == .assistant ? model.assistantShownName : (session?.agentLabel ?? "Claude")) is getting ready…"))
+                .flippedBack()
         case .pending(let msg):
             pendingBubble(msg)
                 #if os(iOS)
@@ -4235,6 +4330,11 @@ struct ChatView: View {
                 .background { if let flash = quoteFlash, flash.line == line.id { QuoteFlash(hold: flash.hold).id(flash.id) } }
                 .flippedBack()
                 .debugLineY(line.id, scratch)
+                #if DEBUG
+                .background {
+                    if let fixture = streamScrollFixture { ScrollTrace.RowProbe(handoff: fixture.handoff, id: line.id) }
+                }
+                #endif
                 // In the list's content, which scrolling does not change: reported only on the newest line when laid out.
                 .background {
                     if line.id == newestID {
@@ -4354,6 +4454,13 @@ struct ChatView: View {
         // iOS 26's soft edge blur works out its region on the unflipped view and fogged the whole list.
         .scrollEdgeEffectHiddenWhenSupported(true, for: .all)
         .scrollPosition($position)
+        .transaction { transaction in
+            // The flipped list already has an exact edge to follow. Keeping a replaced row by its estimated
+            // height lets SwiftUI offset that edge when a live reply becomes several measured transcript rows.
+            if follow.follows, position.edge == .top, !pin.holding, !jumpRun.running {
+                transaction.scrollContentOffsetAdjustmentBehavior = .disabled
+            }
+        }
         // The part over the footer: what the page shows of the list, as the follow, the landings and the navigator take it.
         .onGeometryChange(for: ListFrame.self, of: { g in
             let whole = g.frame(in: .global)
@@ -4441,6 +4548,7 @@ struct ChatView: View {
         .environment(menu)
         .environment(\.chatPin, pin)
         #if os(iOS)
+        .environment(\.messagePlacementHub, model.link(shownKey.group))
         .background {
             FullPageEnvironmentReader(page: fullPage)
             FullPageAnchor { [fullPage] in fullPage.setAnchor($0) }
@@ -4487,12 +4595,14 @@ struct ChatView: View {
         }
         #if DEBUG
         .onAppear {
+            if let fixture = streamScrollFixture { startHandoffTrace(fixture) }
             guard ScrollTrace.enabled else { return }
             ScrollTrace.shared.start(list: { [pin] in pin.list }) { [store, scratch, pin, follow = $follow, frozen = $frozen, position = $position] in
                 Self.traceLine(follow: follow.wrappedValue, frozen: frozen.wrappedValue, scratch: scratch, store: store,
                                position: position.wrappedValue) + " sv \(pin.traceFrame) pin \(pin.traceHeld)"
             }
         }
+        .onDisappear { streamScrollFixture?.handoff.stop() }
         #endif
         // The sheets and the rest of the chain start from an erased list (#9709, `MainPagesStackTests`): as one type,
         // the list's chain with its scroll view and rows was about a hundred levels deep, and the chat pane's first
@@ -4500,6 +4610,9 @@ struct ChatView: View {
         let presented = hooked.stackSegment()
         .sheet(item: $menu.sharing) { m in MessageShareSheet(message: m) }
         #if os(iOS)
+        .sheet(isPresented: Binding(get: { menu.turnUsage != nil }, set: { if !$0 { menu.turnUsage = nil } })) {
+            if let usage = menu.turnUsage { ReplyUsageDetails(detail: usage.detail, lines: usage.lines) }
+        }
         .sheet(item: $menu.forwarding, onDismiss: forwardDone) { d in ForwardSheet(draft: d) { forwardPicked = $0 } }
         .sheet(item: $exporting) { r in ChatExportSheet(request: r, pick: pick).presentationDetents([.large]) }
         .sheet(item: $forwardNewAgent) { f in
@@ -4538,7 +4651,7 @@ struct ChatView: View {
             quoteFlash = nil
             scratch.scrollGesture.reset()
             scratch.visibleLines.removeAll()
-            planLineShown = false
+            visiblePlanCallID = nil
             #if os(iOS)
             directionLink = nil
             directionLinkRequest = nil
@@ -4623,6 +4736,64 @@ struct ChatView: View {
     #if DEBUG
     /// Posted (Darwin notification) when a flick of the user's starts to glide, with `-probes YES`.
     static let glideNote = "dev.persona.test.chat-glide"
+
+    private func startHandoffTrace(_ fixture: StreamScrollFixture.Model) {
+        fixture.handoff.start { [weak fixture] now in
+            guard let fixture else { return false }
+            let trace = fixture.handoff
+            trace.list = pin.list
+            guard fixture.phase == .streaming || fixture.phase == .finishing || fixture.phase == .finished else { return true }
+            return traceHandoffFrame(fixture, now: now)
+        }
+    }
+
+    private func traceHandoffFrame(_ fixture: StreamScrollFixture.Model, now: CFTimeInterval) -> Bool {
+        let trace = fixture.handoff
+        let viewport = scratch.listFrame
+        func visible(_ frame: CGRect?) -> Bool {
+            guard let frame else { return false }
+            return frame.intersection(viewport).height > 1
+        }
+        var parts = 0
+        var finalReplyVisible = false
+        var workLive = false
+        var hasWork = false
+        for line in scratch.lines {
+            switch line.content {
+            case .answerPart(let item, _, _, let count) where item.id == fixture.replyID:
+                parts = count
+                finalReplyVisible = finalReplyVisible || visible(trace.frame(line.id))
+            case .row(.assistant(let item)) where item.id == fixture.replyID:
+                finalReplyVisible = visible(trace.frame(line.id))
+            case .work(let id, _, let live, _, _) where id == fixture.workID:
+                hasWork = true
+                workLive = live
+            default: break
+            }
+        }
+        let reading = follow.mode == .reading
+        let liveVisible = visible(trace.liveFrame)
+        // A reader may have frozen the projection before the turn started. Its saved transcript can finish the
+        // work while the reading snapshot continues to render the same rows.
+        let finishedWorkBehindAnchor = reading && fixture.scenario == .work
+            && store.items.contains { $0.kind == .toolUse } && liveTurnID == nil
+        let anchor = reading ? trace.anchor(in: viewport, locking: fixture.phase != .streaming) : (nil, false)
+        let gap = pin.list.map { list in
+            let offset = list.layer.presentation()?.bounds.minY ?? list.contentOffset.y
+            let inset = list.adjustedContentInset.top
+            let measured = list.contentOffset.y + inset
+            let drawn = offset + inset
+            return abs(drawn) > abs(measured) ? drawn : measured
+        }
+        let frame = ScrollTrace.HandoffFrame(
+            newestGap: gap, following: follow.follows, reading: reading, replyVisible: liveVisible || finalReplyVisible,
+            finalReplyVisible: finalReplyVisible, waitingForItem: store.liveDone && store.rows.last?.id != fixture.replyID,
+            anchorY: anchor.0, anchorIsLive: anchor.1, startMends: scratch.startMends, splitParts: parts,
+            workLive: workLive || (reading && fixture.scenario == .work && liveTurnID != nil),
+            workFinished: (hasWork && liveTurnID == nil) || finishedWorkBehindAnchor
+        )
+        return trace.record(frame, now: now, measuring: fixture.phase != .streaming, finished: fixture.phase == .finished)
+    }
 
     /// One `ScrollTrace` state line. Out of the modifier chain: inline, its interpolation helped the chain time out (#2963).
     private static func traceLine(follow: ChatFollow, frozen: Frozen?, scratch: ChatScratch, store: ChatStore,
@@ -4754,8 +4925,10 @@ struct ChatView: View {
     }
 
     private func syncPlanLineShown() {
-        let shown = ChatLines.isPlanLineVisible(planCallID: latestPlan?.callID, visibleLines: scratch.visibleLines)
-        if planLineShown != shown { planLineShown = shown }
+        let visible = latestPlan.flatMap { plan in
+            scratch.planRowIDs[plan.callID].flatMap { scratch.visibleLines.contains($0) ? plan.callID : nil }
+        }
+        if visiblePlanCallID != visible { visiblePlanCallID = visible }
     }
 
     @inline(never) private func handleAssistantDockScroll(heightChanged: Bool, userDragging: Bool) {
@@ -4857,6 +5030,9 @@ struct ChatView: View {
                 .accessibilityLabel("Share")
                 .accessibilityIdentifier("chat.compactShare")
             }
+            #if os(iOS)
+            pinnedAgentShortcut(compact: true)
+            #endif
             moreMenu {
                 ThemedIcon(Theme.Icon.more).font(Theme.Font.secondaryStrong).dynamicTypeSize(...DynamicTypeSize.xxLarge)
                     .scaledFrame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget)
@@ -4970,10 +5146,16 @@ struct ChatView: View {
         #if os(iOS)
         if style == .dev, let host { hostedMenuItems(host) }
         if style == .dev, let session {
+            if headerVisibility(.overview) == .more, model.connection.shown == .online {
+                Button { overviewUI.openOverview() } label: {
+                    Label("Session overview [Session Overview]", systemImage: Theme.Icon.info)
+                }
+                .accessibilityIdentifier("chat-overview-action")
+            }
             // Not the header's to observe: the facts read the machines, links and pins (#10231).
             AnyView(AgentActionMenuReader(session: session, currentPane: pane, hosted: host != nil, showsSpace: openSpace != nil,
                                           showsLinkedTodo: host?.showsLinkedTodo ?? true,
-                                          sides: sides, handlers: agentMenuHandlers)).stackSegment()
+                                          sides: sides, usesHeaderPlacements: true, handlers: agentMenuHandlers)).stackSegment()
             if !session.assistant, model.features(session.group).contains(CrossModelReviewWire.sessionReviewFeature) {
                 AnyView(SessionReviewMenu(session: session, interactions: model.interactions(for: key), reviewModel: sessionReview)).stackSegment()
             }
@@ -5182,7 +5364,7 @@ struct ChatView: View {
         if style == .dev, let session {
             control.contextMenu {
                 AgentActionMenuReader(session: session, currentPane: pane, hosted: host != nil, showsSpace: openSpace != nil,
-                                      sides: sides, handlers: agentMenuHandlers)
+                                      sides: sides, usesHeaderPlacements: true, handlers: agentMenuHandlers)
             }
         } else { control }
         #else
@@ -5209,7 +5391,7 @@ struct ChatView: View {
                 }
                 if model.connection.shown != .online {
                     Button { showLink = true } label: { Label("Connection Details", systemImage: Theme.Icon.info) }
-                } else {
+                } else if showsTitleOverview {
                     Button { overviewUI.openOverview() } label: { Label("Session overview [Session Overview]", systemImage: Theme.Icon.info) }
                 }
             } label: {
@@ -5269,14 +5451,20 @@ struct ChatView: View {
 
     private var infoTitleButton: some View {
         let link = model.connection.shown
-        return Button {
-            Haptics.tap()
-            if link != .online { showLink = true } else { overviewUI.openOverview() }
-        } label: {
-            titleLabel(chevron: false)
+        return Group {
+            if showsTitleOverview || link != .online {
+                Button {
+                    Haptics.tap()
+                    if link != .online { showLink = true } else { overviewUI.openOverview() }
+                } label: {
+                    titleLabel(chevron: false)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(link != .online ? String(localized: "\(shownTitle), \(ConnectionLabel.text(link, hubRestarting: model.hubUpdate?.restarting == true)), view connection details") : String(localized: "\(shownTitle), view session info"))
+            } else {
+                titleLabel(chevron: false)
+            }
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(link != .online ? String(localized: "\(shownTitle), \(ConnectionLabel.text(link, hubRestarting: model.hubUpdate?.restarting == true)), view connection details") : String(localized: "\(shownTitle), view session info"))
         .accessibilityIdentifier("chat.title")
         #if DEBUG
         .modifier(UITestSessionProof(session: key.path))
@@ -5370,8 +5558,104 @@ struct ChatView: View {
     // and in which order, is unchanged.
 
     private var canShareAgentSession: Bool {
-        style == .dev && !model.isDemo && session != nil && session?.assistant == false
+        guard style == .dev, !model.isDemo, session?.assistant == false else { return false }
+        #if os(iOS)
+        return (headerVisibility(.share) ?? .pinned) == .pinned
+        #else
+        return true
+        #endif
     }
+
+    private var showsTitleOverview: Bool {
+        #if os(iOS)
+        return style != .dev || (headerVisibility(.overview) ?? .pinned) == .pinned
+        #else
+        return true
+        #endif
+    }
+
+    #if os(iOS)
+    private var conversationPlacements: UIPlacementProjection? { model.link(key.group)?.uiPlacementProjection }
+    private var workspaceLayout: SecondaryLayout<FileWorkspacePlacement> { SecondaryLayout(model.link(key.group)) }
+
+    @ViewBuilder private func workspaceShortcuts() -> some View {
+        let showFiles = !sideBars && pane == .git && panes.contains(.files) && workspaceLayout.choice(.workspaceBrowser) == .pinned
+        let showGit = !sideBars && pane != .git && panes.contains(.git) && workspaceLayout.choice(.workspaceGit) == .pinned
+        let review = pane == .files && workspaceLayout.choice(.workspaceReview) == .pinned ? openReview : nil
+        if showFiles || showGit || review != nil {
+            HStack(spacing: Theme.Space.s) {
+                if showFiles { workspaceTab(.files) }
+                if showGit { workspaceTab(.git) }
+                if let review {
+                    Button { review(nil) } label: { Label("Review Changes", systemImage: Theme.Icon.reviewChanges) }
+                }
+            }
+            .labelStyle(.iconOnly)
+            .padding(.bottom, Theme.Space.s)
+        }
+    }
+
+    private func workspaceTab(_ target: SessionPane) -> some View {
+        Button { withAnimation(Theme.Motion.standard) { pane = target } } label: {
+            Label(target.title, systemImage: target.symbol)
+        }
+        .themedButton()
+    }
+
+    private func headerVisibility(_ action: ConversationHeaderPlacement) -> UIPlacementVisibility? {
+        conversationPlacements?.visibility(of: action.id)
+    }
+
+    /// The title and Share keep their own native positions. One additional pin fits beside them.
+    private var pinnedAgentAction: ConversationHeaderPlacement? {
+        guard style == .dev, let session, let placements = conversationPlacements else { return nil }
+        return placements.entries.lazy.filter { $0.visibility == .pinned }
+            .compactMap { ConversationHeaderPlacement(rawValue: $0.id.rawValue) }.first { action in
+                switch action {
+                case .files: self.panes.contains(.files) && self.pane != .files
+                case .rename: session.canRename
+                case .terminal: session.canTerminal
+                case .overview, .newChat, .share, .knowledge: false
+                }
+            }
+    }
+
+    @inline(never) private func pinnedAgentShortcut(compact: Bool) -> AnyView {
+        guard let action = pinnedAgentAction else { return AnyView(EmptyView()) }
+        let title: LocalizedStringKey
+        let symbol: String
+        let run: () -> Void
+        switch action {
+        case .files:
+            title = "Files"
+            symbol = SessionPane.files.symbol
+            run = { withAnimation(Theme.Motion.standard) { pane = .files } }
+        case .rename:
+            title = "Rename Agent"
+            symbol = Theme.Icon.edit
+            run = { if let session, session.canRename { renaming = session } }
+        case .terminal:
+            title = "Terminal"
+            symbol = Theme.Icon.terminal
+            run = { if session?.canTerminal == true { openTerminal() } }
+        case .overview, .newChat, .share, .knowledge:
+            return AnyView(EmptyView())
+        }
+        return AnyView(Button {
+            Haptics.tap()
+            run()
+        } label: {
+            ThemedIcon(symbol)
+                .font(compact ? Theme.Font.secondaryStrong : Theme.Font.heading)
+                .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+                .scaledFrame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(title))
+        .accessibilityIdentifier("chat-pinned-\(action.rawValue)"))
+    }
+    #endif
 
     @inline(never) private func headerRowOne() -> AnyView {
         // One container for the row's glass (back, share, ⋯): drawn together instead of as separate glasses.
@@ -5395,6 +5679,9 @@ struct ChatView: View {
                     .accessibilityLabel("Share")
                     .accessibilityIdentifier("chat.share")
                 }
+                #if os(iOS)
+                pinnedAgentShortcut(compact: false)
+                #endif
                 // Files (a swipe to the left now quotes a message, #1058), the terminal (it comes up from the
                 // bottom, TerminalCover) and Git are in ···: one button there (#1205).
                 moreMenu {
@@ -5625,6 +5912,9 @@ struct ChatView: View {
                     }
                 }
             }
+            #if os(iOS)
+            if pinnedAgentAction == .rename { pinnedAgentShortcut(compact: true) }
+            #endif
             if canShareAgentSession {
                 Button { Haptics.tap(); sharingAgentSession = true } label: { Label("Share", systemImage: Theme.Icon.share) }
                     .accessibilityIdentifier("chat.share")
@@ -5638,8 +5928,18 @@ struct ChatView: View {
     /// ones; ⋯ has every one of them (`moreMenuItems`), so what has no room is still a tap away there.
     private var sideButtons: [SessionPane] {
         var all: [SessionPane] = pane != .chat ? [.chat] : []
-        if session?.canTerminal == true { all.append(.terminal) }
-        all += panes.filter { ($0 == .git || $0 == .files) && $0 != pane }
+        #if os(iOS)
+        let terminalOnBar = (headerVisibility(.terminal) ?? .pinned) == .pinned
+        let filesOnBar = ((pane == .git ? workspaceLayout.choice(.workspaceBrowser) : nil)
+                          ?? headerVisibility(.files) ?? .pinned) == .pinned
+        let gitOnBar = workspaceLayout.shows(.workspaceGit)
+        #else
+        let terminalOnBar = true
+        let filesOnBar = true
+        let gitOnBar = true
+        #endif
+        if session?.canTerminal == true, terminalOnBar { all.append(.terminal) }
+        all += panes.filter { (($0 == .git && gitOnBar) || ($0 == .files && filesOnBar)) && $0 != pane }
         let back = !hidesBack
         return Array(all.prefix(TabSwitchLayout.pageButtons(all.count, back: back, room: sideColumn?.room)))
     }
@@ -6500,10 +6800,7 @@ struct ChatView: View {
         }
         menu.edit = putIntoComposer
         menu.viewingHistory = { [editBranches] in editBranches.viewingHistory }
-        let eligibilityForItem: (String) -> RewindEditEligibility? = { [model, key] itemID in
-            let chatStore = model.chat(key)
-            let items = chatStore.itemsWithBranchGroups
-            guard let item = items.first(where: { $0.id == itemID }) else { return nil }
+        let eligibility: (Item, [Item], ChatStore) -> RewindEditEligibility = { [model, key] item, items, chatStore in
             // Sending now (or rewinding) is Working; a message waiting in this phone's outbox is Queued (#22457, the web's rule).
             let localSending = chatStore.pending.contains { $0.state == .sending } || model.rewinding.contains(key)
             let localQueued = chatStore.pending.contains { $0.state == .waiting }
@@ -6516,7 +6813,30 @@ struct ChatView: View {
                 localQueued: localQueued
             )
         }
+        let eligibilityForItem: (String) -> RewindEditEligibility? = { [model, key] itemID in
+            let chatStore = model.chat(key)
+            let items = chatStore.items
+            guard let item = items.first(where: { $0.id == itemID }) else { return nil }
+            return eligibility(item, items, chatStore)
+        }
         menu.editEligibility = eligibilityForItem
+        #if os(iOS)
+        menu.shortcutEligibility = { [model, key] item in
+            let chatStore = model.chat(key)
+            let items = chatStore.items
+            // ChatStore keeps transcript items in sequence order. Search directly for this line.
+            var low = items.startIndex
+            var high = items.endIndex
+            while low < high {
+                let middle = low + (high - low) / 2
+                if items[middle].seq < item.seq { low = middle + 1 }
+                else { high = middle }
+            }
+            let line = items[low...].prefix { $0.seq == item.seq }
+            guard let current = line.first(where: { $0.id == item.id }) else { return nil }
+            return eligibility(current, Array(line), chatStore)
+        }
+        #endif
         menu.editByID = { [model, key, editBranches] itemID, fallbackText in
             let chatStore = model.chat(key)
             let items = chatStore.itemsWithBranchGroups
@@ -6578,6 +6898,8 @@ struct ChatView: View {
             guard let menu else { return }
             var draft = Self.forwardDraft(bar, key: key, model: model, menu: menu)
             draft.selects = true
+            let placement = model.link(key.group)?.uiPlacementProjection(in: MessageFooterPlacement.region.id)
+            if placement?.deviceVisibility(of: MessageFooterPlacement.shareImage.id) != nil { draft.share = nil }
             menu.forwarding = draft
         }
         // Select Messages (#9468): the long-press bar's row starts selecting with the pressed message picked; a reply's
@@ -6713,7 +7035,7 @@ struct ChatView: View {
         Task {
             do {
                 let messages = try await ChatExportRenderer.messages(pieces)
-                UIPasteboard.general.string = ExportText.copy(messages)
+                ExportText.copyToClipboard(messages)
                 Haptics.success()
                 model.toast = Toast(String(localized: "Copied [Selected Messages]"), style: .success)
                 withAnimation(Theme.Motion.standard) { pick.end() }
@@ -6837,11 +7159,12 @@ struct ChatView: View {
     }
 
     /// A user's line: a bubble, or what stands for it (a message from a source, one Persona injected, a loop's tick, a peer's).
-    @ViewBuilder private func userRow(_ i: Item, showsSource: Bool, hidesPrompt: Bool) -> some View {
+    @ViewBuilder private func userRow(_ i: Item, showsSource: Bool, hidesPrompt: Bool, compactSourceLabel: String?) -> some View {
         if botmuxMode == .decoded, i.botmux?.isInbound == true {
             BotmuxMessagesView(item: i).equatable()
         } else if let source = MessageSource.of(i) {
-            SourceMessage(item: i, source: source, showsSource: showsSource, hidesPrompt: hidesPrompt).equatable()
+            SourceMessage(item: i, source: source, showsSource: showsSource, hidesPrompt: hidesPrompt,
+                          compactLabel: compactSourceLabel).equatable()
         } else if let n = Injected.of(i) {
             // Persona's message for the model: one line in its place, never its words (docs/protocol/protocol.md「Messages injected by Persona」).
             InjectedLine(item: i, injected: n, conversation: style == .assistant ? shownKey.sessionID : nil)
@@ -6898,9 +7221,12 @@ struct ChatView: View {
         }
     }
 
-    @ViewBuilder private func rowView(_ row: ChatRow, isLatest: Bool, live: Bool, showsSource: Bool = true, hidesPrompt: Bool = false) -> some View {
+    @ViewBuilder private func rowView(_ row: ChatRow, isLatest: Bool, live: Bool, showsSource: Bool = true,
+                                     hidesPrompt: Bool = false, compactSourceLabel: String? = nil) -> some View {
         switch row {
-        case .user(let i): userRow(i, showsSource: showsSource, hidesPrompt: hidesPrompt).chatMark("chat.user." + i.id)
+        case .user(let i):
+            userRow(i, showsSource: showsSource, hidesPrompt: hidesPrompt, compactSourceLabel: compactSourceLabel)
+                .chatMark("chat.user." + i.id)
         case .assistant(let i):
             VStack(alignment: .leading, spacing: 0) {
                 if botmuxMode == .decoded, i.botmux?.kind == "reply" {
@@ -7220,6 +7546,9 @@ enum ChatComposerKind {
 struct Composer: View, Equatable {
     /// Where a refused send's card button goes (`ReadinessSheets`).
     @State private var failureRoute: ReadinessRoute?
+    #if os(iOS)
+    @State private var activePromptDraft: SessionKey?
+    #endif
     @Environment(\.scenePhase) private var phase
     /// What the page hands in; the rest it reads from the model itself. The page re-evaluates on every hub push for its
     /// conversation, and the composer (a text field, its buttons, the mode chips) used to go with it.
@@ -7245,6 +7574,11 @@ struct Composer: View, Equatable {
     private var usesShellComposer: Bool { shellChat || shell != nil || ChatComposerKind.card }
     /// The current assistant's saved prompts for the "/" lists (#9436); observed through the store, which changes only when
     /// the list does, never while typing.
+    #if os(iOS)
+    private var composerPlacement: UIPlacementProjection? {
+        model.link(key.group)?.uiPlacementProjection(in: ComposerActionPlacement.region.id)
+    }
+    #endif
     private var savedPrompts: SavedPromptStore { .shared }
     let key: SessionKey
     var status: SessionStatus
@@ -7274,7 +7608,18 @@ struct Composer: View, Equatable {
         get { model.drafts[key] ?? "" }
         nonmutating set { model.drafts[key] = newValue }
     }
-    private var textBinding: Binding<String> { Binding(get: { text }, set: { text = $0 }) }
+    /// The draft as the field edits it. A hardware Return or Tab that reached the draft instead of the field's key
+    /// handler right after the open @ list's word picks its row, and the draft keeps what it was (`MentionMenuKeys`).
+    private var textBinding: Binding<String> {
+        Binding(get: { text }, set: { new in
+            if mentionKeys.takesTypedPick(from: text, to: new, hardware: MentionMenuKeys.hardwareKeyboard,
+                                          composing: TypedText.composingFocused, keyHeld: MentionMenuKeys.lineBreakKeyHeld) {
+                MentionTypedPick.restoreField(text, over: new)
+                return
+            }
+            text = new
+        })
+    }
     /// The failure notice Retry was tapped on: its note stays hidden (the host takes Continue, the list follows).
     @State private var retried: String?
     @State private var picks: [PhotosPickerItem] = []
@@ -7299,7 +7644,10 @@ struct Composer: View, Equatable {
     #if os(iOS)
     /// The iPhone's 「+」 panel (`AttachSheet`, Telegram's attachment menu).
     @State private var attachPanel = AttachPanel()
+    @State private var mentionFilter: MentionSource.Filter?
     #endif
+    /// The @ list's hardware keys, and the @word it was put away for (Escape, a swipe down; `MentionMenuKeys`).
+    @State private var mentionKeys = MentionMenuKeys()
     @State private var selection: TextSelection?
     @State private var declarations = ExtensionTextContributions()
     @State private var confirmClear = false
@@ -7491,7 +7839,7 @@ struct Composer: View, Equatable {
         // The main conversation adds `/clear` (#5100). The quick messages, /loop, /permissions, saved prompts (#9436) and extension prompts stay.
         var commands = PromptItems.commands(clear: canClear && !offersMainClear && !status.isActive && !clearing, loop: canLoop,
                                             permissions: canPickPermissions, includeMaintenance: composerOffersMaintenance)
-            + PromptItems.saved(savedPrompts.prompts)
+            + PromptItems.saved(visibleSavedPrompts)
             + declarations.prompts.map {
             PromptCommand(String(localized: "/extension/\($0.title)", comment: "Menu name of a prompt an extension adds"), detail: $0.ownerName, insert: $0.text)
         }
@@ -7503,6 +7851,29 @@ struct Composer: View, Equatable {
         }
         return commands
     }
+
+    private var visibleSavedPrompts: [SavedPrompt] {
+        #if os(iOS)
+        guard savedPrompts.placementManager != nil else { return savedPrompts.prompts }
+        guard savedPrompts.matchesDraft(key, model: model) else { return [] }
+        let projection = savedPrompts.placements.projection
+        return savedPrompts.prompts.filter { SavedPromptPlacement.visibility($0.id, in: projection) != .hidden }
+        #else
+        return savedPrompts.prompts
+        #endif
+    }
+
+    #if os(iOS)
+    private func fillSavedPrompt(_ id: String, epoch: Int, pinned: Bool) {
+        guard (model.assistantCurrent == key || activePromptDraft == key), !covered,
+              savedPrompts.matchesDraft(key, model: model),
+              let replacement = savedPrompts.draftText(id, epoch: epoch, pinned: pinned) else { return }
+        text = replacement
+        slashPicked = replacement
+        selection = TextSelection(insertionPoint: replacement.endIndex)
+        focused = true
+    }
+    #endif
 
     private var composerOffersMaintenance: Bool {
         #if os(iOS)
@@ -7544,7 +7915,7 @@ struct Composer: View, Equatable {
         let agentList = !shellChat && !assistant && plain
         // The prompt bar has its own "/" menu; this list is the shell's and the plain input line's.
         let mainList = isMainAssistantChat && plain
-        let saved = plain ? savedPrompts.prompts : []
+        let saved = plain ? visibleSavedPrompts : []
         if assistant, !mainList {
             var base = (!shellChat && plain && canPickPermissions) ? [SlashMenuRow.permissions] : []
             if plain, directionClear != nil { base.append(.directionClear) }
@@ -7560,7 +7931,13 @@ struct Composer: View, Equatable {
 
     /// A "/" row picked: its text in the box to send or edit, as on the web; an agent's /clear asks first, as the + menu's.
     /// The main conversation's /clear runs at once; /permissions opens the mode list (#6513).
-    private func pickSlash(_ row: SlashMenuRow) {
+    private func pickSlash(_ row: SlashMenuRow, promptEpoch: Int) {
+        #if os(iOS)
+        if let id = row.savedID {
+            fillSavedPrompt(id, epoch: promptEpoch, pinned: false)
+            return
+        }
+        #endif
         if row == .directionClear, let action = directionClear {
             text = ""
             action.start()
@@ -7591,12 +7968,38 @@ struct Composer: View, Equatable {
         return MentionToken.at(text, selection: selection)
     }
 
+    /// The @word whose list is up: the keyboard's, unless Escape or a swipe down put its list away. Hiding the keyboard,
+    /// deleting the @, sending and another conversation close it with the @word itself.
+    private var mentionShown: MentionToken? {
+        mentionToken.flatMap { mentionKeys.shows($0) ? $0 : nil }
+    }
+
+    /// The field's ↑ ↓ Return and Escape while the @ list is up (`MentionMenuKeys`).
+    private var mentionListKeys: ComposerListKeys? {
+        mentionShown.map { ComposerListKeys(keys: mentionKeys, token: $0) }
+    }
+
     /// What the @ list offers here: this chat's files and its session's folder, then Persona's workspaces and the other
     /// sessions. The frozen Mac and visionOS composers keep their existing resources.
     private var mentionSource: MentionSource {
-        MentionSource(machine: key.machineRef, cwd: model.session(key)?.cwd,
-                      files: { MentionRows.usedPaths(model.chat(key).items) }, except: key,
-                      workspaces: offersWorkspaceMentions, roles: offersRoleMentions, rolesOnly: !usesShellComposer)
+        let session = model.session(key)
+        #if os(iOS)
+        let filter = mentionFilter
+        #else
+        let filter: MentionSource.Filter? = nil
+        #endif
+        let directions: MentionSource.Directions?
+        if filter == nil, usesShellComposer, offersWorkspaceMentions, session?.inSpace == false {
+            directions = .init(manager: session?.manager ?? model.assistantItemManagers[key] ?? model.namedMachine(key.machineRef)?.manager)
+        } else {
+            directions = nil
+        }
+        return MentionSource(machine: key.machineRef, cwd: session?.cwd,
+                             files: { MentionRows.usedPaths(model.chat(key).items) }, except: key,
+                             workspaces: filter == nil && offersWorkspaceMentions, roles: filter == nil && offersRoleMentions,
+                             rolesOnly: !usesShellComposer, directions: directions, filter: filter,
+                             // Persona's conversation: its tasks lead the list (they had a panel of their own above it).
+                             tasks: filter == nil && assistantChrome && usesShellComposer ? key.sessionID : nil)
     }
 
     private var offersRoleMentions: Bool { model.collaborationRolesEnabled(for: key) }
@@ -7615,7 +8018,17 @@ struct Composer: View, Equatable {
             .accessibilityIdentifier("composer-menu-mention")
     }
 
+    #if os(iOS)
+    private func reference(_ action: AttachContextAction) {
+        typeMention()
+        mentionFilter = action.filter
+    }
+    #endif
+
     private func typeMention() {
+        #if os(iOS)
+        mentionFilter = nil
+        #endif
         // An unfocused field's selection is stale (a restored draft's): then at the end.
         let caret = focused ? PathInsert.range(selection, in: text)?.lowerBound : nil
         let r = MentionToken.typing(in: text, caret: caret ?? text.utf16.count)
@@ -7624,7 +8037,7 @@ struct Composer: View, Equatable {
         focused = true
     }
 
-    /// A workspace or session picked in the @ list: its context sits over the box, once.
+    /// A reference picked in the @ list: its context sits in the composer, once.
     private func quoteMention(_ ref: ContextRef) {
         guard let updated = ContextRef.addingMention(ref, to: contexts.wrappedValue) else { return }
         contexts.wrappedValue = updated
@@ -7680,6 +8093,11 @@ struct Composer: View, Equatable {
     /// call the voice bar takes the box's place (docs/assistant/voice.md 6.2); what goes with a typed message waits, kept.
     private var composerStack: some View {
         composerNotes
+            #if os(iOS)
+            .onAppear { activePromptDraft = key }
+            .onChange(of: key) { activePromptDraft = key }
+            .onDisappear { activePromptDraft = nil }
+            #endif
             .readinessSheets($failureRoute)
             .modifier(MainReadinessRefresh(enabled: isMain))
             // The Claude quota beside ultracode's switch (#1307): kept no older than two minutes while the chat offers the
@@ -7746,6 +8164,7 @@ struct Composer: View, Equatable {
         let inCall = voice?.isLive(on: key) ?? false
         let session = model.session(key)
         let showsUltracodeLost = session.map { Ultracode.lostShown($0, features: model.features(key.group)) } == true
+        let showsAgyQuota = !status.isActive && session.map(AgyQuotaNotice.applies) == true
         let showsModelFallback = session.flatMap { ModelFallbackText.card($0, headless: $0.assistant == true) } != nil
         let showsVoiceEnded = voice != nil && !inCall && voice?.showsEnded(on: key) == true
         let activeSuggestion = inCall ? nil : suggestion
@@ -7769,7 +8188,7 @@ struct Composer: View, Equatable {
                 backgroundTasksBlocked: session?.undelivered?.contains(where: \.isBackgroundBlocked) == true
             ),
             advisories: .init(
-                modelFallback: showsModelFallback,
+                modelFallback: showsModelFallback && !showsAgyQuota,
                 ultracodeLost: showsUltracodeLost,
                 compaction: model.compactionNote(key) != nil,
                 pushHealth: isMain && PushHealthStore.shared.notice(group: key.group) != nil,
@@ -7850,7 +8269,10 @@ struct Composer: View, Equatable {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             // After an upstream refusal the session runs on a fallback model (#4489): which, and the way back.
-            if allowAdvisory(.modelFallback), let s = session, s.modelFallback != nil {
+            if showsAgyQuota, let s = session {
+                AgyQuotaNotice(key: key, session: s, pickAccount: s.canSend ? openAssistantModel : nil)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else if allowAdvisory(.modelFallback), let s = session, s.modelFallback != nil {
                 ModelFallbackCard(key: key, session: s, working: status.isActive)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -7893,11 +8315,13 @@ struct Composer: View, Equatable {
                 // outside its bounds (#518).
                 let slash = slashRows
                 if !slash.isEmpty {
-                    SlashMenu(rows: slash, pick: pickSlash)
+                    let epoch = savedPrompts.epoch
+                    SlashMenu(rows: slash) { pickSlash($0, promptEpoch: epoch) }
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
-                if let token = mentionToken {
-                    ComposerMentionMenu(token: token, text: textBinding, selection: $selection, source: mentionSource, quote: quoteMention)
+                if let token = mentionShown {
+                    ComposerMentionMenu(token: token, text: textBinding, selection: $selection, source: mentionSource, keys: mentionKeys,
+                                        quote: quoteMention)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
@@ -7930,10 +8354,16 @@ struct Composer: View, Equatable {
                     #if os(iOS)
                     // The iPhone's tap opens the panel, its touch and hold this menu; the iPad's + is the menu, with
                     // Photos and Files first.
-                    if attachOpener == nil {
+                    let filesPlacement = composerPlacement?.deviceVisibility(of: ComposerActionPlacement.attachLocal.id)
+                    if attachOpener == nil || filesPlacement == .more {
                         Section {
-                            Button { showPhotos = true } label: { Label("Photos", systemImage: Theme.Icon.photos) }
-                            Button { showFiles = true } label: { Label("Files", systemImage: Theme.Icon.file) }
+                            if attachOpener == nil {
+                                Button { showPhotos = true } label: { Label("Photos", systemImage: Theme.Icon.photos) }
+                            }
+                            if filesPlacement == nil || filesPlacement == .more {
+                                Button { showFiles = true } label: { Label("Files", systemImage: Theme.Icon.file) }
+                                    .accessibilityIdentifier("composer-menu-files")
+                            }
                         }
                     }
                     AttachMenuItems(sections: attachMenuSections)
@@ -7959,10 +8389,22 @@ struct Composer: View, Equatable {
                                          #if canImport(PersonaAgentSwitch)
                                          showSwitchAgent = true
                                          #endif
-                                     } : nil)
+                                     } : nil,
+                                     // Read here, not in the menu: it is drawn apart and compared (#29052).
+                                     shown: .read(model, key: key, session: session))
                 } top: {
                     if assistantChrome { ComposerTopSlot(key: key) }
+                    #if os(iOS)
+                    if !covered, allowsSend {
+                        PinnedSavedPromptRow(key: key) { id, epoch in fillSavedPrompt(id, epoch: epoch, pinned: true) }
+                    }
+                    ComposerAttachmentShortcuts(placement: composerPlacement, files: { showFiles = true }, mention: reference)
+                    #endif
                 }
+                #if os(iOS)
+                .environment(\.composerPlacement, composerPlacement)
+                #endif
+                .environment(\.composerListKeys, mentionListKeys)
             } else if AppStyle.current.usesBeautifulUI {
                 // The BeautifulUI style's prompt bar; every other style keeps the original input line. Its direct
                 // model action opens the main chat's Change Model sheet, including on macOS (#6542).
@@ -8138,7 +8580,14 @@ struct Composer: View, Equatable {
         #endif
         .animation(Theme.Motion.standard, value: suggestion)
         .animation(Theme.Motion.standard, value: slashRows.isEmpty)
-        .animation(Theme.Motion.standard, value: mentionToken == nil)
+        .animation(Theme.Motion.standard, value: mentionShown == nil)
+        .preference(key: MentionMenuOpen.self, value: mentionShown != nil)
+        // Another @word, or none (deleted, sent, the keyboard gone): a list put away for the last one opens again.
+        .onChange(of: mentionToken?.start) { _, start in
+            // Marked text hides the list without ending its @word: a list put away stays away once the words are confirmed.
+            if !TypedText.composingFocused { mentionKeys.follow(start) }
+        }
+        .onChange(of: key) { _, _ in mentionKeys.follow(nil) }
         .onChange(of: focused) { _, f in onFocus?(f) }
         .onDisappear { if focused { onFocus?(false) } } // gone with the keyboard (a subagent opened, another pane)
         .modifier(CompactionTracking(key: key))
@@ -8202,6 +8651,9 @@ struct Composer: View, Equatable {
         .mediaPicker(isPresented: $showPhotos, selection: $picks, limit: model.imageLimits(key.group).perMessage + VideoAttachments.most)
         #if os(iOS)
         .modifier(attachHost)
+        .onChange(of: mentionToken != nil) { _, open in
+            if !open { mentionFilter = nil }
+        }
         .task { if attachOpener != nil { AttachLibrary.prewarm() } }
         .sheet(item: $contextPick) { kind in
             ContextPickerSheet(kind: kind) { ref in
@@ -8277,11 +8729,11 @@ struct Composer: View, Equatable {
                         videoRoom: max(0, VideoAttachments.most - videos.items.count),
                         camera: CameraPicker.isAvailable ? { showCamera = true } : nil,
                         scan: DocumentScanner.isAvailable ? { showScan = true } : nil,
-                        files: { showFiles = true }, allPhotos: { showPhotos = true },
+                        files: { showFiles = true }, placement: composerPlacement, allPhotos: { showPhotos = true },
                         reference: { action in
                             switch action {
-                            case .mention: typeMention()
                             case .pick(let kind): contextPick = kind
+                            default: reference(action)
                             }
                         },
                         finish: attachFinished)
@@ -8292,7 +8744,7 @@ struct Composer: View, Equatable {
         var sections = AttachMenuSection.common(camera: CameraPicker.isAvailable ? { showCamera = true } : nil,
                                                 scan: DocumentScanner.isAvailable ? { showScan = true } : nil,
                                                 modules: Modules.registry.composerActions, open: { moduleSheet = $0 },
-                                                mention: { typeMention() }, context: { contextPick = $0 })
+                                                placement: composerPlacement, mention: reference, context: { contextPick = $0 })
         if let prompts = AttachMenuSection.prompts(declarations.prompts, fill: { prompt in
             text = ExtensionTextContributions.filling(prompt)
             selection = TextSelection(insertionPoint: text.endIndex)
@@ -8445,6 +8897,42 @@ struct Composer: View, Equatable {
         #endif
     }
 }
+
+#if os(iOS)
+private struct PinnedSavedPromptRow: View {
+    @Environment(AppModel.self) private var model
+    let key: SessionKey
+    let fill: (String, Int) -> Void
+
+    var body: some View {
+        let store = SavedPromptStore.shared
+        if let projection = store.placements.projection, store.matchesDraft(key, model: model) {
+            let prompts = SavedPromptPlacement.pinned(in: projection, library: store.prompts)
+            let epoch = store.epoch
+            if !prompts.isEmpty {
+                ScrollView(.horizontal) {
+                    LazyHStack(spacing: Theme.Space.s) {
+                        ForEach(prompts) { prompt in
+                            Button { fill(prompt.id, epoch) } label: {
+                                Chip(text: prompt.name, symbol: Theme.Icon.insert, shrinks: true)
+                                    .scaledFrame(maxWidth: Theme.Size.box240)
+                                    .tapTargetHeight()
+                                    .contentShape(.rect)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityHint("Fills the input box.")
+                            .accessibilityIdentifier("pinned-saved-prompt-\(prompt.id)")
+                        }
+                    }
+                    .padding(.horizontal, Theme.Space.m)
+                }
+                .scrollIndicators(.hidden)
+                .scaledFrame(height: Theme.Size.tapTarget)
+            }
+        }
+    }
+}
+#endif
 
 /// The composer's "/" menu: Claude Code's own commands, and Persona' quick messages under a short word. Picking one
 /// types `text` into the draft; send sends it.
@@ -8898,10 +9386,11 @@ struct SessionInfoSheet: View {
 /// next message. Running and finished turns look the same; the running exchange's work line ticks. Lines are
 /// separate lazy rows on purpose (a running turn can have hundreds of steps).
 struct ChatLine: Identifiable {
-    let id: String
+    private(set) var id: String
     let content: Content
     /// Computed after the final row ordering, not in a lazy view's appearance callbacks.
     var showsSource = true
+    var compactSourceLabel: String?
     /// A scheduled task's or a follow-up's input in the main conversation while background rounds fold: its source
     /// block shows the one-line notice, never the prompt (`ChatLines.hidesPrompt`).
     var hidesPrompt = false
@@ -8911,8 +9400,12 @@ struct ChatLine: Identifiable {
     var modelNames: (from: String, to: String)?
     /// An upstream refusal's reason on a model-change divider whose switch the refusal's fallback names (#24333).
     var refusalReason: String?
+    var plan: ChatPlan?
     /// The first visible line of a photo-only or wake exchange (`ChatLines.flatLines`).
     var startsExchange = false
+    /// Set on the exchange's process rows before arranging them for display.
+    var processExchange: String?
+    var liveReplyBefore = false
     /// A child revealed from a folded supervision/background round; still not a visible reply for model comparison.
     var inFoldedRound = false
     #if os(iOS)
@@ -9034,8 +9527,10 @@ struct ChatLine: Identifiable {
     }
     static func userImages(id: String, items: [Item]) -> Self { Self(.userImages(id: id, items: items)) }
     static func recaps(id: String, items: [Item]) -> Self { Self(.recaps(id: id, items: items)) }
-    static func workStep(group: String, item: WorkItem, first: Bool) -> Self {
-        Self(.workStep(group: group, item: item, first: first))
+    static func workStep(group: String, item: WorkItem, first: Bool, plan: ChatPlan? = nil) -> Self {
+        var line = Self(.workStep(group: group, item: item, first: first))
+        line.plan = plan
+        return line
     }
     static func agentOut(group: String, call: ToolCall) -> Self { Self(.agentOut(group: group, call: call)) }
     static func agents(group: String, calls: [ToolCall], first: Bool, alone: Bool) -> Self {
@@ -9067,13 +9562,9 @@ struct ChatLine: Identifiable {
 
     /// Copies this line with a prefixed unique identity for an earlier `engine_history` section.
     func prefixed(by prefix: String) -> Self {
-        var copy = Self(id: prefix + id, content: content)
-        copy.showsSource = showsSource
-        copy.hidesPrompt = hidesPrompt
-        copy.modelNames = modelNames
-        copy.refusalReason = refusalReason
-        copy.startsExchange = startsExchange
-        copy.inFoldedRound = inFoldedRound
+        var copy = self
+        copy.id = prefix + id
+        copy.plan = plan?.prefixed(by: prefix)
         return copy
     }
     static func viewed(id: String, images: [ViewedImage]) -> Self { Self(.viewed(id: id, images: images)) }
@@ -9115,6 +9606,11 @@ nonisolated indirect enum WorkItem: Identifiable, Equatable, Sendable {
     case step(ToolStep)
     case text(Item)
 
+    var isPlanResult: Bool {
+        if case .step(.planResult) = self { return true }
+        return false
+    }
+
     var id: String {
         switch self {
         case .step(let s): s.id
@@ -9128,10 +9624,11 @@ nonisolated indirect enum WorkItem: Identifiable, Equatable, Sendable {
 struct WorkStepView: View, Equatable {
     nonisolated let item: WorkItem
     nonisolated let first: Bool
+    nonisolated let plan: ChatPlan?
     @Environment(\.dynamicTypeSize) private var typeSize
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.item == rhs.item && lhs.first == rhs.first
+        lhs.item == rhs.item && lhs.first == rhs.first && lhs.plan == rhs.plan
     }
 
     @MainActor
@@ -9151,7 +9648,7 @@ struct WorkStepView: View, Equatable {
                 // Its run's card (#3436): the card reads the run itself, this view is not drawn again by pushes.
                 WorkflowCallCard(call: c)
             case .step(.call(let c)):
-                ToolCallRow(call: c, autoExpand: false, grouped: true)
+                ToolCallRow(call: c, autoExpand: false, grouped: true, headerID: plan == nil ? "chat.tool-call" : "chat.plan-card", plan: plan)
             case .step(.thought(let t)) where t.task != nil && t.wake != true:
                 TaskNoteRow(item: t, grouped: true) // a Monitor event between two commands: one line like theirs
             case .step(.thought(let t)) where t.kind != .notice && AppStyle.current.usesBeautifulUI:
@@ -9161,6 +9658,8 @@ struct WorkStepView: View, Equatable {
                     .padding(.leading, WorkCardSlice.contentLeading(typeSize))
                     .padding(.trailing, WorkCardSlice.inset)
                     .padding(.vertical, WorkCardSlice.timeline ? Theme.Space.s : Theme.Space.m)
+            case .step(.planResult):
+                EmptyView()
             case .step(.folded(let f)):
                 FoldedWorkRow(fold: f)
                     .padding(.leading, WorkCardSlice.contentLeading(typeSize))
@@ -9198,7 +9697,7 @@ struct WorkStepView: View, Equatable {
         var loadFullText: (String) async throws -> String = { _ in "" }
         var openSubagent: (String) -> Void = { _ in }
         var openWorkflowAgent: (WorkflowAgent) -> Void = { _ in }
-        var openPlan: () -> Void = {}
+        var openPlan: (ChatPlan) -> Void = { _ in }
         var openFold: (Item) async throws -> Void = { _ in }
         var jumpToCall: (String) -> Void = { _ in }
         var jumpToCardLine: (String) -> Void = { _ in }
@@ -9236,7 +9735,7 @@ struct WorkStepView: View, Equatable {
     }
     private(set) lazy var openSubagent: (String) -> Void = { [weak self] in self?.handlers.openSubagent($0) }
     private(set) lazy var openWorkflowAgent: (WorkflowAgent) -> Void = { [weak self] in self?.handlers.openWorkflowAgent($0) }
-    private(set) lazy var openPlan: () -> Void = { [weak self] in self?.handlers.openPlan() }
+    private(set) lazy var openPlan: (ChatPlan) -> Void = { [weak self] in self?.handlers.openPlan($0) }
     private(set) lazy var openFold: (Item) async throws -> Void = { @MainActor [weak self] item in
         guard let open = self?.handlers.openFold else { return }
         try await open(item)
@@ -9445,6 +9944,7 @@ nonisolated struct WorkSummary: Equatable {
         for item in items {
             switch item {
             case .step(.call): calls += 1
+            case .step(.planResult): break
             case .step(.folded(let f)): // work the page left out counts as what it stands for
                 calls += f.fold?.tools ?? 0
                 thoughts += f.fold?.thoughts ?? 0
@@ -9514,7 +10014,7 @@ struct WorkLine: View, Equatable {
          compaction: SessionLiveCompactionPresentation? = nil,
          accepting: Bool = false, minimal: Bool = false, openTerminal: (() -> Void)?, toggle: @escaping () -> Void) {
         isEmpty = items.isEmpty
-        counts = WorkSummary(live && minimal ? [] : items, minimal: minimal)
+        counts = WorkSummary(items, minimal: minimal)
         self.live = live
         self.accepting = accepting
         self.start = minimal ? nil : start
@@ -9538,29 +10038,43 @@ struct WorkLine: View, Equatable {
     }
 
     private var compact: some View {
-        let progress = accepting ? String(localized: "Processing…") : String(localized: "Working…")
-        let summary = live ? progress : String(localized: "Completed \(max(1, counts.steps)) steps")
-        return Button(action: toggle) {
-            if live {
-                TypingIndicator(text: progress, compact: true)
+        let summary = if live && counts.steps > 0 {
+            String(localized: "Working · \(counts.steps) steps")
+        } else if live {
+            accepting ? String(localized: "Processing…") : String(localized: "Working…")
+        } else {
+            String(localized: "Completed \(max(1, counts.steps)) steps")
+        }
+        return Group {
+            if live && isEmpty {
+                TypingIndicator(text: summary, compact: true)
+                    .tapTargetHeight(alignment: .leading)
+                    .accessibilityIdentifier("assistant-reply-progress")
+            } else {
+                Button(action: toggle) {
+                    HStack(spacing: Theme.Space.sm) {
+                        if live {
+                            TypingIndicator(text: summary, compact: true)
+                        } else {
+                            Text(summary).lineLimit(1)
+                        }
+                        DisclosureChevron(open: open).font(Theme.Font.labelStrong)
+                    }
+                    .font(Theme.Font.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: Theme.Size.tapTarget, alignment: .leading)
                     .tapTargetHeight(alignment: .leading)
                     .contentShape(.rect)
-            } else {
-                HStack(spacing: Theme.Space.sm) {
-                    Text(summary).lineLimit(1)
-                    DisclosureChevron(open: open).font(Theme.Font.labelStrong)
                 }
-                .font(Theme.Font.caption)
-                .foregroundStyle(.secondary)
-                .tapTargetHeight(alignment: .leading)
-                .contentShape(.rect)
+                .buttonStyle(.plain)
+                .disabled(isEmpty)
+                .accessibilityLabel(open ? String(localized: "Collapse steps") : String(localized: "Expand steps"))
+                .accessibilityValue(summary)
+                .accessibilityIdentifier("work-head")
             }
         }
-        .buttonStyle(.plain)
-        .disabled(isEmpty)
-        .accessibilityLabel(isEmpty ? progress : (open ? String(localized: "Collapse steps") : String(localized: "Expand steps")))
-        .accessibilityValue(isEmpty ? "" : summary)
-        .accessibilityIdentifier("work-head")
+        // Borrow from the stack's spacing on both sides while preserving the full button frame.
+        .padding(.vertical, -Theme.Space.sm)
     }
 
     /// Lets `next` through once half a second has passed since the last step shown (`WorkNow.hold`); a newer step in
@@ -9818,13 +10332,16 @@ private struct ChatLiveText: View {
     var hidesBotmuxSentinel = false
     /// The new conversation layout: the answer streams in the box it settles in (#1666).
     @Environment(\.chatLayout) private var layout
+    #if DEBUG
+    @Environment(\.streamScrollFixture) private var streamScrollFixture
+    #endif
 
     var body: some View {
         #if DEBUG || PERF_SIGNPOST
         let _ = PerfTrace.body("ChatLiveText")
         #endif
         // Held: the store is not read, so the deltas do not draw this again.
-        let text = held ?? (Self.shows(store) ? store.liveText : "")
+        let text = held ?? store.liveText
         // Held, or the stream over: the words whole, not revealed further (#6651).
         let done = held != nil || store.liveDone
         if !text.isEmpty, !hidesBotmuxSentinel || !BotmuxDisplay.hidesSentinel(text, role: "assistant", mode: .decoded) {
@@ -9833,23 +10350,26 @@ private struct ChatLiveText: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .chatBoxed(Theme.ChatBox.persona)
                     .chatMark("chat.live")
-                    .id("live")
                     .flippedBack()
+                    #if DEBUG
+                    .background { liveProbe }
+                    #endif
             } else {
-                StreamingText(text: text, done: done).chatMark("chat.live").id("live").flippedBack()
+                StreamingText(text: text, done: done).chatMark("chat.live").flippedBack()
+                    #if DEBUG
+                    .background { liveProbe }
+                    #endif
             }
         }
     }
 
-    /// There is streamed text, and its message is not the last row yet. An agent's is already what its newest items
-    /// lack (`ChatStore.agentStreamed`): its words may begin like the row before them.
-    static func shows(_ store: ChatStore) -> Bool {
-        let live = store.liveText
-        guard !live.isEmpty else { return false }
-        if store.liveIsAgents { return true }
-        if case .assistant(let item) = store.rows.last, let text = item.text { return !(text.hasPrefix(live) || live == text) }
-        return true
+    #if DEBUG
+    @ViewBuilder private var liveProbe: some View {
+        if let fixture = streamScrollFixture {
+            ScrollTrace.RowProbe(handoff: fixture.handoff, id: ScrollTrace.Handoff.liveID)
+        }
     }
+    #endif
 }
 
 private struct ChatStreamFollow: ViewModifier {
@@ -9858,9 +10378,14 @@ private struct ChatStreamFollow: ViewModifier {
     let follow: () -> Void
 
     func body(content: Content) -> some View {
-        content.onChange(of: enabled ? store.liveText.count / 40 : 0) { _, _ in
-            if enabled { follow() }
-        }
+        let signal = enabled ? Signal(sizeBand: store.liveText.count / 40, populated: store.hasLiveText, finishing: store.liveDone) : nil
+        return content.onChange(of: signal) { _, _ in if enabled { follow() } }
+    }
+
+    private struct Signal: Equatable {
+        let sizeBand: Int
+        let populated: Bool
+        let finishing: Bool
     }
 }
 
@@ -10068,6 +10593,7 @@ final class ChatScratch {
     var prewarmSource = ""
     var prewarmedIDs = Set<String>()
     var revealingReply: (id: String, until: Date)?
+    var liveReplyBefore: String?
     struct LinesKey: Equatable {
         var store: String
         var version: Int
@@ -10096,6 +10622,7 @@ final class ChatScratch {
         var active = false
         /// Background rounds fold (`ChatLines.foldBackground`): the main conversation with the hub's switch on.
         var background = false
+        var compactBackgroundSources = false
         var foldRoutineRelayReplies = false
         var latestReplyNeedsAttention = false
         /// The header shows the session's closeout card: its raw block is left out of the last reply.
@@ -10107,6 +10634,7 @@ final class ChatScratch {
         /// Whether completed Agent exchanges emit Changed Files cards (#12016), and the folder used for display paths.
         var turnChanges = false
         var cwd = ""
+        var processLayout: MessageProcessLayout?
         var botmuxMode: BotmuxDisplayMode = .decoded
         var botmuxSession = false
         var branchStamp = ""
@@ -10126,8 +10654,10 @@ final class ChatScratch {
     var lastUserScroll = Date.distantPast
     /// The frozen chat's rows up to its last exchange (`ChatStore.rebuild`).
     var frozenSettled: ChatStore.SettledRows?
-    /// The chat's newest plan by the store's version (`ChatView.latestPlan`).
-    var plan: (key: SessionKey, version: Int, plan: ChatPlan?)?
+    /// The chat's latest transcript plan or the older node's checklist marker, by store version.
+    var planSource: (key: SessionKey, version: Int, source: ChatPlan.Latest)?
+    var sessionPlan: (checklist: SessionChecklist?, plan: ChatPlan?)?
+    var planRowIDs: [String: String] = [:]
     /// Rows on screen (for remembering where you left off), written by the list as it scrolls.
     var visibleLines: [String] = []
     /// Rows with any part on screen (`ChatView.mendBlankLanding`).

@@ -146,8 +146,6 @@ function ConnectedPage(props: Props & {
         if (phone) toast(phoneSettingsNote(), "ok");
         else if (result.toast) toast(result.toast, "ok");
         if (result.open_url && !phone) {
-          // A page's own quick prompt goes into the assistant's main composer without sending it (#16697); every
-          // other answer's URL opens as a link.
           const prompt = composeText(result.open_url);
           const settings = extensionSettingsIntent(result.open_url, props.extension);
           if (prompt) composeAssistant(prompt);

@@ -21,6 +21,7 @@ func TestModelBindingPermissionModeEditInheritAndValidate(t *testing.T) {
 	f.hello.Models.AI.Model = "legacy-model"
 	f.zshrc = map[string][]proto.Launcher{
 		"server": {
+			{Name: "claude", Agent: "claude", Source: "builtin"},
 			{Name: "codex", Agent: "codex", Source: "zshrc"},
 			{Name: "agy", Agent: "agy", Source: "agy", Assistant: true},
 			{Name: "omp", Agent: "omp", Source: "zshrc"},

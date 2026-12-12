@@ -29,5 +29,6 @@
   "copy_failed": "The copy to {name} failed to send.",
   "copy_pending": "Copied to {name} (delivery not confirmed).",
   "not_alerted": "The user was not alerted. Do not say the user was notified.",
+  "detail_separator": ": ",
   "then": "{first} {second}"
 }

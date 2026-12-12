@@ -3,6 +3,7 @@ package hub
 import (
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/updatelayers"
 )
@@ -15,27 +16,27 @@ func (h *Hub) layerInputs() ([]updatelayers.ManagerInput, []updatelayers.NodeInp
 		if p.Role != bus.RoleManager {
 			continue
 		}
-		managers = append(managers, updatelayers.ManagerInput{ID: p.ID, Name: p.Name, Online: true, Switch: p.Switch})
+		managers = append(managers, updatelayers.NewManagerInput(p.ID, p.Name, true, p.Switch))
 	}
 	var nodes []updatelayers.NodeInput
 	for _, m := range h.machineList() {
-		nodes = append(nodes, updatelayers.NodeInput{ID: m.ID, Name: m.Name, DeployPhase: m.DeployPhase,
-			LegacyRunners: m.LegacyRunners})
+		nodes = append(nodes, updatelayers.NewNodeInput(m.ID, m.Name, m.DeployPhase, m.LegacyRunners))
 	}
 	return managers, nodes
 }
 
 // layersLocked merges the layers now and keeps the hub's epoch and revision: the revision moves only when the status
 // changes. u.mu is held; managers and nodes are what layerInputs gathered before the lock was taken.
-func (u *updater) layersLocked(now time.Time, managers []updatelayers.ManagerInput, nodes []updatelayers.NodeInput) updatelayers.Layers {
-	var to updatelayers.Version
+func (u *updater) layersLocked(now time.Time, managers []updatelayers.ManagerInput, nodes []updatelayers.NodeInput) assistantwire.UpdateLayers {
+	var to assistantwire.SwitchVersion
 	if r := u.release; r != nil && r.Manifest != nil {
-		to = updatelayers.Version{Version: r.Manifest.Version, Build: r.Manifest.Build}
+		to = assistantwire.SwitchVersion{Version: r.Manifest.Version, Build: r.Manifest.Build}
 	}
-	hub := updatelayers.HubInput{State: u.state, From: updatelayers.Version{Version: u.h.version, Build: u.h.build.Number}, To: to}
+	var busy []assistantwire.SwitchRef
 	for _, b := range u.busy {
-		hub.Busy = append(hub.Busy, updatelayers.Ref{Kind: "conversation", ID: b.SessionID, Title: b.Title})
+		busy = append(busy, assistantwire.SwitchRef{Kind: assistantwire.SwitchRefConversation, ID: assistantwire.SwitchRefID(b.SessionID), Title: b.Title})
 	}
+	hub := updatelayers.NewHubInput(u.state, assistantwire.SwitchVersion{Version: u.h.version, Build: u.h.build.Number}, to, busy, nil)
 	l := updatelayers.Build(now, "", 0, to, hub, managers, nodes)
 	u.layerSince.Stamp(l.Items, now)
 	first := u.layerEpoch == ""
@@ -43,7 +44,7 @@ func (u *updater) layersLocked(now time.Time, managers []updatelayers.ManagerInp
 		u.layerEpoch, u.layerRev = randomHex(16), 1
 	}
 	l.Epoch = u.layerEpoch
-	if !first && !l.Equal(u.lastLayers) {
+	if !first && !updatelayers.Equal(l, u.lastLayers) {
 		u.layerRev++
 	}
 	l.Revision = u.layerRev
@@ -52,17 +53,17 @@ func (u *updater) layersLocked(now time.Time, managers []updatelayers.ManagerInp
 }
 
 // layerSummary is the layers' result at this moment, kept with a history record. It takes the update lock itself.
-func (u *updater) layerSummary(now time.Time) []updatelayers.Summary {
+func (u *updater) layerSummary(now time.Time) []assistantwire.UpdateLayerSummary {
 	managers, nodes := u.h.layerInputs()
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	return u.layersLocked(now, managers, nodes).Summary()
+	return updatelayers.Summarize(u.layersLocked(now, managers, nodes))
 }
 
 // layerDetail is one item of the layers with its titles and refs: the authorized detail. It takes the update lock itself.
-func (u *updater) layerDetail(id string) (updatelayers.Item, bool) {
+func (u *updater) layerDetail(id string) (assistantwire.UpdateLayer, bool) {
 	managers, nodes := u.h.layerInputs()
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	return u.layersLocked(time.Now(), managers, nodes).Find(id)
+	return updatelayers.Find(u.layersLocked(time.Now(), managers, nodes), id)
 }

@@ -268,6 +268,12 @@ export interface Todo {
   ask?: TodoAsk;
   /** Current task-review decision, including a receipt-scoped dismissal; absent on older hubs. */
   decision_review?: { review_at: string; dismissal_id?: string };
+  /** Observation-only lifecycle projection from the same LifecycleRows source as the Overview digest. Read
+   *  model only: these clocks/state never close a to-do; absent on older hubs or stores without the projection. */
+  lifecycle_state?: string;
+  review_at?: string | null;
+  expires_at?: string | null;
+  last_reviewed_at?: string | null;
   decision_later?: TodoDecisionLater;
   /** Nobody is working on it (#3618, docs/assistant/todos.md "Nobody is working on this"): every agent of this open
    *  to-do is gone and nothing brings one back. `reason`: `error` (closed after a model error), `offline` (its computer
@@ -348,7 +354,15 @@ export interface TodoAsk extends TodoDecisionAsk {
   questions?: Question[];
   /** Sanitized visual evidence supplied with a needs_user decision. */
   visual_evidence?: {
-    screenshots?: { label?: string; caption?: string; img_key?: string; preview_url?: string; image_url?: string }[];
+    screenshots?: {
+      label?: string;
+      caption?: string;
+      img_key?: string;
+      preview_url?: string;
+      image_url?: string;
+      /** The server deterministically rejected this image (outside roots, unreadable, too large, wrong type). */
+      unavailable?: boolean;
+    }[];
   };
 }
 

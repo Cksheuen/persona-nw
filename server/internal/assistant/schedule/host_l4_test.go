@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -46,6 +48,9 @@ type hubL4 struct {
 	// sessions are each machine's sessions; its keys are the hub's machines, each named by its ID, online and reachable
 	// (the root fake's devices.list with no machine down).
 	sessions map[string][]proto.Session
+	// devices, when set, are what the hub lists of its machines instead (the root fake's devices), to every Service on
+	// it from then on; the machines' sessions and calls stay those of sessions.
+	devices []assistantwire.Device
 	// items are what session.items answers; with pageTurns, only the last turns the node pages; page, when set, pages
 	// a real transcript instead.
 	items     []proto.Item
@@ -114,6 +119,9 @@ func (f *hubL4) applyLocked(b *platformtest.FakeBase) {
 	for _, id := range slices.Sorted(maps.Keys(f.sessions)) {
 		devices = append(devices, assistantwire.Device{ID: id, Name: id, Online: true, Reachable: true})
 		b.SetSessions(id, f.sessions[id]...)
+	}
+	if f.devices != nil {
+		devices = f.devices
 	}
 	b.SetDevices(devices...)
 }
@@ -237,7 +245,7 @@ func (h *hostL4) ListScopeIncludes(scope spaceprofile.ListScope, raw string) boo
 	return f == nil && scope.Includes(slug)
 }
 
-// KeepWorkoutReceipt is the root's keepWorkoutReceipt (workouts.go).
+// KeepWorkoutReceipt is the workout uploads' KeepReceipt (assistant/workouts).
 func (h *hostL4) KeepWorkoutReceipt(ctx context.Context, t Task) error {
 	if t.WorkoutID == "" {
 		return nil
@@ -267,6 +275,10 @@ func (h *hostL4) CrossSpaceDenied(context.Context, string, string) bool { return
 // ScheduleFailureTarget is the root's scheduleFailureTarget (the settings' main and leader conversations, a supervised
 // to-do of the task's conversation); none is set.
 func (h *hostL4) ScheduleFailureTarget(context.Context, Task) (string, bool) { return "", false }
+
+// RunHold is the root's runHold (relay_drain.go): a run waits only while the owner was present in its conversation,
+// and OwnersPresent here says nobody is, so nothing is held.
+func (h *hostL4) RunHold(map[string]time.Time, Task, time.Time, time.Time) time.Duration { return 0 }
 
 // OwnersPresent is the root's ownersPresent (the relay's owners); the relay is empty.
 func (h *hostL4) OwnersPresent(time.Time) map[string]time.Time { return map[string]time.Time{} }
@@ -449,4 +461,27 @@ func (c *transcriptChat) page(turns int) []proto.Item {
 	defer c.mu.Unlock()
 	items, _, _ := c.file.PageTurns(0, turns, 2000)
 	return items
+}
+
+// routesL4 is the schedule on hub f with st as its database (nil: none) and its task routes, as the root's Service
+// served them (tagsTestHost answers the route-only Host methods, briefingOwnerHost the owner's requests), and a request
+// to one of them.
+func routesL4(t *testing.T, f *hubL4, st platform.Store) (*Component, func(method, path, body string) *httptest.ResponseRecorder) {
+	t.Helper()
+	c := newServiceOnL4(t, f, st)
+	base := c.host.(*hostL4).FakeBase
+	c.host.(*hostL4).models = models.New(&tagsModelHost{&modelsTestHost{base: base}})
+	c.host = &briefingOwnerHost{&tagsTestHost{c.host.(*hostL4)}}
+	c.ScheduleRoutes()
+	return c, func(method, path, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		pattern := method + " " + path
+		if id, ok := strings.CutPrefix(path, "/api/v1/assistant/tasks/"); ok {
+			r.SetPathValue("id", id)
+			pattern = method + " /api/v1/assistant/tasks/{id}"
+		}
+		rec := httptest.NewRecorder()
+		base.Route(pattern)(rec, r)
+		return rec
+	}
 }

@@ -33,7 +33,8 @@ var (
 )
 
 // OwnerUtteranceRow is one row of owner_utterances: a line the owner wrote, where it is (MachineID, SessionID, ItemID:
-// unique together), the context a triage reads, the words (secrets masked), what says they are the owner's (Source and
+// unique together), the context a triage reads (for a terminal line, Reply: the end of the Agent's reply before it), the
+// words (secrets masked), what says they are the owner's (Source and
 // its Evidence, a JSON object), and how a triage sorted it. Triage is task:<id>, new:<id>, not_task or unsure ("" while
 // pending and for not_owner); Corrected is the owner's own correction in the same form ("" for none).
 type OwnerUtteranceRow struct {
@@ -43,6 +44,7 @@ type OwnerUtteranceRow struct {
 	MachineID, SessionID, ItemID           string
 	TabTitle, Directory, ConversationTitle string
 	Text                                   string
+	Reply                                  string
 	Source                                 string
 	Evidence                               json.RawMessage
 	TriageState                            string
@@ -54,13 +56,13 @@ type OwnerUtteranceRow struct {
 }
 
 const ownerUtteranceColumns = `id, at, channel, machine_id, session_id, item_id, tab_title, directory, conversation_title, text,
-	source, evidence, triage_state, triage, triage_reason, triage_model, triage_prompt_version, triaged_at, corrected, corrected_at`
+	reply, source, evidence, triage_state, triage, triage_reason, triage_model, triage_prompt_version, triaged_at, corrected, corrected_at`
 
 func scanOwnerUtterance(row pgx.Row) (OwnerUtteranceRow, error) {
 	var r OwnerUtteranceRow
 	var triaged, corrected *time.Time
 	if err := row.Scan(&r.ID, &r.At, &r.Channel, &r.MachineID, &r.SessionID, &r.ItemID, &r.TabTitle, &r.Directory,
-		&r.ConversationTitle, &r.Text, &r.Source, &r.Evidence, &r.TriageState, &r.Triage, &r.TriageReason, &r.TriageModel,
+		&r.ConversationTitle, &r.Text, &r.Reply, &r.Source, &r.Evidence, &r.TriageState, &r.Triage, &r.TriageReason, &r.TriageModel,
 		&r.TriagePromptVersion, &triaged, &r.Corrected, &corrected); err != nil {
 		return OwnerUtteranceRow{}, err
 	}
@@ -106,11 +108,11 @@ func (d *DB) PutOwnerUtterance(ctx context.Context, r OwnerUtteranceRow) (bool, 
 			  AND NOT EXISTS (SELECT 1 FROM owner_utterances WHERE machine_id = $3 AND session_id = $4 AND item_id = $5)
 			RETURNING id)
 		INSERT INTO owner_utterances (at, channel, machine_id, session_id, item_id, tab_title,
-			directory, conversation_title, text, source, evidence)
-		SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb WHERE NOT EXISTS (SELECT 1 FROM moved)
+			directory, conversation_title, text, source, evidence, reply)
+		SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $14 WHERE NOT EXISTS (SELECT 1 FROM moved)
 		ON CONFLICT (machine_id, session_id, item_id) DO NOTHING RETURNING id`,
 		r.At.UTC(), r.Channel, r.MachineID, r.SessionID, r.ItemID, r.TabTitle, r.Directory, r.ConversationTitle, r.Text,
-		r.Source, string(evidence), sent, utteranceRuleChatSearch).Scan(&id)
+		r.Source, string(evidence), sent, utteranceRuleChatSearch, r.Reply).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}

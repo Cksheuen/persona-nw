@@ -21,7 +21,6 @@ docs/extensions/extensions.md	docs/protocol/protocol.md	Personal Agents
 docs/integrations/codex.md	docs/operations/testing.md	Codex integration testing
 docs/operations/admin.md	extensions.md	Admin console: extensions
 docs/operations/admin.md	mesh.md	One computer, multiple routes
-docs/operations/docker.md	docs/operations/hub-update.md	Taking skills out of the binary
 docs/operations/release.md	docs/operations/hub-update.md	Preventing rollback
 docs/operations/release.md	docs/operations/link.md	Installing the node service
 docs/operations/testing.md	docs/protocol/protocol.md	Item continuity

@@ -65,7 +65,8 @@ type fakeInbox struct {
 	mail    *fakeMail
 	changed []assistantwire.InboxChanged
 	kicks   int
-	asked   []AppCall // the inbox methods asked, in order
+	asked   []AppCall                       // the inbox methods asked, in order
+	drafts  []*assistantwire.InboxDraftSent // the model's drafts the replies (inbox.reply) carried, nil for none (#28305)
 	// sent are the send ids of the replies that went out (inbox.reply, inbox.reply_mail): the same one again is
 	// answered already, as the hub does; inDoubt makes the next reply's answer cut off after it went out.
 	sent    map[string]bool
@@ -220,9 +221,6 @@ func (in *fakeInbox) hubModels() HubModels {
 	}
 	out.TriageAI, out.JudgeAI = over(purposeTriage), over(purposeJudge)
 	out.KBAI = over(purposeDraft, models.PurposeTranslate)
-	if out.KBAI == nil {
-		out.KBAI = out.TriageAI
-	}
 	return out
 }
 
@@ -326,12 +324,16 @@ func (in *fakeInbox) answer(ctx context.Context, p AppCall) (json.RawMessage, bo
 		})
 	case assistantwire.InboxReply:
 		var a struct {
-			Source         string               `json:"source"`
-			Reply          connector.InboxReply `json:"reply"`
-			SendID         string               `json:"send_id"`
-			SenderIdentity string               `json:"sender_identity"`
+			Source         string                        `json:"source"`
+			Reply          connector.InboxReply          `json:"reply"`
+			SendID         string                        `json:"send_id"`
+			SenderIdentity string                        `json:"sender_identity"`
+			Draft          *assistantwire.InboxDraftSent `json:"draft"`
 		}
 		_ = json.Unmarshal(p.Params, &a)
+		in.mu.Lock()
+		in.drafts = append(in.drafts, a.Draft)
+		in.mu.Unlock()
 		inb, ok := connector.As[connector.Inbox](in.conn(a.Source))
 		if !ok {
 			return nil, true, errors.New("this item cannot be replied to")
@@ -900,7 +902,8 @@ func newInboxHubWith(t *testing.T, kbo *knowledge.Options) *inboxHub {
 		t.Cleanup(s.knowledge.End)
 	}
 	in.svc = s
-	// This fixture's synthetic translation model is exposed through legacy.kb, independently of screening.
+	// Keep the synthetic screening connection separate so tests can script drafting and translation through legacy.kb.
+	setModel(t, s, purposeTriage, ModelBinding{Provider: "legacy.triage"})
 	setModel(t, s, models.PurposeTranslate, ModelBinding{Provider: "legacy.kb"})
 	h := &inboxHub{Service: s, f: f, in: in, st: st}
 	h.Service.inbox.init()
@@ -1642,6 +1645,16 @@ func forwardHub(t *testing.T, vis *assistantwire.InboxVisibilityConfig) (*Servic
 	return s, f, forwardInbox(t, s, f, vis), repoStore
 }
 
+func artifactInboxItem(s *Service, id, url string) *InboxItem {
+	it := &InboxItem{ID: id, Source: "github", Kind: KindMention, Title: "Review update", Sender: "maintainer",
+		Last: id, Count: 1, Preview: "Please check the reported failure.", UpdatedAt: time.Now(),
+		Connector: &InboxConnector{Thread: "example/project#7", URL: url}}
+	s.inbox.mu.Lock()
+	s.inbox.items[id] = it
+	s.inbox.mu.Unlock()
+	return it
+}
+
 // forwardInbox attaches a ready fake inbox (visibility vis) to s and turns the to-do forward switch on.
 func forwardInbox(t *testing.T, s *Service, f *fakeHub, vis *assistantwire.InboxVisibilityConfig) *fakeInbox {
 	t.Helper()
@@ -1693,14 +1706,14 @@ func goldenItems(t *testing.T) map[string]*InboxItem {
 	return map[string]*InboxItem{
 		"dm": {ID: "lark:f2:1", Kind: KindDM, Title: "张三", Context: "张三：1013 合了吗？", Summary: "张三问 1013 是否合入", UpdatedAt: at,
 			Lark: &InboxLark{FeedID: "f2"}, Agent: agent},
-		"mention": {ID: "lark:f1:1", Kind: KindMention, Title: "发布群", Context: "张三：@我 周五灰度能提前吗", UpdatedAt: at,
-			Lark: &InboxLark{FeedID: "f1", IsGroup: true}, Agent: agent},
+		"mention": {ID: "lark:f1:1", Kind: KindMention, Title: "发布群", Context: "张三（@了我）：@我 周五灰度能提前吗", UpdatedAt: at,
+			Lark: &InboxLark{FeedID: "f1", IsGroup: true, AtMe: true}, Agent: agent},
 		"group": {ID: "lark:f3:1", Kind: KindGroup, Title: "闲聊群", Context: "李四：午饭吃啥", UpdatedAt: at, Lark: &InboxLark{FeedID: "f3"}},
 		"bot":   {ID: "lark:f9:1", Kind: KindBot, Title: "告警机器人", Context: "告警：示例服务 5xx 升高", UpdatedAt: at, Lark: &InboxLark{FeedID: "f9"}},
 		"doc_rows": {ID: "doc:1", Kind: KindDoc, Title: "排期表", Context: "表格「排期表」第 3 行 @我：状态 进行中", UpdatedAt: at,
-			Doc: &InboxDoc{URL: "https://example.feishu.cn/sheets/AbC", Rows: []DocRow{{}}}, Agent: agent},
+			Doc: &InboxDoc{URL: "https://example.feishu.cn/sheets/AbC", Notice: "mention", Rows: []DocRow{{}}}, Agent: agent},
 		"doc_plain": {ID: "doc:2", Kind: KindDoc, Title: "设计文档", Context: "评论：这里要改吗", UpdatedAt: at,
-			Doc: &InboxDoc{URL: "https://example.feishu.cn/docx/AbC"}, Agent: agent},
+			Doc: &InboxDoc{URL: "https://example.feishu.cn/docx/AbC", Notice: "comment"}, Agent: agent},
 		"moment": {ID: "moment:1", Kind: KindMoment, Title: "我的帖子", Context: "王五评论：写得好", UpdatedAt: at,
 			Moment: &InboxMoment{PostID: "p1", Notice: "comment"}, Agent: agent},
 		"mail_direct": {ID: "mail:1", Kind: KindMail, Title: "季度汇报", Context: "来信：请周五前提交", UpdatedAt: at,
@@ -2713,4 +2726,28 @@ func keptFor(s *Service, to string) []relayMsg {
 	s.relays.mu.Lock()
 	defer s.relays.mu.Unlock()
 	return slices.Clone(s.relays.st.Later[to])
+}
+
+type fakeToneModel struct {
+	fn    func(ctx context.Context, req ai.Request) (ai.Reply, error)
+	calls atomic.Int32
+}
+
+func (f *fakeToneModel) Chat(ctx context.Context, req ai.Request) (ai.Reply, error) {
+	f.calls.Add(1)
+	return f.fn(ctx, req)
+}
+
+func postToneAdapt(t *testing.T, s *Service, body string, headers map[string]string) (*httptest.ResponseRecorder, map[string]any) {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/assistant/outbound/adapt-tone", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	var out map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	return rec, out
 }

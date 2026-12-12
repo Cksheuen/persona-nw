@@ -56,3 +56,15 @@ func sameUndelivered(a, b proto.UndeliveredMessage) bool {
 			return a.Description == b.Description && a.StartedAt.Equal(b.StartedAt)
 		})
 }
+
+// WithProvisional is seeded, the session views read from durable metadata before the first complete snapshot, with
+// the cached views of the sessions it does not know kept: a partial snapshot's provisional views stay until a complete
+// report replaces them, and a later seed still improves the views an earlier one made (#29441).
+func WithProvisional(seeded, cached map[string]assistantwire.SessionView) map[string]assistantwire.SessionView {
+	for id, v := range cached {
+		if _, ok := seeded[id]; !ok {
+			seeded[id] = v
+		}
+	}
+	return seeded
+}

@@ -185,7 +185,9 @@ def gen_kotlin(defs: dict[str, Def], *, header: list[str] | None = None, prefix:
                 ser = f"@SerialName({kt_str(f.name)}) " if n != f.name else ""
                 typ = ktype(ft)
                 params += kdoc(f.doc, "    ")
-                if f.required and d.strict:
+                if f.required and f.nullable:
+                    params.append(f"    {ser}val {kt_ident(n)}: {typ}?,")
+                elif f.required and d.strict:
                     # x-decode "strict": a missing required field fails to decode instead of taking its zero value.
                     params.append(f"    {ser}val {kt_ident(n)}: {typ},")
                 elif f.required:

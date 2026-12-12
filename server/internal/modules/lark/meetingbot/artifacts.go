@@ -38,51 +38,117 @@ func chatHasMaterial(chat larkmeetingwire.ChatItem) bool {
 
 func (sess *session) seedArtifactsLocked(arts []recordingwire.Artifact) {
 	for _, a := range arts {
-		if a.Content != "" || a.HasImage || a.UnreadableReason != "" {
-			sess.markArtifactFetchedLocked(string(a.ID), string(a.ShareID), a.URL)
+		if a.Content != "" || a.HasImage {
+			sess.markArtifactFetchedLocked(string(a.ID), string(a.ShareID), a.URL, true)
+		} else if a.UnreadableReason != "" {
+			ownerAttempted := a.Source == recordingwire.ArtifactSourceMagicShare || a.OwnerShared
+			sess.markArtifactFetchedLocked(string(a.ID), string(a.ShareID), a.URL, ownerAttempted)
 		}
+		snippet := strings.TrimSpace(a.Content)
+		if snippet == "" {
+			snippet = strings.TrimSpace(a.Caption)
+		}
+		sess.recordVoiceArtifactLocked(a.ID, voiceMeetingArtifact{
+			N:       a.N,
+			Kind:    string(a.Kind),
+			Source:  string(a.Source),
+			Title:   strings.TrimSpace(a.Title),
+			Sharer:  strings.TrimSpace(a.Sharer),
+			Active:  a.Source == recordingwire.ArtifactSourceMagicShare && a.EndedAt.IsZero(),
+			Snippet: clipArtifactSnippet(snippet, 240),
+		})
 	}
 }
 
-func (sess *session) markArtifactFetchedLocked(id, shareID, rawURL string) {
+func clipArtifactSnippet(s string, maxRunes int) string {
+	s = strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
+	if s == "" || maxRunes <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return string(r[:maxRunes]) + "…"
+}
+
+func (sess *session) recordVoiceArtifactLocked(id recordingwire.ArtifactID, item voiceMeetingArtifact) {
+	if item.Title == "" {
+		return
+	}
+	if sess.voiceArtifactIdx == nil {
+		sess.voiceArtifactIdx = map[recordingwire.ArtifactID]int{}
+	}
+	if idx, ok := sess.voiceArtifactIdx[id]; ok && idx >= 0 && idx < len(sess.voiceArtifacts) {
+		prev := sess.voiceArtifacts[idx]
+		if item.N == 0 {
+			item.N = prev.N
+		}
+		if item.Sharer == "" {
+			item.Sharer = prev.Sharer
+		}
+		if item.Snippet == "" {
+			item.Snippet = prev.Snippet
+		}
+		sess.voiceArtifacts[idx] = item
+		return
+	}
+	sess.voiceArtifactIdx[id] = len(sess.voiceArtifacts)
+	sess.voiceArtifacts = append(sess.voiceArtifacts, item)
+}
+
+func (sess *session) markArtifactFetchedLocked(id, shareID, rawURL string, ownerScope bool) {
 	if sess.fetchedArtifacts == nil {
 		sess.fetchedArtifacts = map[string]struct{}{}
 	}
+	prefix := "bot:"
+	if ownerScope {
+		prefix = "owner:"
+	}
 	if id != "" {
-		sess.fetchedArtifacts["id:"+id] = struct{}{}
+		sess.fetchedArtifacts[prefix+"id:"+id] = struct{}{}
 	}
 	if shareID != "" {
-		sess.fetchedArtifacts["share:"+shareID] = struct{}{}
+		sess.fetchedArtifacts[prefix+"share:"+shareID] = struct{}{}
 	}
 	if cu := canonicalURL(rawURL); cu != "" {
-		sess.fetchedArtifacts["url:"+cu] = struct{}{}
+		sess.fetchedArtifacts[prefix+"url:"+cu] = struct{}{}
 	}
 }
 
-func (sess *session) isArtifactFetched(id, shareID, rawURL string) bool {
+func (sess *session) isArtifactFetched(id, shareID, rawURL string, allowOwner bool) bool {
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
-	if id != "" {
-		if _, ok := sess.fetchedArtifacts["id:"+id]; ok {
-			return true
+	hasPrefix := func(prefix string) bool {
+		if id != "" {
+			if _, ok := sess.fetchedArtifacts[prefix+"id:"+id]; ok {
+				return true
+			}
 		}
+		if shareID != "" {
+			if _, ok := sess.fetchedArtifacts[prefix+"share:"+shareID]; ok {
+				return true
+			}
+		}
+		if cu := canonicalURL(rawURL); cu != "" {
+			if _, ok := sess.fetchedArtifacts[prefix+"url:"+cu]; ok {
+				return true
+			}
+		}
+		return false
 	}
-	if shareID != "" {
-		if _, ok := sess.fetchedArtifacts["share:"+shareID]; ok {
-			return true
-		}
+	if hasPrefix("owner:") {
+		return true
 	}
-	if cu := canonicalURL(rawURL); cu != "" {
-		if _, ok := sess.fetchedArtifacts["url:"+cu]; ok {
-			return true
-		}
+	if !allowOwner && hasPrefix("bot:") {
+		return true
 	}
 	return false
 }
 
-func (sess *session) markArtifactFetched(id, shareID, rawURL string) {
+func (sess *session) markArtifactFetched(id, shareID, rawURL string, ownerScope bool) {
 	sess.mu.Lock()
-	sess.markArtifactFetchedLocked(id, shareID, rawURL)
+	sess.markArtifactFetchedLocked(id, shareID, rawURL, ownerScope)
 	sess.mu.Unlock()
 }
 
@@ -125,11 +191,12 @@ func (sess *session) persistShareMaterial(
 
 	title := strings.TrimSpace(sh.Title)
 	var content, reason string
+	var usedOwner bool
 
 	shouldFetch := rawURL != "" || (sh.ObjType != "" && sh.FileToken != "")
-	if shouldFetch && !sess.isArtifactFetched(string(artID), shareID, rawURL) {
+	if shouldFetch && !sess.isArtifactFetched(string(artID), shareID, rawURL, true) {
 		fetchCtx, cancel := context.WithTimeout(ctx, materialFetchTimeout)
-		doc, err := sess.client.ReadSharedDoc(fetchCtx, rawURL, sh.ObjType, sh.FileToken)
+		doc, ownerTok, err := sess.svc.readSharedDocWithFallback(fetchCtx, sess.client, rawURL, sh.ObjType, sh.FileToken, true)
 		cancel()
 		if err != nil {
 			reason = classifyChatError("doc", err)
@@ -139,9 +206,10 @@ func (sess *session) persistShareMaterial(
 			}
 			content = doc.Content
 			reason = doc.UnreadableReason
+			usedOwner = ownerTok
 		}
 		if content != "" || reason != "" {
-			sess.markArtifactFetched(string(artID), shareID, rawURL)
+			sess.markArtifactFetched(string(artID), shareID, rawURL, true)
 		}
 	}
 
@@ -159,6 +227,7 @@ func (sess *session) persistShareMaterial(
 		URL:              rawURL,
 		Content:          content,
 		UnreadableReason: reason,
+		UsedOwnerToken:   usedOwner,
 	}
 	if sh.Action == larkmeetingwire.ShareEnded {
 		upsert.EndedAt = wallTime
@@ -184,7 +253,7 @@ func (sess *session) persistChatMaterial(
 		var imgMime string
 		var imgW, imgH int
 		var reason string
-		if !sess.isArtifactFetched(string(artID), "", "") {
+		if !sess.isArtifactFetched(string(artID), "", "", false) {
 			if msgID == "" {
 				reason = "meeting chat image download requires a message ID"
 			} else {
@@ -199,7 +268,7 @@ func (sess *session) persistChatMaterial(
 					imgData, imgMime, imgW, imgH = data, mime, w, h
 				}
 			}
-			sess.markArtifactFetched(string(artID), "", "")
+			sess.markArtifactFetched(string(artID), "", "", true)
 		}
 		title := strings.TrimSpace(chat.FileName)
 		if title == "" {
@@ -245,6 +314,9 @@ func (sess *session) persistChatMaterial(
 		})
 	}
 
+	_, ownerOpenID, _, _, _ := sess.svc.host.BotClient()
+	senderIsOwner := strings.TrimSpace(ownerOpenID) != "" && strings.TrimSpace(string(chat.SenderOpenID)) == strings.TrimSpace(ownerOpenID)
+
 	for _, rawLink := range chat.Links {
 		link := strings.TrimSpace(rawLink)
 		if link == "" {
@@ -253,10 +325,11 @@ func (sess *session) persistChatMaterial(
 		artID := urlArtifactID(link)
 		kind := recordingwire.ArtifactLink
 		var title, content, reason string
+		var usedOwner bool
 
-		if !sess.isArtifactFetched(string(artID), "", link) {
+		if !sess.isArtifactFetched(string(artID), "", link, senderIsOwner) {
 			fetchCtx, cancel := context.WithTimeout(ctx, materialFetchTimeout)
-			doc, err := sess.client.ReadSharedDoc(fetchCtx, link, "", "")
+			doc, ownerTok, err := sess.svc.readSharedDocWithFallback(fetchCtx, sess.client, link, "", "", senderIsOwner)
 			cancel()
 			if err != nil {
 				reason = classifyChatError("doc", err)
@@ -267,9 +340,11 @@ func (sess *session) persistChatMaterial(
 				title = doc.Title
 				content = doc.Content
 				reason = doc.UnreadableReason
+				usedOwner = ownerTok
 			}
 			if content != "" || reason != "" || kind == recordingwire.ArtifactLink {
-				sess.markArtifactFetched(string(artID), "", link)
+				ownerScope := senderIsOwner || content != "" || kind == recordingwire.ArtifactLink
+				sess.markArtifactFetched(string(artID), "", link, ownerScope)
 			}
 		}
 		if title == "" {
@@ -289,6 +364,8 @@ func (sess *session) persistChatMaterial(
 			Content:          content,
 			Caption:          caption,
 			UnreadableReason: reason,
+			UsedOwnerToken:   usedOwner,
+			OwnerShared:      senderIsOwner,
 		})
 	}
 }
@@ -301,9 +378,37 @@ func (sess *session) upsertArtifactBestEffort(ctx context.Context, recID string,
 	}
 	persistCtx, cancel := context.WithTimeout(persistBase, materialPersistTimeout)
 	defer cancel()
-	if _, _, err := sess.capture.UpsertArtifact(persistCtx, recID, upsert); err != nil {
+	saved, _, err := sess.capture.UpsertArtifact(persistCtx, recID, upsert)
+	if err != nil {
 		sess.svc.logf("meetingbot: persist artifact recording=%s kind=%s failed: %v", recID, upsert.Kind, err)
 	}
+	var snippet string
+	if err == nil {
+		snippet = strings.TrimSpace(saved.Content)
+		if snippet == "" {
+			snippet = strings.TrimSpace(saved.Caption)
+		}
+	} else {
+		if !upsert.UsedOwnerToken {
+			snippet = strings.TrimSpace(upsert.Content)
+		}
+		if snippet == "" {
+			snippet = strings.TrimSpace(upsert.Caption)
+		}
+	}
+	art := voiceMeetingArtifact{
+		N:       saved.N,
+		Kind:    string(upsert.Kind),
+		Source:  string(upsert.Source),
+		Title:   strings.TrimSpace(upsert.Title),
+		Sharer:  strings.TrimSpace(upsert.Sharer),
+		Active:  upsert.Source == recordingwire.ArtifactSourceMagicShare && upsert.EndedAt.IsZero(),
+		Snippet: clipArtifactSnippet(snippet, 240),
+	}
+	sess.mu.Lock()
+	sess.recordVoiceArtifactLocked(upsert.ID, art)
+	sess.pushVoiceContextLocked()
+	sess.mu.Unlock()
 }
 
 func eventTimestamp(raw int64, seenAt time.Time, clock *captionClock, startedAt time.Time) (float64, time.Time) {

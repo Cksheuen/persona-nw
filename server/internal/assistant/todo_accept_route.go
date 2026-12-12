@@ -38,7 +38,7 @@ func (s *Service) todoAcceptRoute() {
 		}
 		ctx := withOwnerDecisionAnswer(r.Context())
 		if ownerFindingDropRequest(r) {
-			ctx = withOwnerFindingDrop(ctx)
+			ctx = context.WithValue(withOwnerFindingDrop(ctx), ownerDecisionCardKey{}, true)
 		}
 		if strings.TrimSpace(r.Header.Get(ExtensionHeader)) != "" {
 			ctx = withoutCompositeOneShot(ctx)

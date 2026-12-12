@@ -995,7 +995,8 @@ func TestScheduleTodoAuthorityRegression(t *testing.T) {
 	}{
 		{"missing", "conv1", "missing", false},
 		{"another supervisor", "unrelated", "todo-backfill", false},
-		{"one shot", "conv1", "todo-backfill", true},
+		{"one shot missing", "conv1", "missing", true},
+		{"one shot another supervisor", "unrelated", "todo-backfill", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, _, _ := scheduledTodoFixture(t)

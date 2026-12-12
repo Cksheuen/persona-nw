@@ -171,6 +171,24 @@ describe("an agent's chat on screen", () => {
     expect(captured.views).toEqual(["hub/c1", "hub/c2"]);
   });
 
+  it("is viewed as a pane of the Tasks page too, with that page's controls and line in its header (#30043)", () => {
+    const panel = {
+      kind: "agent" as const,
+      onClose: () => {},
+      lead: <button type="button" data-testid="pane-lead">Details</button>,
+      eyebrow: <span data-testid="pane-eyebrow">Plan the launch ›</span>,
+      items: [] as [],
+    };
+    act(() => root.render(<ChatView mid="hub" sid="c1" panel={panel} />));
+    expect(captured.views).toEqual(["hub/c1"]);
+    const header = host.querySelector("header")!;
+    expect(header.querySelector('[data-testid="pane-lead"]')).not.toBeNull();
+    // the line sits above the title, in one stack with it
+    const stack = header.querySelector("[data-chat-eyebrow-stack]")!;
+    expect(stack.firstElementChild?.getAttribute("data-testid")).toBe("pane-eyebrow");
+    expect(stack.querySelector("[data-chat-title-row]")).not.toBeNull();
+  });
+
   it("is not viewed again on every push (a state change is the store's to follow)", () => {
     act(() => root.render(<ChatView mid="hub" sid="c1" inPage />));
     captured.session = { ...captured.session, state: "working", status: "working" };

@@ -39,9 +39,12 @@ async function mountNode(node: React.ReactNode): Promise<HTMLDivElement> {
   await act(async () => {
     root.render(node);
   });
-  await act(async () => {
-    await vi.dynamicImportSettled();
-  });
+  // SegmentView loads SourceMessage lazily, and SourceMessage loads this card lazily too (#29142): wait for both.
+  for (let i = 0; i < 2; i++) {
+    await act(async () => {
+      await vi.dynamicImportSettled();
+    });
+  }
   return host;
 }
 
@@ -69,7 +72,9 @@ describe("SystemEventSummaryCard across chat surfaces", () => {
     expect(card?.textContent).toContain("Release verification");
     expect(card?.textContent).toContain("conv-release");
     expect(card?.textContent).toContain("All regression checks passed and artifacts are ready.");
-    expect(card?.querySelector("[data-system-event-note]")?.textContent).toMatch(/Hub/);
+    // The note names the Persona server, a word people have seen, not the Hub (#29529).
+    expect(card?.querySelector("[data-system-event-note]")?.textContent).toContain("Persona 服务器");
+    expect(card?.querySelector("[data-system-event-note]")?.textContent).not.toMatch(/Hub/);
     expect(card?.querySelector("button")).toBeNull();
     expect(card?.querySelector("a")?.getAttribute("href")).toBe("https://example.com/persona/conv-release");
     expect(host.textContent).not.toContain('"expand_event"');
@@ -176,6 +181,76 @@ describe("SystemEventSummaryCard across chat surfaces", () => {
     expect(card).not.toBeNull();
     expect(card?.textContent).toContain("Nightly task digest");
     expect(card?.textContent).toContain("2 tasks completed cleanly.");
+  });
+
+  // A supervision digest the server stored (#29529): its provenance block, header and summary, as the conversation holds it.
+  const storedDigest = (excerpt: string, count = 2) => [
+    '<persona-context kind="message-source" title="">',
+    '{"kind":"supervision","relay_id":"relay-example"}',
+    "</persona-context>",
+    `📋 督办：你派出去的任务有 ${count} 个要你处理`,
+    "（这是 Persona 的督办消息，不是用户发的。你督办自己派出的任务。）",
+    '<persona-supervision level="triage" />',
+    "",
+    summaryJSON({ title: `📋 督办：你派出去的任务有 ${count} 个要你处理`, source: "supervision", status: "update", excerpt }),
+  ].join("\n");
+  const supervisionItem = (text: string): Item => ({
+    id: "4#0", seq: 4, role: "user", kind: "text", text, source: { kind: "supervision" },
+    injected: { kind: "system", state: "supervise", line: "督办" },
+  });
+
+  it("renders a stored supervision digest as its tasks, says how many are left out and where the rest is", async () => {
+    const excerpt = "1. 任务「Example backend upgrade」（todo_0123456789abcdef，signal=idle+report，链接 https://example.com/todos/todo_0123456789abcdef）："
+      + "Agent 停下了，但没做完\n   验收标准用 todo_get 取原文\n2. 任务「Second ta";
+    const host = await mountNode(<SupervisionInput items={[supervisionItem(storedDigest(excerpt))]} mid="m1" sid="s1" />);
+
+    const summary = host.querySelector("[data-supervision-summary]")!;
+    expect(summary.querySelectorAll("[data-supervision-task]")).toHaveLength(1);
+    expect(summary.querySelector("h3 a")?.textContent).toBe("Example backend upgrade");
+    expect(summary.querySelector("h3 a")?.getAttribute("href")).toBe("https://example.com/todos/todo_0123456789abcdef");
+    const note = summary.querySelector("[data-supervision-stored]")?.textContent;
+    expect(note).toContain("另有 1 个任务没有列出。");
+    expect(note).toContain("完整内容保存在 Persona 服务器上；点任务名可以打开任务");
+    expect(host.textContent).not.toMatch(/<persona-|"event_id"|signal=|原始输入/);
+    expect(host.querySelector("[data-system-event-summary]")).toBeNull();
+  });
+
+  it("shows an unreadable stored digest without markup, its title once and the role's name as its source", async () => {
+    const excerpt = "1. 任务「Example」（todo_demo，signal=report，priority=high）：see https://example.com/runs/2026/12/run-42 for deta";
+    const host = await mountNode(<SupervisionInput items={[supervisionItem(storedDigest(excerpt, 1))]} mid="m1" sid="s1" />);
+    await act(async () => {
+      await vi.dynamicImportSettled();
+    });
+
+    expect(host.querySelector("[data-supervision-summary]")).toBeNull();
+    expect(host.querySelector("pre")).toBeNull();
+    const card = host.querySelector(`[data-system-event-summary="${VALID_ID}"]`);
+    expect(card?.querySelector("[data-system-event-source]")?.textContent).toBe("来源：督办巡检");
+    expect(card?.querySelector("[data-system-event-note]")?.textContent).toBe("此处仅显示摘要，完整内容保存在 Persona 服务器上。");
+    expect(host.textContent?.split("📋 督办：你派出去的任务有 1 个要你处理")).toHaveLength(2);
+    expect(card?.querySelector('[data-system-event-excerpt] a[href="https://example.com/runs/2026/12/run-42"]')?.textContent).toBe("example.com/…/run-42");
+    expect(host.textContent).not.toMatch(/<persona-|"event_id"|"expand_event"|原始输入|这是 Persona 的督办消息/);
+  });
+
+  it("shows an unreadable inline digest as words with short links and no markup", async () => {
+    const text = [
+      '<persona-context kind="message-source" title="">',
+      '{"kind":"supervision","relay_id":"relay-example"}',
+      "</persona-context>",
+      "📋 督办：你派出去的任务有 1 个要你处理",
+      "（这是 Persona 的督办消息，不是用户发的。）",
+      '<persona-supervision level="triage" />',
+      "",
+      "1. 任务「Future frame」（todo_demo，signal=idle，new_field=1）：see https://example.com/runs/2026/12/run-42 for details",
+    ].join("\n");
+    const host = await mountNode(<SupervisionInput items={[supervisionItem(text)]} mid="m1" sid="s1" />);
+
+    const words = host.querySelector("[data-supervision-words]")!;
+    expect(words.textContent).toContain("📋 督办：你派出去的任务有 1 个要你处理");
+    expect(words.textContent).toContain("Future frame");
+    const link = words.querySelector('a[href="https://example.com/runs/2026/12/run-42"]');
+    expect(link?.textContent).toBe("example.com/…/run-42");
+    expect(host.textContent).not.toMatch(/<persona-|这是 Persona 的督办消息|原始输入/);
   });
 
   it("leaves ordinary user JSON bubbles and Markdown fenced json code blocks untouched", async () => {

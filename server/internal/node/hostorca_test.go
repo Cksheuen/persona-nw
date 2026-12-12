@@ -72,6 +72,9 @@ func isolateNodeTestHome() (string, func()) {
 }
 
 func TestMain(m *testing.M) {
+	if len(os.Args) == 2 && os.Args[1] == "readonly-reports-mcp-test" {
+		os.Exit(runReadonlyReportsMCP())
+	}
 	_, cleanupHome := isolateNodeTestHome()
 	code, done := nodeTestModes()
 	if !done {
@@ -133,6 +136,10 @@ func nodeTestModes() (code int, done bool) {
 	if os.Getenv("PERSONA_TEST_CLAUDE_USAGE_CLI") == "1" { // fake Claude CLI before TestMain unsets CLAUDE_CONFIG_DIR
 		runFakeClaudeUsageCLI()
 		return 0, true
+	}
+	if os.Getenv("GO_WANT_FAKE_CURSOR_ACP") == "1" { // fake cursor-agent acp before TestMain unsets PERSONA_HOME
+		runFakeCursorACPServer()
+		os.Exit(0)
 	}
 	if os.Getenv("NODE_TEST_PREFLIGHT") == "1" { // the test binary as the preflight's child (preflight_test.go)
 		// NODE_TEST_PREFLIGHT_SLOW: start that much later, as on a busy machine; NODE_TEST_PREFLIGHT_STARTED: a file
@@ -1162,6 +1169,7 @@ func TestOrcaPromptSubmitFails(t *testing.T) {
 // A message to a stopped agent is refused (#4754); the user's Resume (session.start) brings back a Claude session
 // whose pane is gone on Orca (#5548), and on Herdr App as herdr does (#2532).
 func TestNotRunningOnAnEngineWithoutResume(t *testing.T) {
+	knownProbes(t, "claude-gpt")
 	pid, exit := idleTerminalTestProcess(t)
 	n, o, procs := orcaSessionWithPID(t, pid)
 	n.claudeStart, n.claudeReady = 200*time.Millisecond, 200*time.Millisecond
@@ -1190,9 +1198,9 @@ func TestNotRunningOnAnEngineWithoutResume(t *testing.T) {
 		t.Fatalf("a message to a stopped agent: %v", err)
 	}
 	starts := orcaTypedStarts(o)
-	_, _ = request(t, n, "session.start", map[string]any{"resume_session_id": sidA})
+	_, err = request(t, n, "session.start", map[string]any{"resume_session_id": sidA})
 	if s := strings.Join(starts(), "\n"); !strings.Contains(s, "--resume "+sidA) || !strings.Contains(s, "claude-gpt") {
-		t.Fatalf("gone: not resumed with its launcher; calls %v", o.Trace())
+		t.Fatalf("gone: not resumed with its launcher; calls %v; start error: %v", o.Trace(), err)
 	}
 	const unknown = "0e000000-0000-4000-8000-0000000000ff" // no Claude transcript: not Orca's to resume
 	_, err = request(t, n, "session.send", map[string]any{"session_id": unknown, "text": "hello"})

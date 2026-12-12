@@ -3,12 +3,14 @@ import LoomCore
 import PersonaMacKit
 import ServiceManagement
 
-/// This Mac's own preferences (everything the hub does not keep). Hub-side settings stay in the web settings page.
+/// Preferences stored locally on this Mac.
 final class MacSettings {
     private let defaults = UserDefaults.standard
     var onChange: ((String) -> Void)?
 
-    static let switches = ["launchAtLogin", "island", "notifications", "closeToMenuBar", "dictation", "dictationPaste"]
+    static let conversationTreeSetting = "conversationTree"
+    private static let conversationTreeKey = "sidebar.conversationTree"
+    static let switches = ["launchAtLogin", "island", "notifications", "closeToMenuBar", "dictation", "dictationPaste", conversationTreeSetting]
     static let choices: [String: [String]] = [
         "dictationKey": DictationKey.allCases.map(\.rawValue),
         "dictationLanguage": DictationLanguage.allCases.map(\.rawValue),
@@ -17,6 +19,7 @@ final class MacSettings {
     var island: Bool { defaults.object(forKey: "island") as? Bool ?? true }
     var notifications: Bool { defaults.object(forKey: "notifications") as? Bool ?? true }
     var closeToMenuBar: Bool { defaults.object(forKey: "closeToMenuBar") as? Bool ?? true }
+    private(set) lazy var conversationTree = defaults.bool(forKey: Self.conversationTreeKey)
     var launchAtLogin: Bool { SMAppService.mainApp.status == .enabled }
     /// Off until turned on: it needs the microphone and speech recognition, and Accessibility to paste.
     var dictation: Bool { defaults.object(forKey: "dictation") as? Bool ?? false }
@@ -34,6 +37,10 @@ final class MacSettings {
             let on = value.isTruthy
             if name == "launchAtLogin" {
                 if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+            } else if name == Self.conversationTreeSetting {
+                guard conversationTree != on else { return }
+                conversationTree = on
+                defaults.set(on, forKey: Self.conversationTreeKey)
             } else {
                 defaults.set(on, forKey: name)
             }
@@ -49,6 +56,7 @@ final class MacSettings {
             "island": .bool(island),
             "notifications": .bool(notifications),
             "closeToMenuBar": .bool(closeToMenuBar),
+            Self.conversationTreeSetting: .bool(conversationTree),
             "dictation": .bool(dictation),
             "dictationPaste": .bool(dictationPaste),
             "dictationKey": .string(dictationKey.rawValue),

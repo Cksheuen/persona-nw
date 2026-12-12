@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/infotag"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/lazyre"
@@ -198,7 +199,7 @@ func (c captureCats) sensitive() bool { return len(c.cats) > 0 || !c.tagged }
 // captureCategories are the categories of captures rows, by id (captureCats{} for one never tagged or unreadable).
 func (s *Service) captureCategories(ctx context.Context, rows []db.Capture) map[string]captureCats {
 	out := map[string]captureCats{}
-	st, ok := s.store().(infoCategoryStore)
+	st, ok := s.store().(infotag.CategoryStore)
 	if !ok || len(rows) == 0 {
 		return out
 	}
@@ -206,7 +207,7 @@ func (s *Service) captureCategories(ctx context.Context, rows []db.Capture) map[
 	for _, c := range rows {
 		ids = append(ids, c.ID)
 	}
-	rctx, cancel := context.WithTimeout(ctx, infoCategoryStoreTimeout)
+	rctx, cancel := context.WithTimeout(ctx, infotag.StoreTimeout)
 	defer cancel()
 	tags, err := st.InfoCategories(rctx, db.InfoCategoryCapture, ids)
 	if err != nil {

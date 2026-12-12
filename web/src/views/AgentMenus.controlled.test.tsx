@@ -42,6 +42,9 @@ vi.mock("../lib/store", () => ({
   markRowSeen: mocks.markRowSeen,
   refresh: mocks.refresh,
   refreshTodos: mocks.refreshTodos,
+  onUIPlacementMessage: () => () => {},
+  onAppSocket: () => () => {},
+  onHubEvent: () => () => {},
 }));
 vi.mock("../lib/agent-actions", async (original) => ({
   ...await original<typeof import("../lib/agent-actions")>(),
@@ -209,12 +212,12 @@ describe("AgentMenus controlled mode", () => {
     ));
     await flush();
     expect(menuLabels(0)).toEqual([
-      t("agentmenus.mark_seen"), t("agentmenus.rename"), t("agentmenus.pin"), t("sidebar.more"), t("agentmenus.close"),
+      t("conversation-menu.open_in_new_tab"), t("agentmenus.mark_seen"), t("agentmenus.rename"), t("agentmenus.pin"), t("sidebar.more"), t("agentmenus.close"),
     ]);
     openAgentMore();
     expect(menuLabels(1)).toEqual([
-      t("agentmenus.mute"), t("agentmenus.move_to_other_todo"), t("agentmenus.unlink"), t("agentmenus.hand_to_persona"),
-      t("agentmenus.open_in_split"), t("lib-node-actions.copy_session_id"), t("agentmenus.copy_folder"), t("agentmenus.copy_resume"), "Git", t("agentmenus.delete_chat"),
+      t("agentmenus.open_in_split"), "Git", t("agentmenus.move_to_other_todo"), t("agentmenus.unlink"), t("agentmenus.hand_to_persona"),
+      t("agentmenus.mute"), t("lib-node-actions.copy_session_id"), t("agentmenus.copy_folder"), t("agentmenus.copy_resume"), t("agentmenus.delete_chat"),
     ]);
     await act(async () => { menuButton(t("agentmenus.mark_seen"))!.click(); });
     expect(mocks.markRowSeen).toHaveBeenCalledWith(s);
@@ -227,7 +230,7 @@ describe("AgentMenus controlled mode", () => {
         onClose={vi.fn()} onRename={vi.fn()} onDelete={vi.fn()} onCloseAgent={vi.fn()} />,
     ));
     await flush();
-    expect(menuLabels(0)).toEqual([t("agentmenus.unpin"), t("sidebar.more"), t("agentmenus.delete_chat")]);
+    expect(menuLabels(0)).toEqual([t("conversation-menu.open_in_new_tab"), t("agentmenus.unpin"), t("sidebar.more"), t("agentmenus.delete_chat")]);
     openAgentMore();
     expect(menuLabels(1).sort()).toEqual([t("agentmenus.unmute"), t("agentmenus.hand_to_persona"), t("agentmenus.open_in_split"), t("lib-node-actions.copy_session_id")].sort());
     expectNoDefaultSingletons();
@@ -263,7 +266,7 @@ describe("AgentMenus controlled mode", () => {
       await flush();
     };
     await show(busy);
-    expect(menuLabels(0)).toEqual([t("chat-chatview.interrupt"), t("agentmenus.rename"), t("agentmenus.pin"), t("sidebar.more"), t("agentmenus.close")]);
+    expect(menuLabels(0)).toEqual([t("conversation-menu.open_in_new_tab"), t("chat-chatview.interrupt"), t("agentmenus.rename"), t("agentmenus.pin"), t("sidebar.more"), t("agentmenus.close")]);
     await act(async () => { menuButton(t("chat-chatview.interrupt"))!.click(); });
     expect(onInterrupt).toHaveBeenCalledExactlyOnceWith(busy);
     const unread = baseSession({ state: "unread" });

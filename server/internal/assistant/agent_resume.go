@@ -10,12 +10,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
+	"github.com/nwverse/persona/server/internal/assistant/dispatchguard"
 	"github.com/nwverse/persona/server/internal/assistant/northstar"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
+	"github.com/nwverse/persona/server/internal/codexwake"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // stoppedRefusal is agent_send's answer for a stopped agent without resume: nothing was sent, and how to choose.
@@ -46,14 +50,25 @@ func (s *Service) resumePrecheck(ctx context.Context, self string, am Device, c 
 	return taskapp.CheckResumePrecheck(c, agentLabel(c), am.Name, cause, why, ok && d.Reachable, machineOffline(am.Name), codexAppSpace, stoppedAgent(c))
 }
 
+type inboxAgentResumeKey struct{}
+
+func withInboxAgentResume(ctx context.Context) context.Context {
+	return context.WithValue(ctx, inboxAgentResumeKey{}, true)
+}
+
+func inboxAgentResumeAuthorized(ctx context.Context) bool {
+	ok, _ := ctx.Value(inboxAgentResumeKey{}).(bool)
+	return ok
+}
+
 // resumeAllowed checks a resume before anything is asked or started: stop cause, reason, reachability, compactability,
 // and a task of self's it will be on (one it is on, or task, which the send's checks go on with).
 func (s *Service) resumeAllowed(ctx context.Context, self string, am Device, c proto.Session, why string, task *sendTask, review resumeReview) error {
 	if err := s.resumePrecheck(ctx, self, am, c, why, review); err != nil {
 		return err
 	}
-	if task != nil {
-		return nil // sendTaskAllowed checks it next, as for any hand-off
+	if task != nil || inboxAgentResumeAuthorized(ctx) {
+		return nil // sendTaskAllowed checks task next; owner-confirmed Inbox follow-ups are tracked by the Inbox item
 	}
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return err
@@ -305,10 +320,23 @@ func (s *Service) resumeAndSend(ctx context.Context, self string, am Device, c p
 		Session proto.Session `json:"session"`
 	}
 	full := contextFull(c) // resumeAllowed let only a compactable one through
+	goalBeforeText := c.Agent == "codex" && c.Goal != nil
+	if c.Agent == "codex" {
+		if t, ok := s.openTodoOfAgent(am.ID, c.SessionID); ok {
+			waiting, _ := taskGoalWait(t)
+			goalPaused := c.Goal != nil && c.Goal.Status == proto.GoalPaused
+			knownPark, knownErr := s.goalSync.wake.Known(sctx, s.wakeStore(), codexwake.Key{Machine: wireids.MachineID(am.ID), Session: wireids.SessionID(c.SessionID)})
+			if knownErr != nil {
+				return "", task.sendFailed(sctx, s, knownErr)
+			}
+			goalBeforeText = goalBeforeText || dispatchguard.WakeRequired(waiting, knownPark, goalPaused)
+		}
+	}
 	startParams := resumeParams(c, text)
-	if full {
+	if full || goalBeforeText {
 		// Resumed without a first message, then the text sent with compact_if_full: the node compacts it with its own
-		// /compact first and sends once that is done (#11137).
+		// /compact first and sends once that is done (#11137). A managed Codex wake uses the second send too,
+		// because a cached row can lack goal metadata while the node still owns a paused guard goal.
 		delete(startParams, "prompt")
 	} else {
 		// The text goes through Persona's route with its source, as an A2A start's: never the owner typing (#26538).
@@ -339,7 +367,7 @@ func (s *Service) resumeAndSend(ctx context.Context, self string, am Device, c p
 		owner.startSucceeded = true
 	}
 	compacted := ""
-	if full {
+	if full || goalBeforeText {
 		send := maps.Clone(params)
 		send["session_id"] = c.SessionID
 		send["compact_if_full"] = true
@@ -390,7 +418,7 @@ func (s *Service) resumeAndSend(ctx context.Context, self string, am Device, c p
 			// `from` before `relay`, so keeping from=assistant would misclassify it.
 			delete(body, "from")
 			body["relay"] = owner.relay
-			if short := clip(oneLine(owner.answer), answeredLineMax); short != "" {
+			if short := clip(oneLine(owner.answer), cardanswer.LineMax); short != "" {
 				body["answer"] = short
 			}
 			body["delivery"] = "resumed_same_session"

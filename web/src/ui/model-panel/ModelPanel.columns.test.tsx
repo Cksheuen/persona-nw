@@ -702,3 +702,25 @@ it("does not mark an AGY launcher unavailable from an estimated reset alone", as
   expect(side("agy").getAttribute("aria-description")).toBeNull();
   expect(side("agy").getAttribute("aria-disabled")).not.toBe("true");
 });
+
+it("keeps the current launcher visible and hides an unavailable launcher on only the chosen computer", async () => {
+  const mount = async (machineId: string) => {
+    act(() => root.render(<ModelPanel anchor={anchor} onClose={vi.fn()} providers={[agy, claude, codex]} state={state}
+      scope="assistant" machineId={machineId} onPick={vi.fn()} />));
+    await flush();
+  };
+  await mount("first");
+  expect(document.querySelector('[data-panel-hide-launcher="agy"]')).toBeNull();
+  act(() => document.querySelector<HTMLButtonElement>('[data-panel-hide-launcher="claude"]')!.click());
+  expect(side("claude")).toBeNull();
+  expect(document.querySelector("[data-panel-hidden-launchers]")).not.toBeNull();
+  await mount("second");
+  expect(side("claude")).not.toBeNull();
+  await mount("first");
+  expect(side("claude")).toBeNull();
+  act(() => document.querySelector<HTMLButtonElement>("[data-panel-hidden-launchers]")!.click());
+  await flush();
+  act(() => document.querySelector<HTMLButtonElement>('[role="menuitem"]')!.click());
+  expect(side("claude")).not.toBeNull();
+  expect(document.querySelector("[data-panel-hidden-launchers]")).toBeNull();
+});

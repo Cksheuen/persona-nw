@@ -21,10 +21,8 @@ func (s *Service) capabilityInventory() tooltelemetry.Inventory {
 			return s.models().RequestCtxLang(ctx)
 		}, func(ctx context.Context, space bool) assistantwire.PinnedSkillSelection {
 			return s.fleet.telemetry.PinnedSkills(ctx, space, s.lang(ctx).Name())
-		}, s.skillOwner)
+		}, s.skillOwner, s.commandGate.WriteBoundary)
 }
-
-func (s *Service) skillRoutes() { s.capabilityInventory().InventoryRoutes(s.handle) }
 
 func (s *Service) skillCatalogFor(ctx context.Context, machine, sid string, params map[string]any) (assistantskills.Catalog, error) {
 	return s.capabilityInventory().SkillCatalog(ctx, machine, sid, params)

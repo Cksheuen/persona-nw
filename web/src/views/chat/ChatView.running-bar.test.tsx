@@ -292,6 +292,28 @@ describe("follow-up delivery while a reply is running", () => {
     captured.assistant = { machine_id: "hub", conversations: [], interject_background: on };
   };
 
+  it.each([1, 2, 4])("keeps recovery on each bubble and sends normally with %i expired receipts", async (count) => {
+    const undelivered = Array.from({ length: count }, (_, i) => ({
+      id: `expired-${i}`, text: `Earlier message ${i}`, at: "2026-11-13T00:00:00Z",
+      state: "failed" as const, reason: "receipt_expired" as const, error: "Delivery was not confirmed",
+    }));
+    captured.session = { ...working, status: "idle", state: "needs_you", undelivered };
+    await draw();
+    expectDelivery(t("chat-chatview.reply_placeholder", { name: "Persona" }), t("chat-composer.send"), t("chat-composer.send_hint"));
+    const banner = host.querySelector("[data-delivery-banner]")!;
+    expect(banner.textContent).toBe(t("chat-undeliveredbubbles.banner_expired", { count }));
+    expect(banner.querySelector('button, [role="alert"], .text-red')).toBeNull();
+    expect(host.querySelectorAll("[data-undelivered]")).toHaveLength(count);
+    for (const message of undelivered) {
+      const bubble = host.querySelector(`[data-undelivered="${message.id}"]`)!;
+      expect(bubble.textContent).toContain(message.text);
+      expect(bubble.querySelectorAll('[role="alert"]')).toHaveLength(1);
+      expect([...bubble.querySelectorAll('[role="alert"] button')].map((b) => b.textContent)).toEqual([
+        t("chat-undeliveredbubbles.resend"), t("chat-undeliveredbubbles.ignore"),
+      ]);
+    }
+  });
+
   it("switches the Assistant composer between queue and immediate delivery in the open chat", async () => {
     captured.session = working;
     setPreference(false);
@@ -1228,5 +1250,85 @@ describe("composer background wait slot (#21108)", () => {
     const ta = host.querySelector<HTMLTextAreaElement>("textarea");
     expect(ta?.placeholder).not.toContain("后台");
     expect(ta?.placeholder).toBe(t("chat-chatview.queue_placeholder"));
+  });
+});
+
+describe("Assistant opt-in token speed in ChatView (#26174)", () => {
+  afterEach(async () => {
+    const { setAssistantTokenSpeedShown } = await import("../../lib/assistant-token-speed");
+    const { clearRateHistories } = await import("../../lib/token-rate");
+    const { clearLive } = await import("../../lib/live");
+    setAssistantTokenSpeedShown(false);
+    clearRateHistories();
+    clearLive("hub", "c1");
+  });
+
+  it("hides TPS by default in Assistant chats and shows live & settled latest-turn tok/s + RunningSpeedCard when enabled", async () => {
+    const { setAssistantTokenSpeedShown } = await import("../../lib/assistant-token-speed");
+    const { receiveLive } = await import("../../lib/live");
+    await import("./RunningSpeedCard");
+
+    captured.session = {
+      machine_id: "hub",
+      session_id: "c1",
+      title: "Assistant Chat",
+      cwd: "/code",
+      assistant: true,
+      status: "idle",
+      state: "idle",
+      capabilities: { send: true, interrupt: true },
+    } as Session;
+    transcript.items = [
+      { id: "u1#0", seq: 1, role: "user", kind: "text", text: "Explain throughput", ts: "2026-11-13T01:00:00Z" },
+      { id: "a1#0", seq: 2, role: "assistant", kind: "text", text: "Throughput is tokens per second.", ts: "2026-11-13T01:00:05Z", usage: [{ in: 120, out: 210 }] },
+    ];
+
+    // Default OFF: zero TPS bar in Assistant chat.
+    act(() => root.render(<ChatView mid="hub" sid="c1" assistant />));
+    await flush();
+    expect(dockBar()).toBeNull();
+    expect(host.querySelector("[data-running-rate]")).toBeNull();
+
+    // Opt-in ON while idle: shows settled latest-turn 42 tok/s (210 tok / 5s) without a left verb, and opens RunningSpeedCard on click.
+    await act(async () => setAssistantTokenSpeedShown(true));
+    await flush();
+    expect(dockBar()?.getAttribute("data-running-status")).toBe("settled");
+    expect(host.querySelector("[data-running-verb]")).toBeNull();
+    expect(host.querySelector("[data-running-rate]")?.textContent).toBe("42 tok/s");
+
+    const trigger = host.querySelector<HTMLButtonElement>("[data-running-speed]")!;
+    expect(trigger).not.toBeNull();
+    await act(async () => trigger.click());
+    expect(document.querySelector('[data-speed-card="pinned"]')).not.toBeNull();
+    expect(document.querySelector("[data-speed-latest]")?.textContent).toBe("42");
+    await act(async () => document.querySelector<HTMLButtonElement>("[data-speed-close]")!.click());
+
+    // Live working turn with streaming SessionLive tokens: keeps single in-stream WorkGroup and surfaces live tok/s in the dock pill.
+    const baseMs = Date.now() - 6_000;
+    captured.session = { ...captured.session, status: "working", state: "working", state_since: new Date(baseMs).toISOString() };
+    transcript.items = [
+      ...transcript.items,
+      { id: "u2#0", seq: 3, role: "user", kind: "text", text: "Keep going", ts: new Date(baseMs).toISOString() },
+    ];
+    act(() => {
+      receiveLive({ machine_id: "hub", session_id: "c1", live: { verb: "Generating", elapsed_s: 1, tokens_down: 50, at: new Date(baseMs + 1_000).toISOString() } });
+      root.render(<ChatView mid="hub" sid="c1" assistant />);
+    });
+    await flush();
+    expect(liveWorkLine()).not.toBeNull();
+    expect(host.querySelector("[data-running-verb]")).toBeNull();
+
+    act(() => receiveLive({ machine_id: "hub", session_id: "c1", live: { verb: "Generating", elapsed_s: 2, tokens_down: 120, at: new Date(baseMs + 2_200).toISOString() } }));
+    await flush();
+    act(() => receiveLive({ machine_id: "hub", session_id: "c1", live: { verb: "Generating", elapsed_s: 4, tokens_down: 220, at: new Date(baseMs + 3_700).toISOString() } }));
+    await flush();
+    act(() => receiveLive({ machine_id: "hub", session_id: "c1", live: { verb: "Generating", elapsed_s: 5, tokens_down: 320, at: new Date(baseMs + 5_400).toISOString() } }));
+    await flush();
+    expect(host.querySelector("[data-running-rate]")?.textContent).toContain("tok/s");
+
+    // Toggling OFF immediately hides the TPS bar again.
+    await act(async () => setAssistantTokenSpeedShown(false));
+    await flush();
+    expect(dockBar()).toBeNull();
   });
 });

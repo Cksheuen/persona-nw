@@ -38,8 +38,8 @@ func TestConfirmRelayTranscriptPaginationBoundaries(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls, before int
 			found, err := agentdelivery.ConfirmRelayTranscript(
-				t.Context(), "", "relay-id", "", "relay", "relay", "", "",
-				triedAt, 30*time.Second, false, false, false, tc.maxPages,
+				t.Context(), "relay-id", "", "relay", "relay", "",
+				triedAt, 30*time.Second, false, false, tc.maxPages,
 				func(_ context.Context, page, beforeSeq int) ([]proto.Item, bool, error) {
 					if page != calls || page >= len(tc.items) || beforeSeq != before {
 						t.Fatalf("unexpected call %d with cursor %d (want call %d, cursor %d)", page, beforeSeq, calls, before)
@@ -70,8 +70,8 @@ func TestConfirmRelayTranscriptStopsPagingWhenCanceled(t *testing.T) {
 	defer cancel()
 	triedAt := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 	found, err := agentdelivery.ConfirmRelayTranscript(
-		ctx, "", "relay-id", "", "relay", "relay", "", "",
-		triedAt, 30*time.Second, false, false, false, 5,
+		ctx, "relay-id", "", "relay", "relay", "",
+		triedAt, 30*time.Second, false, false, 5,
 		func(_ context.Context, page, _ int) ([]proto.Item, bool, error) {
 			if page != 0 {
 				t.Fatal("fetched another page after cancellation")
@@ -82,5 +82,18 @@ func TestConfirmRelayTranscriptStopsPagingWhenCanceled(t *testing.T) {
 	)
 	if found || !errors.Is(err, context.Canceled) {
 		t.Fatalf("found = %v, error = %v, want context.Canceled", found, err)
+	}
+}
+
+func TestRelayLookDistinguishesReadFailureFromAbsence(t *testing.T) {
+	failure := errors.New("cannot read the transcript")
+	for _, readErr := range []error{failure, nil} {
+		found, err := agentdelivery.ConfirmRelayTranscript(
+			t.Context(), "relay-id", "", "relay", "relay", "", time.Now(), 30*time.Second, false, false, 1,
+			func(context.Context, int, int) ([]proto.Item, bool, error) { return nil, false, readErr },
+		)
+		if found || !errors.Is(err, readErr) {
+			t.Fatalf("read error %v: confirmed = %v, error = %v", readErr, found, err)
+		}
 	}
 }

@@ -226,6 +226,7 @@ func (n *Node) needsFreshClaudeDirScan(snapshot claudeDirsSnapshot, resolve func
 	if !snapshot.scanComplete {
 		return false
 	}
+	live := n.newClaudeLiveIndex(snapshot.byPID)
 	for _, candidate := range snapshot.candidates {
 		onlyAutomatic := len(candidate.sources) > 0
 		for source := range candidate.sources {
@@ -242,7 +243,7 @@ func (n *Node) needsFreshClaudeDirScan(snapshot claudeDirsSnapshot, resolve func
 			continue
 		}
 		if n.expiredTemporaryClaudeDir(candidate.dir, real, candidate.sources, snapshot.explicit,
-			snapshot.explicitKnown, snapshot.byPID, snapshot.scanComplete) {
+			snapshot.explicitKnown, live, snapshot.scanComplete) {
 			return true
 		}
 	}
@@ -275,6 +276,7 @@ func (n *Node) discoverClaudeDirState(resolve func(string) (string, error)) clau
 	seen := make(map[string]bool)
 	expired := map[string][]string{}
 	own := n.lazyOwnPersona()
+	live := n.newClaudeLiveIndex(snapshot.byPID)
 	for i, candidate := range snapshot.candidates {
 		dir := candidate.dir
 		real, err := resolve(dir)
@@ -289,7 +291,7 @@ func (n *Node) discoverClaudeDirState(resolve func(string) (string, error)) clau
 			continue // another Persona's private profile, found through its claudes or remembered by the hub (#22961)
 		}
 		if snapshot.fresh && n.expiredTemporaryClaudeDir(candidate.dir, real, candidate.sources, snapshot.explicit,
-			snapshot.explicitKnown, snapshot.byPID, snapshot.scanComplete) {
+			snapshot.explicitKnown, live, snapshot.scanComplete) {
 			expired[real] = append(expired[real], candidate.dir)
 			continue
 		}
@@ -307,7 +309,7 @@ func (n *Node) discoverClaudeDirState(resolve func(string) (string, error)) clau
 // deliberately conservative: a root another source names, an explicit root, a live root, a non-temporary root, or a
 // scan that could not be completed all keep it. Only a completed scan with no live claude using it proves it expired.
 func (n *Node) expiredTemporaryClaudeDir(dir, real string, sources map[string]bool, explicit []string,
-	explicitKnown bool, byPID map[int]string, scanComplete bool) bool {
+	explicitKnown bool, live *claudeLiveIndex, scanComplete bool) bool {
 	if !scanComplete || len(sources) == 0 {
 		return false
 	}
@@ -320,7 +322,7 @@ func (n *Node) expiredTemporaryClaudeDir(dir, real string, sources map[string]bo
 		return false // an older hub's mixed list cannot tell a configured root from a remembered one
 	}
 	if n.claudeDirExplicit(dir, real, explicit) || !n.claudeDirTemporary(dir, real) ||
-		n.claudeDirLive(dir, real, byPID) {
+		live.live(dir, real) {
 		return false
 	}
 	return true
@@ -344,13 +346,81 @@ func (n *Node) claudeDirTemporary(dir, real string) bool {
 		(real != "" && usageTempDir(filepath.Clean(real)))
 }
 
-func (n *Node) claudeDirLive(dir, real string, byPID map[int]string) bool {
+// claudeLiveIndex is the set of config directories a completed process scan
+// proved are in use. A discovery/search pass builds it once from the snapshot's
+// byPID map; testing each candidate against it is O(1) per candidate instead of
+// re-stat-ing every live pid's directory pair for every candidate
+// (O(roots × pids) newfstatat fan-out, #27051). It is rebuilt per pass, so a
+// symlink retarget or a new process is visible on the next call. The inode
+// identities are resolved lazily: the common case (a found root spelled exactly
+// as its live process's CLAUDE_CONFIG_DIR) is a map hit with no extra stat.
+type claudeLiveIndex struct {
+	spellings map[string]struct{} // Clean(expanded) raw CLAUDE_CONFIG_DIR spellings
+	raw       []string            // distinct expanded spellings, for lazy identity stats
+	infos     []os.FileInfo       // one stat per live directory, for os.SameFile
+	infosDone bool
+}
+
+func (n *Node) newClaudeLiveIndex(byPID map[int]string) *claudeLiveIndex {
+	idx := &claudeLiveIndex{spellings: make(map[string]struct{}, len(byPID))}
+	seen := make(map[string]bool, len(byPID))
 	for _, candidate := range byPID {
 		candidate = n.expandClaudeDir(candidate)
 		if candidate == "" {
 			continue
 		}
-		if sameDir(candidate, dir) || (real != "" && sameDir(candidate, real)) {
+		key := filepath.Clean(candidate)
+		if seen[key] {
+			continue // several pids can share one config directory
+		}
+		seen[key] = true
+		idx.spellings[key] = struct{}{}
+		idx.raw = append(idx.raw, candidate)
+	}
+	return idx
+}
+
+func (idx *claudeLiveIndex) buildInfos() {
+	if idx.infosDone {
+		return
+	}
+	idx.infosDone = true
+	for _, candidate := range idx.raw {
+		// One stat per distinct live directory, paid only when a candidate does
+		// not match lexically; the old claudeDirLive paid two stats per
+		// (candidate × pid) pair. A missing path contributes no identity,
+		// matching sameDir returning false for an unreadable side.
+		if fi, err := os.Stat(candidate); err == nil {
+			idx.infos = append(idx.infos, fi)
+		}
+	}
+}
+
+// live reports whether dir (or its resolved real path) is a directory a live
+// claude uses. It reproduces sameDir's equivalences — lexical Clean equality
+// and os.SameFile inode identity — without a per-pid stat loop.
+func (idx *claudeLiveIndex) live(dir, real string) bool {
+	if idx == nil {
+		return false
+	}
+	if _, ok := idx.spellings[filepath.Clean(dir)]; ok {
+		return true
+	}
+	if real != "" {
+		if _, ok := idx.spellings[filepath.Clean(real)]; ok {
+			return true
+		}
+	}
+	idx.buildInfos()
+	candidate, err := os.Stat(dir)
+	if err != nil && real != "" {
+		candidate, err = os.Stat(real)
+	}
+	if err != nil {
+		return false
+	}
+	for _, live := range idx.infos {
+		if os.SameFile(live, candidate) {
 			return true
 		}
 	}
@@ -374,6 +444,39 @@ func (n *Node) projectDirsIn(pass *codexListPass) []string {
 		pass.claudeProjectDirsSet = true
 	}
 	return pass.claudeProjectDirs
+}
+
+// claudeTranscriptIndexIn builds, once per list pass, the session-id -> main
+// transcript paths index across the projects roots, from the shared directory
+// entry cache. The per-row literal glob otherwise probes every root with an
+// Lstat for each row (<rows> × <roots> syscalls per rebuild, #27051); the index
+// turns those lookups into map hits. It lists the same main transcripts as
+// globProjects("*", "*.jsonl"), applies the same scope filters, and keeps every
+// copy (a session may be resumed under another project/profile) so the caller
+// can apply newest-first selection unchanged.
+func (n *Node) claudeTranscriptIndexIn(pass *codexListPass) map[string][]string {
+	if pass == nil {
+		return nil
+	}
+	if pass.claudeTranscriptIndex != nil {
+		return pass.claudeTranscriptIndex
+	}
+	idx := make(map[string][]string)
+	for _, p := range n.projectDirsIn(pass) {
+		if n.sessionScope != nil && !sessionScopeWithin(n.sessionScope.claude, p) {
+			continue
+		}
+		mains, _, _ := n.projectDirectories.walk(filepath.Clean(p), false)
+		for _, path := range mains {
+			if !n.scopedTranscript(path) {
+				continue
+			}
+			id := strings.TrimSuffix(filepath.Base(path), ".jsonl")
+			idx[id] = append(idx[id], path)
+		}
+	}
+	pass.claudeTranscriptIndex = idx
+	return idx
 }
 
 // healthProjectDirs includes roots expiry removes from discovery. Expiry only affects session, usage and memory
@@ -552,8 +655,75 @@ func (n *Node) claudeSessionFileExact(envPID, filePID int) (string, bool) {
 	return best, true
 }
 
+// claudeSessionSearchDirsCacheTTL bounds how long the fan-out root list is
+// reused across the many pid lookups in one agent poll. It is deliberately
+// short: this is a lookup fallback (the byPID/proc fast paths handle known
+// pids), config edits invalidate immediately, and a process-scan generation
+// change recomputes at once.
+const claudeSessionSearchDirsCacheTTL = time.Second
+
 // claudeSessionSearchDirs returns the config-root spellings to fan out a
-// sessions/<pid>.json lookup across. It deliberately does NOT call
+// sessions/<pid>.json lookup across, memoized for claudeSessionSearchDirsCacheTTL
+// so a fleet poll resolves the roots once instead of once per pid.
+func (n *Node) claudeSessionSearchDirs() []string {
+	if n.sessionScope != nil {
+		return []string{n.sessionScope.claude}
+	}
+	if dirs := n.cachedClaudeSearchDirs(); dirs != nil {
+		return dirs
+	}
+	dirs := n.claudeSessionSearchDirsUncached()
+	n.storeClaudeSearchDirs(dirs)
+	return dirs
+}
+
+func (n *Node) cachedClaudeSearchDirs() []string {
+	if n == nil || n.cdirs == nil {
+		return nil
+	}
+	d := n.cdirs
+	d.mu.Lock()
+	gen := d.scanGeneration
+	d.mu.Unlock()
+	n.claudeSearchDirsMu.Lock()
+	defer n.claudeSearchDirsMu.Unlock()
+	if n.claudeSearchDirsCache != nil && n.claudeSearchDirsGen == gen &&
+		time.Since(n.claudeSearchDirsAt) < claudeSessionSearchDirsCacheTTL {
+		return slices.Clone(n.claudeSearchDirsCache)
+	}
+	return nil
+}
+
+func (n *Node) storeClaudeSearchDirs(dirs []string) {
+	if n == nil {
+		return
+	}
+	var gen uint64
+	if n.cdirs != nil {
+		n.cdirs.mu.Lock()
+		gen = n.cdirs.scanGeneration
+		n.cdirs.mu.Unlock()
+	}
+	n.claudeSearchDirsMu.Lock()
+	n.claudeSearchDirsCache = slices.Clone(dirs)
+	n.claudeSearchDirsGen = gen
+	n.claudeSearchDirsAt = time.Now()
+	n.claudeSearchDirsMu.Unlock()
+}
+
+// invalidateClaudeSearchDirsCache drops the memo after a hub config edit so a
+// newly blocked/known root is reflected on the next pid lookup.
+func (n *Node) invalidateClaudeSearchDirsCache() {
+	if n == nil {
+		return
+	}
+	n.claudeSearchDirsMu.Lock()
+	n.claudeSearchDirsCache = nil
+	n.claudeSearchDirsMu.Unlock()
+}
+
+// claudeSessionSearchDirsUncached computes the fan-out root list. It
+// deliberately does NOT call
 // existingClaudeDirs/discoverClaudeDirState: that path can force a fresh
 // /proc scan (refreshClaudeDirsForExpiration) on every miss when the snapshot
 // looks stale, which is the per-miss storm #27065 removes. Instead it reads
@@ -565,7 +735,7 @@ func (n *Node) claudeSessionFileExact(envPID, filePID int) (string, bool) {
 // bounded directory probe (same budget/concurrency guard as discovery) so an
 // offline mount or a stuck permission prompt cannot stall every pid miss.
 // The os.Stat in the caller already checks existence and follows symlinks.
-func (n *Node) claudeSessionSearchDirs() []string {
+func (n *Node) claudeSessionSearchDirsUncached() []string {
 	if n.sessionScope != nil {
 		return []string{n.sessionScope.claude}
 	}
@@ -574,6 +744,7 @@ func (n *Node) claudeSessionSearchDirs() []string {
 	own := n.lazyOwnPersona()
 	dirs := make([]string, 0, len(snapshot.candidates))
 	seen := make(map[string]bool, len(snapshot.candidates))
+	live := n.newClaudeLiveIndex(snapshot.byPID)
 	var defaultReal string
 	for i, c := range snapshot.candidates {
 		if c.dir == "" {
@@ -607,7 +778,7 @@ func (n *Node) claudeSessionSearchDirs() []string {
 		// corrected by the next 30s scan, whereas hiding a root never
 		// misattributes a pid to an expired config.
 		if n.expiredTemporaryClaudeDir(c.dir, real, c.sources, snapshot.explicit,
-			snapshot.explicitKnown, snapshot.byPID, snapshot.scanComplete) {
+			snapshot.explicitKnown, live, snapshot.scanComplete) {
 			continue
 		}
 		seen[real] = true
@@ -744,6 +915,7 @@ func (n *Node) setBlockedClaudeDirs(patterns []string) {
 	if slices.Equal(before, patterns) {
 		return
 	}
+	n.invalidateClaudeSearchDirsCache()
 	offlineCache.Lock()
 	offlineCache.at = time.Time{}
 	offlineCache.Unlock()
@@ -794,6 +966,7 @@ func (n *Node) setKnownClaudeDirsWithExplicit(dirs []string, explicit *[]string)
 		n.cdirs.explicitKnown = true
 	}
 	n.cdirs.mu.Unlock()
+	n.invalidateClaudeSearchDirsCache()
 }
 
 // refreshClaudeDirs rescans running claudes when the last scan is old; new directories are reported to the hub.

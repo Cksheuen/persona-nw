@@ -183,6 +183,13 @@ func mkdir(t *testing.T, p string) string {
 	return p
 }
 
+func symlink(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // session.start (async, the app's path): a new tab, not focused, in the workspace named after the directory and in
 // that directory; the launcher runs the session in its mode and effort, within the Agent's bounds; the trust dialog is
 // accepted, then the first message prompted once. The pane is bound to the session from then on, and herdr resumes it
@@ -238,8 +245,12 @@ func TestHerdrStartInTheProjectsWorkspace(t *testing.T) {
 
 // No workspace for the directory: one is made there, not focused; a resume (session.start with resume_session_id,
 // answered when ready) runs the launcher with --resume and prompts no first message, and herdr's restore resumes it
-// through the same launcher (#1879).
+// through the same launcher (#1879). The transcript is one Persona did not start, so the resumed session keeps that
+// attribution (StartedByPersona false) while its launcher names the process Persona runs: a same-ID resume keeps the
+// original session's attribution (#29071's open choice, made by #29959 and kept by the owner on 2026-12-12 at 19:54
+// UTC+8, #30316).
 func TestHerdrStartCreatesTheWorkspaceAndResumes(t *testing.T) {
+	knownProbes(t, "work_claude")
 	n, f, home := herdrNode(t)
 	cwd := mkdir(t, filepath.Join(home, "fresh"))
 	writeTranscript(t, home, cwd, startID, time.Now(),
@@ -256,7 +267,7 @@ func TestHerdrStartCreatesTheWorkspaceAndResumes(t *testing.T) {
 		t.Fatal(err)
 	}
 	if s := decodeSessions(t, []any{res["session"]})[0]; s.SessionID != startID || s.PaneID != "w7:p1" || s.Status != proto.StatusDone ||
-		s.SpaceKind != "herdr" || !s.StartedByPersona || s.Launcher != "work_claude" {
+		s.SpaceKind != "herdr" || s.StartedByPersona || s.Launcher != "work_claude" {
 		t.Errorf("session %+v", s)
 	}
 	if spaces := callsOf(f, "workspace.create"); len(spaces) != 1 || spaces[0].Params["cwd"] != cwd || spaces[0].Params["focus"] != false {
@@ -541,6 +552,7 @@ func TestHerdrResumeWithoutTranscriptDropsTaskInstructionsAndKeepsSpaceFolder(t 
 	}
 
 	t.Run("fallback channel bare resume succeeds without kept instructions", func(t *testing.T) {
+		knownProbes(t, "fallback_wrapper")
 		const run = "0a1b2c3d-7777-4f60-8a7b-9c0d1e2f3a43"
 		const rules = "Keep the health scope"
 		n, f, home := herdrNode(t)
@@ -1030,6 +1042,7 @@ func TestHerdrSendResumesAnOfflineSession(t *testing.T) {
 // resumed with the launcher the hub sends ("New Agent"'s), not plain claude; the launcher Persona started it with
 // still wins over the hub's.
 func TestHerdrSendResumesWithTheHubsLauncher(t *testing.T) {
+	probedLaunchers(t, map[string]string{"work": "claude", "mine": "claude"})
 	for _, tc := range []struct {
 		name, recorded, want string
 	}{
@@ -1058,11 +1071,11 @@ func TestHerdrSendResumesWithTheHubsLauncher(t *testing.T) {
 	}
 }
 
-// session.keys: pre_keys first (their own send_keys), then the text, then the keys; session.interrupt is esc.
+// session.keys: pre_keys first (their own send_keys), then the text, then the keys; session.interrupt is esc while running.
 // A session herdr does not have is refused with nothing pressed.
 func TestHerdrKeysWithPreKeys(t *testing.T) {
 	n, f, _ := herdrNode(t)
-	seedAgents(t, n, f, claudeAgent(sidA, proto.StatusIdle, "w1:p1", "w1:t1", "w1", "/tmp/k", ""))
+	seedAgents(t, n, f, claudeAgent(sidA, proto.StatusWorking, "w1:p1", "w1:t1", "w1", "/tmp/k", ""))
 	if _, err := request(t, n, "session.keys", map[string]any{"session_id": sidA, "pre_keys": []string{"down", "down"},
 		"text": "other answer", "keys": []string{"enter"}}); err != nil {
 		t.Fatal(err)

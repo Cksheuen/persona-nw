@@ -6,12 +6,43 @@ import (
 	"strings"
 )
 
+type AgyProfileID string
+
+const AgyProfileSource = "agy-profile"
+
+func IsAgyAccountLauncher(name string) bool {
+	return name == "agy" || strings.HasPrefix(name, "agy@")
+}
+
+func AgyProfileUsageSource(id AgyProfileID) string {
+	return AgyProfileSource + ":" + string(id)
+}
+
+func AgyAccountScope(launcher, fallback string) string {
+	if id, ok := strings.CutPrefix(launcher, "agy@"); ok && id != "" {
+		return AgyProfileUsageSource(AgyProfileID(id))
+	}
+	return fallback
+}
+
+func (l Launcher) IsAgyProfile() bool {
+	return l.Source == AgyProfileSource && l.Agent == "agy" && l.BaseURL == "" && l.ProfileID != "" &&
+		l.Name == "agy@"+string(l.ProfileID) && l.QuotaScope == AgyProfileUsageSource(l.ProfileID)
+}
+
+func ActiveAgySession(s *Session) bool {
+	return IsAgyAccountLauncher(s.Launcher) && (s.Starting || s.Status == StatusWorking) && !s.IsDeleted()
+}
+
 type Launcher struct {
 	Name string `json:"name"`
 	// QuotaScope is the opaque execution account instance advertised by the node.
-	QuotaScope string `json:"quota_scope,omitempty"`
-	BaseURL    string `json:"base_url"`
-	Model      string `json:"model"`
+	QuotaScope     string       `json:"quota_scope,omitempty"`
+	ProfileID      AgyProfileID `json:"profile_id,omitempty"`
+	IsolationMode  string       `json:"isolation_mode,omitempty"`
+	ActiveSessions int          `json:"active_sessions,omitempty"`
+	BaseURL        string       `json:"base_url"`
+	Model          string       `json:"model"`
 	// Source: "zshrc" (a function in the machine's ~/.zshrc), "path" (a wrapper script on its PATH, node/pathlaunchers.go), "persona" (managed in Settings › Models, the manager's assistant/models/models_launchers.go) "claude_desktop" (claude-desktop, a new session in Claude's desktop app, node/claudedesktop_new.go) or "codex_app" (codex-app, a new chat in the Codex App, node/codexapp_new.go). Empty
 	// from an older node: zshrc.
 	Source string `json:"source,omitempty"`
@@ -72,6 +103,11 @@ type Launcher struct {
 	// BuiltinCompanion: this runtime launcher is backed by the node's own built-in Antigravity companion (wrapping the
 	// local `agy` CLI), not an external runtime. Set only by the node when the verified built-in companion registers.
 	BuiltinCompanion bool `json:"builtin_companion,omitempty"`
+	// ModelRun: an API purpose's model.run may run on this runtime launcher: the node answers it with its own local
+	// CLI (docs/assistant/model-config.md "Running API purposes on a launcher"). Set only by the node, for the built-in
+	// Antigravity companion's launcher and for an external Antigravity companion's that is the node's own local agy
+	// sign-in (#28936). Older nodes leave it out: BuiltinCompanion alone then says it.
+	ModelRun bool `json:"model_run,omitempty"`
 	// RemoteAgent: an Antigravity CLI launcher whose conversations run on remote agents (`agy --remote-agent`): the
 	// node's built-in agy-remote-cli row, or a wrapper or alias that passes the flag (docs/integrations/launchers.md
 	// "Work agents: pi, the Cursor CLI, the Antigravity CLI"). It starts only in a terminal pane: never on a companion,
@@ -210,6 +246,29 @@ type LocalCLIDefault struct {
 	Orchestrator   *OrchestratorConfig `json:"orchestrator,omitempty"`
 }
 
+// EffortRuleMode declares how clients determine selectable thinking efforts for models in a LauncherModels catalog:
+//   - "any":    a model's listed efforts, or all standard levels when a model does not list any
+//   - "listed": only the efforts explicitly listed on the selected model (none when empty)
+//   - "none":   this launcher does not accept a thinking effort
+type EffortRuleMode string
+
+const (
+	EffortRuleAny    EffortRuleMode = "any"
+	EffortRuleListed EffortRuleMode = "listed"
+	EffortRuleNone   EffortRuleMode = "none"
+)
+
+// EffortID names a selectable thinking effort level on the wire (e.g. "minimal", "low", "medium", "high", "xhigh", "max").
+type EffortID string
+
+// ModelEffortOption is one selectable thinking effort advertised by the server for an AgentModel, in display order
+// (weakest first). When picking this effort runs a distinct concrete model ID (for example Cursor effort variants
+// folded into one row), Model names that concrete ID; empty means the row's own ID is used.
+type ModelEffortOption struct {
+	ID    EffortID `json:"id"`
+	Model string   `json:"model,omitempty"`
+}
+
 // LauncherModels is what a launcher's agent offers in its /model menu, for "New agent"'s model picker
 // (node/launcher_models.go). No models: its agent has no list to ask for (a compatible CLI, a runtime's).
 type LauncherModels struct {
@@ -218,6 +277,9 @@ type LauncherModels struct {
 	// ModelPolicy is how this launcher's channel treats models not in Models: "fixed" (listed models only) or
 	// "passthrough" (any model ID accepted; Models are recommendations). Omitted by older nodes/hubs.
 	ModelPolicy ModelPolicyMode `json:"model_policy,omitempty"`
+	// EffortRule declares how clients determine selectable efforts for models in Models ("any", "listed", or "none").
+	// Optional for backward compatibility: when omitted, clients fall back to their legacy per-agent rule.
+	EffortRule EffortRuleMode `json:"effort_rule,omitempty"`
 	// Locked: why a model picked here would not reach the agent (the launcher fixes its own --model); empty: it would.
 	Locked string `json:"locked,omitempty"`
 	// SupportsStartModel: the node verified a new native omp session can take a model in this host.
@@ -240,9 +302,10 @@ type ModelPrice struct {
 
 // AgentModel is one model of the list: Claude Code's initialize, Codex's model/list.
 type AgentModel struct {
-	ID          string `json:"id"` // what --model takes (Claude's aliases too: opus, sonnet…)
-	Name        string `json:"name"`
-	Description string `json:"description,omitempty"`
+	ID            string `json:"id"` // what --model takes (Claude's aliases too: opus, sonnet…)
+	Name          string `json:"name"`
+	Description   string `json:"description,omitempty"`
+	ContextWindow int    `json:"context_window,omitempty"`
 	// Resolved: the model an alias stands for with this launcher's settings (opus → its model id).
 	Resolved string `json:"resolved,omitempty"`
 	// ResolvedOffered: the gateway's own catalog also lists Resolved verbatim as a selectable ID.
@@ -253,6 +316,10 @@ type AgentModel struct {
 	// Efforts: the thinking efforts it takes, weakest first; none: no effort setting.
 	Efforts       []string `json:"efforts,omitempty"`
 	DefaultEffort string   `json:"default_effort,omitempty"`
+	// EffortOptions: ordered server-supplied thinking effort choices for this model, each optionally naming the concrete
+	// model ID run when that effort is selected. Clients display these verbatim when present without deriving per-agent
+	// effort rules; older clients continue reading Efforts and EffortModels.
+	EffortOptions []ModelEffortOption `json:"effort_options,omitempty"`
 	// ServiceTiers: the speed choices this model natively advertises (Codex's serviceTiers), unchanged.
 	ServiceTiers []ServiceTier `json:"service_tiers,omitempty"`
 	// Custom: an id the user typed that the agent's own list does not have, remembered on the hub for this machine

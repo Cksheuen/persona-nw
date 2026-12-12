@@ -43,6 +43,8 @@ def gen_go(defs: dict[str, Def], calls: list[Call] | None = None, *, header: lis
         if d.external and d.external not in (packages or {}):
             raise SchemaError(f"{d.name} of {d.external}: no Go package to import it from")
     uses_time = any(f.type.kind == "time" for d in defs.values() for f in d.fields)
+    required_tristates = {f.type.ref for d in defs.values() for f in d.fields
+                          if f.required and f.nullable and f.type.kind == "bool" and f.type.ref}
     out: list[str] = []
 
     def gtype(t: TypeRef, optional: bool, pointer: bool) -> str:
@@ -56,7 +58,7 @@ def gen_go(defs: dict[str, Def], calls: list[Call] | None = None, *, header: lis
         if k == "number":
             return "*float64" if pointer else "float64"
         if k == "bool":
-            if t.ref:  # x-tristate: absent, true and false as one value
+            if t.ref:  # x-tristate: true, false and a default as one value
                 return t.ref
             return "*bool" if pointer else "bool"
         if k == "time":
@@ -88,7 +90,7 @@ def gen_go(defs: dict[str, Def], calls: list[Call] | None = None, *, header: lis
     def field_line(f: Field, force_optional: bool = False) -> list[str]:
         optional = force_optional or not f.required
         ft = eff_type(f)
-        typ = gtype(ft, optional, f.pointer)
+        typ = gtype(ft, optional, f.pointer or (f.required and f.nullable))
         if f.go_field_name:
             return comment("\t// ", f.doc) + [f'\t{go_name(f)} {typ} `json:"-"`']
         tag = f.name
@@ -404,7 +406,7 @@ def gen_go(defs: dict[str, Def], calls: list[Call] | None = None, *, header: lis
             out += comment("// ", "It is free text, not a closed set of values.")
             out += [f"type {d.name} string", ""]
         elif d.kind == "tristate":
-            out += tristate(d)
+            out += tristate(d, d.name in required_tristates)
         elif d.kind == "opaque":
             out += comment("// ", named(d.name, d.doc) or f"{d.name} is JSON.")
             out += comment("// ", f"It stays opaque: {sentence(d.reason)}")
@@ -528,13 +530,15 @@ def gen_go(defs: dict[str, Def], calls: list[Call] | None = None, *, header: lis
     return "\n".join(head + out)
 
 
-def tristate(d: Def) -> list[str]:
-    """x-tristate: an optional boolean whose absence means something of its own, as one closed value. A field of it
-    is tagged omitzero, so the default stays absent on the wire; null reads as absent too, as a *bool did."""
+def tristate(d: Def, required_nullable: bool) -> list[str]:
+    """x-tristate: one closed value for true, false and a default. Optional fields omit the default;
+    required nullable fields write it as null."""
     n = d.name
+    default = "null when the field is required" if required_nullable else "absent from the JSON"
+    meaning = "no boolean value" if required_nullable else "absent"
     out = comment("// ", named(n, d.doc) or f"{n} is an optional boolean.")
-    out += comment("// ", f"It has three values: {n}Default (absent from the JSON), {n}True and {n}False.")
-    out += [f"type {n} uint8", "", "const (", f"\t// {n}Default: absent.", f"\t{n}Default {n} = iota",
+    out += comment("// ", f"It has three values: {n}Default ({default}), {n}True and {n}False.")
+    out += [f"type {n} uint8", "", "const (", f"\t// {n}Default: {meaning}.", f"\t{n}Default {n} = iota",
             f"\t// {n}True: true.", f"\t{n}True", f"\t// {n}False: false.", f"\t{n}False", ")", "",
             f"// IsZero reports {n}Default, which omitzero leaves out of the JSON.",
             f"func (v {n}) IsZero() bool {{ return v == {n}Default }}", "",
@@ -547,7 +551,8 @@ def tristate(d: Def) -> list[str]:
             '\t\treturn []byte("null"), nil', f"\tcase {n}True:", '\t\treturn []byte("true"), nil',
             f"\tcase {n}False:", '\t\treturn []byte("false"), nil', "\t}",
             f'\treturn nil, errors.New("{n}: not one of its three values")', "}", "",
-            "// UnmarshalJSON reads true or false, and null as absent; anything else fails.",
+            "// UnmarshalJSON reads true or false, and null as the default; anything else fails." if required_nullable
+            else "// UnmarshalJSON reads true or false, and null as absent; anything else fails.",
             f"func (v *{n}) UnmarshalJSON(data []byte) error {{", '\tif string(data) == "null" {',
             f"\t\t*v = {n}Default", "\t\treturn nil", "\t}", "\tvar b bool",
             "\tif err := json.Unmarshal(data, &b); err != nil {", "\t\treturn err", "\t}",

@@ -52,10 +52,12 @@ struct QueueSteerTests {
         #expect(try session(queue + #","queued_relayed":-2"#).ownQueuedCount == 3, "a malformed negative count is none")
     }
 
-    /// A capabilities object that sends, with `queue_send_now` as given (nil: the key left out, as an older node does).
-    private static func caps(sendNow: Bool?, send: Bool = true) -> String {
+    /// A capabilities object that sends, with `queue_send_now` and `queue_edit` as given (nil: the key left out, as an
+    /// older node does).
+    private static func caps(sendNow: Bool? = nil, queueEdit: Bool? = nil, send: Bool = true) -> String {
         let said = sendNow.map { #","queue_send_now":\#($0)"# } ?? ""
-        return #","capabilities":{"read":true,"send":\#(send),"interrupt":true,"terminal":true\#(said)}"#
+        let edited = queueEdit.map { #","queue_edit":\#($0)"# } ?? ""
+        return #","capabilities":{"read":true,"send":\#(send),"interrupt":true,"terminal":true\#(said)\#(edited)}"#
     }
 
     @Test func queueSendNowDecodes() throws {
@@ -70,6 +72,62 @@ struct QueueSteerTests {
         #expect(agy.capabilities?.queueSendNow == true)
         let again = try JSON.decoder.decode(Session.self, from: JSON.encoder.encode(agy))
         #expect(again.capabilities?.queueSendNow == true, "kept when the session is saved and read back")
+    }
+
+    @Test func queueEditDecodes() throws {
+        let decode = { (raw: String) throws -> Bool? in
+            try JSON.decoder.decode(SessionCapabilities.self, from: Data(raw.utf8)).queueEdit
+        }
+        #expect(try decode(#"{"send":true,"queue_edit":true}"#) == true)
+        #expect(try decode(#"{"send":true,"queue_edit":false}"#) == false)
+        #expect(try decode(#"{"send":true}"#) == nil, "an older node leaves it out")
+        #expect(try decode(#"{"send":true,"queue_edit":"yes"}"#) == nil, "a value this app cannot read is no answer")
+        // The Cursor ACP runtime declares both queue_edit and queue_send_now (cursoracp_bridge.go hello caps).
+        let cursor = try session(#","agent":"cursor""# + Self.caps(sendNow: true, queueEdit: true))
+        #expect(cursor.capabilities?.queueEdit == true)
+        #expect(cursor.capabilities?.queueSendNow == true)
+        let again = try JSON.decoder.decode(Session.self, from: JSON.encoder.encode(cursor))
+        #expect(again.capabilities?.queueEdit == true, "kept when the session is saved and read back")
+    }
+
+    /// `queue_edit` decides editing (take back, delete) and reordering for every agent, as on the web (`editable`): an
+    /// explicit true/false wins over the agent fallback, and a non-sending session never edits.
+    @Test func queueEditDecidesEditingAndReordering() throws {
+        let cursor = try session(#","agent":"cursor""# + Self.caps(sendNow: true, queueEdit: true))
+        #expect(cursor.canEditQueue)
+        #expect(cursor.reordersQueue, "a Cursor ACP queue that declares queue_edit can reorder")
+        #expect(cursor.steersQueue)
+        // Antigravity CLI: Send Now yes, edit and reorder no (the node says queue_edit: false).
+        let agy = try session(#","agent":"agy","pane_id":"w1:p1""# + Self.caps(sendNow: true, queueEdit: false))
+        #expect(agy.steersQueue)
+        #expect(!agy.canEditQueue)
+        #expect(!agy.reordersQueue)
+        // An explicit no wins over the Claude-terminal fallback.
+        let claude = try session(#","agent":"claude","pane_id":"w1:p1""# + Self.caps(queueEdit: false))
+        #expect(!claude.canEditQueue)
+        #expect(!claude.reordersQueue)
+        // The read-only external Cursor owner (send: false) edits nothing even where the cap says true.
+        let readOnly = try session(#","agent":"cursor""# + Self.caps(queueEdit: true, send: false))
+        #expect(!readOnly.canEditQueue)
+        #expect(!readOnly.reordersQueue)
+    }
+
+    /// With no `queue_edit` key (an older node), the app keeps the web fallback: a Persona conversation or any
+    /// non-runtime agent except Antigravity CLI can edit; a runtime source or agy cannot until its node says so.
+    @Test func queueEditFallbackMatchesTheWeb() throws {
+        #expect(try session(#","agent":"cursor""#).canEditQueue, "a Cursor row from an older node is a non-runtime source")
+        #expect(try session(#","agent":"claude","pane_id":"w1:p1""#).canEditQueue)
+        #expect(try session(#","agent":"codex","pane_id":"w1:p1""#).canEditQueue)
+        #expect(try session(#","agent":"opencode","pane_id":"w1:p1""#).canEditQueue)
+        #expect(try session(#","assistant":true"#).canEditQueue, "a Persona conversation edits")
+        #expect(try !session(#","agent":"agy","pane_id":"w1:p1""#).canEditQueue, "agy takes Send Now but no edit")
+        #expect(try !session(#","agent":"agy","source_kind":"runtime""#).canEditQueue)
+        #expect(try !session(#","agent":"cursor","source_kind":"runtime""#).canEditQueue, "a runtime source needs its cap")
+        #expect(try !session(#","assistant":true,"source_kind":"runtime""#).canEditQueue,
+                "a source-bearing row with no capabilities is not sendable, so it cannot edit")
+        #expect(try session(#","assistant":true,"source_kind":"runtime""# + Self.caps()).canEditQueue,
+                "a Persona chat with a send cap stays editable from a runtime source, as the web persona branch")
+        #expect(try !session(#","agent":"agy","assistant":true"#).canEditQueue, "an agy Persona chat still fails the agent check")
     }
 
     /// The node's `queue_send_now` decides Send Now for every Agent that is not the main chat, as on the web (#27885):
@@ -136,6 +194,46 @@ struct QueueSteerTests {
         await model.sendQueuedNow(SessionKey(machineID: "m", sessionID: "s"))
         #expect(hub.sent("POST", "/api/v1/sessions/m/s/queue/send-now").count == 1)
         #expect(model.toast?.style == .success, "\(String(describing: model.toast?.message))")
+    }
+
+    /// A Cursor ACP queue edit rides the same hub REST route as every agent (`POST …/queue` → node
+    /// `session.queue.edit`, `cursoracp_bridge.go`): `keep` are the original indexes in the wanted order, and the
+    /// Codex-only `expected_queue` is absent. The capability (`queue_edit: true`) is what lets the UI offer it.
+    @Test func cursorQueueEditAndMoveUseTheKeepContract() async throws {
+        let hub = FakeHub()
+        // The bridge answers the full pre-edit queue in original index order (its `QueueEdit.queue`).
+        hub.on("POST", "/api/v1/sessions/m/s/queue", json: #"{"queue":["one","two"]}"#)
+        let model = AppModel(stateFolder: Self.scratch())
+        model.apiForTests = hub.client
+        let cursor = try session(#","agent":"cursor","queued":["one","two"]"# + Self.caps(sendNow: true, queueEdit: true))
+        #expect(cursor.canEditQueue && cursor.reordersQueue)
+        model.applySessions([MachineRef(group: "", id: "m"): [cursor]])
+        let key = SessionKey(machineID: "m", sessionID: "s")
+
+        await model.editQueued(key, index: 0, delete: true)
+        let edits = hub.sent("POST", "/api/v1/sessions/m/s/queue")
+        #expect(edits.count == 1)
+        let editBody = try #require(edits.first?.body)
+        let editJSON = try #require(JSONSerialization.jsonObject(with: editBody) as? [String: Any])
+        #expect(editJSON["keep"] as? [Int] == [1], "delete index 0 keeps index 1")
+        #expect(editJSON["expected_queue"] == nil, "only Codex sends expected_queue")
+        #expect(model.toast?.style != .error, "\(String(describing: model.toast?.message))")
+
+        await model.moveQueued(key, index: 0, by: 1)
+        let moves = hub.sent("POST", "/api/v1/sessions/m/s/queue")
+        #expect(moves.count == 2)
+        let moveBody = try #require(moves.last?.body)
+        let moveJSON = try #require(JSONSerialization.jsonObject(with: moveBody) as? [String: Any])
+        #expect(moveJSON["keep"] as? [Int] == [1, 0], "moving the first row down reverses the two")
+    }
+
+    /// A node that says `queue_edit: false` still answers Send Now, but the model marks the queue uneditable so the
+    /// row menu offers copy only (the agy mock shape `MOCK_QUEUE=agy`).
+    @Test func queueEditFalseKeepsSendNowButHidesEditing() throws {
+        let agy = try session(#","agent":"agy","pane_id":"w1:p1","queued":["one"]"# + Self.caps(sendNow: true, queueEdit: false))
+        #expect(agy.steersQueue)
+        #expect(!agy.canEditQueue)
+        #expect(!agy.reordersQueue)
     }
 
     @Test func relayedMessagesCannotBeEditedMovedOrSentNow() async throws {

@@ -19,9 +19,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistant/fleetlive"
 	"github.com/nwverse/persona/server/internal/assistant/screencard"
+	"github.com/nwverse/persona/server/internal/assistant/turnread"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/dialogwire"
@@ -1229,53 +1229,6 @@ func planItems(at time.Time) []proto.Item {
 	}
 }
 
-func TestPlanCallFinishedRequiresTheMatchingToolResult(t *testing.T) {
-	at := time.Now()
-	ix := proto.Interaction{CreatedAt: at}
-	valid := planItems(at)
-	for _, tc := range []struct {
-		name  string
-		items []proto.Item
-		id    string
-		want  bool
-	}{
-		{"id omitted by PermissionRequest", valid, "", true},
-		{"exact tool id", valid, "plan-call", true},
-		{"wrong tool id", valid, "other-call", false},
-		{"still waiting, even if working", valid[:1], "", false},
-		{"model says approved, not a result", []proto.Item{valid[0], {Role: "assistant", Kind: proto.KindText, Text: "User approved."}}, "", false},
-		{"human says approved, not a result", []proto.Item{valid[0], {Role: "user", Kind: proto.KindText, Text: "Approved."}}, "", false},
-		{"another tool finished", []proto.Item{valid[0], {Role: "user", Kind: proto.KindToolResult, ToolUseID: "bash", TS: at.Add(time.Second)}}, "", false},
-		{"old plan", planItems(at.Add(-time.Minute)), "", false},
-		{"plan created later", planItems(at.Add(time.Minute)), "", false},
-		{"two candidate calls", append(append([]proto.Item{}, valid...), proto.Item{Role: "assistant", Kind: proto.KindToolUse,
-			ToolName: "ExitPlanMode", ToolUseID: "other-plan", TS: at.Add(-2 * time.Millisecond)}), "", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ix.ToolUseID = tc.id
-			if got := planCallFinished(ix, tc.items); got != tc.want {
-				t.Fatalf("finished = %v, want %v", got, tc.want)
-			}
-		})
-	}
-	for _, mutate := range []func([]proto.Item){
-		func(x []proto.Item) { x[0].TS = time.Time{} },
-		func(x []proto.Item) { x[1].TS = time.Time{} },
-		func(x []proto.Item) { x[1].TS = at.Add(-time.Second) },
-		func(x []proto.Item) { x[1].Role = "assistant" },
-	} {
-		x := planItems(at)
-		mutate(x)
-		if planCallFinished(proto.Interaction{CreatedAt: at}, x) {
-			t.Fatal("missing or earlier completion cannot answer a pending plan")
-		}
-	}
-	valid[1].IsError = true
-	if !planCallFinished(proto.Interaction{CreatedAt: at}, valid) {
-		t.Fatal("an ended, rejected call must not leave an approval card")
-	}
-}
-
 func TestTerminalDismissalHistoryNamesTerminal(t *testing.T) {
 	ft := newFleetTest(t)
 	at := time.Now()
@@ -1403,7 +1356,7 @@ func TestTerminalPermissionResultClearsTheCard(t *testing.T) {
 func TestPermissionCallIsNeverGuessed(t *testing.T) {
 	at := time.Now()
 	// A plan's call and result right before and after the card: a plan without an id takes them, a permission does not.
-	if planCallFinished(proto.Interaction{Kind: proto.IxPermission, OutwardWrite: true, ToolName: "Bash", CreatedAt: at}, planItems(at)) {
+	if turnread.PlanCallFinished(proto.Interaction{Kind: proto.IxPermission, OutwardWrite: true, ToolName: "Bash", CreatedAt: at}, planItems(at)) {
 		t.Fatal("a permission card without its tool call's id was ended by another call's result")
 	}
 	withExactInput := &pending{ix: proto.Interaction{Kind: proto.IxPermission, OutwardWrite: true, ToolName: "Bash",
@@ -1423,113 +1376,12 @@ func TestPermissionCallIsNeverGuessed(t *testing.T) {
 	}
 }
 
-func TestNonFinalApprovalResultsNeverFinishPermissionCall(t *testing.T) {
-	at := time.Now()
-	input := json.RawMessage(`{"command":"printf example"}`)
-	for _, msg := range []string{
-		"PreToolUse:Bash hook error: " + approvalops.WaitingText + " The command was not executed.",
-		"PreToolUse:Bash hook error: " + approvalops.ClarifyingText,
-	} {
-		items := []proto.Item{
-			{ID: "call#0", Seq: 10, TS: at.Add(-time.Millisecond), Role: "assistant", Kind: proto.KindToolUse,
-				ToolName: "Bash", ToolUseID: "bash-call", ToolInput: input},
-			{ID: "result#0", Seq: 11, TS: at.Add(time.Second), Role: "user", Kind: proto.KindToolResult,
-				ToolUseID: "bash-call", IsError: true, Text: msg},
-			{ID: "text#0", Seq: 12, TS: at.Add(2 * time.Second), Role: "assistant", Kind: proto.KindText,
-				Text: "Please confirm the pending card."},
-		}
-		if planCallFinished(proto.Interaction{Kind: proto.IxPermission, OutwardWrite: true, ToolName: "Bash", ToolUseID: "bash-call", ToolInput: input, CreatedAt: at}, items) {
-			t.Fatalf("non-final result finished call with ToolUseID: %q", msg)
-		}
-		if planCallFinished(proto.Interaction{Kind: proto.IxPermission, OutwardWrite: true, ToolName: "Bash", ToolInput: input, CreatedAt: at}, items) {
-			t.Fatalf("non-final result finished call matched by ToolInput: %q", msg)
-		}
-		// checkPlanInteraction concatenates pages newest first: newer-page assistant text must not win before the older
-		// page's non-final WaitingText / ClarifyingText result is inspected (#12918).
-		newestFirst := []proto.Item{
-			items[2],
-			items[0],
-			items[1],
-		}
-		if planCallFinished(proto.Interaction{Kind: proto.IxPermission, OutwardWrite: true, ToolName: "Bash", ToolInput: input, CreatedAt: at}, newestFirst) {
-			t.Fatalf("newest-page-first assistant text bypassed older non-final result: %q", msg)
-		}
-	}
-	// Genuine terminal command output that merely quotes WaitingText (for example grep over approval.go) still reconciles.
-	grepItems := []proto.Item{
-		{ID: "call#0", Seq: 10, TS: at.Add(-time.Millisecond), Role: "assistant", Kind: proto.KindToolUse,
-			ToolName: "Bash", ToolUseID: "bash-call", ToolInput: input},
-		{ID: "result#0", Seq: 11, TS: at.Add(time.Second), Role: "user", Kind: proto.KindToolResult,
-			ToolUseID: "bash-call", Text: `server/internal/approval/approval.go:51:const WaitingText = "` + approvalops.WaitingText + `"`},
-	}
-	if !planCallFinished(proto.Interaction{Kind: proto.IxPermission, OutwardWrite: true, ToolName: "Bash", ToolUseID: "bash-call", ToolInput: input, CreatedAt: at}, grepItems) {
-		t.Fatal("ordinary stdout quoting WaitingText was misclassified as a non-final hook release")
-	}
-}
-
 func terminalPermissionItems(at time.Time, input json.RawMessage) []proto.Item {
 	return []proto.Item{
 		{ID: "call#0", Seq: 10, TS: at.Add(-time.Millisecond), Role: "assistant", Kind: proto.KindToolUse,
 			ToolName: "Bash", ToolUseID: "bash-call", ToolInput: input},
 		{ID: "result#0", Seq: 11, TS: at.Add(2 * time.Minute), Role: "user", Kind: proto.KindToolResult,
 			ToolUseID: "bash-call", IsError: true, Text: "Permission for this command was denied by a built-in Claude Code safety check, not by the user."},
-	}
-}
-
-func TestTerminalPermissionWithoutIDMatchesExactCall(t *testing.T) {
-	at := time.Now()
-	input := json.RawMessage(`{"command":"rm -f /tmp/persona-stale-permission-test/*","description":"Remove synthetic test output"}`)
-	ix := proto.Interaction{Kind: proto.IxPermission, OutwardWrite: true, ToolName: "Bash", ToolInput: input, CreatedAt: at}
-	for _, tc := range []struct {
-		name  string
-		input json.RawMessage
-		items func() []proto.Item
-		want  bool
-	}{
-		{"built-in denial", input, func() []proto.Item { return terminalPermissionItems(at, input) }, true},
-		{"equivalent JSON", json.RawMessage(`{ "description": "Remove synthetic test output", "command": "rm -f /tmp/persona-stale-permission-test/*" }`),
-			func() []proto.Item { return terminalPermissionItems(at, input) }, true},
-		{"still waiting", input, func() []proto.Item { return terminalPermissionItems(at, input)[:1] }, false},
-		{"different input", input, func() []proto.Item {
-			return terminalPermissionItems(at, json.RawMessage(`{"command":"rm -f /tmp/another-test-directory/*"}`))
-		}, false},
-		{"two candidate calls", input, func() []proto.Item {
-			items := terminalPermissionItems(at, input)
-			return append(items, proto.Item{ID: "call#1", Seq: 9, TS: at.Add(-2 * time.Millisecond), Role: "assistant", Kind: proto.KindToolUse,
-				ToolName: "Bash", ToolUseID: "other-bash-call", ToolInput: input})
-		}, false},
-		{"old call", input, func() []proto.Item {
-			return terminalPermissionItems(at.Add(-time.Minute), input)
-		}, false},
-		{"different tool", input, func() []proto.Item {
-			items := terminalPermissionItems(at, input)
-			items[0].ToolName = "Write"
-			return items
-		}, false},
-		{"unrelated activity without the call", input, func() []proto.Item {
-			return []proto.Item{{ID: "text#0", Seq: 12, TS: at.Add(time.Second), Role: "assistant", Kind: proto.KindText, Text: "Continuing."}}
-		}, false},
-		{"unrelated parallel result", input, func() []proto.Item {
-			items := terminalPermissionItems(at, input)[:1]
-			return append(items, proto.Item{ID: "result#1", Seq: 11, TS: at.Add(time.Minute), Role: "user", Kind: proto.KindToolResult, ToolUseID: "other-call"})
-		}, false},
-		{"activity in the calling message", input, func() []proto.Item {
-			items := terminalPermissionItems(at, input)[:1]
-			return append(items, proto.Item{ID: "text#0", Seq: 11, TS: at.Add(-time.Millisecond), Role: "assistant", Kind: proto.KindText, Text: "Same message."})
-		}, false},
-		{"missing call timestamp", input, func() []proto.Item {
-			items := terminalPermissionItems(at, input)
-			items[0].TS = time.Time{}
-			return items
-		}, false},
-		{"missing input", nil, func() []proto.Item { return terminalPermissionItems(at, input) }, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ix.ToolInput = tc.input
-			if got := planCallFinished(ix, tc.items()); got != tc.want {
-				t.Fatalf("finished = %v, want %v", got, tc.want)
-			}
-		})
 	}
 }
 
@@ -1578,7 +1430,7 @@ func TestPermissionContinuedPastCallClearsCard(t *testing.T) {
 			input := json.RawMessage(`{"command":"rm -f /tmp/persona-stale-permission-test/*"}`)
 			later.TS = at.Add(2 * time.Minute)
 			items := append(terminalPermissionItems(at, input)[:1], later)
-			if !planCallFinished(proto.Interaction{Kind: proto.IxPermission, OutwardWrite: true, ToolName: "Bash", ToolInput: input, CreatedAt: at}, items) {
+			if !turnread.PlanCallFinished(proto.Interaction{Kind: proto.IxPermission, OutwardWrite: true, ToolName: "Bash", ToolInput: input, CreatedAt: at}, items) {
 				t.Fatal("later session activity did not finish the obsolete permission call")
 			}
 			ft := planFleet(t, false, func(int) ([]proto.Item, bool, error) { return items, false, nil })
@@ -2089,26 +1941,38 @@ func TestCodexCardPromptChangedAskedAgainIsAnnounced(t *testing.T) {
 // with its two choices, answered with the keys that pick each, and nothing is pressed until the user picks one.
 // Before, no dialog was read off that screen, so the card offered nothing to choose.
 func TestScreenCardOffersTheBypassConfirmationsChoices(t *testing.T) {
-	b, err := os.ReadFile(filepath.Join("..", "screen", "testdata", "claude-2.1.322-bypass-confirm-160.txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ft, n := newCardFleet(t, false)
-	n.setScreen(string(b))
-	blockSession(ft, proto.Session{SessionID: "s1"})
-	if got, _ := waitCards(ft.s, 1, 5*time.Second); len(got) != 1 {
-		t.Fatalf("cards %v", got)
-	}
-	ix := ft.s.pendingInteractions()[0]
-	if ix.Kind != proto.IxScreen || ix.Dialog == nil || len(ix.Dialog.Options) != 2 ||
-		ix.Dialog.Options[0].Label != "No, exit" || ix.Dialog.Options[1].Label != "Yes, I accept" {
-		t.Fatalf("card %+v dialog %+v", ix, ix.Dialog)
-	}
-	p, err := screencard.Answer("s1", ix.Dialog, proto.Resolution{Option: ix.Dialog.Options[1].Key})
-	if err != nil || !slices.Equal(p["keys"].([]string), []string{"down", "enter"}) {
-		t.Fatalf("answer %v %v", p, err)
-	}
-	if !strings.HasPrefix(ix.ID, "scr_mac_s1_") || ix.Dialog.Rev == "" {
-		t.Errorf("id %s rev %q", ix.ID, ix.Dialog.Rev)
+	for _, tc := range []struct {
+		file, agent  string
+		labels, keys []string
+	}{
+		{"claude-2.1.322-bypass-confirm-160.txt", "claude", []string{"No, exit", "Yes, I accept"}, []string{"down", "enter"}},
+		{"codex-0.175-rate-limit-picker.txt", "codex", []string{"Switch to example-mini", "Keep current model", "Keep current model (never show again)"}, []string{"2"}},
+	} {
+		b, err := os.ReadFile(filepath.Join("..", "screen", "testdata", tc.file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ft, n := newCardFleet(t, false)
+		n.setScreen(string(b))
+		blockSession(ft, proto.Session{SessionID: "s1", Agent: tc.agent})
+		if got, _ := waitCards(ft.s, 1, 5*time.Second); len(got) != 1 {
+			t.Fatalf("cards %v", got)
+		}
+		ix := ft.s.pendingInteractions()[0]
+		if ix.Kind != proto.IxScreen || ix.Dialog == nil || len(ix.Dialog.Options) != len(tc.labels) {
+			t.Fatalf("card %+v", ix)
+		}
+		for i, label := range tc.labels {
+			if ix.Dialog.Options[i].Label != label {
+				t.Fatalf("option %+v", ix.Dialog.Options[i])
+			}
+		}
+		p, err := screencard.Answer("s1", ix.Dialog, proto.Resolution{Option: ix.Dialog.Options[1].Key})
+		if err != nil || !slices.Equal(p["keys"].([]string), tc.keys) {
+			t.Fatalf("answer %v %v", p, err)
+		}
+		if !strings.HasPrefix(ix.ID, "scr_mac_s1_") || ix.Dialog.Rev == "" || ix.DecisionClass != proto.DecisionInPerson {
+			t.Errorf("card %+v", ix)
+		}
 	}
 }

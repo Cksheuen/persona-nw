@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -69,8 +70,14 @@ var ErrNoNode = errors.New("no persona node")
 const MCPScopeDesktop = "desktop"
 
 // Request is one line a client sends on the node socket; the node answers with one line.
+const ReadonlyReportTokenEnv = "PERSONA_READONLY_REPORT_TOKEN"
+
 type Request struct {
-	Kind string `json:"kind"`
+	CompactScheduleOnce  bool                            `json:"compact_schedule_once,omitempty"`
+	WithSOTASurface      bool                            `json:"with_sota_surface,omitempty"`
+	WithSOTASurfaceScene bool                            `json:"with_sota_surface_scene,omitempty"`
+	SOTAClient           *assistantwire.SOTAClientBudget `json:"sota_client,omitempty"`
+	Kind                 string                          `json:"kind"`
 	// Locale is an optional display language for reports such as kind=preflight. Older nodes ignore it; absent keeps
 	// their legacy zh-Hans wording. Machine protocol fields never use it.
 	Locale    string          `json:"locale,omitempty"`
@@ -83,10 +90,11 @@ type Request struct {
 	CodexThreadID string `json:"codex_thread_id,omitempty"`
 	// MCPConversationID is an optional per-call conversation/cascade ID from MCP tools/call _meta;
 	// the node accepts it only when the peer is a direct child of a verified local desktop runtime host PID.
-	MCPConversationID string `json:"mcp_conversation_id,omitempty"`
-	A2AToken          string `json:"a2a_token,omitempty"`
-	Assistant         bool   `json:"assistant,omitempty"` // the caller is the assistant's MCP server
-	Guest             bool   `json:"guest,omitempty"`     // a guest conversation's MCP server (assistant_guest.go)
+	MCPConversationID   string `json:"mcp_conversation_id,omitempty"`
+	A2AToken            string `json:"a2a_token,omitempty"`
+	ReadonlyReportToken string `json:"readonly_report_token,omitempty"`
+	Assistant           bool   `json:"assistant,omitempty"` // the caller is the assistant's MCP server
+	Guest               bool   `json:"guest,omitempty"`     // a guest conversation's MCP server (assistant_guest.go)
 	// ToolSet: mcp.tools of a process started with a narrower tool set (PERSONA_TOOL_SET: "supervise", a background
 	// supervisor's round, node/assistant_round.go); "" the whole list.
 	ToolSet string `json:"tool_set,omitempty"`
@@ -101,7 +109,7 @@ type Request struct {
 	// clients omit it; the node then makes one.
 	OpID string `json:"op_id,omitempty"`
 	// Via is optional attribution for the Manager's mcp.call counters. It is independent of call authorization.
-	Via string `json:"via,omitempty"`
+	Via proto.MCPCallVia `json:"via,omitempty"`
 	// Attempt is the hook process's own id, the same on each reconnect; Resume marks those reconnects.
 	Attempt string `json:"attempt,omitempty"`
 	Resume  bool   `json:"resume,omitempty"`

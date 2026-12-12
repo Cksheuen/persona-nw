@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/assistant/topics"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -288,29 +287,6 @@ func TestModelProbeReportsRuntimeEffortEncodingWhileKeepingDiagnosticOff(t *test
 			}
 			if out.RuntimeEffortEncoding != tc.wantRuntimeEncoding {
 				t.Fatalf("RuntimeEffortEncoding = %q, want %q", out.RuntimeEffortEncoding, tc.wantRuntimeEncoding)
-			}
-		})
-	}
-}
-
-func TestMessagesEffortForModelWhitespaceAndCase(t *testing.T) {
-	models := []proto.ProviderModel{
-		{ID: "acme/off-list", Efforts: []string{" Low ", " High "}, AllEfforts: []string{" Off ", " Low "}},
-		{ID: "acme/none-list", Efforts: []string{" High "}, AllEfforts: []string{" NONE ", " HIGH "}},
-		{ID: "acme/low-only", Efforts: []string{" Low ", " High "}},
-	}
-	for _, tc := range []struct {
-		name, model, effort, want string
-	}{
-		{"whitespace-only effort returns empty", "acme/off-list", "   ", ""},
-		{"mixed-case Off in AllEfforts preserves off", "acme/off-list", " Off ", "Off"},
-		{"mixed-case NONE in AllEfforts preserves off", "acme/none-list", " OFF ", "OFF"},
-		{"non-off catalog degrades whitespace off to low", "acme/low-only", " off ", "low"},
-		{"trimmed explicit high matches folded catalog", "acme/low-only", " HIGH ", "HIGH"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := ai.MessagesEffortForModel(models, tc.model, tc.effort); got != tc.want {
-				t.Fatalf("ai.MessagesEffortForModel(%q, %q) = %q, want %q", tc.model, tc.effort, got, tc.want)
 			}
 		})
 	}

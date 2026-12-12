@@ -27,6 +27,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
+import persona.core.moduleapi.SecondaryAction
+import persona.core.moduleapi.SecondaryAction.*
+import persona.core.moduleapi.SecondaryPlacementRegion
+import persona.core.moduleapi.rememberSecondaryPlacement
 import persona.core.contracts.Interaction
 import persona.core.contracts.Machine
 import persona.core.contracts.Session
@@ -339,6 +343,7 @@ private fun WorkspaceBoardActivePane(
         }
     }
 
+    val placement = rememberSecondaryPlacement(SecondaryPlacementRegion.AgentsBoard)
     JPage(
         title = stringResource(R.string.agents_workspace_board_title),
         onBack = onBack,
@@ -372,7 +377,7 @@ private fun WorkspaceBoardActivePane(
                             ),
                         )
                     }
-                    if (bulkAllowed && !selecting) {
+                    if (bulkAllowed && !selecting && placement.shown(BoardSelect)) {
                         add(
                             JAction(
                                 label = stringResource(R.string.agents_workspace_board_select_cards),
@@ -451,7 +456,7 @@ private fun WorkspaceBoardActivePane(
                 onSelectMachine = { selectedMachineId = it },
                 archived = archived,
                 onToggleArchived = { archived = !archived },
-                showBulkEntry = bulkAllowed && !selecting,
+                showBulkEntry = bulkAllowed && !selecting && placement.pinned(BoardSelect),
                 bulkEntryEnabled = !uiState.busy && visibleCardIds.isNotEmpty(),
                 onStartBulk = {
                     selectedIds = emptySet()
@@ -895,8 +900,13 @@ private fun WorkspaceBoardOverlays(
     onOpenAgent: (SessionKey) -> Unit,
     onOpenNewAgent: (WorkspaceBoardCard) -> Unit,
 ) {
+    val placement = rememberSecondaryPlacement(SecondaryPlacementRegion.AgentsBoard)
     val detailCard = detailCardId?.let { id -> board.cards.firstOrNull { it.id == id } }
     if (detailCard != null) {
+        val pinned = if (uiState.readonly || uiState.busy) emptyList() else placement.menu(
+            workspaceCardActions(board, detailCard, onDismissDetail, onEditName, onSubmitMutation)
+                .filter { (action, _) -> action != null && placement.pinned(action) },
+        )
         WorkspaceCardDetailSheet(
             card = detailCard,
             columnTitle = board.columns.firstOrNull { it.id == detailCard.columnId }?.title.orEmpty(),
@@ -911,128 +921,20 @@ private fun WorkspaceBoardOverlays(
             onOpenAgent = onOpenAgent,
             onOpenNewAgent = onOpenNewAgent,
             onOpenMenu = { onOpenCardMenu(detailCard) },
+            pinnedActions = pinned,
         )
     }
 
     menuCard?.let { card ->
-        val peers = columnBoardCards(board, card.columnId, archived = card.archived).filter { it.pinned == card.pinned }
-        val pos = peers.indexOfFirst { it.id == card.id }
-        val actions = buildList {
-            add(
-                JAction(
-                    label = stringResource(R.string.agents_workspace_board_rename_card),
-                    icon = PersonaIcons.edit,
-                    onClick = {
-                        onDismissCardMenu()
-                        onEditName(BoardNameEdit.RenameCard(card))
-                    },
-                ),
-            )
-            add(
-                JAction(
-                    label = stringResource(
-                        if (card.pinned) R.string.agents_workspace_board_unpin else R.string.agents_workspace_board_pin,
-                    ),
-                    icon = PersonaIcons.pin,
-                    onClick = {
-                        onDismissCardMenu()
-                        onSubmitMutation(
-                            WorkspaceBoardMutation(
-                                revision = board.revision,
-                                action = WorkspaceBoardAction.UPDATE_CARD,
-                                id = card.id,
-                                pinned = !card.pinned,
-                            ),
-                        ) {}
-                    },
-                ),
-            )
-            add(
-                JAction(
-                    label = stringResource(R.string.agents_workspace_board_move_up),
-                    icon = PersonaIcons.queueUp,
-                    enabled = pos > 0,
-                    onClick = {
-                        onDismissCardMenu()
-                        onSubmitMutation(
-                            WorkspaceBoardMutation(
-                                revision = board.revision,
-                                action = WorkspaceBoardAction.MOVE_CARD,
-                                id = card.id,
-                                columnId = card.columnId,
-                                beforeId = peers.getOrNull(pos - 1)?.id,
-                            ),
-                        ) {}
-                    },
-                ),
-            )
-            add(
-                JAction(
-                    label = stringResource(R.string.agents_workspace_board_move_down),
-                    icon = PersonaIcons.queueDown,
-                    enabled = pos in 0 until peers.lastIndex,
-                    onClick = {
-                        onDismissCardMenu()
-                        onSubmitMutation(
-                            WorkspaceBoardMutation(
-                                revision = board.revision,
-                                action = WorkspaceBoardAction.MOVE_CARD,
-                                id = card.id,
-                                columnId = card.columnId,
-                                beforeId = peers.getOrNull(pos + 2)?.id,
-                            ),
-                        ) {}
-                    },
-                ),
-            )
-            board.columns.filter { it.id != card.columnId }.forEach { target ->
-                add(
-                    JAction(
-                        label = stringResource(R.string.agents_workspace_board_move_to, target.title),
-                        icon = PersonaIcons.space,
-                        onClick = {
-                            onDismissCardMenu()
-                            onSubmitMutation(
-                                WorkspaceBoardMutation(
-                                    revision = board.revision,
-                                    action = WorkspaceBoardAction.MOVE_CARD,
-                                    id = card.id,
-                                    columnId = target.id,
-                                ),
-                            ) {}
-                        },
-                    ),
-                )
-            }
-            add(
-                JAction(
-                    label = stringResource(
-                        if (card.archived) R.string.agents_workspace_board_restore_card
-                        else R.string.agents_workspace_board_archive_card,
-                    ),
-                    icon = if (card.archived) PersonaIcons.undo else PersonaIcons.archive,
-                    separatorBefore = true,
-                    onClick = {
-                        onDismissCardMenu()
-                        onSubmitMutation(
-                            WorkspaceBoardMutation(
-                                revision = board.revision,
-                                action = WorkspaceBoardAction.UPDATE_CARD,
-                                id = card.id,
-                                archived = !card.archived,
-                            ),
-                        ) {}
-                    },
-                ),
-            )
-        }
-        JActionSheet(actions = actions, onDismiss = onDismissCardMenu, title = card.title)
+        val actions = workspaceCardActions(board, card, onDismissCardMenu, onEditName, onSubmitMutation)
+        val menu = placement.menu(actions.filter { (action, _) -> action == null || placement.more(action) })
+        if (menu.isNotEmpty()) JActionSheet(actions = menu, onDismiss = onDismissCardMenu, title = card.title)
     }
 
     menuColumn?.let { col ->
         val pos = board.columns.indexOfFirst { it.id == col.id }
-        val actions = listOf(
-            JAction(
+        val actions = placement.menu(listOf(
+            BoardRename to JAction(
                 label = stringResource(R.string.agents_workspace_board_rename_column),
                 icon = PersonaIcons.edit,
                 onClick = {
@@ -1040,7 +942,7 @@ private fun WorkspaceBoardOverlays(
                     onEditName(BoardNameEdit.RenameColumn(col))
                 },
             ),
-            JAction(
+            BoardReorder to JAction(
                 label = stringResource(R.string.agents_workspace_board_move_left),
                 icon = PersonaIcons.back,
                 enabled = pos > 0,
@@ -1056,7 +958,7 @@ private fun WorkspaceBoardOverlays(
                     ) {}
                 },
             ),
-            JAction(
+            BoardReorder to JAction(
                 label = stringResource(R.string.agents_workspace_board_move_right),
                 icon = PersonaIcons.forward,
                 enabled = pos in 0 until board.columns.lastIndex,
@@ -1072,7 +974,7 @@ private fun WorkspaceBoardOverlays(
                     ) {}
                 },
             ),
-            JAction(
+            null to JAction(
                 label = stringResource(R.string.agents_workspace_board_delete_column),
                 icon = PersonaIcons.delete,
                 destructive = true,
@@ -1083,7 +985,7 @@ private fun WorkspaceBoardOverlays(
                     onDeleteColumn(col)
                 },
             ),
-        )
+        ))
         JActionSheet(actions = actions, onDismiss = onDismissColumnMenu, title = col.title)
     }
 
@@ -1170,6 +1072,127 @@ private fun WorkspaceBoardOverlays(
                 onDismissActivity()
                 onOpenDetail(cardId)
             },
+        )
+    }
+}
+
+@Composable
+private fun workspaceCardActions(
+    board: WorkspaceBoardState,
+    card: WorkspaceBoardCard,
+    onDismissCardMenu: () -> Unit,
+    onEditName: (BoardNameEdit?) -> Unit,
+    onSubmitMutation: (WorkspaceBoardMutation, () -> Unit) -> Unit,
+): List<Pair<SecondaryAction?, JAction>> {
+    val peers = columnBoardCards(board, card.columnId, archived = card.archived).filter { it.pinned == card.pinned }
+    val pos = peers.indexOfFirst { it.id == card.id }
+    return buildList {
+        add(
+            BoardRename to JAction(
+                label = stringResource(R.string.agents_workspace_board_rename_card),
+                icon = PersonaIcons.edit,
+                onClick = {
+                    onDismissCardMenu()
+                    onEditName(BoardNameEdit.RenameCard(card))
+                },
+            ),
+        )
+        add(
+            BoardPin to JAction(
+                label = stringResource(
+                    if (card.pinned) R.string.agents_workspace_board_unpin else R.string.agents_workspace_board_pin,
+                ),
+                icon = PersonaIcons.pin,
+                onClick = {
+                    onDismissCardMenu()
+                    onSubmitMutation(
+                        WorkspaceBoardMutation(
+                            revision = board.revision,
+                            action = WorkspaceBoardAction.UPDATE_CARD,
+                            id = card.id,
+                            pinned = !card.pinned,
+                        ),
+                    ) {}
+                },
+            ),
+        )
+        add(
+            BoardReorder to JAction(
+                label = stringResource(R.string.agents_workspace_board_move_up),
+                icon = PersonaIcons.queueUp,
+                enabled = pos > 0,
+                onClick = {
+                    onDismissCardMenu()
+                    onSubmitMutation(
+                        WorkspaceBoardMutation(
+                            revision = board.revision,
+                            action = WorkspaceBoardAction.MOVE_CARD,
+                            id = card.id,
+                            columnId = card.columnId,
+                            beforeId = peers.getOrNull(pos - 1)?.id,
+                        ),
+                    ) {}
+                },
+            ),
+        )
+        add(
+            BoardReorder to JAction(
+                label = stringResource(R.string.agents_workspace_board_move_down),
+                icon = PersonaIcons.queueDown,
+                enabled = pos in 0 until peers.lastIndex,
+                onClick = {
+                    onDismissCardMenu()
+                    onSubmitMutation(
+                        WorkspaceBoardMutation(
+                            revision = board.revision,
+                            action = WorkspaceBoardAction.MOVE_CARD,
+                            id = card.id,
+                            columnId = card.columnId,
+                            beforeId = peers.getOrNull(pos + 2)?.id,
+                        ),
+                    ) {}
+                },
+            ),
+        )
+        board.columns.filter { it.id != card.columnId }.forEach { target ->
+            add(
+                BoardMove to JAction(
+                    label = stringResource(R.string.agents_workspace_board_move_to, target.title),
+                    icon = PersonaIcons.space,
+                    onClick = {
+                        onDismissCardMenu()
+                        onSubmitMutation(
+                            WorkspaceBoardMutation(
+                                revision = board.revision,
+                                action = WorkspaceBoardAction.MOVE_CARD,
+                                id = card.id,
+                                columnId = target.id,
+                            ),
+                        ) {}
+                    },
+                ),
+            )
+        }
+        add(
+            null to JAction(
+                label = stringResource(
+                    if (card.archived) R.string.agents_workspace_board_restore_card
+                    else R.string.agents_workspace_board_archive_card,
+                ),
+                icon = if (card.archived) PersonaIcons.undo else PersonaIcons.archive,
+                separatorBefore = true,
+                onClick = {
+                    onDismissCardMenu()
+                    onSubmitMutation(
+                        WorkspaceBoardMutation(
+                            revision = board.revision,
+                            action = WorkspaceBoardAction.UPDATE_CARD,
+                            id = card.id,
+                            archived = !card.archived,
+                        ),
+                    ) {}
+                },
+            ),
         )
     }
 }

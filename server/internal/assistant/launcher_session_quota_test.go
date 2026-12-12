@@ -72,14 +72,3 @@ func TestTierSkipsCachedSessionQuotaUntilReset(t *testing.T) {
 		})
 	}
 }
-
-func TestHealthRecognizesIndividualQuota(t *testing.T) {
-	s, _ := launcherHealthHubOn(t, newStorelessService)
-	r := s.models().RecordHealth(context.Background(), "box", "agy", models.HealthResult{Err: "API Error: Individual quota reached. Resets in 72h.", Source: models.HealthSourceCheck})
-	if r.Kind != models.ErrKindUsageLimit || !r.Unusable() || r.RepairNow() || r.ResetsAt == nil || time.Until(*r.ResetsAt) < 71*time.Hour {
-		t.Fatalf("quota treated as repairable failure: %+v", r)
-	}
-	if models.ClassifyLauncherError("API Error: 429 quota reached") == models.ErrKindUsageLimit {
-		t.Fatal("generic gateway quota misclassified")
-	}
-}

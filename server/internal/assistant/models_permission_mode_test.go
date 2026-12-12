@@ -475,13 +475,3 @@ func TestAgyUnavailableAutoModeDegradesAndHidesOption(t *testing.T) {
 		t.Fatalf("implicit default degraded session = %+v, want permission_mode=%q", sess, proto.ModeBypass)
 	}
 }
-
-func TestTraexHeadlessProfilePermission(t *testing.T) {
-	s, _ := routineTierFixture(t)
-	p := models.ModelProfile{ID: "sample", Name: "Sample", Purposes: map[string]ModelBinding{
-		"assistant": {Provider: "launcher.traex", PermissionMode: "plan"},
-	}}
-	if err := s.models().CheckModelProfileForSave(t.Context(), &p, nil); err != nil {
-		t.Fatal(err)
-	}
-}

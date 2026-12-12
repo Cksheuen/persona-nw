@@ -2,7 +2,7 @@
 // a chart's marks go to their new place, a new row fades in, a bar's fill moves. Nothing moves the first time something
 // is drawn, and nothing at all with reduced motion; at rest what is shown is exactly the value. Every duration here is
 // the one place it is set (the CSS that goes with one names it).
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { EASE } from "./atoms";
 import { prefersReducedMotion } from "./stream/motion";
 
@@ -276,6 +276,36 @@ export function useArrivals(keys: string[], ms = ENTER_MS): ReadonlySet<string> 
 }
 
 const NONE: ReadonlySet<string> = new Set();
+
+/**
+ * Rows held still glide to their new places once let go (the sidebar's Persona chats, `use-held-persona-chats.ts`):
+ * while `held`, where each row under `root` (`data-row-key`) is drawn is noted, relative to `root` so a scroll changes
+ * nothing; released, each one the new order moved slides from there to its place over MOVE_MS, transforms only. A row
+ * that was not there just appears. Nothing moves with reduced motion or without Web Animations.
+ */
+export function useReorderGlide(root: RefObject<HTMLElement | null>, held: boolean): void {
+  const before = useRef<Map<string, number> | null>(null);
+  useLayoutEffect(() => {
+    const el = root.current;
+    if (!el || (!held && !before.current)) return;
+    const rows = [...el.querySelectorAll<HTMLElement>("[data-row-key]")];
+    const top = el.getBoundingClientRect().top;
+    const places = new Map(rows.map((row): [string, number] => [row.dataset.rowKey ?? "", row.getBoundingClientRect().top - top]));
+    if (held) {
+      before.current = places;
+      return;
+    }
+    const was = before.current!;
+    before.current = null;
+    if (reducedMotion()) return;
+    for (const row of rows) {
+      const from = was.get(row.dataset.rowKey ?? "");
+      const dy = from === undefined ? 0 : from - (places.get(row.dataset.rowKey ?? "") ?? from);
+      if (Math.abs(dy) < 1 || typeof row.animate !== "function") continue;
+      row.animate([{ transform: `translateY(${dy}px)` }, { transform: "translateY(0)" }], { duration: MOVE_MS, easing: EASE });
+    }
+  });
+}
 
 /** A thing that just came in or changed: it fades in (opacity only, nothing moves). */
 export const fadeInStyle = (ms = ENTER_MS): React.CSSProperties => ({ animation: `fade-in ${ms}ms ${EASE} both` });

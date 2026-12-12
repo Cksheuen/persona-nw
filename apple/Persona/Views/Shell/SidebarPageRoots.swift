@@ -161,6 +161,7 @@ extension SidebarPageRoot {
 /// (`AgentsDestinations`, whose list of values this follows).
 struct SidebarAgentsRootPage: View {
     let value: AnyHashable
+    @Binding var path: NavigationPath
 
     var body: some View {
         switch value.base {
@@ -170,6 +171,7 @@ struct SidebarAgentsRootPage: View {
         case let r as MachineListRoute: MachinesView(initialSection: r.section)
         case let r as TerminalsRoute: TerminalsView(only: r.machine)
         case let r as HomeTerminalRoute: HomeTerminalView(initialMachine: r.machine, initialTerminal: r.terminal)
+        case is ArchivedAgentsRoute: ArchivedAgentsView(deps: .shared) { path.append($0) }
         case let r as MachineDetailRoute: MachineDetailView(ref: r.ref)
         case let r as MachineUsageMapRoute: UsageMapView(route: r)
         case is PersonalAgentsRoute: PersonalAgentListView()

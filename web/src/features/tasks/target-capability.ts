@@ -1,6 +1,6 @@
 import { ApiError } from "../../lib/api";
 import type { ManagerList } from "../../lib/managers";
-import { isTaskManagerOfflineError, isTasksContractsUnavailableError } from "./api";
+import { isTaskManagerOfflineError, isTasksContractsUnavailableError } from "./errors";
 
 export type TargetTasksCapability =
   | { status: "supported"; manager: string; canWrite: boolean }

@@ -278,4 +278,36 @@ describe("public-review viewer controller", () => {
     expect(ctrl.state.activeSection).toBe("sec-2");
     expect(ctrl.state.activeHighlightCommentId).toBe("c-q1");
   });
+  it("saves a name typed beside the first comment, then posts the comment, with no prompt", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(200, {
+        status: "active",
+        requires_passcode: false,
+        unlocked: true,
+        review: { id: "r1", title: "Doc", markdown: "# Doc", locked: false, expires_at: null, created_at: "2026-12-11T00:00:00Z", assets: [] },
+        comments: [{ id: "c0", parent_id: null, section_key: "sec-1", author_name: "Ann", body: "Earlier", is_mine: false, created_at: "2026-12-11T01:00:00Z" }],
+        viewer: { display_name: "", has_name: false },
+      }))
+      .mockResolvedValueOnce(jsonResponse(200, { viewer: { display_name: "Dee", has_name: true } }))
+      .mockResolvedValueOnce(jsonResponse(201, {
+        comment: { id: "c1", parent_id: null, section_key: "sec-1", author_name: "Dee", body: "Looks good", is_mine: true, created_at: "2026-12-11T02:00:00Z" },
+        viewer: { display_name: "Dee", has_name: true },
+      }));
+    vi.stubGlobal("fetch", fetchMock);
+    const ctrl = new ReviewViewerController("tok12345678901234567890", () => {});
+    await ctrl.load();
+    // the page opens on every comment, not on the first one's paragraph
+    expect(ctrl.state.activeSection).toBeNull();
+
+    ctrl.setDraftBody(null, "Looks good");
+    const ok = await ctrl.submitComment("sec-1", "Looks good", null, "  Dee ");
+    expect(ok).toBe(true);
+    expect(ctrl.state.nicknamePrompt.open).toBe(false);
+    expect(ctrl.state.viewer.display_name).toBe("Dee");
+    expect(ctrl.state.comments.map((c) => c.id)).toEqual(["c0", "c1"]);
+    expect(ctrl.state.draftCommentBody).toBe("");
+    expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual({ display_name: "Dee" });
+    expect(JSON.parse(String(fetchMock.mock.calls[2][1]?.body))).toMatchObject({ section_key: "sec-1", body: "Looks good", display_name: "Dee" });
+  });
 });

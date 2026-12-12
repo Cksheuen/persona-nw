@@ -1,0 +1,54 @@
+{
+  "cases": [
+    {
+      "name": "entry_presentation",
+      "input": {
+        "recommendation": {
+          "digest": "entry-presentation",
+          "baseline": [{
+            "scope": "web:regular",
+            "region_id": "core/composer.actions",
+            "variant": "dense",
+            "entries": [
+              {"id": "core/composer.meter", "slot": "bottom-bar", "variant": "bar"},
+              {"id": "core/composer.tools"}
+            ]
+          }],
+          "entry_choices": [
+            {
+              "scope": "web:regular", "region_id": "core/composer.actions", "id": "core/composer.meter",
+              "slots": ["in-composer", "bottom-bar"], "variants": ["bar", "ring"], "visibilities": ["pinned", "more", "hidden"]
+            },
+            {"scope": "web:regular", "region_id": "core/composer.actions", "id": "core/composer.tools", "variants": []}
+          ]
+        },
+        "patch": {
+          "owner": {"kind": "hub_public", "hub_scope": "example-hub", "manager_id": "layout-manager"},
+          "revision": "layout-a",
+          "operations": [
+            {
+              "op": "set_slot",
+              "target": {"scope": "web:regular", "region_id": "core/composer.actions", "id": "core/composer.meter"},
+              "slot": "in-composer"
+            },
+            {
+              "op": "set_entry_variant",
+              "target": {"scope": "web:regular", "region_id": "core/composer.actions", "id": "core/composer.meter"},
+              "variant": "ring"
+            },
+            {
+              "op": "clear_override",
+              "target": {"scope": "web:regular", "region_id": "core/composer.actions", "id": "core/composer.tools"},
+              "leaf": "slot"
+            },
+            {
+              "op": "clear_override",
+              "target": {"scope": "web:regular", "region_id": "core/composer.actions", "id": "core/composer.tools"},
+              "leaf": "entry_variant"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

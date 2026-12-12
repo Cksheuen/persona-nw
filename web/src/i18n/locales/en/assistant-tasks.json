@@ -81,6 +81,7 @@
   "plan_waiting": "Waiting for your Start",
   "progress_steps": "Step {value}/{total}",
   "progress_subtasks": "Subtasks {value}/{total}",
+  "progress_done": "{value}/{total} done",
   "tray_not_started": "Not started · {count}",
   "progress_stopped": "Stopped, not done yet",
   "progress_stopped_reason": "Stopped, not done yet · {reason}",

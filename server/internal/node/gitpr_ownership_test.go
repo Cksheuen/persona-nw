@@ -115,6 +115,7 @@ func TestExplicitDeliveryURLDoesNotReadCheckout(t *testing.T) {
 		want                             bool
 	}{
 		{"fork from non repository", "contributor", "https://github.com/acme/web/pull/42", "abc", "", true},
+		{"mixed case owner and repository", "contributor", "https://github.com/Acme/Web/pull/42", "abc", "", true},
 		{"different author", "other", "https://github.com/acme/web/pull/42", "abc", "", false},
 		{"different review", "contributor", "https://github.com/acme/web/pull/43", "abc", "", false},
 		{"missing head", "contributor", "https://github.com/acme/web/pull/42", "", "", false},

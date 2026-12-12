@@ -40,7 +40,7 @@ The user's decision: extensions, connectors and chat bots all belong to the **ma
 
 **What the hub does**:
 
-- Forwards these routes **to the manager as-is**: it runs each HTTP exchange on a stream over `/api/v1/bus/relay` (`extensions.accept`), so SSE and WebSocket are still streams. A stream carries one request at a time and stays open for the next (HTTP keep-alive, `server/internal/hub/extensions_relays.go`), so only a request that finds no idle stream pays for a new one: `extensions.accept` and the manager's WebSocket, several round trips between the two machines. The hub keeps up to 4 idle streams per manager for 90 s and pings them every 15 s, closing one that does not answer. It closes them when the manager's bus connection ends or is replaced, and the next connection gets new ones. A WebSocket always gets a new stream and closes it when it ends; a request cut short (its client went away, its credential was revoked) closes its stream. Who is asking goes in `X-Persona-*` headers (device, role, whether it is the owner using the main token locally, admin UI session, language, address); any of these headers sent by the client are stripped, and the hub's credentials are not forwarded. Extension pages in the admin UI are forwarded only through the admin UI route group (with the admin session header).
+- Forwards these routes **to the manager as-is**: it runs each HTTP exchange on a stream over `/api/v1/bus/relay` (`extensions.accept`), so SSE and WebSocket are still streams. A stream carries one request at a time and stays open for the next (HTTP keep-alive, `server/internal/hub/extensions_relays.go`), so only a request that finds no idle stream pays for a new one: `extensions.accept` and the manager's WebSocket, several round trips between the two machines. The hub keeps up to 4 idle streams per manager for 90 s and pings them every 15 s, closing one that does not answer. It closes them when the manager's bus connection ends or is replaced, and the next connection gets new ones. A WebSocket always gets a new stream and closes it when it ends; a request cut short (its client went away, its credential was revoked) closes its stream. Who is asking goes in `X-Persona-*` headers (device, role, whether it is the owner using the main token locally, admin UI session, language, address); any of these headers sent by the client are stripped, and the hub's credentials are not forwarded: its query credentials `token` and `sig` are taken off the query (by the hub, and `token` again by the manager), so an extension's own query parameter must never be named either. Extension pages in the admin UI are forwarded only through the admin UI route group (with the admin session header).
 - When an extension token hits one of the hub's own routes, the hub asks the manager (`extensions.authorize`: the token's hash, the hub route pattern), and the manager says whose token it is and whether that scope is granted. The table is `extwire.RouteScopes` (`TestRouteScopes` still guards it).
 - Keeps the manager's last report (also stored under the hub's own key `hub.extensions_report`, used after a hub restart before the manager reports): the `features` in hello, `computer` / `browser` in the machine list, screen ports. It forwards by the extensions' API prefixes, and for sends that declare receipts, the hub still records the receipts.
 - What its own features need, it asks through `extensions.hub_call`: GitHub sign-in (avatar tiers) and the manager's `persona_settings` (mailboxes, each source's own triage rules). The node's MCP tools (`mcp.tools` / `mcp.call`), the extension wording on gate command cards, and `assistant.lark` belong to the manager (`docs/server/machines.md` ("Who handles computer events")): the assistant's `fleet_tools.go` asks the extensions directly in the same process (`extmgr`'s `AgentTools`, `CallTool`, `AssistantSummary`, `AssistantLark`, in the same order as before), bypassing the hub; if the caller stops waiting (the node cancels the call), the card it was waiting on is withdrawn too. Model config belongs to the assistant (`docs/assistant/model-config.md`). What it needs from extensions (providers, the voice extension's model, extensions that need a triage model, quota plugins: `app.call plugins.*`) and what extensions need from it (`models.usable`, `models.launcher_http`, `models.launchers`) are asked directly inside the manager's process, bypassing the hub (`extmgr/models_link.go`, `launcherquota.go`).
@@ -134,7 +134,7 @@ What an extension contributes where is written in the manifest's `contributes`: 
 | `mcp_servers` (version 1) | `mcp.` | `id` (`a-z0-9_-`, cannot be `persona` or the legacy server name), `title?` (≤ 40 characters, for the contribution switch), `command`, `env?`, `args?`, `requires?`, `allow?`, `deny?` | Declarative is enough; the command is installed on the computer that runs the assistant | One more MCP server for the Claude assistant (tool names `mcp__<id>__*`), see "MCP servers" below |
 | `mcp_tools` (version 1) | `mcp_tools.` | `id` (the tool's name, prefix rule), `description`, `input_schema`, `access` (`read`/`write`), `sensitivity?` (`normal`/`outward`/`high`), `agents?` | Process speaks the protocol | Assistant tools; see "Assistant tools (`mcp_tools`, #13401)" |
 | `prompt_sections` (version 1) | `prompt_sections.` | `id`, `files` (language → an `.md` file in the package; `zh-Hans` or `en` at least; each UTF-8 and at most 6 KB), `tools?` (names of this extension's `mcp_tools`); at most 3 sections | Declarative is enough; the files exist in the package and pass the install checks | Sections rendered into the main assistant directory's `CLAUDE.md` / `AGENTS.md` in the owner's language; see "Assistant prompt sections (`prompt_sections`, #13401)" |
-| `ui` (version 15) | `ui.` | `id`, `title`, `placement` (slot, see "UI slots": `extension_page` (old name `plugin_page`) / `launcher_section` / `nav_page` / `overview_card` / `capsule_card` / `machine_section` / `inbox_item` / `widget`), `hosts?` (only for `launcher_section`: gateway host names, may start with `*.`; omitted means any launcher, the extension decides), `icon?` and `icon_color?` (only `nav_page`), `opens?` (only `overview_card`, `capsule_card` and `widget`), `connector?` (only `inbox_item`, and required: the id of a connector contributed by the same extension), `group?` (only `nav_page`: `{"id", "title"}`, the sidebar group the page goes in, see "UI slots"), `families` / `refresh_minutes?` (only `widget`; `families` is required, see "System-level placements") | Process speaks the protocol; `launcher_section` needs permission `launcher_keys` | A page in the extension's details, a section on the launcher page, main navigation, overview, machine details, the details of an Inbox item, widgets and watch faces outside the App; see "Declarative UI", "UI slots", "System-level placements" below |
+| `ui` (version 17) | `ui.` | `id`, `title`, `placement` (slot, see "UI slots": `extension_page` (old name `plugin_page`) / `launcher_section` / `nav_page` / `overview_card` / `capsule_card` / `machine_section` / `inbox_item` / `widget`), `hosts?` (only for `launcher_section`: gateway host names, may start with `*.`; omitted means any launcher, the extension decides), `icon?` and `icon_color?` (only `nav_page`), `opens?` (only `overview_card`, `capsule_card` and `widget`), `connector?` (only `inbox_item`, and required: the id of a connector contributed by the same extension), `group?` (only `nav_page`: `{"id", "title"}`, the sidebar group the page goes in, see "UI slots"), `families` / `refresh_minutes?` (only `widget`; `families` is required, see "System-level placements") | Process speaks the protocol; `launcher_section` needs permission `launcher_keys` | A page in the extension's details, a section on the launcher page, main navigation, overview, machine details, the details of an Inbox item, widgets and watch faces outside the App; see "Declarative UI", "UI slots", "System-level placements" below |
 | `agent_sources` (version 1) | `agentsrc.` | `id` (`a-z0-9_-`, also the source segment of session ids `<id>:<sessionKey>`), `name`, `providers?` (`a-z0-9_`, e.g. `grok_bot`) | Process speaks the protocol, `on_startup` | Personal Agents on the Agents page (the hub has no sources of its own; all come from extensions), see "Personal Agent sources" below |
 | `channel` (version 1) | `channel.` | `id` (`^[a-z][a-z0-9_]{0,31}$`, cannot be 8 hex digits), `name`, `kind` (`im`), `connector?` (binding and status come from this connector of the same extension), `bind?` (`qr` / `code` / `fields`), `description?`, `capabilities` (receive images / files / voice, `format`, `max_text`, `asks`, `push`, `typing`, `progress`, `threads`) | Process speaks the protocol; `on_startup` when there is no `connector` | A channel for talking to Persona: the hub runs the shared pipeline (into the chat, tracking the turn, sending the answer back, questions), and the extension only talks to the IM; see [channels.md](channels.md) |
 | `events` (version 1) | `event.` | `id`, `subscribe` (a list of event names, see "Events") | Process speaks the protocol, `on_startup` | Only tells the extension what happened on the hub, see "Events" below |
@@ -690,7 +690,7 @@ To call the hub's HTTP API, an extension lists the scopes it uses in `permission
 | `todos.write` | Create and edit to-dos, attach chats to to-dos | `POST /api/v1/todos`, `PATCH /api/v1/todos/{id}`, a to-do's `agents/{mid}/{sid}` and `spaces/{mid}/{space…}` (`PUT` / `DELETE`), `POST /api/v1/todos/{id}/decisions` (outcome decisions only, see [todos.md](../assistant/todos.md) "API overview"), `PUT /api/v1/todos/{id}/repositories` and `PUT /api/v1/todos/{id}/repositories/{repo_id}/links` (replace repository associations and issue/PR links); creating and editing to-dos and adding decisions not with terminal control characters (see below); deleting to-dos, superseding decisions, completion checks and retries still require full access; none of a to-do it is not shown, nor a run or space it may not take onto one (404, see "Never shown to extensions") |
 | `bots.feishu.identity` | Read the paired Lark bot's public identity | `GET /api/v1/bots/feishu/identity`; the bot's name, app id and whether it can reply, never a secret (`docs/extensions/bots.md`, "Proxy replies handed off from a group") |
 | `bots.feishu.handoff` | Hand a group question to the Lark bot | `POST /api/v1/bots/feishu/handoffs`; the bot replies in the group. Granted by name only: it makes the bot write where other people read, and can interrupt the owner (`docs/extensions/bots.md`) |
-| `decisions.raise` | Ask the owner for a decision | `POST /api/v1/decisions`, `GET /api/v1/decisions/{id}`, `POST /api/v1/decisions/{id}/withdraw`; raise a rich pending Needs-you decision, poll only the caller's own answer and withdraw it ([todos.md](../assistant/todos.md) "Decisions raised outside a supervisor"). It does not open any owner answer route and is never included in legacy every-scope access |
+| `decisions.raise` | Ask the owner for a decision, including a private Bot confirmation before creating a to-do | `POST /api/v1/decisions`, `GET /api/v1/decisions/{id}`, `POST /api/v1/decisions/{id}/withdraw`; raise a rich pending Needs-you decision, poll only the caller's own answer and withdraw it ([todos.md](../assistant/todos.md) "Decisions raised outside a supervisor"). It does not open any owner answer route and is never included in legacy every-scope access |
 | `assistant.read` | Read your Persona chats (your messages and its replies) and resolve conversation places | No HTTP route: the `assistant.conversations` / `assistant.messages` / `assistant.session_places` RPCs (see "Assistant conversations"). `assistant.ask` does not include it |
 | `spaces` (#14574) | Manage domain-space metadata and SPACE.md, and list a space's chats (title and latest message) | List and create tracks, change a track and its `SPACE.md`, list a space's open conversations (`GET /api/v1/assistant/tracks/{slug}/conversations`, #15991: 404 for a space hidden from extensions, and each conversation the extension's information policy hides left out), read or change a visible conversation's categories, and read the latest words of one such open conversation or send the owner's message to it (`GET`/`POST /api/v1/assistant/tracks/{slug}/conversations/{id}/messages`, the same 404s); no custom-kind writes. Explicit by name only, never included in the legacy every-scope grant. Other conversation reads and starts still require `assistant.ask`; sensitive tracks remain hidden by their existing policy. |
 | `assistant.entries.read` | Read unified ledger entries and the calling memory extension's delivery ids | `assistant.entries.list` and `assistant.memory_deliveries.list` RPCs, and `GET /api/v1/assistant/entries`; see "Unified entries ledger" and "Memory delivery journal" |
@@ -800,7 +800,7 @@ so the extension does not need to read the hub's or the manager's data directory
 | `kb.read_recording_audio` | `{id,from_seconds?,max_bytes?}` | `{id,format,sample_rate,channels,from_seconds,data,bytes,held,next_from_seconds?}`: `data` is base64 of one contiguous PCM16 little-endian mono run at 16 kHz, `held` lists the stored spans | `kb.read_recording_audio` |
 | `kb.regenerate_recap` | `{id}` | `{id,state:"pending"}`: asks the existing asynchronous round to regenerate a day recording's recap or a meeting's minutes | `kb.regenerate_recap` |
 | `kb.import_checkpoint` | `{}` | `{state,approval,read,written}`: the progress of the one chat import `kb.import_provider` binds to this installation ([knowledge.md](../assistant/knowledge.md) "Reading a selected import from an extension"); `permission_denied` for any other installation or without a host-held approved plan. Since K2 (#16266) the projection is the core consent slice, so it answers with the knowledge-history module compiled out or switched off for an import the host still holds | `kb.import_status` |
-| `kb.sent_markers` | `{day,approval,after?}` | `{markers:[{n,sent_by,recalled_at?}],next_after?}`: up to 100 marked line numbers of that chat's day, with no message text; while the driver is the in-tree module it also requires that module's importer seam (K3–K5 move the driver to an installed provider) | `kb.import_status` and `sent.read` |
+| `kb.sent_markers` | `{day,approval,after?}` | `{markers:[{n,sent_by,recalled_at?,authored?,tone_card?,tone_card_version?}],next_after?}`: up to 100 marked line numbers of that chat's day, with no message text; while the driver is the in-tree module it also requires that module's importer seam (K3–K5 move the driver to an installed provider) | `kb.import_status` and `sent.read` |
 
 The params, answers, error codes and events are described in `schema/extension/kb.schema.json`; the Go SDK has them as `ext.Hub`'s `KBList`, `KBRecent`, `KBGet`, `KBDay`, `KBSearch`, `KBUpdate`, `KBPutRecording`, `KBPutDoc`, `KBPutSpeakerTurns`, `KBReadRecordingAudio`, `KBRegenerateRecap`, `KBOwner`, `KBImportCheckpoint` and `KBSentMarkers`.
 
@@ -816,19 +816,23 @@ Internal methods such as `kb.forget`, `kb.context`, `kb.posts_*`, `kb.extension_
 `since` / `until` are RFC 3339 times (an entity's update time: a chat's last message, a document's, meeting's or event's time, a recording's start). `kb.recent` defaults to chats, docs, meetings, events and recordings,
 50 a page, at most 200; list entries for chats carry `source` (lark, mail, wechat, github…), so one pass covers every source; read a chat's text with `kb.day` and the rest with `kb.get`.
 
-**Messages sent as the user** (#2814): declare `{"permissions":{"hub":["kb.read","sent.read"]}}` to distinguish matching assistant sends from other archive lines. `sent.read` is shown during install and permission upgrades in the user's language. It adds no ledger-list endpoint and does not grant archive access by itself; the legacy full `hub_api` grant includes it. The extension manager checks the actual grant and forwards the privileged read as internal `kb.extension_day`, which extensions cannot invoke directly.
+**Messages sent as the user** (#2814, #28305): declare `{"permissions":{"hub":["kb.read","sent.read"]}}` to tell the lines a model wrote and Persona sent from the owner's own account from other archive lines. `sent.read` is shown during install and permission upgrades in the user's language. It adds no ledger-list endpoint and does not grant archive access by itself; the legacy full `hub_api` grant includes it. The extension manager checks the actual grant and forwards the privileged read as internal `kb.extension_day`, which extensions cannot invoke directly.
 
 Every `kb.day` response includes `sent_origin`:
 
-- `available`: ledger matching completed. Only matched lines have `sent_by: "assistant"` and `sent_ledger_id`; a matched recalled send also has `recalled_at` (RFC 3339). Recall does not turn archived assistant words into the user's words.
+- `available`: ledger matching completed. Only lines matched to a row a model wrote have `sent_by: "assistant"`, `sent_ledger_id` and `authored` (`model`, or `model_edited` when the owner changed the model's text before it went out), and `tone_card` when the row names the tone card it was written with, with `tone_card_version` when the row knows that card's version; a matched recalled send also has `recalled_at` (RFC 3339). Recall does not turn archived assistant words into the user's words. `kb.sent_markers` gives each marker the same `authored`, `tone_card` and `tone_card_version`.
 - `missing_scope`: `kb.read` was granted but `sent.read` was not. All per-line origin fields are absent.
 - `unavailable`: this service cannot provide the marks, including an older assistant during a rolling upgrade (before #16266 also a manager without the history import module, then called knowledge-ui; the marks are the core's now). Older hosts may omit `sent_origin`; treat that absence as unavailable too. A database or archive read error fails the call instead of pretending that matching found nothing.
 
 Matching is deliberately conservative. New live archive ingestion retains a receipt binding the provider's message ID, original time and owner flag to the rendered speaker/body hash. It resolves that receipt only when both the receipt and archive line are unique at that minute. Matching first uses an exact provider reference within the connector; GitHub's comment/review resource types remain distinct. Generic connectors also need an exact destination. Without a reference on one side, fallback requires the connector, an exact chat destination, the owner's archive speaker, the entire normalized text, and a timestamp within two minutes of the archived minute (ledger time in `[minute - 2m, minute + 3m)`). Normalization removes whitespace like echo matching, but keeps case and punctuation and never accepts a truncated prefix. Destination fields recognized as scalar source IDs are `chat`, `thread`, `channel`, `conversation`, `recipient`, `to` and `ref`; display names, subjects and recipient arrays are insufficient.
 
-A ledger row marks at most one archive line. Multiple possible lines or ledger rows are left unmarked; an already matched line remains an ambiguity candidate for other ledger records. Adjacent days participate in ambiguity checks, so a send near midnight cannot mark a line on both pages. Day boundaries use the archive's stored time zone, including daylight-saving changes; repeated wall-clock minutes need an original receipt timestamp. The manager queries the ledger once per connector/day with the two-minute boundary allowance using its `(connector, at)` index, then matches in memory.
+**Lark** (#28305) keeps its sends under three connector ids (`larkcli` for lark-cli's sends, `lark` for the gateway's archive and the node's gate rows, `larksync` for the open-platform sync's archive) and two id spaces (the gateway's own chat and message ids, the open platform's `oc_` chats and `om_` messages). A Lark chat's day reads the rows of all three (`server/internal/assistant/larkfamily`, which the owner-style samples share). Its destinations are its own source id and the source ids of the chats `chats/.crosswalk.json` pairs it with (the same chat archived in the other id space, `CrosswalkPeers`); a row's destination may name the chat as a thread (`larkcli:chat:<oc_…>`, `chat:<feed>`, `chat:<account>:<feed>`). A message id alone marks a line of a chat whose source is Lark's, and an archive line's id and a row's id of different spaces do not keep the text fallback from matching. A chat with no crosswalk pair is matched only by its own id space: a lark-cli send archived only by the gateway, unpaired, stays unmarked. A crosswalk that cannot be read fails the call, like the ledger.
 
-**An unmarked line is not proof of human authorship.** Older archives and history imports have no receipt hashes; identical text, missing IDs or targets, changed rendering, truncated ledger text, clock differences beyond the window, retained text after ledger expiry (90 days by default), and unrecorded sends can all miss. The built-in mail archive uses IMAP UIDs and formatted bodies, which do not reliably map to ledger Message-IDs and recipient targets. GitHub's legacy flattened chat IDs are not used to guess a destination; new receipts can match its exact typed references. Curation must treat unavailable and unmarked provenance as unknown where learning a false user preference would matter. Option 1 supplies the provenance needed alongside the text; a more general read-only ledger API remains future work.
+**Who wrote it** (#28305): every row in reach takes part in the matching, but only a row a model wrote marks its line: `authored` `model` or `model_edited` (a row written before the column existed is read by how it was let through: a direct send from the composer or the Inbox reply box, `let_through.kind` `user_direct` with `surface` `composer` or `inbox_reply`, is the owner's; a card with `edited_from` is `model_edited`; anything else is `model`), and not a bot's send (`outboundvoice.IsBotIdentitySend`: a lark-cli row not sent as the user). A line the owner typed through Persona, or one a bot row matches, stays unmarked, and it still makes a model's row with the same text near it ambiguous.
+
+A ledger row marks at most one archive line. Multiple possible lines or ledger rows are left unmarked; an already matched line remains an ambiguity candidate for other ledger records. Adjacent days participate in ambiguity checks, so a send near midnight cannot mark a line on both pages. Day boundaries use the archive's stored time zone, including daylight-saving changes; repeated wall-clock minutes need an original receipt timestamp. The manager queries the ledger once per connector/day (three connectors for a Lark chat) with the two-minute boundary allowance using its `(connector, at)` index, then matches in memory.
+
+**An unmarked line is not proof of human authorship.** Older archives and history imports have no receipt hashes; identical text, missing IDs or targets, changed rendering, truncated ledger text, clock differences beyond the window, retained text after ledger expiry (90 days by default: the marks are computed when a day is read and are not written into the archive, so a line's mark goes when its row is pruned), and unrecorded sends can all miss. The built-in mail archive uses IMAP UIDs and formatted bodies, which do not reliably map to ledger Message-IDs and recipient targets. GitHub's legacy flattened chat IDs are not used to guess a destination; new receipts can match its exact typed references. Curation must treat unavailable and unmarked provenance as unknown where learning a false user preference would matter. Option 1 supplies the provenance needed alongside the text; a more general read-only ledger API remains future work.
 
 **Writes are the extension's** (#6100): the manager attributes `kb.update` to the calling extension (internally `kb.extension_update`; an extension cannot call that or name another). It may write fields nobody holds and fields it holds itself;
 a field the user (or another extension) holds refuses the whole update with `conflict`, data `{owners: {<field>: "user" | "ext:<id>"}}` (a linked entity's field as `<kind>/<id>.<field>`), and nothing is written: put it to the user, don't retry.
@@ -913,7 +917,7 @@ The schema is `schema/extension/models.schema.json`; the Go SDK has it as `ext.H
   checks it against the schema and asks once more with what was wrong (`tools/json_schema_retry.md`). The result's `json` is the decoded value; a second miss is `invalid_output` with `{problem, text, usage}`.
   It works the same on every connection (no vendor structured-output feature is needed). Checked keywords: `type`, `enum`, `const`, `properties`, `required`, `additionalProperties`, `items`, `prefixItems`,
   `minItems`/`maxItems`, `minLength`/`maxLength`, `minimum`/`maximum` and the exclusive ones, `allOf`/`anyOf`/`oneOf` (taken as `anyOf`), local `$ref`; others (`format`, `pattern`…) are left to the extension. At most 64 KiB.
-- **No budget and no cap** (the user's decision): there is no daily limit. Without `models` there is no fallback model. `usage` is what the call spent, every request of it together (`input_tokens`, `output_tokens`,
+- **No budget and no cap**: there is no daily limit. Without `models` there is no fallback model. `usage` is what the call spent, every request of it together (`input_tokens`, `output_tokens`,
   `cache_read_input_tokens`, `cache_creation_input_tokens`, `requests`); the manager logs one line per call with the extension, `label`, model and usage. Keep it in the extension's own report if the user should see it.
 - **Candidate models** (#10398): `models` is an optional ordered list of 1 to 8 distinct model IDs. Each candidate is a whole call of its own (the same prompt, `max_tokens` and
   `json_schema` with its one retry); the next one is tried when a candidate fails (`model_failed`, `model_refused`, `model_paused`, `image_input_unsupported`), runs past `timeout_seconds` (which then bounds
@@ -1008,7 +1012,7 @@ The schema is `schema/extension/device_relay.schema.json`; the Go SDK exposes `e
 {"permissions":{"hub":["transcription"]}}
 ```
 
-Code: `extmgr/extension_transcription.go`, `assistant/extension_transcribe.go`, `assistantwire/transcription_rpc.go`.
+Code: `extmgr/extension_transcription.go`, `assistant/exttranscribe/extension_transcribe.go`, `assistantwire/transcription_rpc.go`.
 
 ### Assistant conversations (#1288)
 
@@ -1153,6 +1157,11 @@ the scopes. A full-token program, such as the voice program, reads the same reso
   group the history the same way, and a channel that knows the chat type, member count, the owner's days and the reach
   passes them in `signals` (`{"chat": "direct", "owner_days": 3, "reach": "internal"}` is `familiar`; over the route,
   `chat=direct&owner_days=3&reach=internal`).
+- **Internal sources**: an extension granted `style.write` by name may keep a top-level `internal_sources` setting, a
+  list of the sources (channel or connector ids, such as `lark`) the owner says only reach colleagues. The hub reads it
+  for every place it resolves: a place with no reach on one of those channels (Lark's family folds to `lark`) is
+  `internal`, for its own drafts and mentions and for `style.resolve` alike (`docs/assistant/tone-cards.md`,
+  "Internal sources").
 - **Defaults**: the first save into a set without bindings, when the proposal brings none, binds each card by its
   `default_use`: `owner` to the owner, `outward_casual` to `familiar`, `outward_formal` to `large_group` and
   `public_professional`, `outward` to all three; and always no card for Agents. Two cards (casual and formal) rather
@@ -1516,8 +1525,8 @@ Each entry (`MemoryEntry`):
 | `rank` | 0 to 1000, higher first, among entries alike in `standing`; left out means 0. |
 | `subjects` | Up to 16 names (1 to 80 characters each) whose mention brings the entry in (its own "included when named" entries): a task's or a message's words are matched with them as well as with the text. |
 | `where` | Optional applicability location block `{mode, places?, excluded?}`. `mode` is `limited`, `any` or `unstated` (the three-way value: named places, unrestricted, or never stated). `places`/`excluded` are up to 32 `{kind, id, name?}` refs on the wide-to-narrow line `system` › `space` › `project` › `task`; `excluded` lists places the owner corrected as not applicable; optional `reincluded` names places where a later correction restores applicability: the deepest covering `excluded`/`reincluded` node wins, equal depth keeps the exclusion, and a strictly deeper `reincluded` lifts the shallower exclusion (the `limited` `places` positive check still runs). The hub decodes and validates the block; when `assistant.memory_applicability` is on, assembly matches the receiving conversation on that line. Place ids are opaque 1–128-rune strings, not entry ids: spaces, `/`, `@`, `+`, `#`, Unicode and leading `.`/`_` are allowed, while empty, whitespace-only and control-character values are not. The hub trims, collapses internal whitespace and lowercases every id with the same `placeCoord` used for comparison. The authoritative coordinates are `system="persona"`, `space` = space slug, `project` = knowledge-base project slug and `task` = public logical-root conversation id (the `assistant.conversations` id or `assistant.session_places` `logical_id`, including a direction leader) or bare to-do id for a task hand-off; never send a source ref such as `chats/<id>` or `agents/<machine>/<session>`. For the main conversation's positive provenance use `{kind:"system", id:"persona"}`: it is equal at the main conversation and an ancestor in every lower space/project/task, so no extra source tail appears. `{kind:"space", id:"main"}` is reserved for an explicit main-space exclusion or reinstatement; it covers the main conversation and a conversation actually in the main space, but not a direction leader whose `space` is empty and whose `project`/`task` identify its direction. For `mode: "unstated"` with places, the rendered line also gets a localized `(from: …)` provenance tail unless one listed place is the current place or its ancestor; `any` never gets a tail. The current hub's system coordinate is `persona`; a `space` / `project` / `task` ref has no system field and is compared inside the current system, while an explicit `system` ref naming another system does not match here. Omitting the block, or leaving the switch off, keeps today's behavior. |
-| `who` | Optional applicability actor block `{mode, executors?}`; `executors` is up to 4 of `main` (main conversation), `leader` (direction supervisor), `worker` (dispatched agent), `background`. Same three-way `mode`. With the H2 switch on, `limited` filters a known current role; `any`, `unstated` and an unknown role fail open. |
-| `when` | Optional validity window block `{mode, start?, end?}`; `start` and `end.date` are `YYYY`, `YYYY-MM` or `YYYY-MM-DD`; `end` is `{date?}` or `{event: "todo_closed", ref?, label?}` (an event that closes the window). Same three-way `mode`; with the H2 switch on, a future start, elapsed end date or closed referenced to-do hides the entry, while an unresolved to-do ref stays eligible. |
+| `who` | Optional applicability actor block `{mode, executors?}`; `executors` is up to 4 of `main` (main conversation), `leader` (direction supervisor), `worker` (dispatched agent), `background`. Same three-way `mode`. With applicability filtering on, `limited` filters a known current role; `any`, `unstated` and an unknown role fail open. |
+| `when` | Optional validity window block `{mode, start?, end?}`; `start` and `end.date` are `YYYY`, `YYYY-MM` or `YYYY-MM-DD`; `end` is `{date?}` or `{event: "todo_closed", ref?, label?}` (an event that closes the window). Same three-way `mode`; with applicability filtering on, a future start, elapsed end date or closed referenced to-do hides the entry, while an unresolved to-do ref stays eligible. |
 
 A malformed `where`/`who`/`when` block, an unknown `mode`/place kind/executor/event, a bad date or a value over the stated bounds is ignored as that one dimension only: the entry and its other valid dimensions are kept, and the dimension behaves as if the extension had not stated it. A JSON type error inside one dimension is handled the same way at decoding, before the entry's other fields are read. This tolerance is independent of `assistant.memory_applicability`: it applies while the assembly checks are off as well. Entry-base violations (bad status, id, text, origin space, categories or rank) still drop that entry alone, and the page and every sibling survive. The manager logs one aggregate line per source read with counts by source, dimension and reason; it never logs entry text or one line per entry. Extensions that do not fill the blocks need no change: the entries decode and render exactly as before. The shared synthetic geometry vectors are `schema/extension/testdata/memory_applicability_vectors.json`; the Go boundary tests load the same file.
 
@@ -1677,7 +1686,7 @@ alone does not revisit an earlier row's derived status. Personal invalidations u
 
 ### Memory delivery journal
 
-H2 adds one read-only assistant RPC for a memory extension to correlate its entry ids with the conversations that actually received them. It is available only when the owner enables `assistant.memory_applicability` (default `false`); no rows are written while that switch is off. The caller needs `assistant.entries.read`, and the manager supplies the authenticated extension id itself — params cannot name another extension.
+Applicability filtering adds one read-only assistant RPC for a memory extension to correlate its entry ids with the conversations that actually received them. It is available only when the owner enables `assistant.memory_applicability` (default `false`); no rows are written while that switch is off. The caller needs `assistant.entries.read`, and the manager supplies the authenticated extension id itself — params cannot name another extension.
 
 `assistant.memory_deliveries.list` params (strict; unknown fields are `invalid_params`):
 
@@ -1703,7 +1712,7 @@ Each row is one delivery chunk for the calling extension whose id array intersec
 Assistant tools `decision_record` and `decisions_query` write structured decisions and read them. Trusted owner
 question-card answers enter automatically with their card pointer. `decision_record` also accepts up to 20
 `user_quotes` source entries; model-supplied quotes are `by=user, trust=inferred`, while unquoted model decisions are
-`by=agent, trust=agent`. A model cannot supersede a user's or verified entry. This is the H1a source inlet, not the
+`by=agent, trust=agent`. A model cannot supersede a user's or verified entry. This is the source inlet, not the
 external publisher protocol: `assistant.entries.write` / `assistant.entries.withdraw` and transcript quote verification
 are deferred. Existing source pointers and the reserved publisher identity leave room for those later steps.
 
@@ -2006,7 +2015,7 @@ The hub's write gate (`docs/extensions/connectors.md` "Sent as the user") sees o
 ```
 
 - **Consent**: `sends_as_user` is shown before install as "Send messages as you" with the connector's name, and an upgrade that makes another connector send as the user is listed as added and asks again (`extension.Digest` holds the ids of the connectors that declare it; manifests that do not are digested as before). Not written in `permissions`, like events.
-- **The call**: the program calls `sent.record` (not under the `connector.` namespace; it is the hub's own) after the send went out. Params are checked in this order: the rate limit, `contribution`, `text`, `target`.
+- **The call**: the program calls `sent.record` (not under the `connector.` namespace; it is the hub's own) after the send went out. Params are checked in this order: the rate limit, `contribution`, `text`, `target`, `authored` and `tone_card`.
 
 | Param | Meaning |
 | --- | --- |
@@ -2017,9 +2026,12 @@ The hub's write gate (`docs/extensions/connectors.md` "Sent as the user") sees o
 | `session_id?`, `machine_id?` | The Persona conversation that asked for the send and the computer it ran on, when there was one. **The extension's own word**: the hub cannot check them, so they say who the extension claims asked, not who did. Cut to 200 characters each |
 | `message_ref?` | The sent message's id on the other side, trimmed; one longer than 200 characters is dropped (the row has none), not cut. A write that goes through the hub's gate (`actions.do`) says it in its answer instead (`docs/protocol/connector-protocol.md`) |
 | `setting?` | The name of the extension's setting that let it send without asking, when there is one (cut to 200 characters) |
+| `authored?` | Who wrote the text (#28305): `model` (a model wrote it and it went out as written), `model_edited` (the owner changed the model's text before it went out) or `owner` (the owner typed it). Without it the row says `model`. **The extension's own word**, like `session_id`; any other value is `invalid_params`. Only a `model` or `model_edited` row marks the knowledge base's archive line as Persona's ("Knowledge base RPC", **Messages sent as the user**) |
+| `tone_card?` | The id of the tone (style) card the text was written with, when there was one (#28305). A core tone card's id (`StyleCardID`) or the extension's own, as long at most; opaque to the hub. One it cannot keep (empty, over 64 characters, space at either end, control, format or line-separator characters) is `invalid_params` |
+| `tone_card_version?` | The version of that tone card, when the extension knows it (#28305): an integer from 1 to 9007199254740991, as `style.current` numbers a card's versions, and only with `tone_card`; anything else is `invalid_params`. A hub from before the field ignores it. |
 
-  It answers `{}`. The hub writes the row itself: `connector` is `contribution`, `action` is `sent.record`, `origin` is `{extension: <id>}` plus `machine_id` and `session_id` when given (the program cannot claim another origin), and `let_through` is `{kind: "auto", setting?}`: no rule and no card were involved. Other fields in the params are ignored.
-- **Errors**: `permission_denied`; `invalid_params` (params that do not decode, no `text`, no `target` object); `rate_limited` with `data.retry_after` in seconds (a fraction is possible), the same code and data a connector's tool uses to ask the hub to wait; `no_database` on a hub without a database. A ledger that cannot be written is an error with a message and **no `code`** (what the database said is logged, not sent back, since it could repeat the text): worth trying again later, though the send stays a send.
+  It answers `{}`. The hub writes the row itself: `connector` is `contribution`, `action` is `sent.record`, `origin` is `{extension: <id>}` plus `machine_id` and `session_id` when given (the program cannot claim another origin), `let_through` is `{kind: "auto", setting?}`: no rule and no card were involved, and `authored` and `tone_card` are the params'. Other fields in the params are ignored.
+- **Errors**: `permission_denied`; `invalid_params` (params that do not decode, no `text`, no `target` object, an `authored` outside the list, a `tone_card` the hub cannot keep, a `tone_card_version` that is not 1 to 2147483647 or comes without `tone_card`); `rate_limited` with `data.retry_after` in seconds (a fraction is possible), the same code and data a connector's tool uses to ask the hub to wait; `no_database` on a hub without a database. A ledger that cannot be written is an error with a message and **no `code`** (what the database said is logged, not sent back, since it could repeat the text): worth trying again later, though the send stays a send.
 - **Rate limit**: 60 calls at once per extension, then one more each second, so a program that loops cannot fill the ledger. Every call counts, refused ones too, and the limit is checked first.
 - **The connector's own switch** (Settings › Connectors) does not matter: if the user turned the connector off after it sent, the send still happened and is still recorded. The contribution switches never apply to a connector (`SwitchedElsewhere`), and the declaration is read from the manifest as installed, which is what the user agreed to.
 - **One owner per connector id**: installing (or rolling back to) an extension that contributes a connector id another extension or the hub already has is refused, as is a manifest naming the same connector twice, so the id in `contribution` is that extension's alone.
@@ -3268,11 +3280,12 @@ manifest can ask for four things. A hub from before them refuses the manifest, s
   the phone's own settings, where the user manages what Persona may do on that phone. Matched exactly: a trailing slash,
   query, fragment, extra path or other case is refused like any non-https link. The web has no such page, so it shows a
   localized note to open it on the Android phone instead of opening anything.
-- **`open_url: "persona://compose?prompt=<quick prompt id>&text=<url-encoded prompt text>"`** from an action: Web,
-  iOS, Android and HarmonyOS put the prompt in the owning assistant's main composer as an editable draft. When the
-  assistant has no main conversation, the client opens its new-chat composer with the draft. The id and text must
-  exactly match one of the extension's enabled `quick` prompts. The link allows an empty path or a single trailing
-  slash, and exactly one `prompt` and one `text` query field.
+- **`open_url: "persona://compose?prompt=<quick prompt id>&text=<url-encoded prompt text>"`** from an action: all
+  clients open New chat for the owning assistant (`/persona/new` on Web) and prefill an editable draft. If New chat
+  is already open for that assistant, the prompt replaces the draft text in place. The main conversation's draft
+  stays untouched, and nothing is sent automatically. The id and text must exactly match one of the
+  extension's enabled `quick` prompts. The link allows an empty path or a single trailing slash, and exactly one
+  `prompt` and one `text` query field.
 
 Code: `extension/configured.go`, `extension/egress` (`Target`, `dialConfigured`, `Proxy.Check`), `extmgr/extension_settings_check.go`,
 `sdk/go/ext/settings_check.go`; the Web prefill is `web/src/lib/extension-ui.ts`, `web/src/lib/settings-prefill.ts`,
@@ -3360,6 +3373,14 @@ The [source handler contract](source-api-handlers.md) defines the separate typed
   official office package's skill, which the hub sends with `granted` and which then takes the place of the built-in and of a
   user's skill of that name (`docs/assistant/office.md` "From the office extension").
   In the skill list their source is `plugin`. One extension's skills total at most 8 MB.
+  **Write a skill's approval wording tier-neutral**: a `SKILL.md` describes how to use its tools, what each write does and
+  where its risk lies (what cannot be undone, what leaves the owner's hands), not who approves it. Do not write "every
+  write must first be confirmed on the user's phone": whether a write shows a card is decided at run time by the owner's
+  orchestration tier (`assistant.orchestration_policy`), `connector_gate`, `confirm_always`, write policies and the hub's
+  gates, never by the skill's text. Under `guided` such a write still shows its card; under `autonomous` the assistant is
+  told that a skill's approval wording does not override the tier, calls the tool, and the hub's autonomous gate either
+  runs it with an audit entry or keeps the owner's card (`docs/assistant/todos.md` "Autonomous extension writes"). An
+  older skill that still says it keeps working unchanged.
 - `instructions`: a markdown file in the package, appended after the assistant's CLAUDE.md (starting with `<!-- plugin <id> -->`).
 - `gate`: a JSON file in the package, a **command gate** (#1468): a command in the extension's skills that calls an HTTP API as the user (`<command> METHOD PATH [BODY] [curl args]`; the command carries its own credentials).
   Every time the assistant calls it via Bash, the node reads the command and, call by call, allows / asks for confirmation on the phone / denies by rule (`node/larkgate.go`), the same gate as lark-cli:
@@ -3767,7 +3788,8 @@ Quota extensions contribute `quota` and answer a launcher's quota (`docs/integra
 
 **Gateway account inventory** (#4576): extensions that accepted `usage_gateways` can read all accounts of the account-pool gateways among the hub's usage sources (`usage.sources[]` in the manager's `manager.json`), not limited to the accounts one launcher key can reach:
 
-- `usage.gateway_accounts {}` → `{sources: [{id, name, type, checked_at, error, listed, complete}], accounts: [{source, account_id, name, provider, plan, plan_raw, plan_display_name, status, schedulable, reason, cooldown_until, windows: [{kind, scope, scoped_model, used_ratio, limit, remaining, resets_at}], checked_at, cached, stale}]}`.
+- `usage.gateway_accounts {}` → `{sources: [{id, name, type, checked_at, error, listed, complete}], accounts: [{source, account_id, name, provider, plan, plan_raw, plan_display_name, status, schedulable, reason, cooldown_until, windows: [{kind, scope, scoped_model, used_ratio, limit, remaining, resets_at}], model_availability?: [{model, selectable, state, capability, reason, cooldown_until, available_at, checked_at, stale, public_models}], checked_at, cached, stale}]}`.
+  `model_availability` is absent or empty when the gateway gave no per-model answer; its entries and the matching rules are documented in `docs/server/usage-windows.md` ("The gateway's account list").
   What the fields mean, where the windows of disabled accounts come from, what `reason` keeps and the limits: see `docs/server/usage-windows.md` ("The gateway's account list").
 - It returns what the manager last read (one round every 5 minutes by default) and **never asks the gateway on its behalf**; with no sources it returns `{sources: [], accounts: []}`. The response contains no admin key and no gateway address.
 - Without `usage_gateways` it returns `permission_denied`; older hubs do not know this method (`unknown_method`) and do not know this permission either (a manifest that lists it fails to install).
@@ -3872,7 +3894,7 @@ Integrations and catalog cards.
 | `table` (UI version 3) | `columns: [{title, align?}]` (1–8 columns), `rows: [[text]]` (at most 100 rows), `caption?` | Table |
 | `empty` (UI version 3) | `title`, `detail?`, `icon?`, `button?: {title, action}` | Empty state |
 | `loading` (UI version 3) | `title?` | Loading |
-| `header` (UI version 4) | `title`, `subtitle?`, `badges?`, `facts?: [{label?, value, icon?}]`, `avatar?` | A detail page header, see "UI version 4" below |
+| `header` (UI version 4) | `title`, `subtitle?`, `badges?`, `facts?: [{label?, value, icon?}]`, `avatar?` or `thumbnail?` (UI version 16) | A detail page header with at most one picture. See [Header thumbnails](#ui-version-16-header-thumbnails) |
 | `breadcrumb` (UI version 4) | `crumbs: [{title, action?}]` | Breadcrumb bar |
 | `file_tree` (UI version 4) | `entries: [{path, kind?, status?, additions?, deletions?, comments?, badge?}]`, `selected?`, `action?`, `expand?` | File tree |
 | `code` (UI version 4) | `text`, `path?`, `language?`, `start_line?`, `highlight?`, `truncated?`, `load?` | The code of one file |
@@ -4172,7 +4194,7 @@ If you do not want to see an extension's entries and cards: disable the extensio
 
 ### Compatibility
 
-**UI versions**: 1 is the original eight item types and two slots; 2 adds three slots, `chart` / `stat_grid` / `segmented`, `refresh_after` and context; for 3 see "UI version 3" above; for 4 see "UI version 4: code hosting"; for 5 see "UI version 5: code review"; for 6 see "UI version 6"; 7 is a section's `key` for the native stream (see `schema/extension/README.md`), which needs no downgrade; for 8 see "UI version 8"; for 9 see "UI version 9"; for 10 see "UI version 10"; for 11 see "UI version 11"; for 12 see "UI version 12 (#14730)"; for 13 see "UI version 13: go to definition". Versions 14 and 15 share the [Assistant View contract](../assistant/assistant-views.md#ui-v15-visibility-graphs-and-tables). The `ui` extension point reports version 15 in `hub.extension_points.ui` in `initialize`.
+**UI versions**: 1 is the original eight item types and two slots; 2 adds three slots, `chart` / `stat_grid` / `segmented`, `refresh_after` and context; for 3 see "UI version 3" above; for 4 see "UI version 4: code hosting"; for 5 see "UI version 5: code review"; for 6 see "UI version 6"; 7 is a section's `key` for the native stream (see `schema/extension/README.md`), which needs no downgrade; for 8 see "UI version 8"; for 9 see "UI version 9"; for 10 see "UI version 10"; for 11 see "UI version 11"; for 12 see "UI version 12 (#14730)"; for 13 see "UI version 13: go to definition". Versions 14 and 15 share the [Assistant View contract](../assistant/assistant-views.md#ui-v15-visibility-graphs-and-tables). Version 16 adds [header thumbnails](#ui-version-16-header-thumbnails). Version 17 adds [chart annotations, dual axes and missing points](#ui-version-17-chart-annotations-dual-axes-and-missing-points). The hub reports version 17 in `hub.extension_points.ui` in `initialize`.
 
 `progress.style` is an unversioned drawing hint: an app that does not recognize it keeps drawing a bar, so it needs no UI version bump or downgrade. Native stream does not accept this field.
 
@@ -4468,8 +4490,8 @@ A widget draws none of version 6 yet: the hub gives it what an app of version 5 
 ### Pictures through the hub (`ui.image`, #2301)
 
 A `ref` is the extension's own name for a picture (a camera, a map) that the app could not reach itself: the phone is often outside the home network,
-and loading it directly would mean giving the app the device's token. For an app of UI version 6 the hub writes, after `Fit`, next to every `ref`
-(`image.src`, `row.thumbnail`, avatars, `Tile.image`, in a view and in an action's `items`) a `path` of its own:
+and loading it directly would mean giving the app the device's token. From UI version 6 the hub writes, after `Fit`, next to every remaining `ref`
+(`image.src`, `row.thumbnail`, `header.thumbnail` from version 16, avatars, `Tile.image`, in a view and in an action's `items`) a `path` of its own:
 
 ```
 path  = /api/v1/extensions/{id}/-/image/{token}
@@ -4942,6 +4964,70 @@ A `code` component can follow the names in it the way an IDE does. The app sends
 
 **The web** (`web/src/views/extensions/CodeViews.tsx`, keys and values in `web/src/lib/code-navigate.ts`) reads the click's position with `caretPositionFromPoint` (`caretRangeFromPoint` where that is missing) and the keys from the caret or selection in the code; the code's tooltip lists the keys. The Apple and Android apps still say `12`, so they get the code without it.
 
+## UI version 16: header thumbnails
+
+Use `header.thumbnail` for a cover, `header.avatar` for a person, or omit both. Supplying both is invalid even when the
+client cannot show the cover. The title and other details should make sense without a picture.
+
+```json
+{
+  "type": "header",
+  "title": "Field recordings",
+  "subtitle": "Sounds of the coast",
+  "thumbnail": {"ref": "coast-cover", "aspect": "wide"},
+  "badges": [{"text": "New"}],
+  "facts": [{"label": "Tracks", "value": "8"}]
+}
+```
+
+This is the same `Thumbnail` as `row.thumbnail` (`wire.Component.Thumbnail` in Go). `aspect` is optional: `wide` or
+`square`. Supply exactly one source: a credential-free HTTPS `url` or a `ref` served by `ui.image`. Only the hub writes
+`path`. The same [image checks, signed paths and cache](#pictures-through-the-hub-uiimage-2301) apply.
+
+Send the field only when the hub advertises `hub.extension_points.ui` ≥ 16. For `context.ui_version` 4–15, the hub
+removes the thumbnail from headers in views and in-place action results, leaving the title, subtitle, badges, facts
+and surrounding actions intact. Earlier rules still apply: versions 1–3 get text and a row per fact, and versions
+below 5 redraw instead of receiving replacement items. Native stream protocol 1 does not accept `header.thumbnail`.
+See [the complete view](../../schema/extension/examples/View.v16-header-thumbnail.json).
+
+**The web** (`web/src/lib/extension-ui.ts`, `web/src/views/extensions/CodeViews.tsx`) advertises `ui_version: 16` over
+HTTP extension views (keeping native stream protocol 1 unchanged) and renders `header.thumbnail` in `wide` (compact
+16:9 cover, stacked on narrow containers and side-by-side on wider containers) or `square` (1:1 cover, side-by-side),
+reusing `useImage` and short-lived signed hub URLs. Subtitles wrap naturally across multiple lines, and a missing or
+failed image falls back cleanly to a text-only header without an empty frame. Apple and Android rendering remain
+tracked in #30169.
+
+
+## UI version 17: chart annotations, dual axes and missing points
+
+A `bar`, `line` or `area` chart can carry `reference_lines` (at most 8: `value`, optional `label`, `tone` and `axis`),
+`reference_bands` (at most 6: `from` below `to`, optional `label`, `tone` and `axis`) and `right_unit`. A series can
+set its own `kind` (`bar`, `line` or `area`; the chart's kind when omitted) and `axis` (`left`, the default, or
+`right`). Series on one axis share its unit: `unit` is the left axis's, `right_unit` the right axis's, and
+`right_unit` needs a series on the right axis. A point can say `missing: true` for a label with no reading; its
+`value` stays a required number, and the hub fills in 0 when it is left out. Every series keeps at least one point
+that is not missing. Candlestick, donut and pie charts take none of these fields.
+
+```json
+{
+  "type": "chart", "kind": "bar", "title": "This week", "unit": "steps", "right_unit": "h",
+  "reference_lines": [{"value": 8000, "label": "Goal", "tone": "positive"}],
+  "series": [
+    {"name": "Steps", "points": [{"label": "Mon", "value": 9000}, {"label": "Tue", "value": 0, "missing": true}]},
+    {"name": "Sleep", "kind": "line", "axis": "right", "points": [{"label": "Mon", "value": 7.5}, {"label": "Tue", "value": 6}]}
+  ]
+}
+```
+
+Send the fields only when the hub advertises `hub.extension_points.ui` of 17 or more. For `context.ui_version` below
+17, the hub fits each chart the same way every time (`downgrade17`, `server/internal/extension/ui_v17.go`): it removes
+the new fields; it leaves out, in every series, the labels where any series has a missing point, and draws a chart
+with no label left as a text item (the title and "No data to draw"); and it splits a chart with mixed series kinds or
+a right-axis series into one chart per (axis, kind) group. The left axis's groups come first, then the right's, each
+axis's groups in the order of their first series; the right-axis charts use `right_unit`; the first chart keeps the
+title and the others add their first series' name; `detail` stays on the last chart; a key gets `#1`, `#2` in that
+order, skipping a key another item of the view already has. An action's in-place `items` holding a chart that would
+be split make an older app draw the page again. Native stream protocol 1 does not accept these fields.
 ## System-level placements (#1858)
 
 Extension content **outside the app**: Home Screen widgets, Lock Screen and Apple Watch complications (the `ui` slot `widget`), actions in Shortcuts and Siri (extension point `shortcuts`),
@@ -5515,9 +5601,17 @@ Views, components, actions, responses, placements and context all use schema-gen
 (`ExtensionUIModel.swift`: `ExtensionUIPlace.owner` accepts both key forms, `ExtensionUIContext.here(…)` includes time zone, language, platform and `ui_version: 3`, the Shared version widgets and the watch send; every page or card the app draws sends 8, #827, #9158).
 
 - List: each extension's name and status (**On** / **Starting** / **Needs Setup** / **Off** / **Not available on this hub** / **Something Went Wrong**; both `running` and `stopped` are **On**), opening details on tap; footer explains installation via the hub's admin UI (`/admin`) or on the hub machine (`personad extension`).
-- Details: status, version, source, description, small running-state text ("Running" / "Not running; starts when needed"), "Missing: …" and errors; **Enabled** switch; **Settings** form drawn from `form.fields` (text, numbers, toggles, choices, text lists / multiselect,
+- Details: status, version, source, description, small running-state text ("Running" / "Not running; starts when needed"), "Missing: …" and errors; on iOS "Missing: …"
+  opens what is missing when this page can set it (`ExtensionText.setupTarget`, #28972), judged from fields, not from its words: what the
+  extension itself says it lacks (a voice extension's `GET …/info` `setup`, whose codes name a settings field or a secret, `url_and_key`
+  for both: the address field first, which the form scrolls to and focuses, then the Key's sheet), else a required secret not set or a
+  required field without a value, and last a secret its words name by title (the web's rule); **Enabled** switch; **Settings** form drawn from `form.fields` (text, numbers, toggles, choices, text lists / multiselect,
   objects as separate sections), **Save** at top right submits the whole config; hub-rejected fields show the reason below that item and preserve the draft; **Secrets** only shows set / not set per item, opening a separate input form (a saved value is never echoed; while typing, the eye button can show it for a moment; on iOS the field goes back to hidden and empty as soon as it gives up the keyboard),
-  with clear available for set values; **Provides**, **It Can**, **About** (version, previous version, source, installed from, publisher, homepage, warnings). Ones from manager.json are read-only, without switches or forms.
+  with clear available for set values. When the hub does not save a value (#28972) it shows its own words under the typed one in
+  that form, which stays open (`ExtensionModel.secretRefusal`): the extension's check refusals, `needs_url` (a key that is
+  only ever sent to an address still empty in the settings, such as the realtime voice extension's Key and TTS Key) and
+  `invalid_secret`, as the web's dialog does; other failures stay the page's error. Mock hub `MOCK_EXTENSIONS=1
+  MOCK_VOICE_EXTENSION=1|keys`, tests `ExtensionSettingsCheckTests` and `VoiceExtensionKeysUITests`; **Provides**, **It Can**, **About** (version, previous version, source, installed from, publisher, homepage, warnings). Ones from manager.json are read-only, without switches or forms.
 - Scheduled jobs and alert categories (#13402, iOS / iPad / Mac): after **Provides**, the details draw an **Automatic runs** section from the details' `schedules[]` (`HubExtensionDetail.schedules`, generated `ExtensionScheduleView`; absent on older hubs or with no jobs): one row per job with its translated title and a second line composing the server `rule_text`, the server-worded `next_text` verbatim (the owner-zone, request-language Next phrase with its GMT offset label, T13402-10b; the client never derives the owner zone), with a device-zone `next_run` fallback carrying an explicit zone label only for older hubs that omit `next_text`, the `Off` / held words for the server-computed `state`, and `Last: <status_text>` from the newest run (`ExtensionScheduleText.secondaryLine` / `nextComponent` in `ExtensionsModel.swift`, tested from `spec/fixtures/extension-schedules/views.json` plus dedicated `next_text` and fallback cases in `ExtensionSchedulesTextTests`); the per-job switch stays the `schedules/<id>` row in **Provides**. The `schedules` and `notification_categories` point names render as **Automatic run** and **Alert** (`ExtensionText.point`). Settings › Notifications ends with **Extension alerts** (`ExtensionAlertsModel` / `ExtensionAlertsSection.swift`): one switch per category from `GET /api/v1/extensions/-/notification-categories`, shown only with the `extension_notify_categories` feature and a non-empty list, toggled through the same `notification_categories/<id>` contribution PUT with optimistic update and revert message (rows key on stable `ExtensionAlertCategory.rowKey`); `can_disable == false` (read-only extensions configured in the assistant's configuration file) disables the switch and appends "Set in this assistant's configuration file; change it there" after the extension name (matching web and Android), an in-flight write appends "Saving…", and non-full credentials also disable the switch. Strings ship in en, zh-Hans and ja; tests `ExtensionAlertsModelTests` and `ExtensionSchedulesTextTests` run in zh-Hans; the watch target shares the regenerated PersonaWire types. See "Scheduled jobs (#13402)" and "Notification categories (#13402)" above.
 - Contributed connectors (#3178, iOS / Mac #3228): when contributing a connector with Inbox support (`contributes.connectors`, connector has `inbox`), web, Android and iOS / iPad / Mac details show a section per connector after **Pages**:
   its **Show in Inbox** switch (the hub connector switch `PUT /api/v1/connectors/{id}/settings {"inbox"}`, shared with **Settings › Connectors › …**, not stored separately) and a **Connector Settings** row (opens the connector page, refetches on return).
@@ -6224,6 +6318,16 @@ Closing the WebSocket ends this conversation.
   Recording uses `VOICE_COMMUNICATION` plus system echo cancellation (so the model does not hear itself on speaker), see `docs/android/android.md`.
 - iOS: duplex voice chat in CarPlay (`docs/apple/carplay.md`), using the plugin's default model and voice.
 
+### Source-idempotent to-dos and private owner confirmation
+
+Use `HubHTTPClient.CreateSourceTodo` with `todos.write` to create or return an ordinary personal to-do
+for `{source, source_key}`. The hub binds the source scope to the authenticated caller; do not send an owner ID.
+For uncertain suggestions, use `RequestTodoConfirmation` with the explicit `decisions.raise` grant and poll
+`GetTodoConfirmation`. This stores no to-do until the paired owner accepts in their private Feishu/Lark Bot chat.
+Rejected, ignored and expired requests create nothing. Retries retain the original request and source key.
+See [the protocol](../protocol/protocol.md#source-idempotent-personal-to-dos-and-pre-creation-confirmation)
+for expiry, deletion, conflict and callback retry behavior. The older `RaiseDecision` API still creates a decision to-do.
+
 ## Transcription
 
 The `transcription` point (#3862 phase 5) turns a meeting's audio into text on the hub, for the manager, which writes the live log and the hub's transcript from it;
@@ -6342,7 +6446,14 @@ can set addresses, keys and switches; admin has a switch too:
 | `tts_default_voice` | Optional fallback voice id (`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`), always included and marked default in `GET /voices` while TTS is configured. Also accepted in manager.json |
 | `tts_sample_rate` | Optional fallback PCM sample rate (`8000`–`48000` Hz) when the TTS response omits a rate header. Also accepted in manager.json |
 | Secret `key` | API key sent as `Authorization: Bearer`; encrypted with `secret.key` in `plugin_secrets`, write-only, endpoint reports only "set" |
-| Secret `tts_key` | Optional Bearer key sent only to `tts_url`; write-only secret in `plugin_secrets` (never manager.json), bound to `tts_url`'s origin like `key` is to `url` (#17843) |
+| Secret `tts_key` | Optional Bearer key sent to the form's `tts_url`; write-only secret in `plugin_secrets` (never manager.json). Kept when `tts_url` changes or is cleared, as `key` is when `url` is (#17843, #28946) |
+| `avatar_url` | Optional talking-head avatar service's start endpoint (`http://` or `https://`, no userinfo, query or fragment; #29340, `docs/assistant/voice.md` 5.13). Empty: no avatar. Form only. The avatar's portrait comes from `GET <avatar_url>/poster` when the service has it (5.13, "Poster") |
+| `avatar_dialect` | How the session starts and ends at the service: `generic` (default, the only one in v1); another value warns `avatar_dialect` and leaves the avatar off |
+| `avatar_id` | Optional avatar id at the service (`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`, else warns `avatar_id` and is not sent) |
+| `avatar_room_url` | The LiveKit server (`ws://` or `wss://`) where calls meet the avatar; its RoomService is called on the same host over `http(s)://` |
+| `avatar_video` | `<max side>@<fps>` asked of the service, default `720@25` (128–1920, 1–60; else warns `avatar_video`) |
+| Secret `avatar_key` | Optional key sent only to `avatar_url` and its `/poster` (`generic`: `Authorization: Bearer`) |
+| Secrets `avatar_room_api_key`, `avatar_room_api_secret` | The LiveKit server's API key and secret: they sign each call's room tokens on the hub's machine and are never sent. Without both (or without `avatar_room_url`) the avatar is off with warning `avatar_room_keys` |
 
 `ssh`, `key_file`, `key_command`, an explicit `tools` and additional upstreams are manager.json-only (`key_command` executes on the hub machine). Additional upstreams do not fit the deliberately restricted entry-list shape or its current web-only editing support, so the form still exposes the one upstream above.
 The form's upstream has no `tools` switch, so it is auto: it declares the function tools and drops them only if the service refuses them (#1420). To keep them off, configure that upstream in manager.json with `"tools": false` instead.
@@ -6353,16 +6464,13 @@ The form's upstream has no `tools` switch, so it is auto: it declares the functi
 - **Starts even without a usable upstream**: if there are no manager.json upstreams and the form lacks address or key, the extension still runs, `GET /health` returns 200, `GET /info.setup` says what is missing
   (`url_and_key` / `key` / `url`), and `/ws` returns `error{code: "no_upstream", fatal: true}`. Hub extension status is `needs_setup`,
   with a sentence such as "Real-time voice service address and key" in `needs_setup` (like `hubJSONWaitsForTriageModel`: running but needs configuration); the app only recognizes `running` voice extensions, so no voice entry appears.
-- **Keys are sent only to the address they were set for**: when config changes `url` to another origin (scheme + host + port; case, default port and path differences do not count),
-  the hub **deletes the key before saving config**, responds with `secrets_cleared: ["key"]` and adds "Address changed; key cleared. Please enter it again" to `warnings`; clearing the address counts as a change too.
-  With an empty address, `PUT …/-/secrets/key` returns 400 `needs_url`. The optional `tts_key` follows `tts_url`'s origin independently under the same rule (`secrets_cleared: ["tts_key"]`, `PUT …/-/secrets/tts_key` returns 400 `needs_url` while `tts_url` is empty; #17843). This prevents changing an address to an attacker's host and receiving its Bearer token.
-  - Implemented in the registry (`Registry.BoundSecrets` / `SecretNeeds`, hooks from `voice_extension.go`): applies to all `SetConfig` callers (assistant config changes, etc.), not just this endpoint;
-    checking, key deletion, config save and key setting share one registry operation lock, so interleaved requests cannot pair a key with an address it was never set for.
-  - **Prefer deletion on failure**: delete whether or not key-presence can be read (idempotent); unreadable presence still returns `secrets_cleared`. If deletion fails, save nothing, return 500 `secret_not_cleared`;
-    if config save fails after deletion (database write failure, 409), the error also includes `secrets_cleared` and the old address remains. Invalid form config (400) changes nothing and keeps the key.
+- **Keys stay when addresses change** (#28946): changing or clearing `url` keeps `key`, and changing or clearing `tts_url` keeps `tts_key`, for every `SetConfig` caller (this endpoint, assistant settings changes and the rest); a key stays until the owner clears it (`DELETE …/-/secrets/<name>`).
+  Either key can be saved before its address (`PUT …/-/secrets/key` and `…/tts_key` take a value with no address), and with no address it is simply unused. Each key goes to its own endpoint as `Authorization: Bearer`: `key` to `url`, `tts_key` to the form's `tts_url`.
+  The voice extension sets no `Registry.BoundSecrets` / `SecretNeeds` rule any more, so its config answers carry no `secrets_cleared`; those hooks hold only a direct usage source's key to its HTTPS address ("Usage extensions").
+  Before #28946 a change of origin deleted the key and an empty address refused one with 400 `needs_url`, which lost a TTS key when `tts_url` was cleared for a while. A saved address change now takes the key with it; addresses change on the owner's settings page or through an assistant settings card the owner approves, which shows the address before and after.
 - **The official package** (#16264): the official market's `voice` package may take this extension's row over
   (catalog upgrade on a build with the module, adoption of the row on one without it), with the same settings, key and
-  default meeting transcription; the key keeps following the address there too (`isVoiceProvider`). A hub whose
+  default meeting transcription; its keys stay when its addresses change too. A hub whose
   built-in has a manager.json entry, a quota gateway's upstream or a call archive computer (`archive_machine`) is not
   offered it and keeps the built-in; details in `docs/assistant/voice.md` ("Migration and rollback").
 - **Model fallback**: if the selected model's upstream disappears (address cleared, manager.json changed), no error/disconnect: use default model and voice, then send nonfatal `error{code: "model_unavailable"}` after connecting.

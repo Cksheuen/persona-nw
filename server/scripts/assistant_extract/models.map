@@ -166,7 +166,6 @@ stay models_i18n_test.go
 stay models_import_env_test.go
 stay models_import_parse_test.go
 stay models_import_store_test.go
-stay models_import_test.go
 stay models_inbox_agent_test.go
 stay models_lark_agent_existing.go
 stay models_lark_agent_existing_test.go

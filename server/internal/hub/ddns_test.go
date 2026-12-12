@@ -707,3 +707,198 @@ func TestDDNSIPv4InterfacesValidation(t *testing.T) {
 		t.Fatalf("invalid ipv4_interfaces made %d provider calls", calls.Load())
 	}
 }
+
+func TestDDNSPreservesPublishedFamilyAcrossTransientDrop(t *testing.T) {
+	v6 := ddnsTestAddress(11)
+	v6Next := ddnsTestAddress(12)
+	v4 := ddnsTestIPv4("utun0", [4]byte{100, 64, 1, 10}, true)
+	v4Next := ddnsTestIPv4("utun0", [4]byte{100, 64, 1, 20}, true)
+
+	t.Run("cloudflare_ipv4_drop_and_same_ip_recovery", func(t *testing.T) {
+		tokenFile := filepath.Join(t.TempDir(), "cf-token")
+		if err := os.WriteFile(tokenFile, []byte("cf-secret\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		var calls atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && r.URL.Path == "/" {
+				http.NotFound(w, r)
+				return
+			}
+			calls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			if r.Method == http.MethodGet {
+				_, _ = w.Write([]byte(`{"success":true,"result":[]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"success":true,"result":{}}`))
+		}))
+		defer server.Close()
+
+		d := newDDNSUpdater(DDNSConfig{
+			Provider:       "cloudflare",
+			Record:         "hub.example.com",
+			ZoneID:         "zone",
+			TokenFile:      tokenFile,
+			IPv4Interfaces: []string{"utun0"},
+		}, nil, nil)
+		d.api = server.URL + "/client/v4"
+		current := []netaddr.Addr{v6, v4}
+		d.list = func() ([]netaddr.Addr, error) { return current, nil }
+
+		// 1. Initial dual-stack publish: 2 GET + 2 POST = 4 calls.
+		if err := d.update(context.Background()); err != nil {
+			t.Fatalf("initial update: %v", err)
+		}
+		if got := calls.Load(); got != 4 {
+			t.Fatalf("initial calls = %d, want 4", got)
+		}
+
+		// 2. IPv4 drops transiently while IPv6 stays unchanged: must be a no-op and preserve published IPv4.
+		current = []netaddr.Addr{v6}
+		if err := d.update(context.Background()); err != nil {
+			t.Fatalf("drop update: %v", err)
+		}
+		if d.published.IPv4 != v4.IP.String() {
+			t.Fatalf("published IPv4 cleared on transient drop: got %q, want %q", d.published.IPv4, v4.IP.String())
+		}
+
+		// 3. IPv4 recovers with the exact same address: must NOT make redundant provider calls.
+		current = []netaddr.Addr{v6, v4}
+		if err := d.update(context.Background()); err != nil {
+			t.Fatalf("same-IP recovery update: %v", err)
+		}
+		if got := calls.Load(); got != 4 {
+			t.Fatalf("calls after transient drop + same-IP recovery = %d, want 4", got)
+		}
+
+		// 4. IPv4 drops again while IPv6 rotates to a new address: publishes only AAAA (+2 calls)
+		// and still preserves published IPv4 so same-IP IPv4 recovery makes 0 extra calls.
+		current = []netaddr.Addr{v6Next}
+		if err := d.update(context.Background()); err != nil {
+			t.Fatalf("v6-rotation-during-v4-drop update: %v", err)
+		}
+		if got := calls.Load(); got != 6 {
+			t.Fatalf("calls after IPv6 rotation during IPv4 drop = %d, want 6", got)
+		}
+		if d.published.IPv4 != v4.IP.String() {
+			t.Fatalf("published IPv4 cleared during IPv6 rotation: got %q, want %q", d.published.IPv4, v4.IP.String())
+		}
+		current = []netaddr.Addr{v6Next, v4}
+		if err := d.update(context.Background()); err != nil {
+			t.Fatalf("v4-recovery-after-v6-rotation update: %v", err)
+		}
+		if got := calls.Load(); got != 6 {
+			t.Fatalf("calls after IPv4 same-IP recovery = %d, want 6", got)
+		}
+
+		// 5. IPv4 changes to a new address: must publish only the A record (1 GET + 1 POST = +2 calls).
+		current = []netaddr.Addr{v6Next, v4Next}
+		if err := d.update(context.Background()); err != nil {
+			t.Fatalf("changed-IP update: %v", err)
+		}
+		if got := calls.Load(); got != 8 {
+			t.Fatalf("calls after IPv4 change = %d, want 8", got)
+		}
+	})
+
+	t.Run("alidns_ipv6_drop_and_same_ip_recovery", func(t *testing.T) {
+		tokenFile := filepath.Join(t.TempDir(), "ali-token")
+		if err := os.WriteFile(tokenFile, []byte("akid:aksecret\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		var calls atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && r.URL.Path == "/" {
+				http.NotFound(w, r)
+				return
+			}
+			calls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			if r.Header.Get("x-acs-action") == "DescribeSubDomainRecords" {
+				_, _ = w.Write([]byte(`{"TotalCount":0,"DomainRecords":{"Record":[]}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"RequestId":"r1","RecordId":"rec1"}`))
+		}))
+		defer server.Close()
+
+		d := newDDNSUpdater(DDNSConfig{
+			Provider:       "alidns",
+			Record:         "hub.example.com",
+			Domain:         "example.com",
+			TokenFile:      tokenFile,
+			IPv4Interfaces: []string{"utun0"},
+		}, nil, nil)
+		d.api = server.URL
+		current := []netaddr.Addr{v6, v4}
+		d.list = func() ([]netaddr.Addr, error) { return current, nil }
+
+		if err := d.update(context.Background()); err != nil {
+			t.Fatalf("initial update: %v", err)
+		}
+		if got := calls.Load(); got != 4 {
+			t.Fatalf("initial calls = %d, want 4", got)
+		}
+
+		// IPv6 drops while IPv4 stays unchanged.
+		current = []netaddr.Addr{v4}
+		if err := d.update(context.Background()); err != nil {
+			t.Fatalf("drop update: %v", err)
+		}
+		if d.published.IPv6 != v6.IP.String() {
+			t.Fatalf("published IPv6 cleared on transient drop: got %q, want %q", d.published.IPv6, v6.IP.String())
+		}
+
+		// IPv6 recovers with the exact same address: 0 extra provider calls.
+		current = []netaddr.Addr{v6, v4}
+		if err := d.update(context.Background()); err != nil {
+			t.Fatalf("recovery update: %v", err)
+		}
+		if got := calls.Load(); got != 4 {
+			t.Fatalf("calls after IPv6 drop + same-IP recovery = %d, want 4", got)
+		}
+	})
+
+	t.Run("webhook_still_publishes_full_snapshot_on_drop", func(t *testing.T) {
+		var snapshots []ddnsAddresses
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && r.URL.Path == "/" {
+				http.NotFound(w, r)
+				return
+			}
+			var body ddnsAddresses
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+				return
+			}
+			snapshots = append(snapshots, body)
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		defer server.Close()
+
+		d := newDDNSUpdater(DDNSConfig{
+			Provider:       "webhook",
+			Record:         "hub.example.com",
+			WebhookURL:     server.URL,
+			IPv4Interfaces: []string{"utun0"},
+		}, nil, nil)
+		current := []netaddr.Addr{v6, v4}
+		d.list = func() ([]netaddr.Addr, error) { return current, nil }
+
+		if err := d.update(context.Background()); err != nil {
+			t.Fatalf("initial update: %v", err)
+		}
+		current = []netaddr.Addr{v6}
+		if err := d.update(context.Background()); err != nil {
+			t.Fatalf("drop update: %v", err)
+		}
+		current = []netaddr.Addr{v6, v4}
+		if err := d.update(context.Background()); err != nil {
+			t.Fatalf("recovery update: %v", err)
+		}
+		if len(snapshots) != 3 || snapshots[1].IPv4 != "" || snapshots[2].IPv4 != v4.IP.String() {
+			t.Fatalf("webhook snapshots = %+v, want 3 snapshots including drop and recovery", snapshots)
+		}
+	})
+}

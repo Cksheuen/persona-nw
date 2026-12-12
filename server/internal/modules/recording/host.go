@@ -42,6 +42,10 @@ type Host interface {
 	// MeetingGuard is the owner's reminders while a meeting records (meeting_guard.go, #22603): after quiet with no
 	// speech, at limit of recording (0: never), and whether a quiet meeting nobody answered ends by itself.
 	MeetingGuard(ctx context.Context) (quiet, limit time.Duration, autoEnd bool)
+	// MeetingRoomWebRead reports whether live meeting rooms may use WebFetch in addition to WebSearch (default false).
+	MeetingRoomWebRead(ctx context.Context) bool
+	// RoomWorkTools returns the authoritative list of extra non-meeting work tools permitted for a meeting room.
+	RoomWorkTools() []recordingwire.RoomWorkTool
 
 	// The knowledge base the manager has open.
 	KB(ctx context.Context) (*kb.Engine, error)
@@ -98,7 +102,7 @@ type Host interface {
 	// Guest conversations and the conversations' origins.
 	GuestOf(ctx context.Context, machine, session string) ([]string, bool, error)
 	RoomOf(ctx context.Context, machine, session string) (string, bool, error)
-	GuestSetRoom(ctx context.Context, machine, id, recording string) error
+	GuestSetRoom(ctx context.Context, machine, id, recording string, tools ...string) error
 	GuestDrop(ctx context.Context, id string) error
 	IsRoom(session string) bool
 	ConversationOrigins() (map[string]Origin, bool)
@@ -155,6 +159,8 @@ func (s *Recordings) kbWake()                                       { s.h.KBWake
 func (s *Recordings) kbReadOnly(ctx context.Context) bool           { return s.h.KBReadOnly(ctx) }
 func (s *Recordings) kbConnected() bool                             { return s.h.KBConnected() }
 func (s *Recordings) speakerTurnsImport() bool                      { return s.h.SpeakerTurnsImport() }
+func (s *Recordings) meetingRoomWebRead(ctx context.Context) bool   { return s.h.MeetingRoomWebRead(ctx) }
+func (s *Recordings) roomWorkTools() []recordingwire.RoomWorkTool   { return s.h.RoomWorkTools() }
 
 // settingStore is the manager's settings rows.
 type settingStore interface {
@@ -234,8 +240,8 @@ func (s *Recordings) guestOf(ctx context.Context, machine, session string) ([]st
 func (s *Recordings) roomOf(ctx context.Context, machine, session string) (string, bool, error) {
 	return s.h.RoomOf(ctx, machine, session)
 }
-func (s *Recordings) guestSetRoom(ctx context.Context, machine, id, recording string) error {
-	return s.h.GuestSetRoom(ctx, machine, id, recording)
+func (s *Recordings) guestSetRoom(ctx context.Context, machine, id, recording string, tools ...string) error {
+	return s.h.GuestSetRoom(ctx, machine, id, recording, tools...)
 }
 func (s *Recordings) guestDrop(ctx context.Context, id string) error { return s.h.GuestDrop(ctx, id) }
 func (s *Recordings) isRoom(session string) bool                     { return s.h.IsRoom(session) }

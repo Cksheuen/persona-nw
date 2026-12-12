@@ -23,7 +23,6 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/imessagewire"
 	"github.com/nwverse/persona/server/internal/mailwire"
-	"github.com/nwverse/persona/server/internal/netproxy"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -773,7 +772,6 @@ func (h *Manager) startConnectors(ctx context.Context) {
 	h.migrateIMessage(ctx)  // manager.json's imessage.machine into Settings › Extensions › Messages, once (imessage_extension.go)
 	h.applyIMessage()       // Messages on the Mac picked there, else manager.json's
 	h.restoreConnectorSwitches(ctx)
-	h.restoreGitHubSource(ctx)
 	h.connectors.Start(db.Background(ctx), h.connectorChanged, h.logf) // GitHub's old muted repositories move when the manager connects
 }
 
@@ -786,26 +784,8 @@ func (h *Manager) registerConnectors() {
 	}
 	// GitHub on every hub that has its module (githubport): hub.json's github.auth.from_machine reads that computer's
 	// gh login; without it (or before it) the user signs in from the app with the device flow.
-	if newGitHub := githubport.Factory(h.modules()); newGitHub != nil {
-		gh := githubwire.Config{}
-		if h.cfg.GitHub != nil {
-			gh = *h.cfg.GitHub
-		}
-		if _, err := netproxy.Parse(gh.Proxy); err != nil {
-			h.logf("github: %v (every GitHub request fails until it is fixed)", err)
-		}
-		var ghc githubwire.Connector
-		if gh.Configured() {
-			name := gh.Auth.FromMachine
-			if m := h.localMachine(name); m != nil {
-				name = m.name()
-			}
-			ghc = newGitHub(gh, name, h.ghToken(gh.Auth.FromMachine))
-		} else {
-			ghc = newGitHub(gh, "", nil)
-		}
-		ghc.UseSecrets(h.secretsFor("github"))
-		if err := h.addConnector(ghc); err != nil {
+	if factory := githubport.Factory(h.modules()); factory != nil {
+		if err := h.addConnector(h.newGitHubConnector(context.Background(), factory)); err != nil {
 			h.logf("github connector: %v", err)
 		}
 	}

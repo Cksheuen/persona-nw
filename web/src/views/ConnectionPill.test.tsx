@@ -11,6 +11,9 @@ const fake = vi.hoisted(() => ({ conn: "offline" as string, link: null as unknow
 vi.mock("../lib/store", () => ({
   useStore: <T,>(sel: (s: { conn: string; link: unknown }) => T) => sel({ conn: fake.conn, link: fake.link }),
   reconnectNow: () => fake.reconnect(),
+  onAppSocket: () => () => {},
+  onHubEvent: () => () => {},
+  onUIPlacementMessage: () => () => {},
 }));
 
 import { ConnectionDetails, ConnectionPill } from "./ConnectionPill";

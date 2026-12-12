@@ -23,11 +23,14 @@ import type { StarOrigin } from "../../lib/starred-rows";
 import type { MessagePinSource } from "../../lib/message-pins";
 import type { UserMessage } from "../../lib/turns";
 import type { Item } from "../../lib/types";
+import { usePublicUIPlacements } from "../../lib/ui-placements-client";
+import { PHONE, useMedia as useViewportMedia } from "../../lib/viewport";
 import { copyText, cx, type MenuItem } from "../../ui/atoms";
 import { Icon, type IconName } from "../../ui/icons";
 import { NO_HOVER, useMedia } from "../../ui/media-query";
 import { scrollBehavior } from "../../ui/stream/motion";
 import { useChatActions, type ChatActions } from "./chat-actions";
+import { resolveMessageFooterPlacements, type MessageFooterEntryID } from "./message-footer-placements";
 import { pickParts } from "./picking-parts";
 import { LatestReplyId, useIsLatestMessage } from "./latest-message-time";
 import { offersTranslation, useReplyTranslation, type ReplyTranslationSource } from "../../lib/reply-translation";
@@ -43,6 +46,7 @@ const StarAvailability = lazy(() => replyBar().then((m) => ({ default: m.StarAva
 const MessageMarks = lazy(() => replyBar().then((m) => ({ default: m.MessageMarks })));
 const ReplyBar = lazy(() => replyBar().then((m) => ({ default: m.ReplyBar })));
 const TouchReplyBar = lazy(() => replyBar().then((m) => ({ default: m.TouchReplyBar })));
+const SideBarExtraButton = lazy(() => replyBar().then((m) => ({ default: m.SideBarExtraButton })));
 const SelectMessageText = lazyDialog(() => replyBar().then((m) => m.SelectMessageText));
 const MessageMenu = lazyOverlay(() => replyBar().then((m) => m.MessageMenu));
 // A reply's translation in place of it, and what is said under it, with the translation code: loaded once one is
@@ -77,12 +81,18 @@ function messageActions(
   loadFull?: () => Promise<string>,
 ): { actions: Action[]; inPlaceEdit: boolean } {
   if (editMeta?.imageOnly || !text.trim()) return { actions: [], inPlaceEdit: false };
-  const out: Action[] = [{
-    key: "copy", label: t("chat-messageactions.copy"), icon: "copy",
-    onSelect: copy,
-  }];
+  const out: Action[] = [
+    // ui-placement-ok: copy action bound by the message footer
+    {
+      key: "copy", label: t("chat-messageactions.copy"), icon: "copy",
+      onSelect: copy,
+    },
+  ];
   if (chat?.canCompose) {
-    out.push({ key: "quote", label: t("chat-messageactions.quote"), icon: "quote", onSelect: () => runWithText(text, loadFull, (value) => sendDraft(chat.draftKey, { type: "quote", text: value, from: isUser ? t("chat-messageactions.me") : chat.speaker, ts, task })) });
+    out.push(
+      // ui-placement-ok: quote action bound by the message footer
+      { key: "quote", label: t("chat-messageactions.quote"), icon: "quote", onSelect: () => runWithText(text, loadFull, (value) => sendDraft(chat.draftKey, { type: "quote", text: value, from: isUser ? t("chat-messageactions.me") : chat.speaker, ts, task })) },
+    );
   }
   out.push(...messageContextActions(text, chat, forward, loadFull));
   let inPlaceEdit = false;
@@ -93,14 +103,17 @@ function messageActions(
       !um?.beforeCompact && !um?.retiredSegment &&
       (!editMeta.images?.length || chat.rewind.editInPlace),
     );
-    out.push({
-      key: "edit",
-      label: t(inPlaceEdit ? "chat-messageactions.edit_in_place" : "chat-messageactions.edit"),
-      icon: "pencil",
-      onSelect: inPlaceEdit
-        ? () => chat.inPlaceEdit?.start(um ?? { id: editMeta!.messageId!, text, images: editMeta?.images ?? [], contexts: [] }, editText)
-        : () => void sendDraft(chat.draftKey, { type: "replace", text: editText ?? text }),
-    });
+    out.push(
+      // ui-placement-ok: the message menu owns edits to the current message
+      {
+        key: "edit",
+        label: t(inPlaceEdit ? "chat-messageactions.edit_in_place" : "chat-messageactions.edit"),
+        icon: "pencil",
+        onSelect: inPlaceEdit
+          ? () => chat.inPlaceEdit?.start(um ?? { id: editMeta!.messageId!, text, images: editMeta?.images ?? [], contexts: [] }, editText)
+          : () => void sendDraft(chat.draftKey, { type: "replace", text: editText ?? text }),
+      },
+    );
   }
   return { actions: out, inPlaceEdit };
 }
@@ -112,11 +125,17 @@ export function messageContextActions(text: string, chat: ChatActions | null, fo
   const title = t("chat-messageactions.context_title", { title: chat.title });
   const out: Action[] = [];
   const send = chat.forward;
-  if (send && forward) out.push({ key: "forward", label: t("chat-forward.forward"), icon: "forward", onSelect: () => send(forward) });
-  if (chat.canCompose) out.push({
-    key: "context", label: t("chat-messageactions.use_as_context"), icon: "clip",
-    onSelect: () => runWithText(text, loadFull, (value) => addContext(chat.draftKey, newContext("context", title, "", value))),
-  });
+  if (send && forward) out.push(
+    // ui-placement-ok: forward action bound by the message footer
+    { key: "forward", label: t("chat-forward.forward"), icon: "forward", onSelect: () => send(forward) },
+  );
+  if (chat.canCompose) out.push(
+    // ui-placement-ok: uses this message as context from the message menu
+    {
+      key: "context", label: t("chat-messageactions.use_as_context"), icon: "clip",
+      onSelect: () => runWithText(text, loadFull, (value) => addContext(chat.draftKey, newContext("context", title, "", value))),
+    },
+  );
   return out;
 }
 
@@ -147,6 +166,7 @@ export function MessageActions({
   ttftMs,
   replyModel,
   translationSource,
+  translationId,
   textLang,
   loadFull,
   starSource,
@@ -188,6 +208,9 @@ export function MessageActions({
   replyModel?: string;
   /** A hub-paged reply must load all its words before translation, without changing its in-flight identity. */
   translationSource?: ReplyTranslationSource;
+  /** The reply as the browser remembers its translation (lib/reply-translation-memory.ts replyTranslationId): one left
+   *  showing shows again when the reply is drawn again (its chat opened again, scrolled back into view, the page reloaded). */
+  translationId?: string;
   /** The reply's language as the hub tells it (Item.text_lang): one already in the interface language gets Translate in
    *  its menus rather than a button under it (#21695). */
   textLang?: string;
@@ -203,8 +226,8 @@ export function MessageActions({
   className?: string;
 }) {
   const [selecting, setSelecting] = useState(false);
-  const translation = useReplyTranslation(text, translationSource);
   const canTranslate = bar && !isUser && Boolean(text.trim());
+  const translation = useReplyTranslation(text, translationSource, canTranslate && !disabled ? translationId : undefined);
   // A reply already in the interface language has no Translate button, only Translate in its menus; the button comes
   // back while a translation runs or shows, to stop it or go back to the original (#21695).
   const translateButton = canTranslate && (offersTranslation(textLang) || translation.shown || translation.pending || translation.streaming);
@@ -218,6 +241,13 @@ export function MessageActions({
     return replyControls?.copyMessage(value) ?? replyBar().then(({ copyMessage }) => copyMessage(value), async () => copyText(await value));
   };
   const touch = useMedia(NO_HOVER);
+  const publicPlacements = usePublicUIPlacements();
+  const compactViewport = useViewportMedia(PHONE);
+  const footerPlacements = resolveMessageFooterPlacements(publicPlacements, compactViewport ? "compact" : "regular");
+  const translateVisibility = footerPlacements.visibility["core/message.translate"];
+  const turnUsageVisible = !footerPlacements.live || footerPlacements.visibility["core/message.turn-usage"] === "pinned";
+  const showTranslateButton = translateButton && (!footerPlacements.live || translateVisibility === "pinned");
+  const showTranslateInMenu = canTranslate && (!footerPlacements.live ? !translateButton : translateVisibility === "more" || (translateVisibility === "pinned" && !translateButton));
   const latest = useIsLatestMessage(ts);
   const latestReplyId = useContext(LatestReplyId);
   const forwarded = itemId ?? messageId;
@@ -230,27 +260,117 @@ export function MessageActions({
   const rootRef = useRef<HTMLDivElement>(null);
   const interactive = !disabled;
   const { actions: message, inPlaceEdit } = messageActions(chat, text, copyShown, Boolean(isUser), ts, task, pick, editText, { messageId, userMessage, images, imageOnly }, completeText);
-  const actions = canTranslate && !translateButton ? [message[0], {
-    key: "translate", label: t("chat-messageactions.translate"), icon: "translate",
-    onSelect: () => {
-      if (!translation.entry) void loadTranslationView();
-      translation.toggle();
-    },
-  } satisfies Action, ...message.slice(1)] : message;
+  const actions = showTranslateInMenu ? [
+    message[0],
+    // ui-placement-ok: translation row for the projected message action
+    {
+      key: "translate", label: t(translation.shown ? "chat-messageactions.show_original" : "chat-messageactions.translate"), icon: "translate",
+      onSelect: () => {
+        if (!translation.entry) void loadTranslationView();
+        translation.toggle();
+      },
+    } satisfies Action,
+    ...message.slice(1),
+  ] : message;
   // the chat picks messages to forward (#3838): the checkbox over this one, when it is one to forward
   const picker = interactive && chat?.forward ? chat.pick : undefined;
   const picking = Boolean(picker);
   // whether the bar's usage has a cost card (TurnUsage), for the words above it: undefined until the bar says
   const [priced, setPriced] = useState<boolean | undefined>(undefined);
-  const card: ReplyCard = !(interactive && !picking && bar && usage) ? "none" : priced === undefined ? "pending" : priced ? "card" : "none";
+  const card: ReplyCard = !(interactive && !picking && bar && usage && turnUsageVisible) ? "none" : priced === undefined ? "pending" : priced ? "card" : "none";
   const PickRow = picker && pick && text.trim() ? pickParts.Row : null;
   // Right-click and the side bar's More are entries to the same overlay, never two menus.
   const [menu, setMenu] = useState<{ anchor: HTMLElement | { x: number; y: number }; more?: boolean } | null>(null);
   const moreAnchor = menu?.more;
   const canFork = Boolean(itemId && chat?.fork && !itemId.startsWith("line") && itemId.includes("#"));
   const canRewindHere = Boolean(isUser && messageId && !chat?.viewingHistory && chat?.rewind && ((editText ?? text).trim() || (imageOnly && chat.rewind.editInPlace)));
-  const hasMore = Boolean((starAvailable === "write" && starSource) || (pinSource && !imageOnly && text.trim()) || canFork || onDelete || ((side || isUser) && !imageOnly && chat?.canCompose) ||
-    (side && !imageOnly && (chat?.forward || chat?.shareImage) && pick) || canRewindHere);
+  const canRewindCode = Boolean(canRewindHere && chat?.rewind && chat.rewind.code !== false && !(chat.rewind.assistant ?? chat.assistant));
+  const canShareImage = Boolean(chat?.shareImage && pick && !imageOnly && text.trim());
+  const canSaveAsPrompt = Boolean(isUser && chat?.canCompose && !chat?.viewingHistory && text.trim());
+  const canScrollToTop = Boolean(!side && !isUser && corner);
+  const canSelectText = Boolean(!imageOnly && text.trim());
+  const scrollToTop = () => {
+    const el = rootRef.current;
+    if (!el) return;
+    el.scrollIntoView({ behavior: scrollBehavior(), block: "start" });
+  };
+  type SideBarEntry =
+    | { kind: "action"; action: Action; placementId?: MessageFooterEntryID }
+    | { kind: "extra"; placementId: MessageFooterEntryID };
+  const sideBarActions: SideBarEntry[] = footerPlacements.live
+    ? (() => {
+        const byId = new Map<MessageFooterEntryID, Action>();
+        for (const a of actions) {
+          if (a.key === "copy") byId.set("core/message.copy", a);
+          else if (a.key === "quote") byId.set("core/message.quote", a);
+          else if (a.key === "forward") byId.set("core/message.forward", a);
+          else if (a.key === "translate") byId.set("core/message.translate", a);
+          else if (a.key === "edit") byId.set("core/message.edit", a);
+          else if (a.key === "context") byId.set("core/message.use-as-context", a);
+        }
+        if (canScrollToTop) {
+          byId.set("core/message.scroll-to-top",
+            // ui-placement-ok: scroll-to-top action bound by the message footer
+            {
+              key: "scroll-to-top",
+              label: t("chat-messageactions.scroll_to_top"),
+              icon: "arrowUp",
+              onSelect: scrollToTop,
+            },
+          );
+        }
+        const pinnedSide: SideBarEntry[] = [];
+        for (const id of footerPlacements.pinned) {
+          const matched = byId.get(id);
+          if (matched) {
+            pinnedSide.push({ kind: "action", action: matched, placementId: id });
+          } else if (
+            (id === "core/message.share-image" && canShareImage)
+            || (id === "core/message.save-as-prompt" && canSaveAsPrompt)
+            || (id === "core/message.pin" && Boolean(pinSource && !imageOnly && text.trim()))
+            || (id === "core/message.star" && Boolean(starAvailable === "write" && starSource))
+            || (id === "core/message.fork" && canFork)
+            || (id === "core/message.select-text" && canSelectText)
+            || (id === "core/message.rewind-conversation" && canRewindHere)
+            || (id === "core/message.rewind-code" && canRewindCode)
+            || (id === "core/message.delete" && Boolean(onDelete))
+          ) {
+            pinnedSide.push({ kind: "extra", placementId: id });
+          }
+        }
+        if (!side && !footerPlacements.adopted.has("core/message.use-as-context")) {
+          const contextAction = actions.find((a) => a.key === "context");
+          if (contextAction) pinnedSide.push({ kind: "action", action: contextAction });
+        }
+        return pinnedSide;
+      })()
+    : actions
+        .filter((a) => !(side && (a.key === "forward" || a.key === "context")))
+        .map((action) => ({ kind: "action", action }));
+  const hasMore = footerPlacements.live
+    ? Boolean(
+        (footerPlacements.visibility["core/message.copy"] === "more" && actions.some((a) => a.key === "copy"))
+        || (footerPlacements.visibility["core/message.quote"] === "more" && actions.some((a) => a.key === "quote"))
+        || (footerPlacements.visibility["core/message.forward"] === "more" && actions.some((a) => a.key === "forward"))
+        || (footerPlacements.visibility["core/message.edit"] === "more" && actions.some((a) => a.key === "edit"))
+        || (footerPlacements.visibility["core/message.use-as-context"] === "more"
+          && (side || footerPlacements.adopted.has("core/message.use-as-context"))
+          && actions.some((a) => a.key === "context"))
+        || (footerPlacements.visibility["core/message.scroll-to-top"] === "more" && canScrollToTop)
+        || (footerPlacements.visibility["core/message.share-image"] === "more" && canShareImage)
+        || (footerPlacements.visibility["core/message.pin"] === "more" && pinSource && !imageOnly && text.trim())
+        || (footerPlacements.visibility["core/message.star"] === "more" && starAvailable === "write" && starSource)
+        || (footerPlacements.visibility["core/message.fork"] === "more" && canFork)
+        || (footerPlacements.visibility["core/message.save-as-prompt"] === "more" && canSaveAsPrompt)
+        || (footerPlacements.visibility["core/message.delete"] === "more" && Boolean(onDelete))
+        || (canRewindHere && (
+          footerPlacements.visibility["core/message.rewind-conversation"] === "more"
+          || (canRewindCode && footerPlacements.visibility["core/message.rewind-code"] === "more")
+        ))
+        || (pinSource && !imageOnly && text.trim()),
+      )
+    : Boolean((starAvailable === "write" && starSource) || (pinSource && !imageOnly && text.trim()) || canFork || onDelete || ((side || isUser) && !imageOnly && chat?.canCompose) ||
+        (side && !imageOnly && (chat?.forward || chat?.shareImage) && pick) || canRewindHere);
   // Your bubble's hover bar sits to its left; in a narrow window a wide bubble leaves no room there and the bar fell
   // off the screen, its buttons still reached by Tab (audit item 73). Measured when the pointer comes or focus moves in
   // (not for every bubble as the chat opens): with no room, the same buttons sit under the bubble instead, so the one
@@ -280,12 +400,6 @@ export function MessageActions({
     copyTimer.current = window.setTimeout(() => setCopied(false), 1500);
   };
 
-  const scrollToTop = () => {
-    const el = rootRef.current;
-    if (!el) return;
-    el.scrollIntoView({ behavior: scrollBehavior(), block: "start" });
-  };
-
   const openAt = (x: number, y: number) => setMenu({ anchor: { x, y } });
   const close = () => setMenu(null);
 
@@ -302,7 +416,7 @@ export function MessageActions({
     setSelecting(false);
   }, [disabled]);
 
-  if (!actions.length && !hasMore) return <div className={className}>{children}</div>;
+  if (!actions.length && !sideBarActions.length && !hasMore) return <div className={className}>{children}</div>;
 
   return (
     <div
@@ -373,7 +487,7 @@ export function MessageActions({
       {interactive && canTranslate && translation.notice && <p role="status" className="mt-1 text-xs text-ink-3">{translation.notice}</p>}
       {!interactive || picking ? null : bar ? (
         <Suspense fallback={<div data-reply-bar="loading" className="mt-1.5 hidden h-6 [@media(hover:hover)]:block" />}>
-          <ReplyBar text={text} copy={shownText} plain={plain} ts={ts} pinned={pinned} itemId={itemId} isUser={isUser} pick={pick} more={actions} star={starAvailable ? starSource : undefined} pin={pinSource} loadStar={completeText} usage={usage} usageMs={usageMs} ttftMs={ttftMs} persona={chat?.assistant} model={replyModel} onPriced={setPriced} translation={translateButton ? translation : undefined} />
+          <ReplyBar text={text} copy={shownText} plain={plain} ts={ts} pinned={pinned} itemId={itemId} isUser={isUser} pick={pick} more={actions} star={starAvailable ? starSource : undefined} pin={pinSource} loadStar={completeText} usage={usage} usageMs={usageMs} ttftMs={ttftMs} persona={chat?.assistant} model={replyModel} onPriced={setPriced} translation={showTranslateButton ? translation : undefined} onSelectText={canSelectText ? () => setSelecting(true) : undefined} onDelete={onDelete} placements={footerPlacements} />
         </Suspense>
       ) : (side || corner) && (
       <div
@@ -394,14 +508,39 @@ export function MessageActions({
         )}
       >
         {side && ts && !latest && <span className="mr-1 text-[12px] whitespace-nowrap text-ink-3 tabular-nums">{clock(ts)}</span>}
-        {actions
-          .filter((a) => !(side && (a.key === "forward" || a.key === "context")))
-          .map((a) => {
+        {sideBarActions.map((entry) => {
+            if (entry.kind === "extra") {
+              return (
+                <Suspense key={entry.placementId} fallback={null}>
+                  <SideBarExtraButton
+                    id={entry.placementId}
+                    text={text}
+                    ts={ts}
+                    itemId={itemId}
+                    messageId={messageId}
+                    rewindText={editText ?? text}
+                    beforeCompact={userMessage?.beforeCompact}
+                    retiredSegment={userMessage?.retiredSegment}
+                    imageOnly={imageOnly}
+                    isUser={isUser}
+                    pick={pick}
+                    star={starAvailable ? starSource : undefined}
+                    pin={pinSource}
+                    loadStar={completeText}
+                    onDelete={onDelete}
+                    onSelectText={canSelectText ? () => setSelecting(true) : undefined}
+                  />
+                </Suspense>
+              );
+            }
+            const { action: a, placementId } = entry;
             const isCopy = a.key === "copy";
             return (
+              // ui-placement-ok: renders projected footer actions and native message edits
               <button
                 key={a.key}
                 type="button"
+                data-ui-placement={placementId}
                 aria-label={isCopy ? (isUser ? t("chat-messageactions.copy_message") : t("chat-messageactions.copy_reply")) : a.label}
                 title={isCopy && copied ? t("lib-terminal-clipboard.copied") : a.label}
                 onClick={isCopy ? triggerCopy : a.onSelect}
@@ -414,7 +553,8 @@ export function MessageActions({
               </button>
             );
           })}
-        {!side && !isUser && (
+        {!footerPlacements.live && !side && !isUser && (
+          // ui-placement-ok: returns to the top of the transcript in bundled fallback
           <button
             type="button"
             aria-label={t("chat-messageactions.scroll_to_top")}
@@ -426,6 +566,7 @@ export function MessageActions({
           </button>
         )}
         {hasMore && (
+          // ui-placement-ok: opens overflow for the message actions
           <button
             type="button"
             aria-label={t("chat-messageactions.more")}
@@ -442,8 +583,10 @@ export function MessageActions({
       )}
       {interactive && touch && bar && !picking && (
         <Suspense fallback={<div className="mt-1 h-6" />}>
-          <TouchReplyBar copy={copyShown} menuOpen={Boolean(menu)} onMore={(anchor) => setMenu(menu ? null : { anchor })}
-            ts={pinned ? ts : undefined} usage={usage} usageMs={usageMs} ttftMs={ttftMs} persona={chat?.assistant} model={replyModel} onPriced={setPriced} translation={translateButton ? translation : undefined} />
+          <TouchReplyBar text={text} copy={copyShown} menuOpen={Boolean(menu)} onMore={(anchor) => setMenu(menu ? null : { anchor })}
+            ts={pinned ? ts : undefined} itemId={itemId} isUser={isUser} pick={pick} actions={actions} star={starAvailable ? starSource : undefined} pin={pinSource} loadStar={completeText}
+            usage={usage} usageMs={usageMs} ttftMs={ttftMs} persona={chat?.assistant} model={replyModel} onPriced={setPriced} translation={showTranslateButton ? translation : undefined}
+            onSelectText={canSelectText ? () => setSelecting(true) : undefined} onDelete={onDelete} placements={footerPlacements} />
         </Suspense>
       )}
       {interactive && menu && !picking && <MessageMenu
@@ -451,6 +594,8 @@ export function MessageActions({
         itemId={itemId} text={text} ts={ts} star={starAvailable ? starSource : undefined} pin={pinSource} loadStar={completeText} rewindText={editText ?? text} messageId={messageId} isUser={isUser} onDelete={onDelete} pick={pick}
         beforeCompact={userMessage?.beforeCompact} retiredSegment={userMessage?.retiredSegment} imageOnly={imageOnly} inPlaceEdit={inPlaceEdit}
         onSelectText={() => setSelecting(true)}
+        onScrollToTop={canScrollToTop ? scrollToTop : undefined}
+        placements={footerPlacements}
       />}
       {interactive && <SelectMessageText open={selecting} onClose={() => setSelecting(false)} text={text} load={completeText} plain={plain} />}
     </div>

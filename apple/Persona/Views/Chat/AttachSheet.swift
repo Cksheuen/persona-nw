@@ -1,6 +1,8 @@
 #if os(iOS)
 import AVFoundation
 import BeautifulUI
+import PersonaModuleAPI
+import PersonaWire
 import Photos
 import SwiftUI
 import UIKit
@@ -52,14 +54,36 @@ enum AttachTab: String, CaseIterable, Identifiable {
 
 /// The panel's context card and the compact menu use the same sources and identifiers.
 enum AttachContextAction: Identifiable, Equatable {
-    case mention
+    case mention, mentionFile, mentionSession
     case pick(ContextPickKind)
 
     static let all: [Self] = [.mention] + ContextPickKind.allCases.map(Self.pick)
 
+    static func all(in placement: UIPlacementProjection?) -> [Self] {
+        guard let placement else { return all }
+        return mentions(in: placement, at: .more) + ContextPickKind.allCases.map(Self.pick)
+    }
+
+    static func mentions(in placement: UIPlacementProjection?, at visibility: UIPlacementVisibility) -> [Self] {
+        let file = placement?.deviceVisibility(of: ComposerActionPlacement.referenceFile.id) ?? .more
+        let session = placement?.deviceVisibility(of: ComposerActionPlacement.referenceSession.id) ?? .more
+        if visibility == .more, file == .more, session == .more { return [.mention] }
+        return (file == visibility ? [Self.mentionFile] : []) + (session == visibility ? [.mentionSession] : [])
+    }
+
+    var filter: MentionSource.Filter? {
+        switch self {
+        case .mentionFile: .files
+        case .mentionSession: .sessions
+        case .mention, .pick: nil
+        }
+    }
+
     var id: String {
         switch self {
         case .mention: "composer-menu-mention"
+        case .mentionFile: "composer-menu-mention-file"
+        case .mentionSession: "composer-menu-mention-session"
         case .pick(let kind): "attach-context-\(kind.rawValue)"
         }
     }
@@ -67,6 +91,8 @@ enum AttachContextAction: Identifiable, Equatable {
     var title: String {
         switch self {
         case .mention: String(localized: "Mention a File or Session")
+        case .mentionFile: String(localized: "Mention a File")
+        case .mentionSession: String(localized: "Mention a Session")
         case .pick(let kind): kind.menuTitle
         }
     }
@@ -74,6 +100,8 @@ enum AttachContextAction: Identifiable, Equatable {
     var symbol: String {
         switch self {
         case .mention: Theme.Icon.mention
+        case .mentionFile: Theme.Icon.file
+        case .mentionSession: Theme.Icon.conversation
         case .pick(let kind): kind.symbol
         }
     }
@@ -301,6 +329,7 @@ private final class AttachSheetState {
     var photoRoom = ImageLimits.standard.perMessage
     var videoRoom = VideoAttachments.most
     var hasCamera = false
+    var placement: UIPlacementProjection?
     var initialWidth: CGFloat = Theme.Space.flush
     /// False on a cold opening's presentation frame so `UISheetPresentationController` animates in without laying out
     /// `LazyVGrid` in the same frame; `LiftFrames` skips one display-link tick to mount it on a later frame and keeps it
@@ -486,7 +515,7 @@ private struct AttachSheet: View {
                 }
                 .transition(.asymmetric(insertion: .identity, removal: .opacity))
             case .context:
-                AttachContextList { action in
+                AttachContextList(actions: AttachContextAction.all(in: state.placement)) { action in
                     let reference = state.reference
                     leave(.then(picks) { reference(action) })
                 }
@@ -515,12 +544,14 @@ private struct AttachSheet: View {
 
     private var mediaActions: some View {
         HStack(spacing: Theme.Space.m) {
-            Button { leave(.then(picks, state.files)) } label: {
-                Label { Text("Browse Files").lineLimit(1) } icon: { ThemedIcon(Theme.Icon.file) }
-                    .scaledFrame(minHeight: Theme.Size.tapTarget)
+            if state.placement?.deviceVisibility(of: ComposerActionPlacement.attachLocal.id) == nil {
+                Button { leave(.then(picks, state.files)) } label: {
+                    Label { Text("Browse Files").lineLimit(1) } icon: { ThemedIcon(Theme.Icon.file) }
+                        .scaledFrame(minHeight: Theme.Size.tapTarget)
+                }
+                .themedButton()
+                .accessibilityIdentifier("attach-browse-files")
             }
-            .themedButton()
-            .accessibilityIdentifier("attach-browse-files")
             Spacer(minLength: Theme.Space.flush)
             if let scan = state.scan {
                 Button { leave(.then(picks, scan)) } label: {
@@ -603,12 +634,13 @@ private struct AttachSheet: View {
 }
 
 private struct AttachContextList: View {
+    let actions: [AttachContextAction]
     let pick: (AttachContextAction) -> Void
 
     var body: some View {
         List {
             Section {
-                ForEach(AttachContextAction.all) { action in
+                ForEach(actions) { action in
                     Button { pick(action) } label: {
                         Label {
                             Text(action.title).foregroundStyle(Color.primary).lineLimit(1)
@@ -659,7 +691,12 @@ struct AttachTabBar: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background {
                         if tab == selected {
-                            Capsule().fill(Theme.Fill.chip).matchedGeometryEffect(id: "lens", in: lens)
+                            let highlight = Capsule().fill(Theme.Fill.chip)
+                            if reduceMotion {
+                                highlight
+                            } else {
+                                highlight.matchedGeometryEffect(id: "lens", in: lens)
+                            }
                         }
                     }
                     .contentShape(.rect)
@@ -1037,6 +1074,7 @@ struct AttachSheetHost: ViewModifier {
     var camera: (() -> Void)?
     var scan: (() -> Void)?
     var files: () -> Void
+    var placement: UIPlacementProjection?
     var allPhotos: () -> Void
     var reference: (AttachContextAction) -> Void
     var finish: (AttachOutcome) -> Void
@@ -1044,7 +1082,7 @@ struct AttachSheetHost: ViewModifier {
     func body(content: Content) -> some View {
         content.background {
             AttachSheetBridge(panel: panel, caption: $caption, photoRoom: photoRoom, videoRoom: videoRoom,
-                              camera: camera, scan: scan, files: files, allPhotos: allPhotos,
+                              camera: camera, scan: scan, files: files, placement: placement, allPhotos: allPhotos,
                               reference: reference, finish: finish)
         }
     }
@@ -1059,13 +1097,14 @@ private struct AttachSheetBridge: View {
     var camera: (() -> Void)?
     var scan: (() -> Void)?
     var files: () -> Void
+    var placement: UIPlacementProjection?
     var allPhotos: () -> Void
     var reference: (AttachContextAction) -> Void
     var finish: (AttachOutcome) -> Void
 
     var body: some View {
         AttachSheetPresenter(shown: panel.shown, panel: panel, caption: $caption, photoRoom: photoRoom,
-                             videoRoom: videoRoom, camera: camera, scan: scan, files: files, allPhotos: allPhotos,
+                             videoRoom: videoRoom, camera: camera, scan: scan, files: files, placement: placement, allPhotos: allPhotos,
                              reference: reference, finish: finish)
             .frame(width: Theme.Space.flush, height: Theme.Space.flush)
             .accessibilityHidden(true)
@@ -1140,6 +1179,7 @@ private struct AttachSheetPresenter: UIViewRepresentable {
     var camera: (() -> Void)?
     var scan: (() -> Void)?
     var files: () -> Void
+    var placement: UIPlacementProjection?
     var allPhotos: () -> Void
     var reference: (AttachContextAction) -> Void
     var finish: (AttachOutcome) -> Void
@@ -1165,6 +1205,10 @@ private struct AttachSheetPresenter: UIViewRepresentable {
         state.camera = camera
         state.scan = scan
         state.files = files
+        if coordinator.lastPlacement != placement {
+            coordinator.lastPlacement = placement
+            state.placement = placement
+        }
         state.allPhotos = allPhotos
         state.reference = reference
         // Never read observable sheet state here: subscribing to a value updated by this bridge creates a loop (#6235).
@@ -1227,6 +1271,7 @@ private struct AttachSheetPresenter: UIViewRepresentable {
         var lastPhotoRoom: Int?
         var lastVideoRoom: Int?
         var lastHasCamera: Bool?
+        var lastPlacement: UIPlacementProjection?
         var lastInitialWidth: CGFloat = 0
         var lastSurfaceKey = ""
         var lastSurface: UIColor?
@@ -1601,11 +1646,43 @@ extension AttachPanel {
     }
 }
 
+/// The optional attachment and reference shortcuts reuse the composer's pickers.
+struct ComposerAttachmentShortcuts: View {
+    let placement: UIPlacementProjection?
+    let files: () -> Void
+    let mention: (AttachContextAction) -> Void
+
+    var body: some View {
+        let showsFiles = placement?.deviceVisibility(of: ComposerActionPlacement.attachLocal.id) == .pinned
+        let references = AttachContextAction.mentions(in: placement, at: .pinned)
+        if showsFiles || !references.isEmpty {
+            HStack(spacing: Theme.Space.xs) {
+                if showsFiles {
+                    shortcut("Files", symbol: Theme.Icon.file, id: "composer-pinned-files", action: files)
+                }
+                ForEach(references) { reference in
+                    shortcut(reference.title, symbol: reference.symbol, id: "pinned-" + reference.id) { mention(reference) }
+                }
+            }
+            .padding(.horizontal, Theme.Space.s)
+        }
+    }
+
+    private func shortcut(_ title: String, symbol: String, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { ThemedIcon(symbol).tapTargetFrame().contentShape(.rect) }
+            .buttonStyle(.plain)
+            .accessibilityLabel(title)
+            .accessibilityShowsLargeContentViewer { ThemedIcon(symbol); Text(title) }
+            .accessibilityIdentifier(id)
+    }
+}
+
 extension AttachMenuSection {
     /// Camera, scanner and module actions when available, followed by mentions and the context pickers.
     static func common(camera: (() -> Void)?, scan: (() -> Void)? = nil,
                        modules: [ModuleComposerAction] = [], open: @escaping (ModuleComposerAction) -> Void = { _ in },
-                       mention: @escaping () -> Void,
+                       placement: UIPlacementProjection? = nil,
+                       mention: @escaping (AttachContextAction) -> Void,
                        context: ((ContextPickKind) -> Void)? = nil) -> [Self] {
         var capture: [AttachMenuRow] = []
         if let camera { capture.append(AttachMenuRow(id: "composer-menu-camera", title: String(localized: "Take Photo [Chat View 6e3a10]"), symbol: Theme.Icon.camera, action: camera)) }
@@ -1615,10 +1692,10 @@ extension AttachMenuSection {
         }
         var sections: [Self] = []
         if !capture.isEmpty { sections.append(Self(id: "capture", title: nil, rows: capture)) }
-        let reference = AttachContextAction.mention
-        sections.append(Self(id: "mention", title: nil, rows: [
-            AttachMenuRow(id: reference.id, title: reference.title, symbol: reference.symbol, action: mention),
-        ]))
+        let mentions = AttachContextAction.mentions(in: placement, at: .more).map { reference in
+            AttachMenuRow(id: reference.id, title: reference.title, symbol: reference.symbol) { mention(reference) }
+        }
+        if !mentions.isEmpty { sections.append(Self(id: "mention", title: nil, rows: mentions)) }
         if let context {
             sections.append(Self(id: "context", title: String(localized: "Add as Context"), rows: ContextPickKind.allCases.map { kind in
                 let reference = AttachContextAction.pick(kind)

@@ -48,8 +48,8 @@ func TestMeetingRoomStartsOnItsModel(t *testing.T) {
 		room *ModelBinding
 		want ModelBinding
 	}{
-		{"follows the main chat", nil, mainChat},
-		{"set apart", &ModelBinding{Provider: "launcher.room-cc", Model: "room-model", Effort: "low"}, ModelBinding{Provider: "launcher.room-cc", Model: "room-model", Effort: "low"}},
+		{"follows the main chat", nil, ModelBinding{Provider: mainChat.Provider, Model: mainChat.Model, Effort: "low"}},
+		{"set apart", &ModelBinding{Provider: "launcher.room-cc", Model: "room-model", Effort: "medium"}, ModelBinding{Provider: "launcher.room-cc", Model: "room-model", Effort: "medium"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newRoomFixture(t)

@@ -89,4 +89,60 @@
     <string name="phonetools_health_rationale_store">Persona only reads, never writes, and doesn\'t keep a copy on the phone. The totals go through your own hub and become part of that chat\'s context.</string>
     <string name="phonetools_health_rationale_off">Turn it off any time</string>
     <string name="phonetools_health_rationale_off_detail">Turn off Health in Persona › Settings › Connectors › This phone and Persona no longer sees this tool. You can also revoke Persona\'s access in Health Connect.</string>
+    <!-- Remote screen control (phone_control) accessibility service. -->
+    <string name="phonetools_control_a11y_label">Persona Remote Screen Control</string>
+    <string name="phonetools_control_a11y_description">Lets extensions on your Persona server read the screen and tap or type on this phone, only while Remote screen control is on in Persona.</string>
+    <!-- Remote screen control (phone_control) settings. -->
+    <string name="phonetools_control_section_title">Remote control</string>
+    <string name="phonetools_control_title">Remote screen control</string>
+    <string name="phonetools_control_subtitle">Off by default. When on, extensions on your Persona server can see this phone\'s screen and tap or type for you while a task runs.</string>
+    <string name="phonetools_control_status_off">Off</string>
+    <string name="phonetools_control_status_needs_permission">Accessibility needed</string>
+    <string name="phonetools_control_status_ready">Ready</string>
+    <string name="phonetools_control_perm_a11y_title">Accessibility service</string>
+    <string name="phonetools_control_perm_a11y_detail">Turn on “Persona Remote Screen Control” in Android\'s accessibility settings. It reads the screen and taps or types only during a task.</string>
+    <string name="phonetools_control_open_settings">Open settings</string>
+    <string name="phonetools_control_bg_notice">Let Persona run unrestricted in the background so a task keeps going when you switch apps.</string>
+    <string name="phonetools_control_bg_action">Battery settings</string>
+    <string name="phonetools_control_gate_payment_title">Stop at payments and transfers</string>
+    <string name="phonetools_control_gate_payment_detail">Before tapping a payment or transfer confirmation, the task stops and waits for you on this phone. This cannot be bypassed remotely.</string>
+    <string name="phonetools_control_safety_footnote">Fingerprint or face prompts and puzzle or slider checks always wait for you on this phone.</string>
+    <string name="phonetools_control_notif_listener_label">Persona verification codes</string>
+    <string name="phonetools_control_perm_notif_title">Notification access</string>
+    <string name="phonetools_control_perm_notif_detail">Turn on “Persona verification codes” in Android\'s notification access settings so a task can read sign-in codes.</string>
+    <string name="phonetools_control_gate_otp_title">Verification codes from notifications</string>
+    <string name="phonetools_control_gate_otp_detail">When a task needs a sign-in code, it reads it from an SMS or app notification and types it in. Notifications are kept in memory only, and codes are not written to logs. When off, the task waits for you to enter the code.</string>
+    <string name="phonetools_data_section">Data access</string>
+    <string name="phonetools_overlay_msg_reading">Reading the screen</string>
+    <string name="phonetools_overlay_msg_paused">Paused on this phone</string>
+    <string name="phonetools_overlay_msg_resumed">Resumed</string>
+    <string name="phonetools_overlay_msg_taken_over">You have control. Tap Hand back when you\'re done.</string>
+    <string name="phonetools_overlay_msg_handed_back">Handed back. The task continues.</string>
+    <string name="phonetools_overlay_msg_stopped">Stopped on this phone</string>
+    <string name="phonetools_overlay_msg_connection_lost">Connection lost. Paused.</string>
+    <string name="phonetools_overlay_msg_attention">Needs you on this phone</string>
+    <string name="phonetools_overlay_status_running">Running</string>
+    <string name="phonetools_overlay_status_paused">Paused</string>
+    <string name="phonetools_overlay_status_attention">Needs you</string>
+    <string name="phonetools_overlay_status_taken_over">You have control</string>
+    <string name="phonetools_overlay_status_waiting_for_answer">Waiting for reply</string>
+    <string name="phonetools_overlay_status_done">Done</string>
+    <string name="phonetools_overlay_status_failed">Failed</string>
+    <string name="phonetools_overlay_status_stopped">Stopped</string>
+    <string name="phonetools_overlay_title_step">%1$s · Step %2$d</string>
+    <string name="phonetools_overlay_action_pause">Pause</string>
+    <string name="phonetools_overlay_action_resume">Resume</string>
+    <string name="phonetools_overlay_action_take_over">Take over</string>
+    <string name="phonetools_overlay_action_hand_back">Hand back</string>
+    <string name="phonetools_overlay_action_full_screen">Full screen</string>
+    <string name="phonetools_overlay_status_full_screen">On full screen</string>
+    <string name="phonetools_overlay_msg_full_screen">Persona\'s assistant is hidden until you hand back.</string>
+    <string name="phonetools_overlay_action_stop">Stop</string>
+    <string name="phonetools_overlay_collapse_cd">Collapse</string>
+    <string name="phonetools_overlay_expand_cd">Expand</string>
+    <string name="phonetools_control_notif_channel">Remote screen control</string>
+    <string name="phonetools_control_notif_title">Persona needs you on this phone</string>
+    <string name="phonetools_control_notif_title_app">Persona needs you in %1$s</string>
+    <string name="phonetools_overlay_collapse" translatable="false">−</string>
+    <string name="phonetools_overlay_expand" translatable="false">+</string>
 </resources>

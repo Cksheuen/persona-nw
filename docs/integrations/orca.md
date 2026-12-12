@@ -276,7 +276,7 @@ runtime protocol (`docs/integrations/runtimes.md`), like the Paseo bridge but in
   - Never doubled: the Orca session id is `persona-<the id the hub named>` (the book maps it back, above). A start asked for again finds the chat it made
     (the row it answered with stands until Orca lists the chat, at most a minute, else Orca's `agentSession.history` knows the id) and launches nothing.
   - The per-computer default "Start new Agents as Orca chats" (#17650, off by default) routes a person's New Agent start that keeps the default plain
-    Claude Code or Codex to `orca-claude` / `orca-codex`. It is decided in the manager (`assistant/orca_chat_default.go`, `agents.start_params`), which
+    Claude Code or Codex to `orca-claude` / `orca-codex`. It is decided in the manager (`assistant/models/orca_chat_default.go`, `agents.start_params`), which
     rewrites the start's launcher as an explicit pick would name it, so the node and the bridge need nothing new; the rules and what is never routed are in
     `docs/integrations/engines.md` ("Orca chats as New Agent's default"). The assistant's task Agents stay in terminals either way: an Orca chat carries
     none of Persona's launcher, hooks or MCP config.

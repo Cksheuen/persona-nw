@@ -275,7 +275,8 @@
       "properties": {
         "id": {"$ref": "#/$defs/TodoDecisionOptionID"},
         "label": {"type": "string"},
-        "leads_to": {"type": "string"}
+        "leads_to": {"type": "string"},
+        "grants_execute": {"type": "boolean"}
       }
     },
     "TodoDecisionOrigin": {

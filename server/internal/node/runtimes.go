@@ -67,6 +67,10 @@ type runtimeHello struct {
 	CompanionSource  string `json:"companion_source,omitempty"`
 	CompanionHash    string `json:"companion_hash,omitempty"`
 	CompanionVersion string `json:"companion_version,omitempty"`
+	// DataDir is the CLI data directory the runtime runs its agent with (the agy companion's agy directory): with it
+	// the node can tell an external agy companion on its own agy account from one on another (localAgyAccount).
+	// Empty from older runtimes and from ones that run no local CLI.
+	DataDir string `json:"data_dir,omitempty"`
 	// Launcher, when set, is offered in the new-session form; session.start with it goes to this runtime.
 	Launcher string `json:"launcher,omitempty"`
 	// LauncherModel is what the form shows next to the launcher (e.g. the runtime's default model).
@@ -115,7 +119,9 @@ type runtimeHello struct {
 		// AssistantEnvironment: the local runtime applies the generic Assistant process environment (including
 		// session-scoped gate proxy addresses, never Auth-held credentials or raw upstream sockets) only to dedicated
 		// Assistant workers, including replacements, and never to shared ordinary-Agent workers.
-		AssistantEnvironment bool `json:"assistant_environment"`
+		AssistantEnvironment   bool `json:"assistant_environment"`
+		AssistantWriteBoundary bool `json:"assistant_write_boundary,omitempty"`
+		AssistantWriteProfiles bool `json:"assistant_write_profiles,omitempty"`
 		// Execution reports the actual per-session execution environment via session.execution.
 		Execution bool `json:"execution"`
 		// Modes: the phone's permission mode and effort for its sessions go to it (session.modes).
@@ -238,6 +244,9 @@ type runtimeConn struct {
 	// builtinAgy is true only when RuntimeHost.registerRuntime verified this connection matches the built-in
 	// Antigravity companion instance it spawned (agybridge.go).
 	builtinAgy bool
+	// localAgy is true only when RuntimeHost.registerRuntime verified this external agy companion is, for model.run,
+	// the node's own local agy sign-in (localAgyAccount): model.run may answer for its launcher with the node's agy.
+	localAgy bool
 	// updateOnly is true when an outdated external agy companion advertising a self-updatable agy package
 	// completed an update-only runtime.hello without registering as the active runtime: it may fetch
 	// updatePackage via runtime.package to converge while events are ignored and other RPCs are refused.
@@ -247,10 +256,13 @@ type runtimeConn struct {
 	// pid is the process at the other end of the runtime socket; 0 when not known (a daemon's link, the Orca bridge,
 	// a system that does not tell). A runtime running the assistant vouches for its descendants' MCP servers
 	// (mcpAssistantOf). hostPIDs optionally records verified sibling desktop host PIDs (runtime.host_pids).
-	pid         int
-	procID      osproc.ProcIdentity
-	hostPIDs    []int
-	hostProcIDs map[int]osproc.ProcIdentity
+	pid            int
+	procID         osproc.ProcIdentity
+	sameUser       bool // the process at the other end of the runtime socket runs as this node's user
+	hostPIDs       []int
+	hostProcIDs    map[int]osproc.ProcIdentity
+	sessionPIDs    map[int]string              // live worker PID -> session ID (reported via runtime.session_pids)
+	sessionProcIDs map[int]osproc.ProcIdentity // OS start identity per session worker PID (anti-reuse)
 	// superseded is true once a newer runtime.hello of the same runtime replaced this connection as stale (guarded by
 	// runtimeRegistry.mu).
 	superseded bool

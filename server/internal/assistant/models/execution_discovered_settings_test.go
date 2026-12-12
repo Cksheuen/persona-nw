@@ -22,6 +22,7 @@ type discoveredSettingsHost struct {
 func (h *discoveredSettingsHost) SavedLauncher(context.Context) (string, bool) { return "", false }
 func (h *discoveredSettingsHost) SameMachine(a, b string) bool                 { return a == b }
 func (h *discoveredSettingsHost) Canonical(m string) string                    { return m }
+func (h *discoveredSettingsHost) DeviceLayer() DeviceLayer                     { return nil }
 func (h *discoveredSettingsHost) PhysicalDeviceLayer() DeviceLayer             { return nil }
 func (h *discoveredSettingsHost) HistoryTimeout() time.Duration                { return time.Second }
 func (h *discoveredSettingsHost) TaskViews(context.Context) []assistantwire.TaskView {
@@ -44,6 +45,7 @@ func newDiscoveredSettingsComponent(t *testing.T) (*Component, *reviewPlanHost) 
 	c.models.Zshrc = map[string][]proto.Launcher{
 		"box-a": {
 			{Name: "claude", Agent: "claude", Source: "builtin"},
+			{Name: "cursor", DisplayName: "Cursor", Agent: "cursor", Source: "zshrc"},
 			{Name: "custom-wrap", DisplayName: "Custom Wrapper", Agent: "claude", Source: "path", Path: "~/bin/custom-wrap", BaseURL: "https://api.example.test", Model: "model-x"},
 			{Name: "shell-alias", Agent: "codex", Source: "zshrc", ShellKind: proto.LauncherShellAlias},
 			{Name: "dup-cli", Agent: "claude", Source: "path", Path: "~/bin/dup-cli"},
@@ -81,9 +83,12 @@ func TestDiscoveredOptInSettingGetAndPrepareApply(t *testing.T) {
 				t.Fatalf("unexpected custom-wrap tool view: %+v", tool)
 			}
 		}
-		if tool.Launcher == "claude" {
-			t.Fatalf("core launcher claude must not appear in discovered tools: %+v", tool)
+		if tool.Launcher == "claude" || tool.Launcher == "cursor" {
+			t.Fatalf("core launcher %q must not appear in discovered tools: %+v", tool.Launcher, tool)
 		}
+	}
+	if !c.IsDiscoveredAllowed(ctx, "box-a", proto.Launcher{Name: "cursor", Agent: "cursor", Source: "zshrc", DisplayName: "Cursor"}) {
+		t.Fatal("core cursor launcher must be allowed without opt-in")
 	}
 	if !foundWrap {
 		t.Fatalf("custom-wrap missing from get view: %+v", view.Tools)
@@ -172,6 +177,7 @@ func TestDiscoveredOptInSettingValidationErrors(t *testing.T) {
 		{"unknown_machine", `{"machine":"box-missing","launcher":"custom-wrap","enabled":true}`, "unknown computer"},
 		{"undiscovered_launcher", `{"machine":"box-a","launcher":"does-not-exist","enabled":true}`, "was not found"},
 		{"core_launcher", `{"machine":"box-a","launcher":"claude","enabled":true}`, "core or Persona-managed"},
+		{"core_cursor_launcher", `{"machine":"box-a","launcher":"cursor","enabled":true}`, "core or Persona-managed"},
 		{"ambiguous_source", `{"machine":"box-a","launcher":"dup-cli","enabled":true}`, "multiple sources"},
 		{"mismatched_source", `{"machine":"box-a","launcher":"custom-wrap","source":"zshrc","enabled":true}`, "was not found with source"},
 		{"hidden_launcher_enable", `{"machine":"box-a","launcher":"hidden-cli","enabled":true}`, "hidden in launchers.hidden"},

@@ -117,7 +117,7 @@ func DecisionViews(doneAt *time.Time, list []db.TodoDecisionRow) []assistantwire
 			by = "agent"
 		}
 		view := assistantwire.TodoAgentDecisionView{ID: assistantwire.TodoAgentDecisionID(row.ID), Question: row.Question, Choice: row.Choice, Reason: row.Reason, By: by,
-			Supersedes: assistantwire.TodoAgentDecisionID(row.SupersedesID), At: row.CreatedAt.UTC().Format(time.RFC3339)}
+			Supersedes: assistantwire.TodoAgentDecisionID(row.SupersedesID), At: row.CreatedAt.UTC().Format(time.RFC3339), GrantsExecute: row.GrantsExecute}
 		if at, ok := CompletionOfDecision(row); ok {
 			view.PhaseCompletedAt, view.SourceSession = at, row.SourceSession
 			_, view.Historical = EarlierPhase(doneAt, row)

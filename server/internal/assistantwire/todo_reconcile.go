@@ -27,11 +27,12 @@ const (
 	ReconcileEvidencePRMerged         ReconcileEvidenceKind = "pr_merged"
 	ReconcileEvidenceExternalComplete ReconcileEvidenceKind = "external_completed"
 	ReconcileEvidenceRecipientInvalid ReconcileEvidenceKind = "recipient_invalid"
+	ReconcileEvidenceConditionCleared ReconcileEvidenceKind = "condition_cleared"
 )
 
 func (k ReconcileEvidenceKind) Valid() bool {
 	switch k {
-	case ReconcileEvidencePRMerged, ReconcileEvidenceExternalComplete, ReconcileEvidenceRecipientInvalid:
+	case ReconcileEvidencePRMerged, ReconcileEvidenceExternalComplete, ReconcileEvidenceRecipientInvalid, ReconcileEvidenceConditionCleared:
 		return true
 	}
 	return false

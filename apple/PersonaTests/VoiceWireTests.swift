@@ -119,7 +119,7 @@ struct VoiceWireTests {
         #expect(VoiceFrame.parse(#"{"type":"transcript","id":"u2","role":"user","text":"它到哪了？","before":""}"#)
             == .transcript(VoiceTranscript(id: "u2", role: "user", text: "它到哪了？", final: false)))
         #expect(VoiceFrame.parse(#"{"type":"tool","id":"t1","label":"查知识库","done":true}"#) == .tool(id: "t1", label: "查知识库", done: true))
-        #expect(VoiceFrame.parse(#"{"type":"clear"}"#) == .clear)
+        #expect(VoiceFrame.parse(#"{"type":"clear"}"#) == .clear())
     }
 
     /// #14933: the extension's reply edges (feature `reply`, #14932); a state this app does not know is kept, not dropped.

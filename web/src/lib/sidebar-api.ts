@@ -5,6 +5,7 @@ import { browserStorage, storedValue, storeValue } from "./compatibility";
 // so they only gain the few lines that listen.
 import { AGENT_GROUPINGS, agentGrouping, HIGHLIGHTS_GROUPING, type AgentGrouping } from "./agent-groups";
 import { noteFoldAll } from "./fold-all";
+import { noteSidebarWalk } from "./sidebar-engaged";
 
 export const GROUPING_KEY = "persona.agentGrouping";
 export const PREVIOUS_GROUPING_KEY = "persona.agentPreviousGrouping";
@@ -128,7 +129,8 @@ export function stepSidebarRow(dir: 1 | -1, root: ParentNode = document): boolea
   if (!rows.length) return false;
   const to = rows[stepIndex(rows.length, rows.findIndex((a) => a.getAttribute("aria-current") === "page"), dir)];
   if (!to) return false;
-  // the row's own click opens it (and closes a drawer), as a tap would
+  // the row's own click opens it (and closes a drawer), as a tap would; the order holds still for the next step
+  noteSidebarWalk();
   to.click();
   to.scrollIntoView({ block: "nearest" });
   return true;

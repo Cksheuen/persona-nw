@@ -5,13 +5,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../i18n";
 import { personalAgentDraftKey, type AgentSession } from "../lib/agents";
 import { resetAgentsDisplay, seedAgentsDisplay } from "../lib/agents-display";
+import { directionStateName, readDirectionTreeOnce, refreshDirectionTree, resetDirectionTree } from "../lib/direction-tree";
 import { storePageDraft } from "../lib/drafts";
 import { navigate } from "../lib/router";
+import { writeSidebarConversationTreeEnabled } from "../lib/sidebar-conversation-tree";
 import { stateName } from "../lib/state-labels";
 import { getState, reset } from "../lib/store";
 import type { Session } from "../lib/types";
 import { SidebarRowHoverHost } from "./SidebarRowHover";
-import { AgentRow, SessionRow } from "./SidebarRows";
+import { AgentRow, PersonaRow, SessionRow } from "./SidebarRows";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -91,6 +93,7 @@ afterEach(() => {
   act(() => root.unmount());
   host.remove();
   resetAgentsDisplay();
+  resetDirectionTree();
   reset();
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -98,6 +101,69 @@ afterEach(() => {
 });
 
 describe("sidebar row hover details", () => {
+  it.each(["main", "pinned", "ordinary"])("shows live background priorities separately from the %s chat's own status", async (home) => {
+    if (home !== "pinned") writeSidebarConversationTreeEnabled(true);
+    const chat = { ...session, session_id: "garden", title: "Herb garden", assistant: true, launcher: undefined, state: "idle" as const, status: "idle" };
+    const branch = {
+      id: chat.session_id,
+      name: chat.title,
+      counts: { needs_you: 1, working: 1, review: 1 },
+      running: true,
+      tasks: [
+        { id: "review", title: "Review the plan", state: "review" },
+        { id: "ask", title: "Pick a planter", state: "needs_you" },
+        { id: "later", title: "Water the seedlings", state: "planned" },
+      ],
+      sessions: [{ machine_id: "studio", session_id: "nursery", title: "Compare seed varieties", state: "working", source: "leader" }],
+    };
+    const payload = () => home === "ordinary" ? { directions: [], conversations: [branch] } : { directions: [{ ...branch, secretary: home === "main" }] };
+    vi.mocked(fetch).mockImplementation(async () => mockResponse(payload()));
+    await act(async () => { await readDirectionTreeOnce(); });
+    enter(render(home === "main"
+      ? <PersonaRow {...common} main={chat} row background={{ needs_you: 1, running: true }} />
+      : <SessionRow {...common} s={chat} k="j:garden" to={{ name: "persona", sid: "garden" }} directionId="garden" workingMark />));
+    await dwell(249);
+    expect(card()).toBeNull();
+    await dwell(1);
+
+    const progress = () => card()?.querySelector("[data-sidebar-hover-progress]");
+    const items = () => [...(progress()?.querySelectorAll("li") ?? [])].map((li) => li.textContent);
+    expect(metadata()[t("sidebar-row-hover.status")]).toBe(stateName("idle"));
+    expect(progress()?.getAttribute("aria-label")).toBe(t("sidebar-row-hover.background_work"));
+    expect(progress()?.textContent).toContain(t("sidebar-row-hover.task_count", { count: 3 }));
+    expect(progress()?.textContent).toContain(t("sidebar.agent_count", { count: 1 }));
+    expect(items()).toEqual([`Pick a planter${directionStateName("needs_you")}`, `Compare seed varieties${directionStateName("working")}`]);
+
+    branch.sessions.length = 0;
+    await act(async () => { await refreshDirectionTree(); });
+    expect(items()).toEqual([`Pick a planter${directionStateName("needs_you")}`, `Review the plan${directionStateName("review")}`]);
+
+    if (home !== "pinned") {
+      // A setting change in another tab can land while this tooltip is still open.
+      await act(async () => { writeSidebarConversationTreeEnabled(false); });
+      expect(card()).not.toBeNull();
+      expect(progress()).toBeNull();
+    }
+  });
+
+  it("keeps Main chat and unpinned hover cards classic by default", async () => {
+    const main = { ...session, assistant: true, session_id: "main", title: "Main chat", launcher: undefined };
+    const garden = { ...main, session_id: "garden", title: "Herb garden" };
+    const legacy = { directions: [{ id: "main", secretary: true, tasks: [{ id: "seed", title: "Pick seeds", state: "working" }] }] };
+    vi.mocked(fetch).mockImplementation(async () => mockResponse(legacy));
+    await act(async () => { await readDirectionTreeOnce(); });
+    enter(render(<PersonaRow {...common} main={main} row />));
+    await dwell();
+    expect(card()).not.toBeNull();
+    expect(card()?.querySelector("[data-sidebar-hover-progress]")).toBeNull();
+
+    act(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+    enter(render(<SessionRow {...common} s={garden} k="j:garden" to={{ name: "persona", sid: "garden" }} showState={false} />));
+    await dwell();
+    expect(card()).not.toBeNull();
+    expect(card()?.querySelector("[data-sidebar-hover-progress]")).toBeNull();
+  });
+
   it("waits for the dwell, then portals the complete title, plain-text preview and structured metadata", async () => {
     const row = render();
     row.setAttribute("aria-describedby", "existing-description");

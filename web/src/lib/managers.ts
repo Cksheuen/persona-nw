@@ -7,7 +7,7 @@ import { t } from "../i18n";
 import { api, ApiError, enc, errorText } from "./api";
 import { ago } from "./format";
 import { BUILTIN_MANAGER, chooseManager, chosenManager, clearConfirmedDefault, notePickedName, noteShownIdentity, onManagerChoice, setRosterDefault, settleRosterDefault, shownManager } from "./manager-choice";
-import { onHubEvent, syncCountsRoster } from "./store";
+import { getState, onHubEvent, syncConversationFeatures, syncCountsRoster } from "./store";
 import type { Machine } from "./types";
 
 export interface Manager {
@@ -17,6 +17,8 @@ export interface Manager {
   main?: string;
   main_machine_id?: string;
   module_features?: string[];
+  assistant_segments?: boolean;
+  assistant_direction_clear?: boolean;
   default?: boolean;
   /** The assistant the hub runs itself. */
   builtin?: boolean;
@@ -65,6 +67,8 @@ export interface Manager {
   tasks_inbox_v1?: boolean;
   /** The connected assistant's Task list takes `q`, searching every task's title and notes (#25604). */
   tasks_search_v1?: boolean;
+  /** The connected assistant advertises the optional UI placements contract (#28869). */
+  ui_placements_v1?: boolean;
 }
 
 export interface ManagerList {
@@ -232,10 +236,12 @@ export function loadRoster(): Promise<void> {
     });
     return rosterAgain;
   }
+  const features = getState().features;
   rosterLoad = listManagers()
     .then((r) => {
       rosterRetries = 0;
       setRoster({ managers: r.managers ?? [], default: r.default || BUILTIN_MANAGER });
+      syncConversationFeatures(features, r.managers?.find((m) => m.id === r.default));
     })
     .catch(rosterFailed)
     .finally(() => void (rosterLoad = null));

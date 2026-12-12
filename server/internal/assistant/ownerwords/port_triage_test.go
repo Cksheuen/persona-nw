@@ -20,7 +20,8 @@ import (
 // never overwritten by a triage; what the core refuses is invalid, an unknown line missing.
 func TestThePortRecordsTheOwnersCorrections(t *testing.T) {
 	st := &ownerwordstest.Store{}
-	port := ownerwords.NewPort(progresstest.New(platformtest.NewBase(t), st))
+	host := progresstest.New(platformtest.NewBase(t), st)
+	port := ownerwords.NewPort(host, host)
 	ctx := context.Background()
 	id := st.Put(db.OwnerUtteranceRow{At: time.Now().UTC(), Channel: db.UtteranceChannelPersona, MachineID: "mac-1",
 		SessionID: "chat-1", ItemID: "item-1", Text: "Book the hotel.", Source: db.UtteranceSourceOwnerApp})
@@ -67,7 +68,8 @@ func TestThePortRecordsTheOwnersCorrections(t *testing.T) {
 // A task the triage opened is new until the owner has seen it; seeing another task changes nothing.
 func TestSeeingATaskTheTriageOpened(t *testing.T) {
 	st := &ownerwordstest.Store{}
-	port := ownerwords.NewPort(progresstest.New(platformtest.NewBase(t), st))
+	host := progresstest.New(platformtest.NewBase(t), st)
+	port := ownerwords.NewPort(host, host)
 	id := st.Put(db.OwnerUtteranceRow{At: time.Now().UTC(), Channel: db.UtteranceChannelPersona, MachineID: "mac-1",
 		SessionID: "chat-1", ItemID: "item-1", Text: "Plan the trip.", Source: db.UtteranceSourceOwnerApp})
 	now := time.Now().UTC()

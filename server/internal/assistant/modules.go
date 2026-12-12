@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/channelroute"
 	"github.com/nwverse/persona/server/internal/assistant/kernel"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
@@ -83,6 +84,9 @@ func (s *Service) loadModules(mods []modapi.Module, off []string) {
 	s.moduleRuntime.Load(mods, off, s.modulePorts(), reservedCoreToolNames(), s.moduleRoute, s.logf)
 	s.moduleChanges = settings.NewModuleChanges(func(_ context.Context, sw ModuleSwitch) error {
 		return s.moduleRuntime.Publish(sw, func(toolsChanged bool) {
+			if ext, ok := s.ext.(interface{ SyncModules(moduleswitch.Set) }); ok {
+				ext.SyncModules(s.moduleRuntime.Current().Switch())
+			}
 			if toolsChanged {
 				s.mcpChanges.Notify()
 			}
@@ -109,8 +113,8 @@ func reservedCoreToolNames() map[string]bool {
 	for _, name := range slices.Concat(agentKnowledgeToolNames, toolfold.TaskKernelToolNames) {
 		out[name] = true
 	}
-	for _, name := range append(slices.Clone(toolNames), ownerActionPrepareTool, "todo_split", "todo_merge", "todo_external_run", "health_intake", "health_strength", "urgent_call", knowledge.FolderSearchTool, knowledge.FolderReadTool, spaceStateTool, externalSourcesReadTool, externalSourcesWriteTool,
-		"resource_acquire", "resource_get", "resource_renew", "resource_release", "resource_cancel", expandEventTool) {
+	for _, name := range append(slices.Clone(toolNames), ownerActionPrepareTool, "todo_split", "todo_merge", "todo_external_run", "todo_evidence_add", "health_intake", "health_strength", "urgent_call", knowledge.FolderSearchTool, knowledge.FolderReadTool, spaceStateTool, externalSourcesReadTool, externalSourcesWriteTool,
+		"resource_acquire", "resource_get", "resource_renew", "resource_release", "resource_cancel", expandEventTool, channelroute.ReplyTool) {
 		out[name] = true
 	}
 	// Names a provider seam serves are not a kernel module's to take: the knowledge-history module's four
@@ -170,6 +174,8 @@ func moduleField(v *Settings, key string) *moduleValue {
 		return &v.ProgressAway
 	case modapi.OwnerWordsTriageEnabledKey:
 		return &v.OwnerWordsTriageEnabled
+	case modapi.OwnerWordsTriageEveryKey:
+		return &v.OwnerWordsTriageEvery
 	}
 	return nil
 }
@@ -236,10 +242,7 @@ func (s *Service) moduleSettingSet(key, cardKey, applied string) func(ctx contex
 			return nil, errors.New("no database on this hub")
 		}
 		change := &ownChange{
-			preview: &settingChangePreview{
-				before: redactJSONForPreview(before),
-				after:  redactJSONForPreview(after),
-			},
+			preview:        &settingChangePreview{before: redactJSONForPreview(before), after: redactJSONForPreview(after)},
 			proposalDigest: settingProposalDigest(key, "set", string(beforeRaw), string(afterRaw)),
 			cardText: func(l i18n.Lang) string {
 				return settings.ModuleChangeText(l, cardKey, m, before, after)
@@ -252,11 +255,9 @@ func (s *Service) moduleSettingSet(key, cardKey, applied string) func(ctx contex
 			}}
 		if reversibleSettingAutoApproved(key) || settings.InternalFleetAutoApproved(key) {
 			change.reversible = &reversibleSetting{
-				before: beforeRaw,
-				after:  afterRaw,
-				current: func(v Settings) json.RawMessage {
-					return reversibleSettingJSON(moduleStored(v, key))
-				},
+				before:  beforeRaw,
+				after:   afterRaw,
+				current: func(v Settings) json.RawMessage { return reversibleSettingJSON(moduleStored(v, key)) },
 				assign:  func(v *Settings) error { return moduleStore(v, key, next) },
 				applied: applied,
 			}

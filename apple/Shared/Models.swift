@@ -821,6 +821,13 @@ nonisolated struct Launcher: Codable, Identifiable, Hashable, Sendable {
     /// has an Allow Everything (`StartModes.listed`). Nil for Claude Code's launchers, which take its five, for the
     /// others, which take none, and from an older computer.
     var permissionModes: [String]? = nil
+    /// Agy launchers the node tracks by profile: which Antigravity account/profile this launcher runs under, if any.
+    /// Older nodes and non-Agy launchers leave this out; a bare "agy" launcher also has no profile id.
+    var profileID: String? = nil
+    /// Where this Agy launcher keeps its OAuth credentials ("file" or "keychain"); nil from older nodes.
+    var isolationMode: String? = nil
+    /// Running Agy sessions this launcher has (quota consumption, health records, cross-account gating); nil from older nodes.
+    var activeSessions: Int? = nil
     var id: String { name }
     /// What the pickers show: its display name, the built-in CLI's name on older hubs, or its startup name.
     var title: String {
@@ -892,6 +899,9 @@ nonisolated struct Launcher: Codable, Identifiable, Hashable, Sendable {
         case promptOptional = "prompt_optional"
         case runHere = "run_here"
         case permissionModes = "permission_modes"
+        case profileID = "profile_id"
+        case isolationMode = "isolation_mode"
+        case activeSessions = "active_sessions"
     }
 }
 
@@ -913,6 +923,9 @@ nonisolated extension Launcher {
         source = try c.decodeIfPresent(String.self, forKey: .source)
         runHere = try c.decodeIfPresent(Bool.self, forKey: .runHere)
         permissionModes = (try? c.decodeIfPresent([String].self, forKey: .permissionModes)) ?? nil
+        profileID = try c.decodeIfPresent(String.self, forKey: .profileID)
+        isolationMode = try c.decodeIfPresent(String.self, forKey: .isolationMode)
+        activeSessions = try c.decodeIfPresent(Int.self, forKey: .activeSessions)
     }
 }
 
@@ -1221,6 +1234,18 @@ nonisolated struct LocalCLIDefault: Codable, Hashable, Sendable {
     }
 }
 
+/// One server-supplied thinking effort choice on an `AgentModel`, in display order (weakest first).
+/// When picking this effort maps to a distinct concrete model ID, `model` names it; nil means the row's own ID is used.
+nonisolated struct ModelEffortOption: Codable, Hashable, Sendable, Identifiable {
+    var id: String
+    var model: String? = nil
+
+    init(id: String, model: String? = nil) {
+        self.id = id
+        self.model = model
+    }
+}
+
 /// What a launcher's agent offers in its own /model menu (`GET /api/v1/machines/{id}/launchers/{name}/models`,
 /// docs/assistant/model-config.md「Choosing a model for a new Agent」): Claude Code's aliases and its gateway's models, or Codex's model/list.
 nonisolated struct LauncherModels: Codable, Hashable, Sendable {
@@ -1239,12 +1264,15 @@ nonisolated struct LauncherModels: Codable, Hashable, Sendable {
     /// How the launcher's channel treats a model it does not list (#26266): "fixed" takes only its own, "passthrough"
     /// any ID. Absent (or empty) from an older hub: `isFixedModelPolicy` then decides from `locked` and the agent.
     var modelPolicy: String? = nil
+    /// Server-declared effort rule ("any", "listed", or "none"). Optional; nil falls back to legacy client rules.
+    var effortRule: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case agent, models, locked, machine
         case supportsStartModel = "supports_start_model"
         case localDefault = "local_default"
         case modelPolicy = "model_policy"
+        case effortRule = "effort_rule"
     }
 
     /// The agent takes a model ID typed by hand (#1644): Claude Code's `--model` / `/model` and Codex's `--model` take any
@@ -1277,6 +1305,9 @@ nonisolated struct AgentModel: Codable, Hashable, Sendable, Identifiable {
     /// The thinking efforts it takes, weakest first; nil or empty: none.
     var efforts: [String]?
     var defaultEffort: String?
+    /// Server-supplied ordered thinking effort choices, each optionally naming the concrete target model ID.
+    /// When present, clients render these verbatim without deriving per-agent effort rules.
+    var effortOptions: [ModelEffortOption]? = nil
     /// An ID the user typed before that ran, remembered on the hub for this computer and launcher (#1644); listed after
     /// the agent's own, most recent first, with no efforts (not known). It can be forgotten.
     var custom = false
@@ -1287,15 +1318,20 @@ nonisolated struct AgentModel: Codable, Hashable, Sendable, Identifiable {
     var effortModels: [String: String]? = nil
     /// Default planner/executor role models reported for Antigravity Orchestrator catalog entries.
     var orchestrator: OrchestratorSpec? = nil
+    /// The model's native context window in tokens, as the upstream catalog row says it. 0 or nil: unknown
+    /// (older runtimes and some gateways leave this out; Claude Code defaults to 200K when unknown).
+    var contextWindow: Int? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, name, description, resolved, efforts, custom, aliases, orchestrator
-        case isDefault = "default", defaultEffort = "default_effort", effortModels = "effort_models"
+        case isDefault = "default", defaultEffort = "default_effort", effortOptions = "effort_options", effortModels = "effort_models"
+        case contextWindow = "context_window"
     }
 
     init(id: String, name: String, description: String? = nil, resolved: String? = nil, isDefault: Bool = false,
          efforts: [String]? = nil, defaultEffort: String? = nil, custom: Bool = false, aliases: [String]? = nil,
-         effortModels: [String: String]? = nil, orchestrator: OrchestratorSpec? = nil) {
+         effortModels: [String: String]? = nil, orchestrator: OrchestratorSpec? = nil,
+         effortOptions: [ModelEffortOption]? = nil, contextWindow: Int? = nil) {
         self.id = id
         self.name = name
         self.description = description
@@ -1303,10 +1339,12 @@ nonisolated struct AgentModel: Codable, Hashable, Sendable, Identifiable {
         self.isDefault = isDefault
         self.efforts = efforts
         self.defaultEffort = defaultEffort
+        self.effortOptions = effortOptions
         self.custom = custom
         self.aliases = aliases
         self.effortModels = effortModels
         self.orchestrator = orchestrator
+        self.contextWindow = contextWindow
     }
 
     init(from decoder: Decoder) throws {
@@ -1318,10 +1356,26 @@ nonisolated struct AgentModel: Codable, Hashable, Sendable, Identifiable {
         isDefault = try c.decodeIfPresent(Bool.self, forKey: .isDefault) ?? false
         efforts = try c.decodeIfPresent([String].self, forKey: .efforts)
         defaultEffort = try c.decodeIfPresent(String.self, forKey: .defaultEffort)
+        effortOptions = try c.decodeIfPresent([ModelEffortOption].self, forKey: .effortOptions)
         custom = try c.decodeIfPresent(Bool.self, forKey: .custom) ?? false
         aliases = try c.decodeIfPresent([String].self, forKey: .aliases)
         effortModels = try c.decodeIfPresent([String: String].self, forKey: .effortModels)
         orchestrator = try c.decodeIfPresent(OrchestratorSpec.self, forKey: .orchestrator)
+        contextWindow = try? c.decodeIfPresent(Int.self, forKey: .contextWindow)
+    }
+
+    /// Selectable effort IDs: server-supplied `effortOptions` verbatim when present, else `efforts`.
+    var selectableEfforts: [String]? {
+        if let effortOptions { return effortOptions.map(\.id) }
+        return efforts
+    }
+
+    /// Concrete model ID run when `effort` is selected on this row, falling back to `effortModels` or `id`.
+    func modelID(forEffort effort: String) -> String {
+        if let opt = effortOptions?.first(where: { $0.id == effort }) {
+            return opt.model ?? id
+        }
+        return effortModels?[effort] ?? id
     }
 }
 
@@ -1399,6 +1453,11 @@ nonisolated struct SessionCapabilities: Codable, Hashable, Sendable {
     /// an external Codex owner or Codex Desktop. Nil from an older node, or a value this app cannot read: the app keeps
     /// its agent-based fallback (`Session.steersQueue`).
     var queueSendNow: Bool?
+    /// The node's word on editing this session's queue (`queue_edit`; web `QueuePanel.tsx` `editable`): taking a queued
+    /// message back to the composer, deleting one, or moving rows into a new order. A Cursor ACP runtime says true; an
+    /// Antigravity CLI pane says false although its queue takes Send Now. Nil from an older node, or a value this app
+    /// cannot read: the app keeps the web's fallback (`Session.canEditQueue`).
+    var queueEdit: Bool?
 
     enum CodingKeys: String, CodingKey {
         case read, send, interrupt, approve, terminal, attach, modes, takeover, close, rename, model, rewind
@@ -1407,6 +1466,7 @@ nonisolated struct SessionCapabilities: Codable, Hashable, Sendable {
         case editInPlace = "edit_in_place"
         case permissionModes = "permission_modes"
         case queueSendNow = "queue_send_now"
+        case queueEdit = "queue_edit"
     }
 
     init(from decoder: Decoder) throws {
@@ -1428,6 +1488,7 @@ nonisolated struct SessionCapabilities: Codable, Hashable, Sendable {
         editInPlace = try? c.decodeIfPresent(Bool.self, forKey: .editInPlace)
         permissionModes = try? c.decodeIfPresent([String].self, forKey: .permissionModes)
         queueSendNow = try? c.decodeIfPresent(Bool.self, forKey: .queueSendNow)
+        queueEdit = try? c.decodeIfPresent(Bool.self, forKey: .queueEdit)
     }
 }
 
@@ -2103,10 +2164,25 @@ nonisolated struct Session: Codable, Identifiable, Hashable, Sendable {
         if let declared = capabilities?.queueSendNow { return declared }
         return assistant || (sourceKind != "runtime" && (isClaude || isCodex || agent == "agy"))
     }
+    /// Its own queued messages can be edited — taken back to the composer, deleted, or reordered — as on the web
+    /// (`QueuePanel.tsx` `editable`): the node's `capabilities.queue_edit` wins. An older node that omits it keeps the
+    /// web's fallback, a Persona conversation or a non-runtime source whose agent is not Antigravity CLI (its queue
+    /// takes Send Now but not an edit or a new order).
+    var canEditQueue: Bool {
+        guard canSend else { return false }
+        if let declared = capabilities?.queueEdit { return declared }
+        let runtimeSource = !assistant && sourceKind == "runtime"
+        return !runtimeSource && agent != "agy"
+    }
     /// Its queued messages move up and down (#6088): a Claude Code in a terminal pane, whose queue the node re-types in
-    /// the new order, or a Persona conversation. Send Now reaches further (`steersQueue`): an Antigravity CLI's queue
-    /// takes Send Now but not a new order (its node says `queue_edit: false`).
-    var reordersQueue: Bool { canSend && (assistant || (isClaude && !hasSource && paneID != nil)) }
+    /// the new order, or a Persona conversation; a node's explicit `queue_edit` decides for every other agent, so a
+    /// Cursor ACP queue that declares it can reorder too. Send Now reaches further (`steersQueue`): an Antigravity
+    /// CLI's queue takes Send Now but not a new order (its node says `queue_edit: false`).
+    var reordersQueue: Bool {
+        guard canSend else { return false }
+        if let declared = capabilities?.queueEdit { return declared }
+        return assistant || (isClaude && !hasSource && paneID != nil)
+    }
     /// A declared modes capability wins, including a runtime such as Orca or agy; an older hub that omits it keeps the old rule.
     /// As on the web, a non-assistant must be live, while an assistant can apply its modes to the next run even while offline.
     var canChangeModes: Bool { canSend && (assistant || status.isLive) && (capabilities?.modes ?? (assistant || isClaude)) }
@@ -2767,6 +2843,12 @@ nonisolated struct UndeliveredMessage: Codable, Hashable, Sendable, Identifiable
 nonisolated struct WorkState: Codable, Hashable, Sendable {
     /// working / blocked / done.
     var phase: String
+    /// Unified child-work counts (#29846): managed todos, native subagents, workflows and child sessions.
+    /// A counts-only object from a newer hub keeps an empty `phase`.
+    var running: Int? = nil
+    var needsYou: Int? = nil
+    var failed: Int? = nil
+    var doneRecent: Int? = nil
     /// What a blocked one waits on: user (a decision), agent, external (a deploy, CI, a time), transient (a model error).
     var on: String? = nil
     /// One line for the lists: what it waits for, or what it concluded.
@@ -2793,12 +2875,18 @@ nonisolated struct WorkState: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case phase, on, line, wait, then, attempts, max, deferred, agent, artifacts, closeout
+        case running, failed
+        case needsYou = "needs_you", doneRecent = "done_recent"
         case wakeAt = "wake_at", resetsAt = "resets_at", justFinished = "just_finished"
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         phase = try c.decode(String.self, forKey: .phase)
+        running = try c.decodeIfPresent(Int.self, forKey: .running)
+        needsYou = try c.decodeIfPresent(Int.self, forKey: .needsYou)
+        failed = try c.decodeIfPresent(Int.self, forKey: .failed)
+        doneRecent = try c.decodeIfPresent(Int.self, forKey: .doneRecent)
         on = try c.decodeIfPresent(String.self, forKey: .on)
         line = try c.decodeIfPresent(String.self, forKey: .line)
         wait = try c.decodeIfPresent(String.self, forKey: .wait)
@@ -3531,6 +3619,10 @@ nonisolated struct Fold: Codable, Hashable, Sendable {
     /// The task lists the run's calls left (docs/protocol/protocol.md「Folded work」 `fold.tasks`), in order: the chat's plan
     /// while its TodoWrite is folded away (`ChatPlan.latest`, #5602).
     var tasks: [FoldTasks]? = nil
+    /// The full plan as of the last result in the fold that changed it.
+    var planSnapshot: PlanSnapshot? = nil
+    /// The earlier start to fetch when an overlapping, shorter fold was replaced by this plan-bearing fold.
+    var retainedFromSeq: Int? = nil
     /// The hub proved this supervision round is user-visible, even while its visibility tools are folded away.
     var supervisionUser: Bool? = nil
     /// The files the run's successful edits changed (docs/protocol/protocol.md「Folded work」 `fold.changes`):
@@ -3546,6 +3638,8 @@ nonisolated struct Fold: Codable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case items, tools, thoughts, until, images, tasks, changes, usage, botmux, calls
         case toolViews = "tool_views"
+        case planSnapshot = "plan_snapshot"
+        case retainedFromSeq = "retained_from_seq"
         case supervisionUser = "supervision_user"
         case throughSeq = "through_seq", throughID = "through_id"
     }
@@ -3553,7 +3647,7 @@ nonisolated struct Fold: Codable, Hashable, Sendable {
     init(items: Int, tools: Int, thoughts: Int, until: Date? = nil, throughSeq: Int, throughID: String,
          images: [FoldImage]? = nil, tasks: [FoldTasks]? = nil, supervisionUser: Bool? = nil,
          changes: [FoldChange]? = nil, usage: [TokenUsage]? = nil, toolViews: [FoldToolView]? = nil,
-         botmux: [BotmuxMessage]? = nil) {
+         botmux: [BotmuxMessage]? = nil, planSnapshot: PlanSnapshot? = nil) {
         self.items = items
         self.tools = tools
         self.thoughts = thoughts
@@ -3562,6 +3656,7 @@ nonisolated struct Fold: Codable, Hashable, Sendable {
         self.throughID = throughID
         self.images = images
         self.tasks = tasks
+        self.planSnapshot = planSnapshot
         self.supervisionUser = supervisionUser
         self.changes = changes
         self.usage = usage
@@ -3580,6 +3675,8 @@ nonisolated struct Fold: Codable, Hashable, Sendable {
         throughID = (try? c.decodeIfPresent(String.self, forKey: .throughID)) ?? ""
         images = try? c.decodeIfPresent([FoldImage].self, forKey: .images)
         tasks = try? c.decodeIfPresent([FoldTasks].self, forKey: .tasks)
+        planSnapshot = try c.decodeIfPresent(PlanSnapshot.self, forKey: .planSnapshot)
+        retainedFromSeq = try c.decodeIfPresent(Int.self, forKey: .retainedFromSeq)
         supervisionUser = try? c.decodeIfPresent(Bool.self, forKey: .supervisionUser)
         changes = try? c.decodeIfPresent([FoldChange].self, forKey: .changes)
         usage = try? c.decodeIfPresent([TokenUsage].self, forKey: .usage)
@@ -3597,6 +3694,8 @@ nonisolated struct Fold: Codable, Hashable, Sendable {
         try c.encode(throughID, forKey: .throughID)
         try c.encodeIfPresent(images, forKey: .images)
         try c.encodeIfPresent(tasks, forKey: .tasks)
+        try c.encodeIfPresent(planSnapshot, forKey: .planSnapshot)
+        try c.encodeIfPresent(retainedFromSeq, forKey: .retainedFromSeq)
         try c.encodeIfPresent(supervisionUser, forKey: .supervisionUser)
         try c.encodeIfPresent(changes, forKey: .changes)
         try c.encodeIfPresent(usage, forKey: .usage)
@@ -3846,6 +3945,8 @@ nonisolated struct Item: Codable, Identifiable, Hashable, Sendable {
     var source: JSONValue? = nil
     /// kind == .toolResult: what the call came to. Nil from older nodes.
     var outcome: ToolOutcome? = nil
+    /// The full plan as of this tool result, when the call changed it.
+    var planSnapshot: PlanSnapshot? = nil
     /// kind == .notice: an upstream refusal, drawn as a line of its own after the exchange (#4489, `RefusalNotice`).
     var modelRefusal: ModelRefusal? = nil
     /// Text belonging to the work summary, including when the node sends it unfolded.
@@ -3883,6 +3984,7 @@ nonisolated struct Item: Codable, Identifiable, Hashable, Sendable {
         case toolUseID = "tool_use_id", toolName = "tool_name", toolInput = "tool_input", isError = "is_error", fullSize = "full_size",
              clientMsgID = "client_msg_id", supervisionUser = "supervision_user"
         case toolViews = "tool_views"
+        case planSnapshot = "plan_snapshot"
         case beforeCompact = "before_compact", retiredSegment = "retired_segment", branchGroup = "branch_group", branchRef = "branch_ref"
     }
 
@@ -4085,6 +4187,8 @@ nonisolated struct Interaction: Codable, Identifiable, Hashable, Sendable {
     /// The permission mode a plan-mode start goes on in after approval (#3784). Older hubs and sessions omit it.
     var planThen: String?
     var toolInput: JSONValue?
+    /// Derived from tool_input while decoding the interaction. The original JSON remains the wire representation.
+    var settingsApprovalDiff: SettingsApprovalPresentation? = nil
     var summary: String?
     /// A script ask's opt-in reply-Markdown rendering; missing and unrecognized values stay literal (#10857).
     var format: String?
@@ -4350,6 +4454,9 @@ nonisolated extension Interaction {
         dialog = try c.decodeIfPresent(ScreenDialog.self, forKey: .dialog)
         secret = try c.decodeIfPresent(Bool.self, forKey: .secret)
         fields = try c.decodeIfPresent([InteractionField].self, forKey: .fields)
+        if toolName == "persona_settings", fields?.contains(where: { $0.secret == true }) != true {
+            settingsApprovalDiff = SettingsApprovalPresentation.decode(toolInput)
+        }
         agent = try c.decodeIfPresent(String.self, forKey: .agent)
         reason = try c.decodeIfPresent(String.self, forKey: .reason)
         alwaysLabel = try c.decodeIfPresent(String.self, forKey: .alwaysLabel)
@@ -4476,6 +4583,59 @@ nonisolated extension Interaction {
         try c.encodeIfPresent(reviewerModel, forKey: .reviewerModel)
         try c.encodeIfPresent(reviewKind, forKey: .reviewKind)
         try c.encodeIfPresent(reviewContentHash, forKey: .reviewContentHash)
+    }
+}
+
+nonisolated struct SettingsApprovalPresentation: Decodable, Hashable, Sendable {
+    struct Labels: Decodable, Hashable, Sendable {
+        let order, model, effort, permission, details: String
+    }
+
+    enum Change: String, Decodable, Hashable, Sendable {
+        case added, removed, unchanged, moved
+
+        var mark: String {
+            switch self {
+            case .added: "+"
+            case .removed: "−"
+            case .unchanged: "="
+            case .moved: "↕"
+            }
+        }
+    }
+
+    struct Candidate: Decodable, Hashable, Sendable {
+        let change: Change
+        let changeLabel, order, launcher, model, effort, permission: String
+        let modelId, options: String?
+    }
+
+    struct Field: Decodable, Hashable, Sendable {
+        let label, before: String
+        let after: String?
+    }
+
+    struct Group: Decodable, Hashable, Sendable {
+        let title: String
+        let candidates: [Candidate]?
+        let fields: [Field]?
+        let note: String?
+    }
+
+    let version: Int
+    let labels: Labels
+    let groups: [Group]
+    let context: String?
+
+    static func decode(_ input: JSONValue?) -> Self? {
+        guard input?["redacted"]?.bool != true, let raw = input?["settings_diff"],
+              let encoded = try? JSONEncoder().encode(raw) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        guard let diff = try? decoder.decode(Self.self, from: encoded), diff.version == 1, !diff.groups.isEmpty,
+              diff.groups.allSatisfy({ $0.candidates?.isEmpty == false || $0.fields?.isEmpty == false || $0.note?.isEmpty == false })
+        else { return nil }
+        return diff
     }
 }
 

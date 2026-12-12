@@ -353,4 +353,7 @@ func TestSystemEventDeliveryBudgets(t *testing.T) {
 	if !strings.HasSuffix(text, owner) || !strings.Contains(strings.TrimSuffix(text, owner), "expand_event") {
 		t.Fatal("carrying a quiet relay altered the owner's direct message")
 	}
+	if user, excerpts := titleMessageExcerpts(text, titleContextRunes); user != owner || len(excerpts) != 0 {
+		t.Errorf("title extraction kept %d excerpts from a budgeted quiet relay or changed the user's message", len(excerpts))
+	}
 }

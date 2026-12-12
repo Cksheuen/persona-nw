@@ -1,11 +1,14 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/inboxautoagent"
 	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -68,6 +71,7 @@ func (s *Service) recordInboxAgentStops(ctx context.Context, sess proto.Session)
 	var writes []*inboxWrite
 	fresh := map[*InboxItem]bool{}
 	deliver := map[*inboxWrite]bool{}
+	var autoNotifies map[*inboxWrite]assistantwire.Notification
 	b.mu.Lock()
 	for _, it := range b.items {
 		linked, duplicate := inboxAgentStopDuplicate(it, sess)
@@ -114,6 +118,25 @@ func (s *Service) recordInboxAgentStops(ctx context.Context, sess proto.Session)
 			}
 			deliver[w] = true
 		}
+		if a != nil && a.AutoAgentNotify != nil && inboxautoagent.MatchesStoppedAgent(a.AutoAgentNotify.MachineID, a.AutoAgentNotify.SessionID, sess.MachineID, sess.SessionID, current) {
+			if failed {
+				if autoNotifies == nil {
+					autoNotifies = map[*inboxWrite]assistantwire.Notification{}
+				}
+				autoNotifies[w] = inboxautoagent.BuildFailedNotification(b.userLang(), it.ID, it.Title, detail,
+					cmp.Or(a.MachineID, sess.MachineID), cmp.Or(a.SessionID, sess.SessionID), a.AutoAgentNotify.TriggerVersion)
+				a.AutoAgentNotify = nil
+			} else if deliver[w] {
+				a.AutoAgentNotify.AgentStopped, a.AutoAgentNotify.AgentFailed = true, false
+			} else {
+				if autoNotifies == nil {
+					autoNotifies = map[*inboxWrite]assistantwire.Notification{}
+				}
+				autoNotifies[w] = inboxautoagent.BuildReadyNotification(b.userLang(), it.ID, it.Title, detail, "",
+					cmp.Or(a.MachineID, sess.MachineID), cmp.Or(a.SessionID, sess.SessionID), a.AutoAgentNotify.TriggerVersion)
+				a.AutoAgentNotify = nil
+			}
+		}
 		writes = append(writes, w)
 	}
 	b.admitFreshInboxWakes(agentCfg, now, fresh)
@@ -132,6 +155,9 @@ func (s *Service) recordInboxAgentStops(ctx context.Context, sess proto.Session)
 		if deliver[w] {
 			s.tellSoon(ctx, w.it)
 		}
+		if n, ok := autoNotifies[w]; ok {
+			sendInboxAutoAgentNotification(ctx, s, n)
+		}
 	}
 	return saved
 }
@@ -146,7 +172,7 @@ func inboxItemLinksAgent(it *InboxItem, machine, sid string) bool {
 func inboxAgentStopDuplicate(it *InboxItem, sess proto.Session) (linked, duplicate bool) {
 	return inboxreconcile.AgentStopDuplicate(it.Chain,
 		func(e InboxChainEntry) bool { return inboxChainSession(e, sess.MachineID, sess.SessionID) },
-		func(e InboxChainEntry) bool { return e.Kind == ChainAgent },
+		func(e InboxChainEntry) (*time.Time, bool) { return e.TurnAt, e.Kind == ChainAgent },
 		func(e InboxChainEntry) (*time.Time, bool) { return e.TurnAt, e.Kind == ChainAgentStopped },
 		sess.UpdatedAt)
 }

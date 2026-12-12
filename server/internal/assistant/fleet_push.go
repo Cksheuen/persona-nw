@@ -3,12 +3,12 @@ package assistant
 import (
 	"context"
 	"fmt"
-	"path"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/donealert"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -269,6 +269,14 @@ func (s *Service) notifyFinishedNow(machine, id string, gen int, t fleetTimings,
 	if ok && !sess.Assistant && sess.Status != proto.StatusWorking {
 		s.kbAgentDone(machine, sess)
 	}
+	start, seen := s.turnsBook().startOf(machine+"/"+id), sess.Archived || agentState(sess, s.seenAt(machine, id)) == proto.StateIdle
+	if ok && !completionChild(sess) {
+		receiptSuppressed := s.muted(machine, id) || seen || s.quietSession(machine, id) || s.justMeNow(machine, id) ||
+			s.isInboxAgent(id) || s.channelAnsweredPush(id) || s.isAside(context.Background(), id) || chatBridgeFinish(sess) ||
+			(sess.IsAgentIntroduced() && s.hideAgentIntroducedUnread(context.Background()))
+		s.maybeExternalReceipt(context.Background(), machine, id, start,
+			sess.Status == proto.StatusWorking || backgroundRunning(sess), receiptSuppressed)
+	}
 	if ok && sess.Work != nil && sess.Work.Phase == proto.WorkBlocked && (!sess.Work.WakeAt.IsZero() || sess.Work.InteractionID != "") {
 		return // the Agents business goes on with it ("Continue", a wake), or its card already rang
 	}
@@ -290,9 +298,7 @@ func (s *Service) notifyFinishedNow(machine, id string, gen int, t fleetTimings,
 	s.fleet.mu.Lock()
 	pushed := time.Since(s.fleet.notified[id]) < 3*time.Minute // the assistant already pushed what matters (notify_user)
 	s.fleet.mu.Unlock()
-	seen := sess.Archived || agentState(sess, s.seenAt(machine, id)) == proto.StateIdle
-	start := s.turnsBook().startOf(machine + "/" + id)
-	verdict, took := s.turnsBook().settle(machine+"/"+id, gen, sess, seen, s.muted(machine, id), pushed, time.Now(), t.backgroundHold())
+	verdict, took := s.turnsBook().settle(machine+"/"+id, gen, sess, sess.Archived || agentState(sess, s.seenAt(machine, id)) == proto.StateIdle, s.muted(machine, id), pushed, time.Now(), t.backgroundHold())
 	if verdict == finishHold {
 		s.holdAutopullQuietTurn(machine, id)
 		return // background work still running: its mark waits for how it ends
@@ -436,7 +442,7 @@ func (s *Service) notifyFinishedNow(machine, id string, gen int, t fleetTimings,
 			entry.runID = run.ID
 			entry.taskID = run.RefID
 			entry.taskTitle = run.Title
-			if st := assistantwire.NotificationRunStatus(run.Status); st.Valid() {
+			if st := assistantwire.NotificationRunStatus(run.Status); st.Valid() && !run.Phase.Unresolved() {
 				entry.runStatus = st
 			}
 		}
@@ -546,101 +552,20 @@ func (s *Service) pushPlace(machine string, sess proto.Session) string {
 	return place
 }
 
-// pushTitle is how a push names sess: its title, else its directory's name.
-func pushTitle(sess proto.Session) string {
-	title := transcript.Title(sess.Title)
-	if title == "" || title == "Claude Code" {
-		title = path.Base(sess.Cwd)
-	}
-	return title
-}
-
 // doneAlert is the title and body of the push for sess's finished turn, in l, a conversation of any space redacted
 // (fail closed: no registry here).
 func doneAlert(l i18n.Lang, sess proto.Session) (head, text string) {
 	return doneAlertIn(l, sess, spaceOf(sess) != "")
 }
 
-// doneAlertState classifies a finished turn as failed or blocked in lockstep with doneAlertIn,
-// so downstream notification layers (such as Feishu AgentDone) gate on structured state instead of title prefixes.
+// doneAlertState classifies a finished turn as failed or blocked in lockstep with doneAlertIn.
 func doneAlertState(sess proto.Session) (failed, blocked bool) {
-	turnErr := strings.TrimSpace(sess.TurnError)
-	turnKind := strings.TrimSpace(sess.TurnErrorKind)
-	switch {
-	case turnErr != "" && (turnKind == proto.TurnErrorStopped || isCleanWorkerProcessExit(sess)):
-		return false, false
-	case turnErr != "":
-		return true, false
-	case strings.TrimSpace(sess.FailureReason) != "":
-		return true, false
-	case turnKind != "" && turnKind != proto.TurnErrorStopped:
-		return true, false
-	}
-	text := sess.LastText
-	if ask := replyAsk(sess); sess.AwaitsReply && ask != "" {
-		text = ask
-	}
-	if w := sess.Work; w != nil && w.Line != "" && (w.Phase == proto.WorkDone || w.Phase == proto.WorkBlocked) {
-		text = w.Line
-	}
-	if assistantwire.CutOff(text) {
-		return true, false
-	}
-	if w := sess.Work; w != nil && w.Phase == proto.WorkBlocked {
-		return false, true
-	}
-	return false, false
+	return donealert.State(sess, replyAsk(sess), isCleanWorkerProcessExit(sess))
 }
 
 // doneAlertIn is doneAlert with whether sess's space redacts (redact) decided by the caller.
 func doneAlertIn(l i18n.Lang, sess proto.Session, redact bool) (head, text string) {
-	if redact { // the lock screen hears there is news, not what it is, nor the conversation's title
-		return i18n.T(l, "push.health_title"), i18n.T(l, "push.health_body")
-	}
-	title := pushTitle(sess)
-	head, text = title, sess.LastText // no mark: a finished turn is the usual news
-	if ask := replyAsk(sess); sess.AwaitsReply && ask != "" {
-		text = ask // what it asks, not the reply's first lines: the question is what the user acts on (#5096)
-	}
-	doneFallback := i18n.T(l, "hub-machine.done")
-	if text == "" {
-		text = doneFallback
-	}
-	if w := sess.Work; w != nil {
-		switch w.Phase {
-		case proto.WorkDone:
-			if w.Line != "" {
-				text = w.Line
-			}
-		case proto.WorkBlocked:
-			head = "⏳ " + title
-			if w.Line != "" {
-				text = w.Line
-			}
-		}
-	}
-	// The model service cut the turn off: marked ⚠️, not told as done (#1516). A Codex turn's error is no words of its
-	// answer: the session says it (#2185).
-	if e := strings.TrimSpace(sess.TurnError); e != "" && sess.TurnErrorKind == proto.TurnErrorUsageLimit {
-		// Not "the model service failed": the subscription's limit, which the user goes on from after it resets.
-		head, text = "⚠️ "+title, i18n.T(l, "push.usage_limit", i18n.Args{"error": e})
-	} else if e != "" && (sess.TurnErrorKind == proto.TurnErrorStopped || isCleanWorkerProcessExit(sess)) {
-		head, text = title, e // the owner's own Stop (silent_turns.go) or a clean local worker exit (#21106): not a model failure
-	} else if e != "" && sess.TurnErrorKind == proto.TurnErrorNoOutput {
-		head, text = "⚠️ "+title, e // the hub's sentence for it, in l: it says the turn had no output (silent_turns.go)
-	} else if e != "" {
-		head, text = "⚠️ "+title, interruptedSummary+"："+e
-	} else if fr := strings.TrimSpace(sess.FailureReason); fr != "" {
-		head, text = "⚠️ "+title, fr
-	} else if k := strings.TrimSpace(sess.TurnErrorKind); k != "" && k != proto.TurnErrorStopped {
-		head = "⚠️ " + title
-		if text == doneFallback {
-			text = interruptedSummary
-		}
-	} else if assistantwire.CutOff(text) {
-		head, text = "⚠️ "+title, interruptedSummary+"："+strings.TrimSpace(text)
-	}
-	return head, text
+	return donealert.In(l, sess, redact, replyAsk(sess), interruptedSummary, isCleanWorkerProcessExit(sess))
 }
 
 // kbAgentDone tells the knowledge base an agent finished a turn (its projects' timelines get what it came to).

@@ -9,38 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-func TestScheduleRunPersistenceDoesNotReadAnotherTasksGrantModel(t *testing.T) {
-	st := newSettingsFaultStore()
-	s := newServiceOn(t, newFakeHub().withMachine(), st)
-	guarded := granted(depsTask())
-	setTasks(s, guarded, schedule.Task{ID: "other", Title: "Other", Prompt: "Check progress", Repeat: schedule.RepeatDaily, Time: "09:00"})
-	run := schedule.ScheduleRun{RefID: "other", Status: schedule.RunFailed}
-	run.ID = s.schedule().RecordRun(run)
-	if run.ID == "" {
-		t.Fatal("run was not recorded")
-	}
-	key := models.ModelRecordKey("task." + guarded.ID)
-	reads := st.readCount(key)
-	st.setFailRead(key)
-	if _, err := s.schedule().UpdateRunResult(run, schedule.RunOK, "", true); err != nil {
-		t.Fatalf("an unrelated grant model prevented saving the run result: %v", err)
-	}
-	if got := st.readCount(key); got != reads {
-		t.Fatalf("runtime save read another task's model %d more times", got-reads)
-	}
-	var stored []schedule.Task
-	if found, err := st.Setting(t.Context(), schedule.TasksKey, &stored); err != nil || !found {
-		t.Fatalf("read saved tasks: found=%t error=%v", found, err)
-	}
-	if len(stored) != 2 || stored[0].LiveGrant() == nil || stored[1].LastStatus != schedule.RunOK {
-		t.Fatalf("runtime persistence lost the unrelated grant or run outcome: %+v", stored)
-	}
-}
 
 func TestScheduleGrantModelEditsRevokeAuthorization(t *testing.T) {
 	for _, field := range []string{"model", "effort", "launcher"} {

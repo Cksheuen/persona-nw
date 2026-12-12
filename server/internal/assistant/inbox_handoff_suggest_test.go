@@ -15,7 +15,6 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -110,8 +109,8 @@ func TestInboxSuggestHandoffRefusesIneligibleTargets(t *testing.T) {
 	for _, tc := range []struct{ name, args, wantErr string }{
 		{"missing session", `{"kind":"handoff","machine":"server","text":"Note"}`, "requires both machine and session"},
 		{"missing machine", `{"kind":"handoff","session":"m1","text":"Note"}`, "requires both machine and session"},
-		{"session on reply", `{"kind":"reply","session":"m1","text":"Hi"}`, "kind handoff only"},
-		{"session on recap", `{"recap":"Updated","session":"m1"}`, "kind handoff only"},
+		{"session on reply", `{"kind":"reply","session":"m1","text":"Hi"}`, "kind handoff or agent only"},
+		{"session on recap", `{"recap":"Updated","session":"m1"}`, "kind handoff or agent only"},
 		{"archived in settings", `{"kind":"handoff","machine":"server","session":"lead-arch","text":"Note"}`, "archived"},
 		{"archived on node", `{"kind":"handoff","machine":"server","session":"lead-node-arch","text":"Note"}`, "archived"},
 		{"deleted", `{"kind":"handoff","machine":"server","session":"lead-deleted","text":"Note"}`, "deleted"},
@@ -469,17 +468,6 @@ func TestInboxHandoffTargetUsesTransferredTaskSupervisor(t *testing.T) {
 	h.Service.inbox.mu.Unlock()
 	if g == nil || g.SessionID != "sup-chat-2" || g.TargetTitle != "Transferred owner" {
 		t.Fatalf("suggestion = %+v", g)
-	}
-}
-
-func TestInboxHandoffGoldenTargetsLanguages(t *testing.T) {
-	targets := []prompts.InboxHandoffTarget{{Machine: "server", Session: "m1", Role: "main", Title: "Main"}, {Machine: "server", Session: "lead-1", Role: "leader", Title: "Release Ops"}}
-	for _, locale := range []string{"", "zh-Hans", "en", "ja"} {
-		lang := answerLanguage(locale)
-		out := prompts.RenderInboxAgent(prompts.InboxAgent{Language: lang, Owner: "Example owner", EventID: "lark:f1:1", Title: "Release question", Item: prompts.InboxItem{Language: lang, Kind: "dm", Context: "Is it ready?"}, HandoffTargets: targets})
-		if !strings.Contains(out, "machine: server, session: m1") || !strings.Contains(out, "machine: server, session: lead-1") {
-			t.Fatalf("locale %q missing target coordinates:\n%s", locale, out)
-		}
 	}
 }
 

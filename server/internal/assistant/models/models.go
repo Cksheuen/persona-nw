@@ -19,7 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/secretkey"
 )
 
-// The model configuration (docs/assistant/model-config.md) is the assistant's: the four categories' records (settings
+// The model configuration (docs/assistant/model-config.md) is the assistant's: the purpose records (settings
 // model_config.<id>), the providers added in Persona with their keys sealed (models_launchers.go), the hidden ~/.zshrc
 // launchers. Only the assistant reads and writes them; the hub hands over what the machines and the plugins have, and
 // asks only what its plugins need (models_hub.go). Every model call is made from here, with the keys only the
@@ -69,6 +69,7 @@ type ModelProvider struct {
 	Status       string              `json:"status,omitempty"`
 	// Internal provenance for model.run, assistant, and inbox compatibility checks (never serialized).
 	builtinCompanion         bool
+	modelRun                 bool // the node answers model.run for this runtime launcher (proto.Launcher.ModelRun)
 	companionMachines        []string
 	modelRunMachines         []string
 	assistantMachines        []string
@@ -91,25 +92,26 @@ type ModelPurpose struct {
 	Name       string     `json:"name"`
 	// Description is what the use is for, in a sentence in the request's language (#5086): wording only, it names no
 	// model and changes no binding. Built-in uses have one; a scheduled task's own, an extension's and a plugin's do not.
-	Description          string                     `json:"description,omitempty"`
-	Group                string                     `json:"group"`
-	Kind                 string                     `json:"kind"`
-	Launch               string                     `json:"launch,omitempty"` // derived from the purpose, never stored or edited
-	Parent               string                     `json:"parent,omitempty"`
-	MachineID            string                     `json:"machine_id,omitempty"`
-	Override             assistantwire.ModelBinding `json:"override"`
-	Effective            assistantwire.ModelBinding `json:"effective"`
-	EffectiveResolved    *resolvedBinding           `json:"effective_resolved,omitempty"`
-	EffectivePermission  *resolvedPermission        `json:"effective_permission,omitempty"`
-	Revision             int64                      `json:"revision"`
-	InheritedFrom        string                     `json:"inherited_from,omitempty"`
-	APIWarning           string                     `json:"api_warning,omitempty"`
-	Status               string                     `json:"status,omitempty"`
-	ProviderIncompatible bool                       `json:"provider_incompatible,omitempty"`
-	Limit                *ai.Pause                  `json:"limit,omitempty"` // the connection is held: quota used up or busy (ai/limit.go)
-	Fields               []string                   `json:"fields"`
-	ProviderIDs          []string                   `json:"provider_ids"`
-	ConfigDirs           []string                   `json:"config_dirs,omitempty"` // assistant only: the profiles its new conversations can start in
+	Description          string                                 `json:"description,omitempty"`
+	Group                string                                 `json:"group"`
+	Kind                 string                                 `json:"kind"`
+	Launch               string                                 `json:"launch,omitempty"` // derived from the purpose, never stored or edited
+	Parent               string                                 `json:"parent,omitempty"`
+	MachineID            string                                 `json:"machine_id,omitempty"`
+	Override             assistantwire.ModelBinding             `json:"override"`
+	Effective            assistantwire.ModelBinding             `json:"effective"`
+	EffectiveResolved    *resolvedBinding                       `json:"effective_resolved,omitempty"`
+	EffectivePermission  *resolvedPermission                    `json:"effective_permission,omitempty"`
+	Inheritance          *assistantwire.ModelPurposeInheritance `json:"inheritance,omitempty"`
+	Revision             int64                                  `json:"revision"`
+	InheritedFrom        string                                 `json:"inherited_from,omitempty"`
+	APIWarning           string                                 `json:"api_warning,omitempty"`
+	Status               string                                 `json:"status,omitempty"`
+	ProviderIncompatible bool                                   `json:"provider_incompatible,omitempty"`
+	Limit                *ai.Pause                              `json:"limit,omitempty"` // the connection is held: quota used up or busy (ai/limit.go)
+	Fields               []string                               `json:"fields"`
+	ProviderIDs          []string                               `json:"provider_ids"`
+	ConfigDirs           []string                               `json:"config_dirs,omitempty"` // assistant only: the profiles its new conversations can start in
 	// Candidates (an extension's purpose only, #10398): its candidate models as the extension sends them, and as the
 	// user keeps, switches off or replaces them (model_candidates.go).
 	Candidates *modelCandidates `json:"candidates,omitempty"`
@@ -119,6 +121,10 @@ type ModelPurpose struct {
 	Circuit *assistantwire.PurposeModelHealth `json:"circuit,omitempty"`
 	// Pool is the node execution pool reference saved on this purpose, omitted when unset or when execution-pools is off.
 	Pool proto.ExecutionPoolID `json:"pool,omitempty"`
+
+	// Parent and CategoryID describe the legacy catalog. These are the two edges used to evaluate the model.
+	modelParent string
+	recordOwner string // empty when the purpose owns its record
 }
 
 // LaunchForm is the purpose's execution form, independent of its provider.
@@ -141,6 +147,7 @@ func (p ModelPurpose) LaunchForm() string {
 	return ""
 }
 
+// ModelCategoryIDs is the legacy catalog and profile order. Membership does not define model inheritance.
 var ModelCategoryIDs = []string{"assistant", "agent.new", "kb", "inbox.triage", "agent.delegate", "translate"}
 
 // The catalog also includes the uses set apart from their category: the opt-in overrides of Agents (agentsOverride),
@@ -177,7 +184,8 @@ type SettingsView struct {
 	// defaultPermissionMode is new conversations' permission mode ("": the built-in default).
 	defaultPermissionMode string
 	// limitFallbacks are the launchers a usage limit falls back to, as saved (CleanLimitFallbacks cleans them).
-	limitFallbacks []string
+	limitFallbacks          []string
+	automaticLimitFallbacks bool
 
 	collaborationRoles bool
 }
@@ -187,6 +195,11 @@ type SettingsView struct {
 func NewSettingsView(machineID, main, mainRouteMachine, launcher, defaultPermissionMode string, limitFallbacks []string, collaborationRoles bool) SettingsView {
 	return SettingsView{machineID: machineID, main: main, mainRouteMachine: mainRouteMachine, launcher: launcher,
 		defaultPermissionMode: defaultPermissionMode, limitFallbacks: limitFallbacks, collaborationRoles: collaborationRoles}
+}
+
+func (view SettingsView) WithAutomaticLimitFallbacks(enabled bool) SettingsView {
+	view.automaticLimitFallbacks = enabled
+	return view
 }
 
 // The purposes the rest of the assistant runs its models under, declared with the list that names them.
@@ -212,6 +225,18 @@ const (
 	PurposeReviewPlan = "review.plan"
 )
 
+// inheritedModelPurpose gives a purpose its own record and the legacy grouping used for this model parent.
+func inheritedModelPurpose(p ModelPurpose, parent string) ModelPurpose {
+	p.modelParent, p.Parent = parent, parent
+	return p
+}
+
+// sharedModelPurpose defines a read-only use of a category's record.
+func sharedModelPurpose(p ModelPurpose, category string) ModelPurpose {
+	p.recordOwner = category
+	return inheritedModelPurpose(p, category)
+}
+
 // ModelPurposes are the uses; Name, Group and Uses hold catalog names (assistant-models), read in a language by
 // localized.
 var ModelPurposes = []ModelPurpose{
@@ -219,66 +244,66 @@ var ModelPurposes = []ModelPurpose{
 	{ID: "agent.new", Group: "group_default", Kind: "launcher", Uses: []modelUse{{Name: "use_new_agent"}, {Name: "use_inbox_agent"}}},
 	{ID: "kb", Group: "group_default", Kind: "api", Uses: []modelUse{{Name: "use_draft"}, {Name: "use_knowledge"}, {Name: "use_projects"}, {Name: "use_titles"},
 		{Name: "use_meeting_minutes"}, {Name: "use_meeting_answer"}}},
-	{ID: "inbox.triage", Group: "group_default", Kind: "api", Uses: []modelUse{{Name: "use_triage"}, {Name: "use_importance"}, {Name: "use_reply_or_agent"}}},
+	{ID: "inbox.triage", Group: "group_default", Kind: "api", Uses: []modelUse{{Name: "use_triage"}, {Name: "use_importance"}, {Name: "use_reply_or_agent"}}, modelParent: "kb"},
 	// "Answering agents' questions" (delegate.go) is a category of its own, so it can run on a stronger model than the triage's (#3029).
-	{ID: "agent.delegate", Group: "group_default", Kind: "api", Uses: []modelUse{{Name: "use_delegate"}}},
-	{ID: "translate", Group: "group_default", Kind: "api", Uses: []modelUse{{Name: "use_translate"}}},
-	{ID: "inbox.agent", Group: "group_agents", Kind: "launcher", Parent: "agent.new"},
+	{ID: "agent.delegate", Group: "group_default", Kind: "api", Uses: []modelUse{{Name: "use_delegate"}}, modelParent: "inbox.triage"},
+	{ID: PurposeTranslate, Group: "group_default", Kind: "api", Uses: []modelUse{{Name: "use_translate"}}, modelParent: "inbox.triage"},
+	inheritedModelPurpose(ModelPurpose{ID: "inbox.agent", Group: "group_agents", Kind: "launcher"}, "agent.new"),
 	// larkx's /agent and self-mention conversations run as ordinary assistant conversations unless this is set apart.
 	// It follows the conversation defaults, not interactive Agents: the unified channel pipeline already ran these
 	// on assistant before the purpose was connected (#25834).
-	{ID: PurposeLarkAgent, Group: "group_agents", Kind: "launcher", Parent: "assistant"},
-	{ID: "inbox.judge", Group: "group_triage", Kind: "api", Parent: "inbox.triage"},
-	{ID: "agent.triage", Group: "group_triage", Kind: "api", Parent: "inbox.triage"},
+	inheritedModelPurpose(ModelPurpose{ID: PurposeLarkAgent, Group: "group_agents", Kind: "launcher"}, "assistant"),
+	sharedModelPurpose(ModelPurpose{ID: "inbox.judge", Group: "group_triage", Kind: "api"}, "inbox.triage"),
+	sharedModelPurpose(ModelPurpose{ID: "agent.triage", Group: "group_triage", Kind: "api"}, "inbox.triage"),
 	// Tagging what a conversation says with information categories (info_tag.go, #13246): short calls with no tools,
 	// always on Sorting's model.
-	{ID: PurposeInfoTag, Group: "group_triage", Kind: "api", Parent: "inbox.triage"},
+	sharedModelPurpose(ModelPurpose{ID: PurposeInfoTag, Group: "group_triage", Kind: "api"}, "inbox.triage"),
 	// Sorting a quick capture into a track and tagging it, in one call (capture_sort.go, #13502): Sorting's model
 	// until it is given its own.
-	{ID: PurposeCaptureSort, Group: "group_triage", Kind: "api", Parent: "inbox.triage"},
+	sharedModelPurpose(ModelPurpose{ID: PurposeCaptureSort, Group: "group_triage", Kind: "api"}, "inbox.triage"),
 	// Judging which conversation turns set direction or reach a conclusion for timeline highlights
 	// (assistant/views/timeline_importance.go, #18813): short calls with no tools, always on Sorting's model.
-	{ID: PurposeTimelineImportance, Group: "group_triage", Kind: "api", Parent: "inbox.triage"},
+	sharedModelPurpose(ModelPurpose{ID: PurposeTimelineImportance, Group: "group_triage", Kind: "api"}, "inbox.triage"),
 	// The owner-words triage (ownerwords/triage): Sorting's model until it is given its own (OwnModelRecord, #28773).
-	{ID: assistantwire.PurposeOwnerWordsTriage, Group: "group_triage", Kind: "api", Parent: "inbox.triage"},
-	{ID: assistantwire.PurposeOwnerWordsProgressRead, Group: "group_processing", Kind: "api", Parent: "kb"}, // ownerwords/progress
-	{ID: "inbox.draft", Group: "group_processing", Kind: "api", Parent: "kb"},
-	{ID: "kb.compress", Group: "group_processing", Kind: "api", Parent: "kb"},
-	{ID: "kb.project", Group: "group_processing", Kind: "api", Parent: "kb"},
-	{ID: "kb.dedupe", Group: "group_processing", Kind: "api", Parent: "kb"},
-	{ID: "kb.items", Group: "group_processing", Kind: "api", Parent: "kb"},
-	{ID: "kb.moments", Group: "group_processing", Kind: "api", Parent: "kb"},
-	{ID: "kb.topics", Group: "group_processing", Kind: "api", Parent: "kb"}, // knowledge points by topic (kb/topics.go)
-	{ID: "assistant.title", Group: "group_processing", Kind: "api", Parent: "kb"},
-	{ID: "assistant.route", Group: "group_processing", Kind: "api", Parent: "kb"}, // Suggest a supervisor for a new agent (agent_route.go).
-	{ID: "agent.title", Group: "group_processing", Kind: "api", Parent: "kb"},
-	{ID: "todo.title", Group: "group_processing", Kind: "api", Parent: "kb"}, // a task's todo (assistant/todo_titles.go)
+	inheritedModelPurpose(ModelPurpose{ID: assistantwire.PurposeOwnerWordsTriage, Group: "group_triage", Kind: "api"}, "inbox.triage"),
+	sharedModelPurpose(ModelPurpose{ID: assistantwire.PurposeOwnerWordsProgressRead, Group: "group_processing", Kind: "api"}, "kb"), // ownerwords/progress
+	sharedModelPurpose(ModelPurpose{ID: "inbox.draft", Group: "group_processing", Kind: "api"}, "kb"),
+	sharedModelPurpose(ModelPurpose{ID: "kb.compress", Group: "group_processing", Kind: "api"}, "kb"),
+	sharedModelPurpose(ModelPurpose{ID: "kb.project", Group: "group_processing", Kind: "api"}, "kb"),
+	sharedModelPurpose(ModelPurpose{ID: "kb.dedupe", Group: "group_processing", Kind: "api"}, "kb"),
+	sharedModelPurpose(ModelPurpose{ID: "kb.items", Group: "group_processing", Kind: "api"}, "kb"),
+	sharedModelPurpose(ModelPurpose{ID: "kb.moments", Group: "group_processing", Kind: "api"}, "kb"),
+	sharedModelPurpose(ModelPurpose{ID: "kb.topics", Group: "group_processing", Kind: "api"}, "kb"), // knowledge points by topic (kb/topics.go)
+	sharedModelPurpose(ModelPurpose{ID: "assistant.title", Group: "group_processing", Kind: "api"}, "kb"),
+	sharedModelPurpose(ModelPurpose{ID: "assistant.route", Group: "group_processing", Kind: "api"}, "kb"), // Suggest a supervisor for a new agent (agent_route.go).
+	sharedModelPurpose(ModelPurpose{ID: "agent.title", Group: "group_processing", Kind: "api"}, "kb"),
+	sharedModelPurpose(ModelPurpose{ID: "todo.title", Group: "group_processing", Kind: "api"}, "kb"), // a task's todo (assistant/todo_titles.go)
 	// A meeting or note named while it records (kb/recording_title.go, #8873): a few short calls a recording.
-	{ID: recordingwire.PurposeMeetingTitle, Group: "group_processing", Kind: "api", Parent: "kb"},
+	sharedModelPurpose(ModelPurpose{ID: recordingwire.PurposeMeetingTitle, Group: "group_processing", Kind: "api"}, "kb"),
 	// Drafting a source subscription's recipe, called by the manager (models.purpose_complete, #2040).
-	{ID: assistantwire.PurposeSubscriptionRecipe, Group: "group_processing", Kind: "api", Parent: "kb"},
+	sharedModelPurpose(ModelPurpose{ID: assistantwire.PurposeSubscriptionRecipe, Group: "group_processing", Kind: "api"}, "kb"),
 	// Answers to the questions asked in an attended meeting (meeting_ask.go): one call with no tools, from meeting material only.
 	// A use of Information processing even with the In-meeting conversation set apart: it answers when the room cannot.
-	{ID: kb.PurposeMeetingAnswer, Group: "group_processing", Kind: "api", Parent: "kb"},
+	sharedModelPurpose(ModelPurpose{ID: kb.PurposeMeetingAnswer, Group: "group_processing", Kind: "api"}, "kb"),
 	// A meeting's minutes (modules/recording/writers/minutes.go, #7980): Information processing's until they are given their own provider,
 	// model or effort.
-	{ID: kb.PurposeMeetingMinutes, Group: "group_processing", Kind: "api", Parent: "kb"},
+	inheritedModelPurpose(ModelPurpose{ID: kb.PurposeMeetingMinutes, Group: "group_processing", Kind: "api"}, "kb"),
 	// The next-message suggestion over an empty composer (suggest_next.go, #4644): one short call with no tools after a turn.
-	{ID: PurposeSuggestNext, Group: "group_processing", Kind: "api", Parent: "kb"},
+	sharedModelPurpose(ModelPurpose{ID: PurposeSuggestNext, Group: "group_processing", Kind: "api"}, "kb"),
 	// Scheduled tasks (the morning briefing…) run in the assistant's directory with its instructions, memory and tools: they are the
 	// assistant's conversations, on the main chat's model, not new Agents (#1544; #697 had them under Agents, plain Claude Code
 	// by default, which is not logged in on every hub machine).
-	{ID: "schedule", Group: "group_assistant", Kind: "launcher", Parent: "assistant"},
-	{ID: assistantwire.PurposeOwnerWordsProgress, Group: "group_assistant", Kind: "launcher", Parent: "assistant"}, // ownerwords/progress
+	sharedModelPurpose(ModelPurpose{ID: "schedule", Group: "group_assistant", Kind: "launcher"}, "assistant"),
+	inheritedModelPurpose(ModelPurpose{ID: assistantwire.PurposeOwnerWordsProgress, Group: "group_assistant", Kind: "launcher"}, "assistant"), // ownerwords/progress
 	// The background supervisor (supervise_background.go, #4927): the main chat's model until it is given its own, which
 	// may be a cheaper or a stronger one. In the catalog the apps list (modelConfigIDs, #5806): each app that asked for
 	// it by its own id draws it once, and one from before draws the row with the name sent here.
-	{ID: PurposeSupervise, Group: "group_assistant", Kind: "launcher", Parent: "assistant"},
+	inheritedModelPurpose(ModelPurpose{ID: PurposeSupervise, Group: "group_assistant", Kind: "launcher"}, "assistant"),
 	// Main execution is independent of the defaults for new side conversations.
-	{ID: PurposeMain, Group: "group_assistant", Kind: "launcher", Parent: "assistant"},
+	inheritedModelPurpose(ModelPurpose{ID: PurposeMain, Group: "group_assistant", Kind: "launcher"}, "assistant"),
 	// The room conversation of a recorded meeting (meeting_room.go, #7980): the main chat's launcher, model and effort
 	// until it is given its own, Claude Code only and never a runtime (models_room.go).
-	{ID: kb.PurposeMeetingRoom, Group: "group_assistant", Kind: "launcher", Parent: "assistant"},
+	inheritedModelPurpose(ModelPurpose{ID: kb.PurposeMeetingRoom, Group: "group_assistant", Kind: "launcher"}, "assistant"),
 	// Independent code reviews: opt-in launcher purpose, cross-machine and read-only compatible only.
 	{ID: PurposeReviewCode, Group: "group_agents", Kind: "launcher", Uses: []modelUse{{Name: "use_review_code"}}},
 	// Plan & decision second opinion: opt-in direct-API purpose, empty means disabled (never falls back to legacy.ai).
@@ -290,8 +315,11 @@ var ModelPurposes = []ModelPurpose{
 // conversation's and Meeting minutes' (#7980), and the owner-words triage's under Sorting (#28773: a batch of about
 // 50k tokens that a model fit for Sorting's short calls may not answer). With nothing saved it follows its category.
 func OwnModelRecord(id string) bool {
-	return AgentsOverride(id) || id == PurposeLarkAgent || IsTaskPurpose(id) || id == PurposeMain || id == PurposeSupervise || id == kb.PurposeMeetingRoom || id == kb.PurposeMeetingMinutes || id == assistantwire.PurposeOwnerWordsProgress ||
-		id == assistantwire.PurposeOwnerWordsTriage
+	if IsTaskPurpose(id) {
+		return true
+	}
+	p, ok := builtinModelPurpose(id)
+	return ok && p.Parent != "" && p.recordOwner == ""
 }
 
 // Mc is a assistant-models text in l.
@@ -331,14 +359,21 @@ func (c *Component) RequestCtxLang(ctx context.Context) i18n.Lang {
 // IsTaskPurpose: a scheduled task's own use (task.<task id>).
 func IsTaskPurpose(id string) bool { return strings.HasPrefix(id, "task.") }
 
+// TaskModelPurpose describes a task's own model record and its conversation baseline on the execution machine.
+func TaskModelPurpose(taskID, machine string) ModelPurpose {
+	return inheritedModelPurpose(ModelPurpose{ID: "task." + taskID, CategoryID: "assistant", Kind: "launcher", MachineID: machine}, "assistant")
+}
+
+func extensionModelPurpose(id string) ModelPurpose {
+	return inheritedModelPurpose(ModelPurpose{ID: id, CategoryID: "kb", Kind: "api"}, "kb")
+}
+
 func ModelCategoryID(id string) string {
 	if IsTaskPurpose(id) {
 		return "assistant"
 	}
-	for _, p := range ModelPurposes {
-		if p.ID == id && p.Parent != "" {
-			return p.Parent
-		}
+	if p, ok := builtinModelPurpose(id); ok && p.Parent != "" {
+		return p.Parent
 	}
 	return id
 }
@@ -365,12 +400,7 @@ func ModelRecordKey(id string) string {
 }
 
 func ModelRecordID(p ModelPurpose) string {
-	// The AI twin, Lark /agent, an extension's purpose, a task's own use, the background supervisor's and the two
-	// meeting purposes (#7980, under model_config.<id>: none was ever written before) have records of their own.
-	if p.CategoryID != "" && !OwnModelRecord(p.ID) && !isExtensionPurpose(p.ID) {
-		return p.CategoryID
-	}
-	return p.ID
+	return cmp.Or(p.recordOwner, p.ID)
 }
 
 // modelsState is the model configuration's: one change at a time, the key that seals the providers' keys, the
@@ -459,7 +489,7 @@ func (c *Component) WriteModelRecord(ctx context.Context, id string, revision in
 		if id == PurposeSupervise {
 			if old.Role != nil {
 				role := *old.Role
-				if b == (assistantwire.ModelBinding{}) {
+				if len(modelOverrideFields(b)) == 0 {
 					role.Speed, role.Fallbacks = "", nil
 				} else if b.Provider != old.Binding.Provider {
 					role.Speed = ""
@@ -499,23 +529,30 @@ func (c *Component) SaveModel(ctx context.Context, id string, r ModelRecord) err
 	return c.SaveModelRecord(ctx, id, r.Revision, r.Binding)
 }
 
-func (c *Component) ModelPurposeDef(ctx context.Context, id string) (ModelPurpose, error) {
-	l := c.RequestCtxLang(ctx)
+func builtinModelPurpose(id string) (ModelPurpose, bool) {
 	for _, p := range ModelPurposes {
 		if p.ID == id {
-			p = p.Localized(l)
-			p.CategoryID = ModelCategoryID(id)
-			if p.Kind == "launcher" && p.ID != "agent.new" && p.ID != PurposeReviewCode {
-				p.MachineID = c.host.Settings(ctx).machineID
-			}
-			if p.ID == "inbox.agent" {
-				h := c.host.Hello(ctx)
-				if m := h.Models.InboxAgentMachine; m != "" && slices.Contains(h.Assistant.Machines, m) {
-					p.MachineID = m
-				}
-			}
-			return p, nil
+			return p, true
 		}
+	}
+	return ModelPurpose{}, false
+}
+
+func (c *Component) ModelPurposeDef(ctx context.Context, id string) (ModelPurpose, error) {
+	l := c.RequestCtxLang(ctx)
+	if p, ok := builtinModelPurpose(id); ok {
+		p = p.Localized(l)
+		p.CategoryID = cmp.Or(p.Parent, p.ID)
+		if p.Kind == "launcher" && p.ID != "agent.new" && p.ID != PurposeReviewCode {
+			p.MachineID = c.host.Settings(ctx).machineID
+		}
+		if p.ID == "inbox.agent" {
+			h := c.host.Hello(ctx)
+			if m := h.Models.InboxAgentMachine; m != "" && slices.Contains(h.Assistant.Machines, m) {
+				p.MachineID = m
+			}
+		}
+		return p, nil
 	}
 	if IsTaskPurpose(id) {
 		tasks := c.host.TaskViews(ctx)
@@ -524,11 +561,7 @@ func (c *Component) ModelPurposeDef(ctx context.Context, id string) (ModelPurpos
 		}
 		for _, t := range tasks {
 			if id == "task."+t.ID {
-				// A task's own conversation starts on the assistant's machine (schedule.go runTask), so its override
-				// is held to that machine's launchers. A conversation it came from keeps its own launcher and does not
-				// use this purpose.
-				machine := cmp.Or(t.ExecutionMachineID, c.host.Settings(ctx).machineID, t.MachineID)
-				return ModelPurpose{ID: id, CategoryID: "assistant", Name: t.Label, Group: Mc(l, "group_assistant"), Kind: "launcher", Parent: "assistant", MachineID: machine}, nil
+				return c.catalogTaskPurpose(ctx, t), nil
 			}
 		}
 	}
@@ -538,18 +571,36 @@ func (c *Component) ModelPurposeDef(ctx context.Context, id string) (ModelPurpos
 	if strings.HasPrefix(id, "plugin.") {
 		for _, p := range c.voicePlugins(ctx) {
 			if id == "plugin."+p.ID {
-				return ModelPurpose{ID: id, Name: p.Name, Group: Mc(l, "group_extensions"), Kind: "plugin"}, nil
+				return catalogPluginPurpose(l, id, p.Name), nil
 			}
 		}
 	}
 	return ModelPurpose{}, ErrModelPurposeNotFound
 }
 
-// legacyModelConfig is hub.json's connection by its provider id, with its field-wise inheritance (Hello.Models).
+func (c *Component) catalogTaskPurpose(ctx context.Context, t assistantwire.TaskView) ModelPurpose {
+	// A task's own conversation uses its execution machine. A conversation the task came from keeps its own launcher.
+	machine := cmp.Or(t.ExecutionMachineID, c.host.Settings(ctx).machineID, t.MachineID)
+	p := TaskModelPurpose(t.ID, machine)
+	p.Name, p.Group = t.Label, Mc(c.RequestCtxLang(ctx), "group_assistant")
+	return p
+}
+
+func catalogPluginPurpose(l i18n.Lang, id, name string) ModelPurpose {
+	return ModelPurpose{ID: id, Name: name, Group: Mc(l, "group_extensions"), Kind: "plugin"}
+}
+
+// legacyModelConfig reads the connection from the merged manager config and hello, before any purpose overrides.
 func (s *Component) legacyModelConfig(ctx context.Context, id string) ai.Config {
 	m := s.host.Hello(ctx).Models
 	c := m.AI
 	switch id {
+	case "legacy.kb":
+		if m.KBAI != nil {
+			return m.KBAI.Over(c)
+		}
+		// KB historically falls back to the raw triage connection. Effective triage now follows KB.
+		fallthrough
 	case "legacy.triage":
 		if m.TriageAI != nil {
 			c = m.TriageAI.Over(c)
@@ -557,12 +608,6 @@ func (s *Component) legacyModelConfig(ctx context.Context, id string) ai.Config 
 	case "legacy.judge":
 		if m.JudgeAI != nil {
 			c = m.JudgeAI.Over(c)
-		}
-	case "legacy.kb":
-		if m.KBAI != nil {
-			c = m.KBAI.Over(c)
-		} else {
-			c = s.legacyModelConfig(ctx, "legacy.triage")
 		}
 	}
 	return c
@@ -632,18 +677,10 @@ func (s *Component) connectionProviders(ctx context.Context, launchers []ZshrcLa
 		}
 		var aliases map[string]string
 		if kind == "api" && apiName == "chat" {
-			stored := StoredLauncher{ManagedLauncher: proto.ManagedLauncher{
+			aliases = apiTierAliasTargets(StoredLauncher{ManagedLauncher: proto.ManagedLauncher{
 				OpusModel: v.OpusModel, SonnetModel: v.SonnetModel, HaikuModel: v.HaikuModel,
 				FableModel: v.FableModel, SmallModel: v.SmallModel,
-			}}
-			for alias := range apiTierAliases {
-				if resolved, err := resolveAPITierAlias(stored, alias); err == nil {
-					if aliases == nil {
-						aliases = map[string]string{}
-					}
-					aliases[alias] = resolved
-				}
-			}
+			}})
 		}
 		out = append(out, ModelProvider{ID: "launcher." + v.Name, Name: cmp.Or(v.DisplayName, v.Name), Kind: kind, Source: v.Source, Agent: agent, API: apiName, ChatEffort: kind == "api" && apiName == "chat", Effort: v.Effort, Model: v.Model, Machines: v.Machines, Hidden: v.Hidden, HasKey: v.HasKey, PermissionModes: v.PermissionModes, Models: v.Models, ModelSync: v.ModelSync, ModelEfforts: ai.KnownConnectionEfforts(v.BaseURL, apiName), ModelAliases: aliases, builtinCompanion: v.builtinCompanion, companionMachines: v.companionMachines, modelRunMachines: v.ModelRunMachines, assistantMachines: v.assistantMachines, assistantCheckedMachines: v.assistantCheckedMachines, inboxMachines: v.inboxMachines, guestMachines: v.guestMachines})
 	}

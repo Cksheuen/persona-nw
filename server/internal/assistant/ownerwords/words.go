@@ -22,9 +22,11 @@ import (
 const (
 	// textMax is the most of one line kept, in characters (the table's check, utterance.Words).
 	textMax = 8000
-	// titleMax and dirMax are the most of a title and of a directory kept.
+	// titleMax and dirMax are the most of a title and of a directory kept; replyMax the most of the reply before a
+	// terminal line, in characters (the table's check is 4,000; the node sends at most 2 KiB).
 	titleMax = 200
 	dirMax   = 1000
+	replyMax = 2048
 	// principalFullDevice is who the hub authenticated for an app send that carries assistantwire.OwnerInputApp (the
 	// hub's personSent: one of the owner's paired devices).
 	principalFullDevice = "full_device"
@@ -102,6 +104,19 @@ func maskText(raw string) (string, bool) {
 	return masked, masked != ""
 }
 
+// maskReply is the reply before a terminal line as the queue keeps it: masked as the words are, its last replyMax
+// characters (the end says what it asked); "" when it cannot be masked.
+func maskReply(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	masked, err := transcript.SanitizeShareText(raw)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(textfmt.TailClip(strings.TrimSpace(masked), replyMax-1))
+}
+
 // errUnreadable: a line's text cannot be masked (not UTF-8, or over the scrubber's limit), so it is not kept.
 var errUnreadable = errors.New("owner words: text cannot be masked")
 
@@ -114,6 +129,7 @@ func arrival(r utteranceadapt.Record, evidence modapi.OwnerUtteranceEvidence) (d
 		return db.OwnerUtteranceRow{}, errUnreadable
 	}
 	r.Text = text
+	r.Reply = maskReply(r.Reply)
 	r.TabTitle = textfmt.Cut(strings.TrimSpace(r.TabTitle), titleMax)
 	r.Directory = textfmt.Cut(r.Directory, dirMax)
 	r.ConversationTitle = textfmt.Cut(strings.TrimSpace(r.ConversationTitle), titleMax)
@@ -250,7 +266,7 @@ func (w Words) Prune(ctx context.Context, before time.Time) {
 func storedRow(r utteranceadapt.Record) db.OwnerUtteranceRow {
 	return db.OwnerUtteranceRow{
 		ID: r.ID, At: r.At, Channel: r.Channel, MachineID: r.Machine, SessionID: r.Session, ItemID: r.Item,
-		TabTitle: r.TabTitle, Directory: r.Directory, ConversationTitle: r.ConversationTitle, Text: r.Text,
+		TabTitle: r.TabTitle, Directory: r.Directory, ConversationTitle: r.ConversationTitle, Text: r.Text, Reply: r.Reply,
 		Source: r.Source, Evidence: r.Evidence, TriageState: r.State, Triage: r.Triage, TriageReason: r.Reason,
 		TriageModel: r.Model, TriagePromptVersion: r.PromptVersion, TriagedAt: r.TriagedAt, Corrected: r.Corrected,
 		CorrectedAt: r.CorrectedAt,
@@ -261,7 +277,7 @@ func storedRow(r utteranceadapt.Record) db.OwnerUtteranceRow {
 func record(r db.OwnerUtteranceRow) utteranceadapt.Record {
 	return utteranceadapt.Record{
 		ID: r.ID, At: r.At, Channel: r.Channel, Machine: r.MachineID, Session: r.SessionID, Item: r.ItemID,
-		TabTitle: r.TabTitle, Directory: r.Directory, ConversationTitle: r.ConversationTitle, Text: r.Text,
+		TabTitle: r.TabTitle, Directory: r.Directory, ConversationTitle: r.ConversationTitle, Text: r.Text, Reply: r.Reply,
 		Source: r.Source, Evidence: r.Evidence, State: r.TriageState, Triage: r.Triage, Reason: r.TriageReason,
 		Model: r.TriageModel, PromptVersion: r.TriagePromptVersion, TriagedAt: r.TriagedAt, Corrected: r.Corrected,
 		CorrectedAt: r.CorrectedAt,

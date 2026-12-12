@@ -5,6 +5,7 @@ import { api, enc } from "./api";
 import type { ProviderAPI, ProviderModel } from "./providers";
 import type { ModelCandidates } from "./model-candidates";
 import type { OrchestratorConfig } from "./launcher-models";
+import type { ModelInheritanceCatalog, ModelPurposeInheritance } from "./model-inheritance-wire";
 
 export interface ModelBinding {
   provider?: string;
@@ -91,6 +92,8 @@ export interface ModelPurpose {
   /** Read-only execution form; absent for direct API/plugin purposes and older hubs. */
   launch?: "headless" | "engine";
   parent?: string;
+  /** Model inheritance and reset preview from the opt-in catalog or purpose detail. */
+  inheritance?: ModelPurposeInheritance;
   /** Owning category; a child with nonempty fields can still have its own editable record. */
   category_id?: string;
   /** A category's read-only list of what follows it; none on a use (#7980: how a use set apart is told from a category). */
@@ -163,7 +166,8 @@ export function usageTokens(u: ModelUsage): number {
   return u.input_tokens + u.output_tokens + u.cache_creation_input_tokens;
 }
 
-export interface ModelConfigurationBody {
+/** An older Manager omits layout_version even when the inheritance view is requested. */
+export interface ModelConfigurationBody extends Partial<ModelInheritanceCatalog> {
   purposes: ModelPurpose[];
   providers: ModelProvider[];
   default_permission_mode?: string;

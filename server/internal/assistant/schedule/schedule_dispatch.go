@@ -36,6 +36,7 @@ type ScheduledRunDispatch struct {
 	Report    bool      `json:"report,omitempty"`
 	PageID    string    `json:"page_id,omitempty"`
 
+	RunManual       bool      `json:"run_manual,omitempty"`
 	RunID           string    `json:"run_id,omitempty"`
 	RunAt           time.Time `json:"run_at,omitzero"`
 	RunOf           time.Time `json:"run_of,omitzero"`
@@ -47,6 +48,9 @@ type ScheduledRunDispatch struct {
 	QuietOK         bool      `json:"quiet_ok,omitempty"`
 	StateRunKey     string    `json:"state_run_key,omitempty"`
 	StateRevision   uint64    `json:"state_revision,omitempty"`
+	// BaselineTurnErrorHash fingerprints the session error captured before the scheduled prompt was sent. A pointer
+	// preserves captured-empty versus an older dispatch without evidence; the error text itself is never persisted.
+	BaselineTurnErrorHash *string `json:"baseline_turn_error_hash,omitempty"`
 
 	// BusySince is when the current busy-defer window started (the first confirmed busy refusal of this occurrence);
 	// BusyAttempts counts the busy re-probes. Both are additive optional JSON fields: older managers ignore them and
@@ -57,6 +61,7 @@ type ScheduledRunDispatch struct {
 
 func (d *ScheduledRunDispatch) SetWatching(run ScheduleRun, machineName, promptRunID string, quietOK bool, stateRunKey string, stateRevision uint64) {
 	d.RunID = run.ID
+	d.RunManual = run.Manual
 	d.RunAt = run.At.UTC()
 	d.RunOf = run.Of.UTC()
 	d.RunMachineID = run.MachineID
@@ -374,14 +379,14 @@ func (s *Component) dispatchClaimedScheduledRun(cur Task, w DelayedWait, token s
 }
 
 func (s *Component) releaseScheduledDispatch(ctx context.Context, w DelayedWait, token string) {
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || s.host.IsStopping() {
 		return
 	}
-	nextAt := DelayedWaitRetryAt()
+	nextAt := s.delayedWaitRetryAt()
 	released, err := s.releaseDelayedWait(ctx, w.ID, token, nextAt)
 	if err != nil {
 		s.logf("retain scheduled dispatch %s: %v", w.ID, err)
-		time.AfterFunc(DelayedWaitRecoveryDelay, func() { s.releaseScheduledDispatch(db.Background(s.host.RunCtx()), w, token) })
+		time.AfterFunc(s.RecoveryDelay(), func() { s.releaseScheduledDispatch(db.Background(s.host.RunCtx()), w, token) })
 		return
 	}
 	if released {
@@ -391,15 +396,15 @@ func (s *Component) releaseScheduledDispatch(ctx context.Context, w DelayedWait,
 }
 
 func (s *Component) rearmScheduledDispatch(ctx context.Context, w DelayedWait, why error) {
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || s.host.IsStopping() {
 		return
 	}
 	s.logf("scheduled dispatch %s: %v", w.ID, why)
-	nextAt := DelayedWaitRetryAt()
+	nextAt := s.delayedWaitRetryAt()
 	rescheduled, err := s.RescheduleDelayedWait(ctx, w, nextAt, false)
 	if err != nil {
 		s.logf("rearm scheduled dispatch %s: %v", w.ID, err)
-		time.AfterFunc(DelayedWaitRecoveryDelay, func() { s.rearmScheduledDispatch(db.Background(s.host.RunCtx()), w, why) })
+		time.AfterFunc(s.RecoveryDelay(), func() { s.rearmScheduledDispatch(db.Background(s.host.RunCtx()), w, why) })
 		return
 	}
 	if !rescheduled {
@@ -451,6 +456,8 @@ func (s *Component) recordRecoveredDispatchRun(ctx context.Context, r ScheduleRu
 	} else {
 		wasOK = sc.Runs[i].Status == RunOK
 		sc.Runs[i].Status, sc.Runs[i].Error = r.Status, r.Error
+		sc.Runs[i].Phase = r.Phase
+		sc.Runs[i].OriginMachineID, sc.Runs[i].OriginSessionID = r.OriginMachineID, r.OriginSessionID
 		if r.DeliveryUnknown {
 			sc.Runs[i].DeliveryUnknown = true
 		}
@@ -464,6 +471,7 @@ func (s *Component) recordRecoveredDispatchRun(ctx context.Context, r ScheduleRu
 			sc.Tasks[j].DisabledAt = r.At.UTC()
 		}
 		sc.Tasks[j].ended(r.Status, r.Error, r.Of)
+		sc.Tasks[j].LastPhase = recordedPhase(r, r.Status)
 	}
 	streakTask, streakN, streak := StreakToldLocked(sc, i, wasOK)
 	streakRun := sc.Runs[i]
@@ -576,6 +584,9 @@ func (s *Component) recoverUnknownScheduledDispatch(ctx context.Context, w Delay
 		Status:          RunFailed,
 		Error:           body,
 		DeliveryUnknown: true,
+		Phase:           assistantwire.ScheduleUnconfirmed,
+		OriginMachineID: d.MachineID,
+		OriginSessionID: d.SessionID,
 		Of:              d.StartedAt,
 	}
 	streak, err := s.recordRecoveredDispatchRun(ctx, run, false)
@@ -629,7 +640,7 @@ func (s *Component) recoverScheduledDispatchWatch(ctx context.Context, w Delayed
 	}
 	sc.Mu.Unlock()
 
-	if runFound && run.Status != RunOK {
+	if runFound && (run.Status != RunOK || run.Phase != "" && run.Phase != assistantwire.ScheduleAccepted && run.Phase != assistantwire.ScheduleRunning) {
 		if err := s.completeScheduledDispatchWatch(context.Background(), w.ID, w.Claim, d.RunID); err != nil {
 			s.logf("clear completed scheduled watcher %s: %v", w.ID, err)
 			return false
@@ -639,6 +650,8 @@ func (s *Component) recoverScheduledDispatchWatch(ctx context.Context, w Delayed
 	if !runFound {
 		run = ScheduleRun{
 			ID:           d.RunID,
+			Manual:       d.RunManual,
+			Phase:        assistantwire.ScheduleAccepted,
 			Kind:         d.Kind,
 			RefID:        d.TaskID,
 			Title:        task.Label(),
@@ -651,7 +664,12 @@ func (s *Component) recoverScheduledDispatchWatch(ctx context.Context, w Delayed
 			Of:           d.RunOf,
 		}
 	} else {
-		run.Of = d.RunOf
+		if !d.RunOf.IsZero() {
+			run.Of = d.RunOf
+		}
+		if run.Phase == "" {
+			run.Phase = assistantwire.ScheduleAccepted
+		}
 	}
 	if w.Kind == DelayedScheduledRetry {
 		run.Retried = true
@@ -674,6 +692,7 @@ func (s *Component) recoverScheduledDispatchWatch(ctx context.Context, w Delayed
 			s.logf("record expired scheduled watcher %s: %v", w.ID, err)
 			return false
 		}
+		s.ReconcileRun(ctx, run.MachineID, run.SessionID)
 		if err := s.completeScheduledDispatchWatch(context.Background(), w.ID, w.Claim, run.ID); err != nil {
 			s.logf("clear expired scheduled watcher %s: %v", w.ID, err)
 			return false
@@ -692,10 +711,11 @@ func (s *Component) recoverScheduledDispatchWatch(ctx context.Context, w Delayed
 		task.StateRunKey = d.StateRunKey
 	}
 	go s.WatchScheduledRun(run, task, dev, ScheduledRunWatch{
-		waitID:  w.ID,
-		token:   w.Claim,
-		rebuilt: true,
-		Timeout: remaining,
+		waitID:   w.ID,
+		token:    w.Claim,
+		rebuilt:  true,
+		Timeout:  remaining,
+		baseline: scheduledrun.NewRebuiltBaseline(d.BaselineTurnErrorHash),
 	})
 	return true
 }

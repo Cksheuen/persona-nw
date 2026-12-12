@@ -27,6 +27,7 @@ type historyProgram struct{ *exampleProgram }
 func (p *historyProgram) Manifest() connector.Manifest {
 	m := p.exampleProgram.Manifest()
 	m.Capabilities = append(m.Capabilities, connector.CapHistory, connector.CapHistoryAnchors)
+	m.HistoryFill = "local"
 	return m
 }
 
@@ -90,6 +91,7 @@ func TestProgramHistory(t *testing.T) {
 			conn := c.conn(t)
 			go conn.Run(ctx)
 			waitUntil(t, "the program's status", func() bool { return conn.Status(ctx).State == connector.StateNotSignedIn })
+			waitUntil(t, "the reported history fill", func() bool { return conn.Manifest().HistoryFill == "local" })
 			if got := connector.Capabilities(conn); !slices.Contains(got, "history") || !slices.Contains(got, "history_anchors") {
 				t.Fatalf("the registry lists %v", got)
 			}

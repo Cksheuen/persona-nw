@@ -313,18 +313,6 @@ func TestProjectReviewDynamicScope(t *testing.T) {
 	t.Log("main, unrelated project, revoked binding and opted-in unassigned task arrived as opaque triage; continuation and replacement inherited their authorized task")
 }
 
-func TestProjectReviewRejectsInvalidConfig(t *testing.T) {
-	c := reviewConfig()
-	c.Projects = []string{"alpha project"}
-	if err := c.validate(); err == nil {
-		t.Fatal("invalid project reference accepted")
-	}
-	c.Enabled = false
-	if err := c.validate(); err != nil {
-		t.Fatalf("disabled configuration: %v", err)
-	}
-}
-
 func TestProjectReviewPairedFeishuOwnerInput(t *testing.T) {
 	needsLarkLayer(t)
 	ctx := context.Background()

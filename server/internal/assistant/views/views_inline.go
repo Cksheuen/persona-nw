@@ -134,7 +134,7 @@ func (c *Component) registerInlineViewItems(ctx context.Context, st InlineViewSt
 			v, err := b.Parse()
 			if err != nil {
 				if reportErrors {
-					problems = append(problems, c.host.ScrubViewError(scrubViewNames(fmt.Sprintf("persona-view block %d: %v", b.Index, err), b.Raw)))
+					problems = append(problems, scrubViewError(scrubViewNames(fmt.Sprintf("persona-view block %d: %v", b.Index, err), b.Raw)))
 				}
 				continue
 			}

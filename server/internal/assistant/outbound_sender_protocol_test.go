@@ -19,6 +19,7 @@ import (
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
+	"github.com/nwverse/persona/server/internal/assistant/sessionreview"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/cliport"
 	"github.com/nwverse/persona/server/internal/cliwire"
@@ -358,7 +359,7 @@ func TestMessageSendExternalPluginEditMentionsPruningAndSettlement(t *testing.T)
 			t.Fatalf("audit rows = %d, want 1", len(st.audit))
 		}
 		row := st.audit[0]
-		if row.Connector != "plugone" || row.Action != "outbound_send" || row.MessageRef != "om_plug_777" {
+		if row.Connector != "plugone" || row.Action != "outbound_send" || row.MessageRef != "om_plug_777" || row.ToneCard != "" || row.ToneCardVersion != 0 { // its prompt carried no card
 			t.Fatalf("settled audit row = %+v", row)
 		}
 		var target map[string]string
@@ -947,16 +948,13 @@ func TestNonSenderResolutionPathsRejectSelectedSenderWithoutSideEffects(t *testi
 			ID:        sessionReviewPrefix + "sec1",
 			MachineID: sessionReviewMachine,
 			SessionID: sessionReviewSource,
-			State:     sessionReviewPending,
+			State:     sessionreview.Pending,
 			StartedAt: time.Now().UTC(),
 		}
-		if err := fx.ft.s.changeSessionReviews(ctx, func(doc *sessionReviewDocument) error {
-			doc.Reviews = append(doc.Reviews, e)
-			return nil
-		}); err != nil {
+		if err := fx.ft.s.sessionReviewComp().AddForTest(ctx, e); err != nil {
 			t.Fatal(err)
 		}
-		_, ix, err := fx.ft.s.sessionReviewForAnswer(ctx, e.ID)
+		_, ix, err := fx.ft.s.sessionReviewComp().ForAnswer(ctx, e.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1290,9 +1288,10 @@ func TestMessageSendNumericUserIDDualConnectorParityAndReplay(t *testing.T) {
 			name           string
 			selectedSender proto.SenderKey
 			wantText       string
+			card           proto.ToneCardRef // the card the durable state kept, as the row names it: none as the bot (#28985)
 		}{
-			{"lark connector replay", "lark:acct:1:user", "请@Alice Chen今天看下，抄送 @Bob"},
-			{"larkcli connector replay", "larkcli:bot", `请@Alice Chen今天看下，抄送 <at user_id="ou_synthetic_bob">Bob</at>`},
+			{"lark connector replay", "lark:acct:1:user", "请@Alice Chen今天看下，抄送 @Bob", proto.ToneCardRef{ID: "tc_00000000000000e5", Version: 6}},
+			{"larkcli connector replay", "larkcli:bot", `请@Alice Chen今天看下，抄送 <at user_id="ou_synthetic_bob">Bob</at>`, proto.ToneCardRef{}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				h, larkPlug, larkCLI := newDualHub(t, false)
@@ -1302,7 +1301,7 @@ func TestMessageSendNumericUserIDDualConnectorParityAndReplay(t *testing.T) {
 					Mentions: []outboundtext.Mention{{UserID: "7000000000000000001", Name: "Alice Chen"}, {UserID: "ou_synthetic_bob", Name: "Bob"}},
 				}
 				meta := messageSendDurableMeta{
-					SendID: "send-" + string(tc.selectedSender), Scenario: "assistant_message", Identity: "bot",
+					SendID: "send-" + string(tc.selectedSender), Scenario: "assistant_message", Identity: "bot", ToneCard: proto.ToneCardRef{ID: "tc_00000000000000e5", Version: 6},
 					PrepOptions: []assistantwire.InboxOutboundOption{
 						{Key: "lark:acct:1:user", Connector: "lark", OptionKey: "acct:1:user", Label: "Me (Alice)", Identity: connectorwire.OutboundIdentityUser, ChatScope: connectorwire.OutboundChatScopeGroup, DispatchTarget: "oc_synthetic_group", ResolvedTarget: "700123456"},
 						{Key: "larkcli:bot", Connector: "larkcli", OptionKey: "bot", Label: "Bot (lark-cli)", Identity: connectorwire.OutboundIdentityBot, ChatScope: connectorwire.OutboundChatScopeGroup, DispatchTarget: "oc_synthetic_group", ResolvedTarget: "oc_synthetic_group"},
@@ -1329,6 +1328,9 @@ func TestMessageSendNumericUserIDDualConnectorParityAndReplay(t *testing.T) {
 				}
 				if sent.Text != tc.wantText || len(sent.Mentions) != 2 || sent.Mentions[0].Ref != "7000000000000000001" || sent.Mentions[1].Ref != "ou_synthetic_bob" {
 					t.Fatalf("replay send = %+v, want text %q with both refs", sent, tc.wantText)
+				}
+				if row, _ := h.Service.store().(*outboundMemoryStore).lastAudit(); row.Connector == "" || row.ToneCard != tc.card.ID || row.ToneCardVersion != tc.card.Version {
+					t.Fatalf("replayed row's card = %q v%d, want %+v", row.ToneCard, row.ToneCardVersion, tc.card)
 				}
 			})
 		}
@@ -1571,12 +1573,12 @@ esac
 		}
 	})
 
-	// 4. outboundtext.ParseLarkCLIDegradedHint & larkCLIOptionPreviewMentions hardening (200-rune cut with dot, 80-rune "…", "Team +1", +2 overflow).
+	// 4. outboundtext.ParseLarkCLIDegradedHint & outboundtext.LarkCLIOptionPreviewMentions hardening (200-rune cut with dot, 80-rune "…", "Team +1", +2 overflow).
 	t.Run("hint_parser_truncation_and_special_names", func(t *testing.T) {
 		opt := func(hint string) assistantwire.InboxOutboundOption {
 			return assistantwire.InboxOutboundOption{Connector: "larkcli", ChatScope: connectorwire.OutboundChatScopeGroup, Hint: hint}
 		}
-		b1, p1 := larkCLIOptionPreviewMentions(opt("Cross-channel reply will be sent as a new message in this chat. Sent as plain text via lark-cli (no real mention): @Dr. Bob, @LongName…"), []outboundtext.Binding{
+		b1, p1 := outboundtext.LarkCLIOptionPreviewMentions(opt("Cross-channel reply will be sent as a new message in this chat. Sent as plain text via lark-cli (no real mention): @Dr. Bob, @LongName…"), []outboundtext.Binding{
 			{UserID: "7000000000000000001", Token: "Dr. Bob"}, {UserID: "7000000000000000002", Token: "LongNameExtra"}, {UserID: "ou_syn_ok", Token: "ValidOU", SupportsLarkAt: true},
 		})
 		if len(b1) != 1 || b1[0] != "@ValidOU" || len(p1) != 2 {
@@ -1588,7 +1590,7 @@ esac
 			{"Sent as plain text via lark-cli (no real mention): @Team +1. " + i18n.T(i18n.En, "assistant-outbound.mentions_boundary_plain_text", i18n.Args{"mentions": "@Bad"}), "Team +1"},
 			{i18n.T(i18n.ZhHans, "assistant-outbound.larkcli_mentions_plain_text", i18n.Args{"mentions": "@Team +1"}) + " " + i18n.T(i18n.ZhHans, "assistant-outbound.mentions_boundary_plain_text", i18n.Args{"mentions": "@Bad"}), "Team +1"},
 		} {
-			b, p := larkCLIOptionPreviewMentions(opt(tc.hint), []outboundtext.Binding{
+			b, p := outboundtext.LarkCLIOptionPreviewMentions(opt(tc.hint), []outboundtext.Binding{
 				{UserID: "7000000000000000001", Token: "Alice Chen"}, {UserID: "7000000000000000002", Token: tc.plainTok},
 			})
 			if len(b) != 1 || b[0] != "@Alice Chen" || len(p) != 1 || p[0] != "@"+tc.plainTok {

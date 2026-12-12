@@ -66,7 +66,7 @@ function publishButton(): HTMLButtonElement | undefined {
 }
 
 function dialogTitleInput(): HTMLInputElement | null {
-  return document.body.querySelector<HTMLInputElement>('[role="dialog"] input.share-field:not([type="password"])');
+  return document.body.querySelector<HTMLInputElement>('[role="dialog"] input[data-review-title-input]');
 }
 
 async function pointer(
@@ -270,6 +270,7 @@ describe("Markdown file link hover review popover", () => {
           });
           return new Response(svgBytes, { status: 200, headers: { "Content-Type": "image/svg+xml" } });
         }
+        if (u.pathname === "/api/v1/review-shares" && (!init?.method || init.method === "GET")) return jsonResp({ reviews: [] });
         if (u.pathname === "/api/v1/review-shares" && init?.method === "POST") {
           const body = JSON.parse(String(init.body)) as Record<string, unknown>;
           postedBodies.push(body);
@@ -315,7 +316,8 @@ describe("Markdown file link hover review popover", () => {
 
     await act(async () => publishButton()!.click());
     await waitFor(() => Boolean(dialogTitleInput()));
-    await waitFor(() => Boolean(document.body.querySelector('[role="dialog"] input[type="checkbox"]:not(:disabled)')));
+    // Publish is the go-ahead (no checkbox); it can be pressed once the document's images are read.
+    await waitFor(() => Boolean(document.body.querySelector('[role="dialog"] [data-testid="review-publish"]:not(:disabled)')));
 
     expect(fileReadRequests).toHaveLength(1);
     const dialog = document.body.querySelector('[role="dialog"]')!;
@@ -330,9 +332,8 @@ describe("Markdown file link hover review popover", () => {
       cwd: "/Users/g_developer/.persona/assistant/meridian-design/product",
     });
 
-    // Confirm and publish to verify source_machine and markdown payload.
-    await act(async () => dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
-    await flush();
+    // Publish to verify source_machine and markdown payload.
+    expect(dialog.querySelector('input[type="checkbox"]')).toBeNull();
     const submit = [...dialog.querySelectorAll("button")].find((b) => b.textContent?.trim() === t("review-sharing.publish"))!;
     await act(async () => submit.click());
     await flush();

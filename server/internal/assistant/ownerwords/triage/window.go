@@ -291,8 +291,9 @@ func (g *windowGround) batch(lines []db.OwnerUtteranceRow) {
 
 // openTasks are the tasks open while the batch's lines were written, those done since included, and the ones this
 // run opened.
-func (g *windowGround) openTasks(ctx context.Context, from, to time.Time) ([]db.TriageTask, error) {
-	tasks, err := g.liveGround.tasksOf(ctx, db.TriageTaskSpan{From: from, To: to.Add(taskMadeAfter), OpenedSince: g.started})
+func (g *windowGround) openTasks(ctx context.Context, from, to time.Time, direction string) ([]db.TriageTask, error) {
+	tasks, err := g.liveGround.tasksOf(ctx, db.TriageTaskSpan{From: from, To: to.Add(taskMadeAfter), OpenedSince: g.started,
+		Direction: direction})
 	for _, t := range tasks {
 		g.titles[t.ID], g.projects[t.ID] = t.Title, t.Project
 	}

@@ -98,12 +98,14 @@ func TestTodosV2DispatchDefaultsOnLeaderAndSupervised(t *testing.T) {
 func TestTodosV2DispatchDefaultsRespectExplicitAndReusedValues(t *testing.T) {
 	ctx := context.Background()
 	s, _ := transferEnv(t)
-	if explicitTodo := dispatchNewTodo(t, s, "lead0001", dispatchTaskArgs("Explicit override task", map[string]any{"audience": db.AudienceHuman, "direction_id": "lead0002"})); explicitTodo.Audience != db.AudienceHuman || explicitTodo.DirectionID != "lead0002" {
-		t.Fatalf("explicit values overwritten: audience=%q direction_id=%q", explicitTodo.Audience, explicitTodo.DirectionID)
-	}
 	reusedPreserved, err := s.createTodo(ctx, "Existing human todo", "", "lead0001", "")
 	if err != nil {
 		t.Fatal(err)
+	}
+	args := dispatchTaskArgs("Explicit owner report", map[string]any{"audience": db.AudienceHuman, "direction_id": "lead0002", "part_of": reusedPreserved.ID})
+	explicitTodo := dispatchNewTodo(t, s, "lead0001", args)
+	if explicitTodo.Audience != db.AudienceHuman || explicitTodo.DirectionID != "lead0002" || explicitTodo.PartOf != reusedPreserved.ID {
+		t.Fatalf("explicit values overwritten: audience=%q direction_id=%q part_of=%q", explicitTodo.Audience, explicitTodo.DirectionID, explicitTodo.PartOf)
 	}
 	humanAud, existingDir := db.AudienceHuman, "dir_existing"
 	if _, err := s.editTodo(ctx, reusedPreserved.ID, db.TodoEdit{Audience: &humanAud, DirectionID: &existingDir}); err != nil {

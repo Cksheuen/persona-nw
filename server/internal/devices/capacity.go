@@ -3,6 +3,7 @@ package devices
 import (
 	"context"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -27,9 +28,8 @@ type capacityAccount struct {
 // buildCapacitySnapshot derives the scheduler view from the gateway inventory and the merged sidebar windows.
 // Gateway accounts are counted from the inventory, which is authoritative for them; a sidebar account a gateway
 // saw (Sources non-empty) is therefore skipped, so the same account is never counted twice. Accounts only the
-// computers saw (Local, no gateway source) fill the rest. Prepaid balance rows (#11825) are skipped: their provider
-// has no rate-limit window and an amount of money is not the capacity a scheduler waits on. Pure: the clock is
-// passed in and there is no I/O.
+// computers saw (Local, no gateway source) fill the rest. Registered files are display-only since they have no
+// binding to a launcher. Prepaid balance rows (#11825) are also skipped. Pure: the clock is passed in and there is no I/O.
 func buildCapacitySnapshot(inv proto.GatewayAccounts, usage []proto.UsageAccount, now time.Time) proto.CapacitySnapshot {
 	byProvider := map[string][]capacityAccount{}
 	add := func(provider string, a capacityAccount) {
@@ -42,10 +42,11 @@ func buildCapacitySnapshot(inv proto.GatewayAccounts, usage []proto.UsageAccount
 	for _, g := range inv.Accounts {
 		a := capacityAccount{stale: g.Stale}
 		cooling := g.CooldownUntil != nil && g.CooldownUntil.After(now)
+		disabled := strings.EqualFold(strings.TrimSpace(g.Status), "disabled")
 		// Schedulable is the gateway's own verdict; a disabled account is switched off on purpose and never takes
 		// work, and a cooldown still in the future is not over.
-		a.available = g.Schedulable && g.Status != "disabled" && !cooling
-		if !a.available {
+		a.available = g.Schedulable && !disabled && !cooling
+		if !a.available && !disabled {
 			switch {
 			case cooling:
 				t := *g.CooldownUntil
@@ -59,7 +60,7 @@ func buildCapacitySnapshot(inv proto.GatewayAccounts, usage []proto.UsageAccount
 	}
 
 	for _, u := range usage {
-		if len(u.Sources) > 0 { // a gateway reports this one: counted from the inventory
+		if len(u.Sources) > 0 || isLocalFileUsage(u) {
 			continue
 		}
 		if isBalanceSample(u) {
@@ -171,11 +172,15 @@ func (d *Devices) CapacitySnapshot(ctx context.Context) proto.CapacitySnapshot {
 	return buildCapacitySnapshot(inventory, accounts, now)
 }
 
-// UsageAccounts is the merged usage accounts with their windows (what GET /api/v1/usage/windows lists before display
-// filtering), for the hub's own pace-based headroom (assistant candidate_headroom.go). Like CapacitySnapshot it reads
-// through usageWin.poll's short single-flight cache and never causes an upstream gateway read. The caller owns the
-// slice; its rows' Windows are shared and must not be written into.
+// UsageAccounts gives the hub's pace-based headroom calculation the merged usage accounts, excluding display-only
+// registered files. Like CapacitySnapshot it reads through usageWin.poll's short single-flight cache and never causes
+// an upstream gateway read. The caller owns the slice; its rows' Windows are shared and must not be written into.
 func (d *Devices) UsageAccounts(ctx context.Context) []proto.UsageAccount {
-	accounts := d.usageAccounts(ctx, time.Now())
-	return append([]proto.UsageAccount(nil), accounts...)
+	var accounts []proto.UsageAccount
+	for _, account := range d.usageAccounts(ctx, time.Now()) {
+		if !isLocalFileUsage(account) {
+			accounts = append(accounts, account)
+		}
+	}
+	return accounts
 }

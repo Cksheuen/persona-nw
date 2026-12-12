@@ -189,15 +189,21 @@ func (d *Devices) hubConnected(ctx context.Context, m *Machine, at time.Time) (r
 }
 
 func (m *Machine) configureConnectedNode(ctx context.Context, peer *rpc.Peer, at time.Time, initial bool) bool {
+	m.configureMu.Lock()
 	reply, theirs := m.d.hubConnected(ctx, m, at)
 	switch {
 	case theirs:
-		return m.configureNode(ctx, peer, nil, false) == nil
+		reply = nil
 	case initial || reply != nil:
-		return m.configureNode(ctx, peer, m.d.withOwn(ctx, m.cfg.ID, reply), true) == nil
+		reply = m.d.withOwn(ctx, m.cfg.ID, reply)
 	default:
+		m.configureMu.Unlock()
 		return false
 	}
+	err := m.configureNode(ctx, peer, reply, !theirs)
+	m.configureMu.Unlock()
+	m.callAfterNodeConfigure(ctx, peer, reply, !theirs)
+	return err == nil
 }
 
 // withOwn adds the manager's own part of a connection (Options.Own) to the hub's reply (nil: the hub is not there).
@@ -347,6 +353,10 @@ func (d *Devices) Handler(next http.Handler) http.Handler {
 	route("POST /api/v1/machines/{mid}/cleanup", d.postCleanup)
 	d.usageMapRoutes(route)
 	route("GET /api/v1/machines/{mid}/claude-dirs", d.getClaudeDirs)
+	route("GET /api/v1/machines/{mid}/agy-profiles", d.agyProfiles)
+	route("POST /api/v1/machines/{mid}/agy-profiles", d.agyProfiles)
+	route("PATCH /api/v1/machines/{mid}/agy-profiles", d.agyProfiles)
+	route("DELETE /api/v1/machines/{mid}/agy-profiles", d.agyProfiles)
 	route("GET /api/v1/machines/{mid}/codex-dirs", d.getCodexDirs)
 	route("GET /api/v1/machines/{mid}/agent-dirs/hidden", d.getHiddenAgentDirs)
 	route("PUT /api/v1/machines/{mid}/agent-dirs/hidden", d.putHiddenAgentDirs)
@@ -369,6 +379,7 @@ func (d *Devices) Handler(next http.Handler) http.Handler {
 	d.usageProjectRoutes(mux)
 	d.usageWindowRoutes(mux)
 	d.adminUsageRoutes(mux)
+	d.contentSearchRoutes(mux)
 	d.shareRoutes(mux)
 	d.personaSessionFilterRoutes(mux, route)
 	route("PUT /api/v1/machines/{mid}/claude-dirs/blocked", d.putClaudeDirsBlocked)

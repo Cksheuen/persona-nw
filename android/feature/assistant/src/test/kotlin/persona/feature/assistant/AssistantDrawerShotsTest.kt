@@ -26,6 +26,7 @@ import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -56,8 +57,16 @@ import persona.core.contracts.SessionKey
 import persona.core.contracts.api.AssistantSearchHit
 import persona.core.contracts.api.AssistantSnapshot
 import persona.core.contracts.api.LeaderCounts
+import persona.core.contracts.api.NavigationWire
+import persona.core.contracts.api.SidebarNavigationState
 import persona.core.designsystem.*
 import persona.core.designsystem.icons.PhIcons
+import persona.core.navigation.ChatRoute
+import persona.core.navigation.ConversationKind
+import persona.core.navigation.InboxItemRoute
+import persona.core.navigation.InboxRoute
+import persona.core.navigation.RouteInput
+import persona.core.navigation.Router
 import java.io.File
 import java.time.Instant
 import kotlinx.coroutines.runBlocking
@@ -115,6 +124,53 @@ class AssistantDrawerShotsTest {
         assertTrue("$name drew nothing", other > 100)
         File(out(), "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
         return bitmap
+    }
+
+    @Test fun omissionsHideOnlyEntriesInBothDrawersAndLeaveInboxRoutesAvailable() {
+        val record = NavigationWire.decode("""{
+            "pages":{"hidden":["todos","kb"],"shown":["p:ext/notes"]},
+            "sidebar_omitted":["inbox","kb","p:ext/notes","settings"]
+        }""")
+        val navigation = SidebarNavigationState(requireNotNull(record.pages), requireNotNull(record.sidebarOmitted))
+        var regular by mutableStateOf(false)
+        var dark by mutableStateOf(false)
+        var scale by mutableFloatStateOf(1f)
+        var opened = false
+        rule.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
+                PersonaTheme(darkTheme = dark, reduceMotion = true) {
+                    Box(Modifier.testTag("shot").width(400.dp).height(760.dp).background(PersonaTheme.palette.background)) {
+                        AssistantDrawer("", {}, ConversationGroups(main, emptyList(), emptyList()),
+                            active = null, hasMain = true, onEnd = null, onMain = {}, onOpen = {}, onInfo = {},
+                            onNew = {}, onSettings = { opened = true }, onOverview = {}, onTodos = {}, onInbox = {}, inboxCount = 5,
+                            fullWindowSearch = regular, shadedPlace = AssistantSidebarShade.Inbox, navigation = navigation,
+                            pages = listOf(NavItem("extension:ext/notes", "Notes", PhIcons.PuzzlePiece, groupId = "work", groupTitle = "Work")))
+                    }
+                }
+            }
+        }
+        rule.onNodeWithTag("sidebar-more-toggle").performClick()
+        for (wide in listOf(false, true)) {
+            rule.runOnIdle { regular = wide }
+            rule.onAllNodesWithText("收件箱").assertCountEquals(0)
+            rule.onAllNodesWithText("Notes").assertCountEquals(0)
+            rule.onAllNodesWithText("Work").assertCountEquals(0)
+            rule.onAllNodesWithTag("sidebar-more-item-kb").assertCountEquals(0)
+            rule.onNodeWithTag("sidebar-more-item-todos").assertExists()
+            rule.onNodeWithTag("sidebar-more-item-settings").performClick()
+            assertTrue(opened)
+            opened = false
+            for (night in listOf(false, true)) for (size in listOf(1f, 2f)) {
+                rule.runOnIdle { dark = night; scale = size }
+                capture("omitted-${if (wide) "list" else "grid"}-${if (night) "dark" else "light"}-$size")
+            }
+        }
+        val router = Router()
+        assertEquals(InboxRoute, router.parse(RouteInput.DeepLink("persona://open/inbox"))?.key)
+        assertEquals(InboxItemRoute("item"), router.parse(RouteInput.DeepLink("persona://open?target=inbox&item=item"))?.key)
+        assertEquals(InboxRoute, router.parse(RouteInput.Internal(InboxRoute))?.key)
+        val notification = RouteInput.Notification("machine/assistant", ConversationKind.Assistant)
+        assertEquals(ChatRoute("machine", "assistant", ConversationKind.Assistant), router.parse(notification)?.key)
     }
 
     @Test fun drawsTheDrawerInEveryStyle() {

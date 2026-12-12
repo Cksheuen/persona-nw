@@ -20,6 +20,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.currentStateAsState
 import persona.core.contracts.*
 import persona.core.contracts.api.*
+import persona.core.contracts.generated.UIPlacementVisibility
 import persona.core.navigation.MessageJumps
 import persona.core.designsystem.*
 import persona.core.designsystem.icons.PersonaIcons
@@ -55,6 +56,7 @@ import persona.core.domain.sort.TerminalResume
 import persona.core.domain.sort.terminalResume
 import persona.core.domain.sort.usesUnifiedHerdrRename
 import persona.core.domain.sort.worktreeKind
+import persona.feature.chat.ConversationHeaderAction as HeaderAction
 
 /**
  * Latest terminal-host abilities reported by `GET /machines/{mid}/panes` across online computers (#17053).
@@ -202,6 +204,37 @@ internal fun ChatHeader(
     val worked = workedMinutes(since, now)?.let { m ->
         if (m < 60) stringResource(R.string.chat_chrome_worked_minutes, m) else stringResource(R.string.chat_chrome_worked_hours, m / 60, m % 60)
     }
+    val header = rememberConversationHeaderPlacement()
+    val sidesShown = sideRollup.count > 0 && onOpenSide != null
+    val subagentsShown = subagentRollup != null && session?.assistant != true
+    val terminalInHeader = onTerminal ?: onTerminalHelp
+    val legacyTerminalButton = terminalInHeader != null && ChatTerminalPlaces.inHeader(PersonaTheme.style) &&
+        header.choice(HeaderAction.Terminal) == UIPlacementVisibility.More && header.target(HeaderAction.Terminal)?.hasOverride != true
+    val openOverview = { scrollToSubagents = false; dialog = "info" }
+    val shareFailure = stringResource(R.string.chat_agent_share_authority)
+    val optional = buildMap {
+        put(HeaderAction.Overview, JAction(stringResource(HeaderAction.Overview.label), HeaderAction.Overview.icon,
+            enabled = session != null, onClick = openOverview))
+        onFiles?.let { put(HeaderAction.Files, JAction(stringResource(HeaderAction.Files.label), PhIcons.FolderSimple, onClick = it)) }
+        if (session?.assistant == false) {
+            put(HeaderAction.Share, JAction(stringResource(HeaderAction.Share.label), HeaderAction.Share.icon,
+                enabled = agentShares != null && online) {
+                try { sharing = agentShares?.invoke() } catch (_: Exception) { state.notice = shareFailure }
+            })
+        }
+        onSearch?.let { put(HeaderAction.Find, JAction(stringResource(HeaderAction.Find.label), HeaderAction.Find.icon, onClick = it)) }
+        put(HeaderAction.Rename, JAction(stringResource(HeaderAction.Rename.label), HeaderAction.Rename.icon, enabled = canRename) {
+            title = session!!.title; tabName = session.slotName.orEmpty(); dialog = "rename"
+        })
+        if (session?.assistant == true && topicsBadge.shown) {
+            put(HeaderAction.Topics, JAction(stringResource(HeaderAction.Topics.label), HeaderAction.Topics.icon, onClick = openOverview))
+        }
+    }
+    val pinned = header.pinned(
+        optional.keys + listOfNotNull(HeaderAction.Terminal.takeIf { terminalInHeader != null }),
+        room = 4 - listOf(sidesShown, subagentsShown, legacyTerminalButton).count { it },
+    )
+    fun more(action: HeaderAction) = optional[action]?.takeIf { header.inMore(action, pinned) }
     // While the hub is out of reach the status line under the title says so ("Waiting for network" / "Connecting…" / "Updating…") instead of
     // the session's state, which may be stale; it is back the moment the connection is.
     ChatTopBar(
@@ -240,13 +273,11 @@ internal fun ChatHeader(
         waiting = agent?.waitsInBackground == true,
         titleClickLabel = stringResource(if (linkTitle == null) R.string.chat_chrome_title_info else R.string.chat_chrome_title_connection),
     ) {
-        // Every style opens the terminal from ⋯ and the live work line (#4339 C7).
-        val headerTerminal = onTerminal ?: onTerminalHelp
-        if (headerTerminal != null && ChatTerminalPlaces.inHeader(PersonaTheme.style))
+        // Brief and Board retain their dedicated Terminal button until the user edits its placement.
+        if (terminalInHeader != null && (legacyTerminalButton || HeaderAction.Terminal in pinned))
             JIconButton(PersonaIcons.terminal, stringResource(if (onTerminal != null) R.string.chat_screen_open_terminal else R.string.chat_screen_terminal_help),
-                headerTerminal)
+                terminalInHeader)
         // Side sessions (#7944): how many, with the needs-you dot while one waits for the user; never opens by itself.
-        val sidesShown = sideRollup.count > 0 && onOpenSide != null
         if (sidesShown) JIconButton(PersonaIcons.sideSessions, sideSessionsLabel(sideRollup), { dialog = "sides" },
             badge = sideRollup.needsYou, count = sideRollup.count)
         // Active subagents entry: opens Session Overview directly at the Subagents section.
@@ -265,10 +296,12 @@ internal fun ChatHeader(
             )
         }
         // Conversation Topics entry badge (Assistant conversations only; zero presence when empty or unavailable).
-        if (session?.assistant == true) {
-            ConversationTopicsEntryButton(topicsBadge, onClick = { scrollToSubagents = false; dialog = "info" })
-        }
+        if (HeaderAction.Topics in pinned) ConversationTopicsEntryButton(topicsBadge, onClick = openOverview)
         actions()
+        for (action in pinned) {
+            if (action == HeaderAction.Terminal || action == HeaderAction.Topics) continue
+            optional[action]?.let { JIconButton(it.icon ?: action.icon, it.label, it.onClick, enabled = it.enabled) }
+        }
         // Permission mode lives in the composer across every style (S-09); no duplicate top-bar button.
         JIconButton(PhIcons.DotsThree, stringResource(R.string.chat_chrome_more), { menu = true })
     }
@@ -278,7 +311,9 @@ internal fun ChatHeader(
             add(JAction(stringResource(R.string.chat_chrome_todo, todo.title), PhIcons.ListChecks) { onOpenTodo?.invoke(todo.id) })
         }
         // iOS's first item after the to-do: the terminal comes up over the chat.
-        onTerminal?.let { add(JAction(stringResource(R.string.chat_chrome_terminal), PersonaIcons.terminal, onClick = it)) }
+        if (onTerminal != null && header.inMore(HeaderAction.Terminal, pinned)) {
+            add(JAction(stringResource(HeaderAction.Terminal.label), HeaderAction.Terminal.icon, onClick = onTerminal))
+        }
         // Resume in Terminal (#5565): offered for a stopped Agent; disabled with why where its computer has no terminal engine.
         when (terminalResume(session, machine)) {
             TerminalResume.Available -> onResumeInTerminal?.let {
@@ -300,21 +335,14 @@ internal fun ChatHeader(
         if (session != null && takeover != null && !session.archived) {
             addAll(codexTakeoverMenuActions(session, takeover, enabled = online && machine?.online != false))
         }
-        onSearch?.let { add(JAction(stringResource(R.string.chat_chrome_search), PhIcons.MagnifyingGlass, onClick = it)) }
-        onFiles?.let { add(JAction(stringResource(R.string.chat_chrome_files), PhIcons.FolderSimple, onClick = it)) }
+        more(HeaderAction.Find)?.let(::add)
+        more(HeaderAction.Files)?.let(::add)
         onGit?.let { add(JAction(gitLabel, onClick = it)) }
         onBackgroundTasks?.let { add(JAction(stringResource(R.string.chat_background_title), PersonaIcons.backgroundTasks, onClick = it)) }
         add(JAction(stringResource(R.string.chat_chrome_details), onClick = onDetails))
-        add(JAction(stringResource(R.string.chat_overview_title), PhIcons.Info, enabled = session != null) {
-            scrollToSubagents = false
-            dialog = "info"
-        })
-        if (session?.assistant == false) {
-            val unavailable = stringResource(R.string.chat_agent_share_authority)
-            add(JAction(stringResource(R.string.chat_agent_share_title), PhIcons.ShareNetwork, enabled = agentShares != null && online) {
-                try { sharing = agentShares?.invoke() } catch (_: Exception) { state.notice = unavailable }
-            })
-        }
+        more(HeaderAction.Overview)?.let(::add)
+        more(HeaderAction.Topics)?.let(::add)
+        more(HeaderAction.Share)?.let(::add)
         addAll(sessionReviewMenuActions(
             session = session, controller = reviewController, pendingInteractions = pendingInteractions,
             online = online && machine?.online != false, onNotice = { state.notice = it }, onOpenPicker = { reviewPickerOpen = true },
@@ -344,9 +372,7 @@ internal fun ChatHeader(
                 state.run(session!!, ChatAction.Interrupt)
             })
         }
-        add(JAction(stringResource(R.string.chat_chrome_rename), PhIcons.NotePencil, enabled = canRename) {
-            title = session!!.title; tabName = session.slotName.orEmpty(); dialog = "rename"
-        })
+        more(HeaderAction.Rename)?.let(::add)
         add(JAction(stringResource(if (state.muted == true) R.string.chat_chrome_unmute else R.string.chat_chrome_mute), enabled = canAct && state.muted != null) {
             state.run(session!!, ChatAction.Mute(state.muted != true))
         })

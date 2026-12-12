@@ -22,6 +22,8 @@
   "switch_computer": "Computer",
   "switch_computer_current": "{name} (current)",
   "switch_computer_offline": "{name} (offline)",
+  "computer_online": "Online",
+  "computer_offline": "Offline",
   "switch_computer_explanation": "Continue with {name} on {computer} using recent messages and a summary. The conversation and its tasks stay here. Some details may be summarized. The new connection will take over with your next message.",
   "switch_confirm": "Switch connection",
   "switch_requested": "Switch requested. You can continue in this conversation.",

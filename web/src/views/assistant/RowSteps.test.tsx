@@ -158,13 +158,14 @@ describe("In progress tray: one list whose rows open onto their steps (#24551)",
   });
 
   it.each([
-    { lang: "en", steps: "Step 1/6", children: "Subtasks 6/8", all: "All tasks" },
-    { lang: "zh-Hans", steps: "第 1/6 步", children: "子任务 6/8", all: "全部任务" },
-    { lang: "ja", steps: "ステップ 1/6", children: "サブタスク 6/8", all: "すべてのタスク" },
-  ] as const)("words the count as the report line does, and All tasks, in $lang", async ({ lang, steps, children, all }) => {
+    { lang: "en", steps: "Step 1/6", done: "1/6 done", children: "Subtasks 6/8", all: "All tasks" },
+    { lang: "zh-Hans", steps: "第 1/6 步", done: "已完成 1/6", children: "子任务 6/8", all: "全部任务" },
+    { lang: "ja", steps: "ステップ 1/6", done: "1/6 完了", children: "サブタスク 6/8", all: "すべてのタスク" },
+  ] as const)("words the count as the report line does, and All tasks, in $lang", async ({ lang, steps, done, children, all }) => {
     await initI18n(lang);
     try {
       expect(taskMeterLabel("steps", 1, 6)).toBe(steps);
+      expect(taskMeterLabel("checklist", 1, 6)).toBe(done);
       expect(taskMeterLabel("children", 6, 8)).toBe(children);
       expect(t("assistant-tasks.report_step_of", { step: 1, steps: 6, text: "x" }).startsWith(steps)).toBe(true);
       expect(t("assistant-tasks.all_tasks")).toBe(all);
@@ -336,11 +337,16 @@ describe("In progress tray: one list whose rows open onto their steps (#24551)",
     expect(parentSteps.querySelectorAll("[data-overview-step]")).toHaveLength(1);
     expect(parentSteps.querySelectorAll("[data-overview-plan-step]")).toHaveLength(0);
 
-    // 2. one without them: its line says the step only, and it opens onto the checklist (whose step under way already
-    // says the Agent's words, so no separate original)
+    // 2. one without them: its line says how many checklist items are done and the one under way, and it opens onto
+    // the checklist (whose step under way already says the Agent's words, so no separate original)
     const solo = row("solo-plan-items")!;
-    expect(solo.textContent).toContain(t("assistant-tasks.progress_steps", { value: 1, total: 5 }));
-    expect(solo.textContent).not.toContain("Update the row");
+    const soloCount = t("assistant-tasks.progress_done", { value: 1, total: 5 });
+    expect(solo.textContent).toContain(`${soloCount} · Update the row`);
+    expect(solo.textContent).not.toContain(t("assistant-tasks.progress_steps", { value: 1, total: 5 }));
+    expect(solo.querySelector("[data-step-title]")?.textContent).toBe("Update the row");
+    expect(solo.querySelector("[data-step-line]")?.getAttribute("title")).toBe(`${soloCount} · Update the row`);
+    expect(solo.querySelector("[role=progressbar]")?.getAttribute("aria-valuetext")).toBe(soloCount);
+    expect(solo.querySelector("[role=progressbar]")?.getAttribute("aria-valuenow")).toBe("1");
     act(() => solo.click());
     expect(solo.getAttribute("aria-expanded")).toBe("true");
     const planSteps = host.querySelector("[data-row-steps='solo-plan-items']")!;
@@ -357,10 +363,10 @@ describe("In progress tray: one list whose rows open onto their steps (#24551)",
     act(() => solo.click());
     expect(solo.getAttribute("aria-expanded")).toBe("false");
 
-    // 3. an older node with no checklist: the line says the step, the opened row the Agent's words as the original
+    // 3. an older node with no checklist items: the line says the count and the step under way, cut to one line; the
+    // opened row keeps the Agent's words whole as the original
     const legacy = row("solo-legacy-node")!;
-    expect(legacy.textContent).toContain(t("assistant-tasks.progress_steps", { value: 2, total: 5 }));
-    expect(legacy.textContent).not.toContain("Running legacy worker");
+    expect(legacy.textContent).toContain(`${t("assistant-tasks.progress_done", { value: 2, total: 5 })} · Running legacy worker`);
     act(() => legacy.click());
     const legacySteps = host.querySelector("[data-row-steps='solo-legacy-node']")!;
     expect(legacySteps.getAttribute("data-row-steps-source")).toBe("none");
@@ -382,26 +388,48 @@ describe("In progress tray: one list whose rows open onto their steps (#24551)",
       activity: "在跑 Send the results to the group chat",
       activity_summary: "Running a command",
       activity_original: "Send the results to the group chat",
-      plan: { done: 2, total: 5, current: "Send the results to the group chat" } }));
+      plan: { done: 2, total: 5, current: "Check the results" } }));
     // an older hub: no summary, no original, the Agent's own words still on the session
     upsertSession(makeSession({ machine_id: "m1", session_id: "s-old", updated_at: at,
       activity: "在整理 Update the help docs", plan: { done: 3, total: 4, current: "Update the help docs" } }));
     await renderRunningTray(trayEntries([taskRow(withSummary), taskRow(older)]));
 
-    // the line: the count, then the hub's line; the Agent's own words are not on it
+    // the line: the count, the checklist's step under way, then the hub's line; what the command runs stays in the
+    // opened row
     const summarised = row("summarised")!;
-    expect(summarised.textContent).toContain(`${t("assistant-tasks.progress_steps", { value: 2, total: 5 })} · Running a command`);
+    expect(summarised.textContent).toContain(`${t("assistant-tasks.progress_done", { value: 2, total: 5 })} · Check the results · Running a command`);
     expect(summarised.textContent).not.toContain("Send the results to the group chat");
+    expect(summarised.querySelector("[data-step-title]")?.textContent).toBe("Check the results");
     act(() => summarised.click());
     expect(host.querySelector("[data-row-steps=summarised] [data-row-original]")?.textContent)
       .toBe(`${t("ui-disclosure.raw")}Send the results to the group chat`);
 
-    // an older hub: the count alone on the line, the Agent's words still the opened row's original
+    // an older hub: the count and the step under way on the line, the Agent's words still the opened row's original
     const old = row("older-hub")!;
-    expect(old.textContent).toContain(t("assistant-tasks.progress_steps", { value: 3, total: 4 }));
-    expect(old.textContent).not.toContain("Update the help docs");
+    expect(old.textContent).toContain(`${t("assistant-tasks.progress_done", { value: 3, total: 4 })} · Update the help docs`);
+    expect(old.textContent).not.toContain("Update the help docs · Update the help docs");
     act(() => old.click());
     expect(host.querySelector("[data-row-steps=older-hub] [data-row-original]")?.textContent).toContain("Update the help docs");
+  });
+
+  // a report says the step its Agent is on, a checklist how many items are done: each count keeps its own words, and
+  // only a checklist's brings the item under way
+  it("words a report's step and a checklist's count for what each counts", async () => {
+    const at = new Date().toISOString();
+    const reported = makeTodo({ id: "reported", title: "Merge and restart", created_at: at, updated_at: at,
+      agents: [{ machine_id: "m1", session_id: "s-rep", linked_at: at }],
+      supervision: { supervisor: "main", progress: { kind: "progress", step: 2, steps: 8, text: "Verifying the merge", at } } });
+    await serveTodos([reported]);
+    upsertSession(makeSession({ machine_id: "m1", session_id: "s-rep", updated_at: at, activity_summary: "Running a command",
+      plan: { done: 1, total: 8, current: "Verify and merge" } }));
+    await renderRunningTray(trayEntries([taskRow(reported)]));
+
+    const line = row("reported")!;
+    expect(line.textContent).toContain(t("assistant-tasks.report_step_of", { step: 2, steps: 8, text: "Verifying the merge" }));
+    expect(line.textContent).not.toContain(t("assistant-tasks.progress_done", { value: 1, total: 8 }));
+    expect(line.textContent).not.toContain("Verify and merge");
+    expect(line.querySelector("[data-step-line]")).toBeNull();
+    expect(line.querySelector("[role=progressbar]")?.getAttribute("aria-valuetext")).toBe(t("assistant-tasks.progress_steps", { value: 2, total: 8 }));
   });
 
   // #25011: the opened row lets the Agent's original words wrap (clamped to three lines with Show full text / Show less
@@ -516,6 +544,7 @@ describe("In progress tray: one list whose rows open onto their steps (#24551)",
       "all_tasks",
       "open_task",
       "progress_steps",
+      "progress_done",
       "progress_subtasks",
       "overview_active_step",
       "overview_waiting_after",

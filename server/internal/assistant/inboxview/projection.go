@@ -319,7 +319,9 @@ func projectItem(lang i18n.Lang, item Item, links []db.InboxTodoLink,
 		}
 		seen[id] = true
 		ws := batch.progress[id]
-		leaderName, leaderMachineID, leaderSessionID := batch.owners.Resolve(batch.hints[id], ws)
+		taskHints := batch.hints[id]
+		leaderName, leaderMachineID, leaderSessionID := batch.owners.Resolve(taskHints, ws)
+		effectiveWS := effectiveWorkspaceProgressForHints(task, ws, taskHints)
 		linked := assistantwire.InboxLinkedTask{
 			ID:              task.ID,
 			Title:           task.Title,
@@ -334,16 +336,14 @@ func projectItem(lang i18n.Lang, item Item, links []db.InboxTodoLink,
 			LeaderName:      leaderName,
 			LeaderMachineID: leaderMachineID,
 			LeaderSessionID: leaderSessionID,
-			StatusLine:      FormatTaskStatusLine(lang, task, ws, leaderName),
+			StatusLine:      formatTaskStatusLine(lang, task, effectiveWS, leaderName),
 		}
-		if !isTerminalTaskPhase(task.Phase) {
-			if state := assistantwire.TaskProgressState(strings.TrimSpace(ws.ProgressState)); state.Valid() {
-				linked.ProgressState = state
-				linked.ProgressSummary = strings.TrimSpace(ws.ProgressSummary)
-				linked.ProgressOn = strings.TrimSpace(ws.ProgressOn)
-				if !ws.ProgressAt.IsZero() {
-					linked.ProgressAt = ws.ProgressAt.UTC()
-				}
+		if state := assistantwire.TaskProgressState(strings.TrimSpace(effectiveWS.ProgressState)); state.Valid() {
+			linked.ProgressState = state
+			linked.ProgressSummary = strings.TrimSpace(effectiveWS.ProgressSummary)
+			linked.ProgressOn = strings.TrimSpace(effectiveWS.ProgressOn)
+			if !effectiveWS.ProgressAt.IsZero() {
+				linked.ProgressAt = effectiveWS.ProgressAt.UTC()
 			}
 		}
 		out.LinkedTasks = append(out.LinkedTasks, linked)

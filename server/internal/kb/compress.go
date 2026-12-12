@@ -110,11 +110,15 @@ func (e *Engine) DueForCompression(now time.Time) []*Chat {
 	return out
 }
 
+func samePendingWork(current, snapshot *Chat) bool {
+	return current.Pending == snapshot.Pending && !current.LastAt.After(snapshot.LastAt)
+}
+
 // settleCompression advances only when no live pending work changed while the
 // model judged its snapshot. The minute boundary and pending count move together
 // for both a successful summary and a refusal; unseen IDs must remain readable.
 func settleCompression(current, snapshot *Chat) bool {
-	if current.Pending != snapshot.Pending || current.LastAt.After(snapshot.LastAt) {
+	if !samePendingWork(current, snapshot) {
 		return false
 	}
 	current.Pending = 0
@@ -247,9 +251,16 @@ func (e *Engine) Compress(ctx context.Context, c *Chat) error {
 			from = c.Created.AddDate(-1, 0, 0)
 		}
 	}
-	news := e.Store.Since(c.ID, from, compressInput)
+	news, err := e.Store.readSince(c.ID, from, compressInput)
+	if err != nil {
+		return e.compressFailed(ctx, c, err)
+	}
 	if strings.TrimSpace(news) == "" {
-		_, err := e.putCompressed(c, func(cur *Chat) { cur.Pending = 0 })
+		_, err := e.putCompressed(c, func(cur *Chat) {
+			if samePendingWork(cur, c) {
+				cur.Pending = 0
+			}
+		})
 		return err
 	}
 	owner := e.knowledgeOwner()

@@ -3,7 +3,7 @@ import { t } from "../../i18n";
 import { api, ApiError, credentialOwner, errorText, invalidateInFlightGets, subscribeCredentialOwner } from "../../lib/api";
 import { MANAGER_HEADER, onDefaultManager, onManagerChoice, useShownManager } from "../../lib/manager-choice";
 import { modelPurpose, providerAgent, type ModelConfigurationBody, type ModelProvider, type ModelPurpose } from "../../lib/model-config";
-import { modelConfiguration, permissionModesForLauncher, permissionModesForProvider, saveModelPurpose, supportsField } from "../../lib/model-config-execution";
+import { modelInheritanceConfiguration, permissionModesForLauncher, permissionModesForProvider, saveModelPurpose, supportsField } from "../../lib/model-config-execution";
 import { BYPASS_MODE, bypassWarning, listedModeOption, modeTitle, permissionModes } from "../../lib/session-actions";
 import { Button, Dialog, Loading, Switch, toast } from "../../ui/atoms";
 import { onDemand } from "../../lib/on-demand";
@@ -60,7 +60,7 @@ function SafetyApprovalsForContext({ manager, owner, context }: { manager?: stri
     if (fresh) invalidateInFlightGets("/model-config");
     if (!current()) return false;
     try {
-      const next = await modelConfiguration(manager);
+      const next = await modelInheritanceConfiguration(manager);
       if (!current() || at !== loads.current) return false;
       setData(next);
       setError("");

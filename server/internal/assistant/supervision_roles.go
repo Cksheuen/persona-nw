@@ -63,9 +63,16 @@ func supervisionPolicy(role supervisionrole.Role) string {
 	return (Settings{}).supervisionPolicyFor(role)
 }
 
-// supervisionPolicyFor returns the supervision policy for role under either guided or model_led orchestration.
+// supervisionPolicyFor returns the supervision policy for role under guided or autonomous orchestration.
 func (v Settings) supervisionPolicyFor(role supervisionrole.Role) string {
-	return prompts.RenderSupervisionInstructionsFor(prompts.SupervisionParts{
+	return prompts.RenderSupervisionInstructionsFor(v.supervisionParts(role))
+}
+
+// supervisionParts is role's policy as v selects it; the direct prompt profile's main conversation gets the pointer to
+// its complete policy (prompts.RenderSupervisionPointer), every other role its complete policy.
+func (v Settings) supervisionParts(role supervisionrole.Role) prompts.SupervisionParts {
+	return prompts.SupervisionParts{
+		Direct:           role.IsMain() && v.directPromptOn(),
 		Main:             role.IsMain(),
 		Leader:           role.IsLeader(),
 		Background:       role.IsBackground(),
@@ -74,7 +81,7 @@ func (v Settings) supervisionPolicyFor(role supervisionrole.Role) string {
 		Autonomous:       v.autonomousOn(),
 		TasksKernel:      true,
 		LeaderAcceptance: v.LeaderAcceptancePrompt,
-	})
+	}
 }
 
 // supRolesLocked loads the supplement once; b.mu is held. Unknown roles are ignored by its readers and fail closed to

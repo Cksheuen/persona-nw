@@ -33,7 +33,7 @@ func (s *Service) seedFleetSessionViews(ctx context.Context) {
 	}
 	r.mu.Lock()
 	if !r.got && !r.seedComplete {
-		r.sessions, r.seedComplete = seeded, !partial
+		r.sessions, r.seedComplete = fleetinventory.WithProvisional(seeded, r.sessions), !partial // #29441
 	}
 	r.mu.Unlock()
 }
@@ -54,6 +54,7 @@ func (s *Service) fleetKeepSnapshot(snap Snapshot) func() {
 	}
 	oldWork, oldOn, oldLinks, oldQuiet, oldMarks := r.work, r.workOn, r.links, r.quiet, r.marks
 	oldCompleted := r.completed
+	oldOrigins := r.originWork
 	oldSupervisedQuiet := r.profile != nil && r.profile.SupervisedTasksQuietUnread
 	var changed []string
 	// An empty cache can use provisional views until the first complete report.
@@ -85,6 +86,7 @@ func (s *Service) fleetKeepSnapshot(snap Snapshot) func() {
 		for _, q := range t.Quiet {
 			r.quiet[[2]string{q.MachineID, q.SessionID}] = true
 		}
+		r.originWork = t.Origins
 	}
 	if c := snap.Channels; c != nil {
 		r.marks = make(map[[2]string][]string, len(c.Marks))
@@ -128,6 +130,14 @@ func (s *Service) fleetKeepSnapshot(snap Snapshot) func() {
 		if _, ok := r.work[k]; !ok {
 			add(k[0])
 		}
+	}
+	// A todo changed under an origin conversation: refresh the machine hosting that conversation even when the todo has no linked agent or its agent runs on another computer.
+	main, mainMachine, profileMachine := "", "", ""
+	if p := r.profile; p != nil {
+		main, mainMachine, profileMachine = p.Main, p.MainMachineID, p.MachineID
+	}
+	for _, mid := range fleetinventory.ChangedOriginMachines(oldOrigins, r.originWork, r.sessions, main, mainMachine, profileMachine) {
+		add(mid)
 	}
 	for k, l := range r.links {
 		if o, ok := oldLinks[k]; !ok || o != l {
@@ -200,9 +210,7 @@ func (s *Service) quietSession(mid, sid string) bool {
 	return r.quiet[[2]string{mid, sid}]
 }
 
-// withTask names, on an interaction sent to clients, the task its agent works for (the watch and the cards show it),
-// and the session its agent is folded under, whose chat shows the card, and why (a tab's worker, a side session), and
-// the side session it belongs to when it folds through one, whose chat the card is in (fleet_fold.go).
+// withTask names, on an interaction sent to clients, the task its agent works for (the watch and the cards show it), and the session its agent is folded under, whose chat shows the card, and why (a tab's worker, a side session), and the side session it belongs to when it folds through one, whose chat the card is in (fleet_fold.go).
 func (s *Service) withTask(ix proto.Interaction) proto.Interaction {
 	r := &s.fleet.rep
 	r.mu.RLock()
@@ -224,9 +232,7 @@ func (s *Service) isInboxAgent(sessionID string) bool {
 	return r.inbox[sessionID]
 }
 
-// channelAnsweredPush: the conversation's turn is (or just was) answered in a channel, so the phone's "finished" push
-// leaves it alone. "Just": within the finished push's delay, which is when it looks — not much longer, or the push of
-// the next turn, asked in the app, would be dropped too.
+// channelAnsweredPush: the conversation's turn is (or just was) answered in a channel, so the phone's "finished" push leaves it alone. "Just": within the finished push's delay, which is when it looks — not much longer, or the push of the next turn, asked in the app, would be dropped too.
 func (s *Service) channelAnsweredPush(session string) bool {
 	window := 30*time.Second + s.notifyTimings().doneDelay()
 	r := &s.fleet.rep

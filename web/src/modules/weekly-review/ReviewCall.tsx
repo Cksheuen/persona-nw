@@ -42,6 +42,7 @@ export function ReviewCall({ review, call, manager, onToggleSidebar }: { review:
   const now = useNow(1000);
   const seconds = (now - call.answeredAt) / 1000;
   const over = useRef(false);
+  const timingOut = useRef(false);
   const backToReview = reviewPath(review.id, manager);
 
   // the call ends once: the hub hears its length and what was said, and the review shows as it is
@@ -66,7 +67,7 @@ export function ReviewCall({ review, call, manager, onToggleSidebar }: { review:
     if (!started.current) {
       started.current = true;
       void walk.run().then(() => {
-        if (!mounted.current || over.current) return;
+        if (!mounted.current || over.current || timingOut.current) return;
         endCall.current();
         navigate(backToReview);
       });
@@ -83,9 +84,11 @@ export function ReviewCall({ review, call, manager, onToggleSidebar }: { review:
   // the owner's ten minutes: Persona says the time is up, then hangs up
   const timeUp = seconds >= call.maxSeconds;
   useEffect(() => {
-    if (!timeUp || over.current || walk.ended) return;
+    if (!timeUp || over.current || timingOut.current || walk.ended) return;
+    timingOut.current = true;
     walk.end();
     void voice.say(t("weekly-review.call_time_up")).then(() => {
+      if (!mounted.current || over.current) return;
       endCall.current();
       navigate(backToReview);
     });

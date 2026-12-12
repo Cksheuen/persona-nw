@@ -22,19 +22,39 @@ type turnReadScript struct {
 
 type laggingTurnHost struct {
 	*roundTrackingTestHost
-	script      turnReadScript
-	turnReads   int
-	newestReads chan struct{}
+	script              turnReadScript
+	turnReads           int
+	sessionReads        int
+	sessionReadFailures int
+	newestReads         chan struct{}
 }
 
 func (h *laggingTurnHost) Session(ctx context.Context, machine, sid string) (proto.Session, bool) {
 	h.mu.Lock()
+	h.sessionReads++
+	if h.sessionReadFailures > 0 {
+		h.sessionReadFailures--
+		h.mu.Unlock()
+		return proto.Session{}, false
+	}
 	session := h.session
 	h.mu.Unlock()
 	if h.script.onSession != nil {
 		h.script.onSession(session)
 	}
 	return session, true
+}
+
+func (h *laggingTurnHost) failSessionReads(n int) {
+	h.mu.Lock()
+	h.sessionReadFailures = n
+	h.mu.Unlock()
+}
+
+func (h *laggingTurnHost) sessionReadCount() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.sessionReads
 }
 
 func (h *laggingTurnHost) setSession(session proto.Session) {
@@ -253,6 +273,175 @@ recovered:
 	}
 }
 
+func TestWatchScheduledRunUnreadableSessionKeepsDraftAndRound(t *testing.T) {
+	now := time.Now().UTC()
+	task := Task{
+		ID: "patrol", Title: "Patrol", Prompt: "Check status.", Repeat: RepeatInterval, EveryMinutes: 30,
+		Enabled: true, MachineID: "server", SessionID: "chat-rpc", LastSessionID: "chat-rpc",
+	}
+	working := proto.Session{MachineID: "server", SessionID: "chat-rpc", Assistant: true,
+		Status: proto.StatusWorking, State: proto.StateWorking}
+	host := newLaggingHost(t, working)
+	host.failSessionReads(8)
+	workingSeen := make(chan struct{}, 1)
+	host.script.onSession = func(session proto.Session) {
+		if session.Status == proto.StatusWorking {
+			select {
+			case workingSeen <- struct{}{}:
+			default:
+			}
+		}
+	}
+	c := New(host)
+	c.SetTurnPoll(5 * time.Millisecond)
+	c.sched.Loaded = true
+	c.sched.Tasks = []Task{task}
+	key := c.OpenTaskStateDraft()
+	task.StateRunKey = key
+	prompt := settlementPrompt(task, key, now)
+	host.setItems(prompt, proto.Item{ID: "a-partial", Role: "assistant", Kind: proto.KindText, Text: "working"})
+	run := ScheduleRun{
+		ID: "run-rpc", Kind: "followup", RefID: task.ID, Title: task.Title,
+		Due: now, At: now, Status: RunOK, MachineID: "server", SessionID: "chat-rpc",
+	}
+	c.sched.Runs = []ScheduleRun{run}
+	c.NoteRound("server", "chat-rpc", task.ID, "", now)
+
+	watched := make(chan struct{})
+	go func() {
+		defer close(watched)
+		c.WatchScheduledRun(run, task, assistantwire.Device{ID: "server", Name: "Example computer", Online: true})
+	}()
+
+	select {
+	case <-watched:
+		t.Fatal("WatchScheduledRun ended after consecutive unreadable session rows")
+	case <-workingSeen:
+	case <-time.After(3 * time.Second):
+		t.Fatal("watcher did not recover to a readable working session")
+	}
+	if _, live := c.LiveRound("server", "chat-rpc", time.Now()); !live {
+		t.Fatal("live round was cleared while session reads were failing")
+	}
+	if _, err := c.ToolScheduleStateSet(t.Context(), "server", "chat-rpc",
+		json.RawMessage(`{"run_key":"`+key+`","text":"cursor-rpc"}`)); err != nil {
+		t.Fatalf("schedule_state_set failed while session reads recovered: %v", err)
+	}
+	if _, err := c.ToolScheduleRunQuiet(t.Context(), "server", "chat-rpc",
+		json.RawMessage(`{"summary":"checked during the watch"}`)); err != nil {
+		t.Fatalf("schedule_run_quiet failed while session reads recovered: %v", err)
+	}
+
+	host.setSession(proto.Session{MachineID: "server", SessionID: "chat-rpc", Assistant: true,
+		Status: proto.StatusDone, State: proto.StateIdle})
+	host.setItems(prompt, proto.Item{ID: "a-final", Role: "assistant", Kind: proto.KindText, Text: "All done."})
+	select {
+	case <-watched:
+	case <-time.After(3 * time.Second):
+		t.Fatal("WatchScheduledRun did not finish after the final answer")
+	}
+	c.sched.Mu.Lock()
+	saved := c.sched.Tasks[0].StateNote
+	c.sched.Mu.Unlock()
+	if saved == nil || saved.Text != "cursor-rpc" {
+		t.Fatalf("saved state = %+v, want cursor-rpc", saved)
+	}
+}
+
+func TestWatchScheduledRunTransientNeedsYouKeepsDraftAndRound(t *testing.T) {
+	now := time.Now().UTC()
+	task := Task{
+		ID: "patrol-ny", Title: "Patrol", Prompt: "Check status.", Repeat: RepeatInterval, EveryMinutes: 30,
+		Enabled: true, MachineID: "server", SessionID: "chat-ny", LastSessionID: "chat-ny",
+	}
+	working := proto.Session{MachineID: "server", SessionID: "chat-ny", Assistant: true,
+		Status: proto.StatusWorking, State: proto.StateWorking}
+	blocked := proto.Session{MachineID: "server", SessionID: "chat-ny", Assistant: true,
+		Status: proto.StatusBlocked, State: proto.StateNeedsYou}
+	host := newLaggingHost(t, working)
+	workingSeen := make(chan struct{}, 1)
+	needsYouSeen := make(chan struct{}, 16)
+	host.script.onSession = func(session proto.Session) {
+		switch session.State {
+		case proto.StateWorking:
+			select {
+			case workingSeen <- struct{}{}:
+			default:
+			}
+		case proto.StateNeedsYou:
+			select {
+			case needsYouSeen <- struct{}{}:
+			default:
+			}
+		}
+	}
+	c := New(host)
+	c.SetTurnPoll(5 * time.Millisecond)
+	c.sched.Loaded = true
+	c.sched.Tasks = []Task{task}
+	key := c.OpenTaskStateDraft()
+	task.StateRunKey = key
+	prompt := settlementPrompt(task, key, now)
+	host.setItems(prompt, proto.Item{ID: "a-partial", Role: "assistant", Kind: proto.KindText, Text: "working"})
+	run := ScheduleRun{
+		ID: "run-ny", Kind: "followup", RefID: task.ID, Title: task.Title,
+		Due: now, At: now, Status: RunOK, MachineID: "server", SessionID: "chat-ny",
+	}
+	c.sched.Runs = []ScheduleRun{run}
+	c.NoteRound("server", "chat-ny", task.ID, "", now)
+
+	watched := make(chan struct{})
+	go func() {
+		defer close(watched)
+		c.WatchScheduledRun(run, task, assistantwire.Device{ID: "server", Name: "Example computer", Online: true})
+	}()
+	select {
+	case <-workingSeen:
+	case <-time.After(3 * time.Second):
+		t.Fatal("watcher never observed the working session")
+	}
+
+	host.setSession(blocked)
+	for range 3 {
+		select {
+		case <-needsYouSeen:
+		case <-time.After(3 * time.Second):
+			t.Fatal("watcher did not observe the transient needs-you state")
+		}
+	}
+	select {
+	case <-watched:
+		t.Fatal("WatchScheduledRun ended on a transient needs-you state without a pending interaction")
+	case <-time.After(100 * time.Millisecond):
+	}
+	if _, live := c.LiveRound("server", "chat-ny", time.Now()); !live {
+		t.Fatal("live round was cleared by the transient needs-you state")
+	}
+	if _, err := c.ToolScheduleStateSet(t.Context(), "server", "chat-ny",
+		json.RawMessage(`{"run_key":"`+key+`","text":"cursor-ny"}`)); err != nil {
+		t.Fatalf("schedule_state_set failed after the transient needs-you polls: %v", err)
+	}
+	if _, err := c.ToolScheduleRunQuiet(t.Context(), "server", "chat-ny",
+		json.RawMessage(`{"summary":"checked after the transient state"}`)); err != nil {
+		t.Fatalf("schedule_run_quiet failed after the transient needs-you polls: %v", err)
+	}
+
+	host.setSession(proto.Session{MachineID: "server", SessionID: "chat-ny", Assistant: true,
+		Status: proto.StatusDone, State: proto.StateIdle})
+	host.setItems(prompt, proto.Item{ID: "a-final", Role: "assistant", Kind: proto.KindText, Text: "All done."})
+	select {
+	case <-watched:
+	case <-time.After(3 * time.Second):
+		t.Fatal("WatchScheduledRun did not finish after the final answer")
+	}
+	c.sched.Mu.Lock()
+	saved := c.sched.Tasks[0].StateNote
+	c.sched.Mu.Unlock()
+	if saved == nil || saved.Text != "cursor-ny" {
+		t.Fatalf("saved state = %+v, want cursor-ny", saved)
+	}
+}
+
 func TestWaitRunBackgroundBoundsPersistentUnknownPrompt(t *testing.T) {
 	host := newLaggingHost(t, proto.Session{SessionID: "chat-unknown", Assistant: true, Status: proto.StatusDone, State: proto.StateIdle})
 	host.setItems(proto.Item{ID: "old-a", Role: "assistant", Kind: proto.KindText, Text: "older answer"})
@@ -300,7 +489,7 @@ func TestFinishTaskStateRunExitsForHardStops(t *testing.T) {
 		{name: "turn error", sess: proto.Session{TurnError: "model failed"}, want: "hard_stop"},
 		{name: "user interrupted", sess: proto.Session{Status: proto.StatusInterrupted}, want: "hard_stop"},
 		{name: "starting", sess: proto.Session{Starting: true}, want: "starting"},
-		{name: "needs you", sess: proto.Session{State: proto.StateNeedsYou}, want: "needs_you"},
+		{name: "needs you", sess: proto.Session{State: proto.StateNeedsYou, PendingInteractions: 1}, want: "needs_you"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			host := newLaggingHost(t, tc.sess)
@@ -311,6 +500,47 @@ func TestFinishTaskStateRunExitsForHardStops(t *testing.T) {
 				t.Fatalf("exit reason = %q, want %q", decision.exitReason, tc.want)
 			}
 		})
+	}
+}
+
+func TestFinishTaskStateRunWithoutPendingInteractionKeepsWaiting(t *testing.T) {
+	now := time.Now().UTC()
+	task := Task{ID: "patrol", Repeat: RepeatInterval, StateRunKey: "key"}
+	sess := proto.Session{SessionID: "chat-ny", Assistant: true, Status: proto.StatusBlocked, State: proto.StateNeedsYou}
+	host := newLaggingHost(t, sess)
+	prompt := settlementPrompt(task, "key", now)
+	host.setItems(prompt, proto.Item{ID: "a-partial", Role: "assistant", Kind: proto.KindText, Text: "still working"})
+	c := New(host)
+	c.SetTurnPoll(5 * time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 120*time.Millisecond)
+	defer cancel()
+	_, decision := c.finishTaskStateRun(ctx, task, ScheduleRun{SessionID: "chat-ny"}, "server", sess)
+	if decision.exitReason == "needs_you" {
+		t.Fatal("an unconfirmed needs-you state ended state settlement immediately")
+	}
+	if decision.exitReason != "watch_context" {
+		t.Fatalf("exit reason = %q, want watch_context while the state stays unconfirmed", decision.exitReason)
+	}
+}
+
+func TestWaitRunBackgroundHistoryReadFailuresDoNotSettle(t *testing.T) {
+	now := time.Now().UTC()
+	task := Task{ID: "patrol", Repeat: RepeatInterval, StateRunKey: "key"}
+	sess := proto.Session{SessionID: "chat-history", Assistant: true, Status: proto.StatusDone, State: proto.StateIdle}
+	host := newLaggingHost(t, sess)
+	prompt := settlementPrompt(task, "key", now)
+	host.setItems(prompt, proto.Item{ID: "a-final", Role: "assistant", Kind: proto.KindText, Text: "All done."})
+	host.script.errors = map[int]bool{1: true, 2: true, 3: true}
+	c := New(host)
+	c.SetTurnPoll(5 * time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	items, _, ok, why := c.waitRunBackground(ctx, "server", "chat-history", "key")
+	if !ok || why != "answered" {
+		t.Fatalf("waitRunBackground = (ok=%v, why=%q), want true/answered after history reads recover", ok, why)
+	}
+	if len(items) == 0 {
+		t.Fatal("returned no recovered history page")
 	}
 }
 

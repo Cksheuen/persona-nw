@@ -5,8 +5,9 @@ let package = Package(
     name: "PersonaNavigationSchedules",
     platforms: [.macOS(.v15), .iOS(.v18)],
     products: [.library(name: "PersonaNavigationSchedules", targets: ["PersonaNavigationSchedules"])],
+    dependencies: [.package(path: "../PersonaWire")],
     targets: [
-        .target(name: "PersonaNavigationSchedules"),
+        .target(name: "PersonaNavigationSchedules", dependencies: ["PersonaWire"]),
         .testTarget(name: "PersonaNavigationSchedulesTests", dependencies: ["PersonaNavigationSchedules"])
     ]
 )

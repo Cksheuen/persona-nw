@@ -207,7 +207,7 @@ func (s *Service) staleTodoDigestEntry(ctx context.Context, g superviseSignal, w
 		ID: t.ID, Title: t.Title, Kind: sigStaleTodo, Detail: strings.TrimSpace(g.Detail), Minutes: g.Minutes,
 		DoneWhen: doneWhen, Link: todoLink(web, t.ID), Quiet: t.Quiet,
 	}
-	s.setEntryOrigin(ctx, t, web, &e)
+	s.setEntryTaskContext(ctx, t, web, &e)
 	return e, true, false
 }
 

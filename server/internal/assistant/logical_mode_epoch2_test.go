@@ -178,6 +178,11 @@ func TestLogicalQueuedInputAfterSwitchCarriesTheDirectSendsFingerprints(t *testi
 // it instead of restarting it (a Codex thread with no turn yet would otherwise start again under another id).
 func TestLogicalPreparedSegmentAndNextSendShareFingerprints(t *testing.T) {
 	r := newConversationSwitchTestRig(t)
+	setSettings(t, r.s, func(cfg *Settings) {
+		on := true
+		cfg.Leaders = []string{"fresh-chat"}
+		cfg.ClaudeInteractive, cfg.InterjectBackground = &on, &on
+	})
 	hub := httptest.NewServer(r.s)
 	defer hub.Close()
 	call := func(method, path, body string) (int, []byte) {
@@ -217,10 +222,18 @@ func TestLogicalPreparedSegmentAndNextSendShareFingerprints(t *testing.T) {
 		t.Fatalf("switched conversation: %+v %v", c, err)
 	}
 	p := map[string]any{"text": "continue"}
-	if handled, err := r.s.logicalSendModel(t.Context(), "server", "fresh-chat", p); !handled || err != nil {
-		t.Fatalf("logicalSendModel: %v %v", handled, err)
+	if err := r.s.sendModel(t.Context(), "server", "fresh-chat", p, r.s.lang(t.Context())); err != nil {
+		t.Fatal(err)
 	}
 	if p["model"] != "new-model" || p["effort"] != "low" || p["model_fingerprint"] != prepared["model_fingerprint"] || p["proc_fingerprint"] != prepared["proc_fingerprint"] {
 		t.Fatalf("first send %v differs from the preparation %v", p, prepared)
+	}
+	for _, key := range []string{"claude_interactive", "follows_setting"} {
+		if prepared[key] != true || p[key] != true {
+			t.Errorf("%s: preparation=%v first send=%v, want true in both", key, prepared[key], p[key])
+		}
+	}
+	if _, set := prepared["interject_background"]; set || p["interject_background"] != true {
+		t.Errorf("interject_background: preparation=%v first send=%v, want the preference on the send only", prepared["interject_background"], p["interject_background"])
 	}
 }

@@ -15,8 +15,11 @@ import json, os, re, statistics, sys, time
 
 from android_perf_capture import adb_command, frame_counts, launch_activity, select_scenarios, write_report
 
+STYLES = ("glass", "brief", "board")
 serial, package, out = sys.argv[1:4]
-styles = sys.argv[4:] or ["glass", "brief", "board"]
+styles = sys.argv[4:] or STYLES
+if any(style not in STYLES for style in styles):
+    raise SystemExit(f"Invalid interface style; allowed styles: {', '.join(STYLES)}")
 RUNS = int(os.environ.get("RUNS", "10"))
 if RUNS < 1:
     raise SystemExit("RUNS must be positive")

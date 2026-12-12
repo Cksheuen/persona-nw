@@ -28,8 +28,10 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/toolfold"
 	"github.com/nwverse/persona/server/internal/transcript"
 	"github.com/nwverse/persona/server/internal/wireids"
+	"github.com/nwverse/persona/server/internal/writeboundary"
 )
 
 // hookPeerPID lets tests model SO_PEERCRED returning zero across sibling PID namespaces.
@@ -55,6 +57,21 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 	}
 	var req sockRequest
 	if json.Unmarshal(line, &req) != nil {
+		return
+	}
+	if req.ReadonlyReportToken != "" || req.ToolSet == assistantwire.ReadonlyReportsToolSet {
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		go func() {
+			_, _ = r.ReadByte()
+			cancel()
+		}()
+		_ = json.NewEncoder(c).Encode(n.readonlyReportRPC(ctx, req))
+		return
+	}
+	if req.Kind == agyProfileDrainKind {
+		drained := terminalOutputSocketPrivate(c, binding) && n.drainDisabledAgyProfile(req.Name)
+		_ = json.NewEncoder(c).Encode(map[string]bool{"drained": drained})
 		return
 	}
 	if req.Kind == "hook" && req.AgentPID > 0 {
@@ -113,6 +130,10 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 		}
 	case nodeclient.AgyHookKind: // an Antigravity CLI hook's report of the pane's conversation (agyhooks.go)
 		resp = n.agyHookKind(req)
+	case nodeclient.CodexBoundaryKind:
+		resp = n.handleCodexBoundaryHook(ctx, sent)
+	case nodeclient.CursorHookKind: // a Cursor CLI hook's report of the pane's conversation and turn (cursor_pane.go)
+		resp = n.cursorHookKind(req)
 	case nodeclient.CodexHookKind:
 		resp = map[string]any{"ok": n.handleCodexHook(req)}
 	case "hook.decided": // another PermissionRequest hook answered a call (hookdecided.go)
@@ -306,9 +327,9 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 		}
 		// A guest's (its MCP server says so, or this node knows it is one): the hub gives it only its own tools.
 		callerCwd := n.mcpCallerCwd(c, session)
-		detectedGuest, _, _, guestTools, _ := n.guestSessionInfo(session, callerCwd)
+		detectedGuest, _, guestKind, guestTools, _ := n.guestSessionInfo(session, callerCwd)
 		guest := req.Guest || detectedGuest
-		if detectedGuest && (!assistant || checkGuestTools(guestTools) != nil || (rt != nil && (!runtimeSessionID(session) || !n.runtimeSupportsGuest(rt) || n.runtimes == nil || !n.runtimes.owns(rt, session)))) {
+		if detectedGuest && (!assistant || checkGuestToolsForKind(guestKind, guestTools) != nil || (rt != nil && (!runtimeSessionID(session) || !n.runtimeSupportsGuest(rt) || n.runtimes == nil || !n.runtimes.owns(rt, session)))) {
 			resp = map[string]any{"tools": []proto.Tool{}}
 			break
 		}
@@ -321,6 +342,9 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 			mcpSID = n.guestMCPSessionID(session)
 		}
 		params := mcpToolsParams(req.Input, mcpSID, assistant, guest)
+		params.WithSOTASurface = req.WithSOTASurface
+		params.WithSOTASurfaceScene = req.WithSOTASurfaceScene
+		params.SOTAClient = req.SOTAClient
 		params.CallerCwd = callerCwd
 		// A supervision round's process asks for its narrower set (assistant_round.go); a manager that does not know
 		// it gives the whole list.
@@ -338,7 +362,7 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 				res.Tools = append(res.Tools, visibility.Filter(n.gateTools(), compat.MCPToolIdentity)...)
 			}
 			if res.Tools != nil && detectedGuest {
-				if checkGuestTools(guestTools) != nil {
+				if checkGuestToolsForKind(guestKind, guestTools) != nil {
 					res.Tools = []proto.Tool{}
 				} else {
 					res.Tools = slices.DeleteFunc(res.Tools, func(tool proto.Tool) bool {
@@ -351,6 +375,8 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 				MCPToolsReply: res, Session: wireids.SessionID(session), HideWorkSearch: !visibility.Allows(assistantwire.MCPWorkSearchTool),
 			}
 		}
+	case nodeclient.ReportSubmit:
+		resp = n.submitWorkerReport(ctx, c, req)
 	case "cli.call": // personad tg: the node, not the caller, says whether it is the assistant (clicall.go)
 		resp = n.cliCall(ctx, c, req)
 	case "mcp.call":
@@ -411,6 +437,13 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 			if session == "" && !assistant && req.CodexThreadID != "" && slices.Contains(callerTools, req.Name) {
 				sid = n.taskCodexCaller(req.CodexThreadID)
 			}
+			if sid == "" && !assistant && slices.Contains(callerTools, req.Name) && c != nil {
+				if pid, err := peerPID(c); err == nil {
+					if rtSID, inRuntime := n.runtimeAgentCaller(lineage(pid, parentPID), req, session); inRuntime {
+						sid = rtSID
+					}
+				}
+			}
 			verifiedScope := assistantwire.IsA2ATool(req.Name) || req.Name == assistantwire.ExpandEventTool || req.Name == assistantwire.AgentCommunicationTool || req.Name == assistantwire.WaitUntilTool || req.Name == "secret_store" || isOnePasswordReadTool(req.Name) || (!assistant && req.Name == assistantwire.ArtifactToolName)
 			// A runtime's assistant conversation names its own session: a process of another conversation's worker does
 			// not get to act as this one (todo_create filed under the wrong chat). Check req.SessionID as well because
@@ -453,11 +486,11 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 		if viewSession == "" && !assistant && req.Pane != "" {
 			viewSession = n.paneCaller(req.Pane)
 		}
-		detectedGuest, _, _, guestTools, _ := n.guestSessionInfo(sid, n.mcpCallerCwd(c, sid))
+		detectedGuest, _, guestKind, guestTools, _ := n.guestSessionInfo(sid, n.mcpCallerCwd(c, sid))
 		guest := req.Guest || detectedGuest
 		paneGuestAgent := !assistant && req.SessionID == "" && req.Pane != "" && sid != "" &&
 			sid == n.paneCaller(req.Pane) && slices.Contains(callerTools, req.Name)
-		if detectedGuest && ((!assistant && !paneGuestAgent) || checkGuestTools(guestTools) != nil || !slices.Contains(guestTools, req.Name) || (rt != nil && (!runtimeSessionID(sid) || !n.runtimeSupportsGuest(rt) || n.runtimes == nil || !n.runtimes.owns(rt, sid)))) {
+		if detectedGuest && ((!assistant && !paneGuestAgent) || checkGuestToolsForKind(guestKind, guestTools) != nil || !slices.Contains(guestTools, req.Name) || (rt != nil && (!runtimeSessionID(sid) || !n.runtimeSupportsGuest(rt) || n.runtimes == nil || !n.runtimes.owns(rt, sid)))) {
 			resp = toolVisibilityDenied()
 			break
 		}
@@ -487,7 +520,10 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 		}
 		params := map[string]any{"name": req.Name, "args": req.Args, "session_id": mcpSID,
 			"assistant": assistant, "guest": guest, "op_id": mcpOpID(req.OpID)}
-		if req.Via == assistantwire.MCPCallViaFold {
+		if req.CompactScheduleOnce && req.Name == "schedule_followup" && assistant && !guest {
+			params["compact_schedule_once"] = true
+		}
+		if req.Via.Valid() {
 			params["via"] = req.Via
 		}
 		if req.Name == assistantwire.ExpandEventTool {
@@ -702,7 +738,7 @@ func (n *Node) handleHook(ctx context.Context, req sockRequest) (any, error) {
 	if in.HookEventName == "PreToolUse" {
 		if name, ok := compat.PersonaMCPTool(in.ToolName); ok {
 			session := n.canonicalAssistantSession(in.SessionID)
-			if !n.localToolVisible(ctx, session, name) {
+			if !n.localToolVisibleThrough(ctx, session, name, toolfold.SOTAAuthority(name)) {
 				return preToolDecision("deny", i18n.Err("assistant-tool_visibility.refused").Error()), nil
 			}
 		}
@@ -781,8 +817,21 @@ func (n *Node) handleHook(ctx context.Context, req sockRequest) (any, error) {
 		}
 		return nil, nil
 
-	case in.HookEventName == "PreToolUse" && in.ToolName == "PowerShell":
-		return map[string]any{"continue": true}, nil
+	case in.HookEventName == "PreToolUse" && (writeboundary.ToolKind(in.ToolName) == "file" || in.ToolName == "PowerShell"):
+		decision := n.fileBoundaryDecision(ctx, in.SessionID, in.Cwd, in.ToolName, in.ToolInput, nil)
+		if res, handled, _ := n.resolveWriteBoundary(ctx, ix, decision); handled {
+			if res.Allow != nil && *res.Allow && in.PermissionMode != proto.ModePlan {
+				return preToolDecision("allow", ""), nil
+			}
+			return preToolDecision("deny", res.Message), nil
+		}
+		if decision.Action() == writeboundary.Allow && in.PermissionMode != proto.ModePlan {
+			return preToolDecision("allow", ""), nil
+		}
+		if in.ToolName == "PowerShell" {
+			return map[string]any{"continue": true}, nil
+		}
+		return nil, nil
 
 	case in.HookEventName == "PreToolUse" && in.ToolName == "Bash":
 		var c struct {
@@ -916,7 +965,7 @@ func (n *Node) handleHook(ctx context.Context, req sockRequest) (any, error) {
 		return permissionDecision(map[string]any{"behavior": "allow", "updatedInput": input}), nil
 
 	case in.HookEventName == "PermissionRequest":
-		// ST3b (#23568 §4.4): a folded meta-call arrives as persona_tool_call (or the
+		// Folded-call display (#23568): a folded meta-call arrives as persona_tool_call (or the
 		// historical persona_call alias) with an {name, arguments} envelope. Unpack
 		// the real inner tool for the card title, summary and risk classification so
 		// the user sees the actual action; the hook's allow decision still returns the
@@ -979,7 +1028,7 @@ func (n *Node) handleHook(ctx context.Context, req sockRequest) (any, error) {
 		if n.decided.grace(ctx, answered) {
 			return nil, nil
 		}
-		// ST3b: an Agent session that already chose "Always" for this exact inner
+		// An Agent session that already chose "Always" for this exact inner
 		// original tool gets the meta-call allowed without another card. The grant
 		// is the node's in-memory session × name table (fold_grants.go); it never
 		// becomes a Claude addRules rule for the meta-tool. Assistant sessions keep
@@ -1012,7 +1061,7 @@ func (n *Node) handleHook(ctx context.Context, req sockRequest) (any, error) {
 		d := map[string]any{"behavior": "allow", "updatedInput": input}
 		switch {
 		case foldMeta && !assistant && !isGuest:
-			// ST3b: "Always" on a folded meta-card grants only the unpacked original
+			// "Always" on a folded meta-card grants only the unpacked original
 			// tool for this session in node memory. Never addRules the meta-tool
 			// name: a rule on persona_tool_call would wildcard every folded tool.
 			// A malformed envelope (foldOK=false) grants nothing; the MCP server

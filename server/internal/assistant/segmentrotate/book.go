@@ -109,12 +109,20 @@ type entry struct {
 	phys                Ref
 	rev                 int64
 	updated             time.Time
+	probeChecks         probeChecks
 	compactions         int
 	itemCount           int
 	probed              bool
 	retryProbeAt        time.Time
 	cooldownUntil       time.Time
 	consecutiveFailures int
+}
+
+// The checks can change which metrics are read even when the segment has not changed.
+type probeChecks struct {
+	maxItems         int
+	countCompactions bool
+	taskBoundaryOnly bool
 }
 
 // Book tracks per-conversation cooldowns, exponential failure backoff, and idle metrics cache.
@@ -310,14 +318,18 @@ func (b *Book) Sweep(ctx context.Context, host Host, now time.Time) int {
 }
 
 func (b *Book) metrics(ctx context.Context, host Host, logical Ref, seg ActiveSegment, now time.Time, policy Policy) (compactions, itemCount int, ok bool) {
+	checks := probeChecks{
+		maxItems: policy.MaxItems(), countCompactions: policy.MinCompactions() > 0, taskBoundaryOnly: seg.TaskBoundaryOnly(),
+	}
 	b.mu.Lock()
 	e := b.entryLocked(logical)
-	if e.probed && e.phys == seg.phys && e.rev == seg.rev && e.updated.Equal(seg.updated) {
+	sameProbe := e.phys == seg.phys && e.rev == seg.rev && e.updated.Equal(seg.updated) && e.probeChecks == checks
+	if sameProbe && e.probed {
 		c, n := e.compactions, e.itemCount
 		b.mu.Unlock()
 		return c, n, true
 	}
-	if e.phys == seg.phys && e.rev == seg.rev && e.updated.Equal(seg.updated) && !e.retryProbeAt.IsZero() && now.Before(e.retryProbeAt) {
+	if sameProbe && !e.retryProbeAt.IsZero() && now.Before(e.retryProbeAt) {
 		b.mu.Unlock()
 		return 0, 0, false
 	}
@@ -328,6 +340,7 @@ func (b *Book) metrics(ctx context.Context, host Host, logical Ref, seg ActiveSe
 	b.mu.Lock()
 	e = b.entryLocked(logical)
 	e.phys, e.rev, e.updated = seg.phys, seg.rev, seg.updated
+	e.probeChecks = checks
 	if ok {
 		e.compactions, e.itemCount, e.probed = compactions, itemCount, true
 		e.retryProbeAt = time.Time{}

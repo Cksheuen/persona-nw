@@ -1,6 +1,10 @@
 package screen
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/nwverse/persona/server/internal/lazyre"
+)
 
 // LimitQuestionStop is the first choice Claude Code offers when a turn stops on a subscription usage limit:
 //
@@ -24,4 +28,50 @@ func LimitQuestionStopSelected(screen string) bool {
 		}
 	}
 	return strings.Contains(selected, LimitQuestionStop)
+}
+
+// LimitQuestion reports whether d is Claude Code's usage-limit question (LimitQuestionStop is one of its choices).
+func LimitQuestion(d *Dialog) bool {
+	if d == nil {
+		return false
+	}
+	for _, o := range d.Options {
+		if strings.EqualFold(strings.TrimSpace(o.Label), LimitQuestionStop) {
+			return true
+		}
+	}
+	return false
+}
+
+// LimitQuestionSpends reports whether o is the usage-limit question's choice that goes on by paying ("Switch to usage
+// credits"): the owner's money, never a supervisor's or an automatic pick. The other choices only wait.
+func LimitQuestionSpends(d *Dialog, o Option) bool {
+	return LimitQuestion(d) && strings.Contains(strings.ToLower(o.Label), "usage credits")
+}
+
+// limitAutoContinueRE is the status Claude Code draws under its input box once a turn stopped on a usage limit waits
+// to go on by itself: "⚠ Usage limit reached · limit resets 3am / Continuing automatically at 3am · esc to cancel",
+// and at the reset "Continuing shortly · esc to cancel". A narrow pane wraps it, so it is matched on the rows joined.
+var limitAutoContinueRE = lazyre.New(`(?i)\busage limit reached\b.*\bcontinuing (?:automatically|shortly)\b`)
+
+// LimitAutoContinue reports whether screen ends with Claude Code's usage-limit wait that continues on its own (the
+// wait choice of the usage-limit question was taken, or Claude Code took it): below the screen's last rule, the
+// status limitAutoContinueRE reads. Nothing on such a screen waits for an answer: the agent goes on at the reset, or
+// the person at the computer presses esc. The same words quoted higher up, in the conversation, do not count.
+func LimitAutoContinue(screen string) bool {
+	lines := strings.Split(Plain(screen), "\n")
+	start := 0
+	for i := len(lines) - 1; i >= 0; i-- {
+		if isRule(lines[i]) {
+			start = i + 1
+			break
+		}
+	}
+	tail := make([]string, 0, len(lines)-start)
+	for _, l := range lines[start:] {
+		if t := strings.TrimSpace(l); t != "" {
+			tail = append(tail, t)
+		}
+	}
+	return limitAutoContinueRE.MatchString(strings.Join(tail, " "))
 }

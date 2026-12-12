@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentprompt"
@@ -32,9 +33,37 @@ func (s *Service) taskSpawn(ctx context.Context, machine, session string, args j
 		return "", err
 	}
 	machine = s.canonical(machine)
+	// A read-only collaboration role confines the child even when the parent session is writable: no explicit
+	// permission is part of a task_spawn, so the role's contract settles it to Plan instead of failing the handoff.
+	roleReadonly := false
+	if _, roleTier, found, err := s.models().RolePolicy(ctx, a.Tier); err == nil && found && roleTier.Readonly {
+		roleReadonly = true
+	}
 	t, ok := s.spawnTask(ctx, machine, session)
 	if !ok {
 		return "", errors.New("task_spawn requires an active Agent on an open supervised task; ask your supervisor to assign one")
+	}
+	// One supervised handoff layer (#11999): a session already linked as a spawned child does the work itself and
+	// cannot hand out another supervised session. Discovery uses the same decision (spawnTools).
+	if spawnedCaller(t, machine, session) {
+		return "", fmt.Errorf("task_spawn is limited to one supervised handoff layer: you are a spawned child of task %s (%s); do this part of the work here, with your own in-session subagents if it splits, or report to your supervisor (report_to_supervisor) if another supervised task is needed. Nothing was started", t.ID, t.Title)
+	}
+	// Resolve the current assignment once: its prompt is the verbatim-copy baseline, and it also supplies the
+	// permission/model when this caller is that assignment's own Agent. No bound plan (including an ambiguous
+	// binding) falls back to Todo.Notes per #11999; a real plan read failure fails closed instead of comparing
+	// against stale text.
+	plan, planIndex, planErr := s.currentPlanAssignment(ctx, t)
+	if planErr != nil && !errors.Is(planErr, errTaskNotInPlan) {
+		return "", errors.New("task_spawn cannot read this task's current assignment; nothing was started; ask your supervisor, do not retry")
+	}
+	parentAssignment := t.Notes
+	if planErr == nil && planIndex >= 0 && planIndex < len(plan.Tasks) {
+		parentAssignment = plan.Tasks[planIndex].Prompt
+	}
+	// Refuse a verbatim copy of the caller's persisted assignment: the child must get a bounded subtask, not the
+	// whole parent assignment. Exact trimmed equality only; scope narrowing with background kept still passes.
+	if strings.TrimSpace(parentAssignment) == a.Prompt {
+		return "", errors.New("task_spawn refuses a prompt identical to the parent assignment: give the child a bounded subtask with its scope, what not to do, and the evidence to return rather than copying the whole assignment; ask your supervisor if the whole task must be re-run. Nothing was started")
 	}
 	parent, ok := s.session(ctx, machine, session)
 	if !ok || parent.Assistant || parent.Cwd == "" || parent.Launcher == "" {
@@ -51,10 +80,8 @@ func (s *Service) taskSpawn(ctx context.Context, machine, session string, args j
 		}
 	}
 	var assignment *PlanTask
-	if assigned {
-		if p, i, err := s.currentPlanAssignment(ctx, t); err == nil && p.Tasks[i].Machine == machine {
-			assignment = &p.Tasks[i]
-		}
+	if assigned && planErr == nil && planIndex >= 0 && planIndex < len(plan.Tasks) && plan.Tasks[planIndex].Machine == machine {
+		assignment = &plan.Tasks[planIndex]
 	}
 	if mode == "" {
 		mode = "plan"
@@ -63,6 +90,9 @@ func (s *Service) taskSpawn(ctx context.Context, machine, session string, args j
 			// conservative; inferring Allow all from the launcher could broaden a real plan-mode parent.
 			mode = firstNonEmpty(assignment.StartPermission, assignment.Permission, mode)
 		}
+	}
+	if roleReadonly {
+		mode = "plan"
 	}
 	project := t.Project
 	if project == "" {
@@ -93,12 +123,19 @@ func (s *Service) taskSpawn(ctx context.Context, machine, session string, args j
 	if launcherDefault {
 		parentDefaults.Model = ""
 	}
-	caller := assistantwire.LaunchCallerInput{Ceiling: mode, ParentMachine: machine, ParentSession: session, Outbound: "allowed"}
+	ceiling := mode
+	if roleReadonly {
+		ceiling = "readonly"
+	}
+	caller := assistantwire.LaunchCallerInput{Ceiling: ceiling, ParentMachine: machine, ParentSession: session, Outbound: "allowed"}
 	child := PlanTask{TodoID: t.ID, Project: project, Supervisor: t.Supervision.Supervisor,
 		Title: a.Title, Prompt: a.Prompt, Machine: machine, Cwd: parent.Cwd,
 		Launcher: parent.Launcher, Model: parentDefaults.Model, Effort: parent.Effort,
 		Permission: mode, Readonly: mode == "plan", preservePermission: true,
 		LauncherDefaultModel: launcherDefault}
+	if roleReadonly {
+		child.Capability = "readonly"
+	}
 	child.Tier = a.Tier
 	override := a.OverridesExecution()
 	if override {
@@ -187,8 +224,21 @@ func (s *Service) spawnTask(ctx context.Context, machine, session string) (Todo,
 	return t, session != "" && ok && !t.Cancelled() && t.Supervision != nil && t.Supervision.Supervisor != ""
 }
 
+// spawnedCaller reports whether the caller is an active to-do Agent linked as a task_spawn child. The source is the
+// layer verdict (#11999): display ancestry, titles and directories never decide it.
+func spawnedCaller(t Todo, machine, session string) bool {
+	for _, a := range t.Agents {
+		if a.MachineID == machine && a.SessionID == session && a.active() && a.Source == sourceSpawned {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Service) spawnTools(ctx context.Context, machine, session string) []proto.Tool {
-	if _, ok := s.spawnTask(ctx, s.canonical(machine), session); !ok {
+	machine = s.canonical(machine)
+	t, ok := s.spawnTask(ctx, machine, session)
+	if !ok || spawnedCaller(t, machine, session) {
 		return nil
 	}
 	if s.collaborationRolesEnabled(ctx) {

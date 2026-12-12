@@ -328,6 +328,8 @@ func extractArtifactZip(raw []byte, limits ArtifactsLimitsConfig) ([]artifactFil
 	var totalBytes int64
 	for _, f := range zr.File {
 		name := strings.ReplaceAll(f.Name, "\\", "/")
+		isDir := f.FileInfo().IsDir() || strings.HasSuffix(name, "/")
+		name = strings.TrimPrefix(name, "./")
 		if strings.HasPrefix(name, "__MACOSX/") || strings.HasSuffix(name, "/.DS_Store") || name == ".DS_Store" {
 			continue
 		}
@@ -335,7 +337,7 @@ func extractArtifactZip(raw []byte, limits ArtifactsLimitsConfig) ([]artifactFil
 		if mode&os.ModeSymlink != 0 {
 			return nil, fmt.Errorf("symlinks are not allowed in zip archive: %q", f.Name)
 		}
-		if f.FileInfo().IsDir() || strings.HasSuffix(name, "/") {
+		if isDir {
 			continue
 		}
 		if mode != 0 && !mode.IsRegular() {
@@ -362,7 +364,7 @@ func extractArtifactZip(raw []byte, limits ArtifactsLimitsConfig) ([]artifactFil
 		if totalBytes > limits.MaxSiteBytes {
 			return nil, fmt.Errorf("zip archive uncompressed size exceeds max_site_bytes (%d)", limits.MaxSiteBytes)
 		}
-		extracted = append(extracted, rawEntry{name: strings.TrimPrefix(name, "./"), bytes: data})
+		extracted = append(extracted, rawEntry{name: name, bytes: data})
 	}
 	if len(extracted) == 0 {
 		return nil, errors.New("zip archive is empty")

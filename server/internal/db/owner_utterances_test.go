@@ -27,8 +27,10 @@ func TestOwnerUtterancesQueue(t *testing.T) {
 		}
 		return stored
 	}
+	termLine := line("c", base.Add(2*time.Minute), UtteranceSourceOwnerTyped)
+	termLine.Reply = "Merge it? Reply ok and I open the MR." // a terminal line keeps the reply it answers (#29254)
 	if !put(line("a", base, UtteranceSourceOwnerApp)) || !put(line("b", base.Add(time.Minute), UtteranceSourceOwnerApp)) ||
-		!put(line("c", base.Add(2*time.Minute), UtteranceSourceOwnerTyped)) {
+		!put(termLine) {
 		t.Fatal("a new line was not stored")
 	}
 	again := line("a", base.Add(time.Hour), UtteranceSourceOwnerApp)
@@ -45,6 +47,9 @@ func TestOwnerUtterancesQueue(t *testing.T) {
 	if got[0].ItemID != "a" || got[0].Text != "Book the dentist for a" || got[0].TriageState != UtteranceStatePending ||
 		!got[0].TriagedAt.IsZero() || got[0].ConversationTitle != "Main" || string(got[0].Evidence) != `{"rule": "chat_search_index"}` {
 		t.Fatalf("the first line read back as %+v", got[0])
+	}
+	if got[0].Reply != "" || got[2].Reply != termLine.Reply {
+		t.Fatalf("replies read back as %q and %q, want none and %q", got[0].Reply, got[2].Reply, termLine.Reply)
 	}
 
 	// Filters, a cursor and the window's ends.

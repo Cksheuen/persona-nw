@@ -49,6 +49,7 @@ type Record struct {
 	Machine, Session, Item                 string
 	TabTitle, Directory, ConversationTitle string
 	Text                                   string
+	Reply                                  string // a terminal line's: the end of the Agent's reply before it
 	Evidence                               json.RawMessage
 	State                                  string
 	Triage, Reason, Model                  string
@@ -70,7 +71,7 @@ func Arrival(r Record, e modapi.OwnerUtteranceEvidence) (Record, error) {
 	if af != nil {
 		return Record{}, failError("owner utterance", af)
 	}
-	row := Record{TabTitle: r.TabTitle, Directory: r.Directory, ConversationTitle: r.ConversationTitle,
+	row := Record{TabTitle: r.TabTitle, Directory: r.Directory, ConversationTitle: r.ConversationTitle, Reply: r.Reply,
 		Evidence: evidenceJSON(e), State: storedPending}
 	w := arrivalRow{row: &row}
 	a.Accept(&w)

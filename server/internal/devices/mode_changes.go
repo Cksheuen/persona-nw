@@ -60,9 +60,13 @@ func (m *Machine) recordModeSet(actor *devicewire.Actor, sid, from, to string, o
 		return
 	}
 	var answer struct {
-		Applied string `json:"applied"`
+		Applied        string `json:"applied"`
+		PermissionMode string `json:"permission_mode"`
 	}
 	_ = json.Unmarshal(out, &answer)
+	if effective := strings.TrimSpace(answer.PermissionMode); effective != "" {
+		to = effective
+	}
 	applied := ""
 	if answer.Applied == db.ModeAppliedNow || answer.Applied == db.ModeAppliedRestart || answer.Applied == db.ModeAppliedResume {
 		applied = answer.Applied

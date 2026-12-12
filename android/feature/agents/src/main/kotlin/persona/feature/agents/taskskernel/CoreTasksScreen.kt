@@ -30,6 +30,13 @@ import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import persona.core.contracts.generated.UIPlacementVisibility
+import persona.core.designsystem.JAction
+import persona.core.designsystem.JMenu
+import persona.core.moduleapi.SecondaryAction.TaskFind
+import persona.core.moduleapi.SecondaryAction.TaskOpen
+import persona.core.moduleapi.SecondaryPlacementRegion
+import persona.core.moduleapi.rememberSecondaryPlacement
 import persona.core.contracts.api.CoreTaskFilter
 import persona.core.contracts.api.CoreTasksAccess
 import persona.core.contracts.api.TaskAddress
@@ -166,6 +173,13 @@ fun CoreTasksScreen(
     val listRead by controller.store.list.collectAsStateWithLifecycle()
     val filter by controller.filter.collectAsStateWithLifecycle()
     var query by rememberSaveable { mutableStateOf("") }
+    var revealSearch by rememberSaveable { mutableStateOf(false) }
+    var searchMenu by remember { mutableStateOf(false) }
+    val placement = rememberSecondaryPlacement(SecondaryPlacementRegion.TasksBoard)
+    val searchVisible = placement.pinned(TaskFind) || placement.more(TaskFind) && revealSearch
+    val activeQuery = if (searchVisible) query else ""
+    val searchLabel = stringResource(R.string.agents_tasks_kernel_search_placeholder)
+    val moreLabel = stringResource(R.string.agents_tasks_kernel_task_actions)
     var createOpen by rememberSaveable { mutableStateOf(initialCreateOpen && access.canWrite) }
     val scope = rememberCoroutineScope()
     val feedback = LocalAppFeedback.current
@@ -177,13 +191,13 @@ fun CoreTasksScreen(
             controller.refresh()
         }
     }
-    LaunchedEffect(query, canSearchRemote, controller) {
+    LaunchedEffect(activeQuery, canSearchRemote, controller) {
         if (!canSearchRemote) {
-            controller.updateSearch(query)
+            controller.updateSearch(activeQuery)
             return@LaunchedEffect
         }
-        if (query.isNotBlank()) delay(300)
-        controller.updateSearch(query)
+        if (activeQuery.isNotBlank()) delay(300)
+        controller.updateSearch(activeQuery)
     }
 
     val refreshing = listRead.load is TaskLoadState.Loading && listRead.value != null
@@ -195,6 +209,12 @@ fun CoreTasksScreen(
         refreshing = refreshing,
         onRefresh = { scope.launch { controller.refresh() } },
         actions = {
+            if (placement.more(TaskFind)) Box {
+                JIconButton(PersonaIcons.moreMenu, moreLabel, { searchMenu = true })
+                JMenu(searchMenu, { searchMenu = false }, listOf(JAction(searchLabel, PersonaIcons.search, checked = revealSearch) {
+                    revealSearch = !revealSearch
+                }))
+            }
             if (onOpenPersonalTodos != null) {
                 JIconButton(
                     icon = PersonaIcons.todo,
@@ -220,7 +240,7 @@ fun CoreTasksScreen(
                 onSelect = { next -> scope.launch { controller.selectFilter(next) } },
             )
         }
-        item(key = "core-tasks-search") {
+        if (searchVisible) item(key = "core-tasks-search") {
             Spacer(Modifier.height(Tokens.Space.s))
             JSearchField(
                 query = query,
@@ -243,7 +263,8 @@ fun CoreTasksScreen(
         coreTasksBody(
             load = listRead.load,
             filter = filter,
-            query = query,
+            query = activeQuery,
+            openPlacement = placement.choice(TaskOpen),
             canWrite = access.canWrite,
             canSearchRemote = canSearchRemote,
             onOpenTask = onOpenTask,
@@ -303,6 +324,7 @@ private fun LazyListScope.coreTasksBody(
     load: TaskLoadState<CoreTasksWindow>,
     filter: CoreTaskFilter,
     query: String,
+    openPlacement: UIPlacementVisibility,
     canWrite: Boolean,
     canSearchRemote: Boolean,
     onOpenTask: (TaskAddress) -> Unit,
@@ -374,7 +396,7 @@ private fun LazyListScope.coreTasksBody(
     rows.forEachIndexed { index, row ->
         item(key = "core-task-${row.manager.raw}-${row.id.raw}") {
             JGroupItem(GroupPosition.of(index, rows.size)) {
-                CoreTaskListRow(row = row, onClick = { onOpenTask(TaskAddress(row)) })
+                CoreTaskListRow(row = row, openPlacement = openPlacement, onClick = { onOpenTask(TaskAddress(row)) })
             }
         }
     }
@@ -409,6 +431,7 @@ private fun LazyListScope.coreTasksBody(
 @Composable
 private fun CoreTaskListRow(
     row: TaskSummary,
+    openPlacement: UIPlacementVisibility,
     onClick: () -> Unit,
 ) {
     val palette = PersonaTheme.palette
@@ -417,9 +440,17 @@ private fun CoreTaskListRow(
     val waitText = TasksKernelFormat.waitSummary(row.wait)?.text()
     val updated = TasksKernelFormat.formatTimestamp(row.updatedAt)
     val statusLabel = TasksKernelFormat.statusText(row).text()
+    val direct = openPlacement == UIPlacementVisibility.Pinned
     JRow(
-        onClick = onClick,
-        chevron = true,
+        onClick = onClick.takeIf { direct },
+        chevron = direct,
+        trailing = if (openPlacement == UIPlacementVisibility.More) ({
+            var open by remember { mutableStateOf(false) }
+            Box {
+                JIconButton(PersonaIcons.moreMenu, stringResource(R.string.agents_tasks_kernel_task_actions), { open = true })
+                JMenu(open, { open = false }, listOf(JAction(stringResource(R.string.agents_tasks_kernel_open_detail), onClick = onClick)))
+            }
+        }) else null,
         modifier = Modifier.testTag("core-task-row-${row.id.raw}"),
     ) {
         Row(Modifier.weight(1f), verticalAlignment = Alignment.Top) {

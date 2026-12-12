@@ -17,6 +17,9 @@ import (
 // reportDeploymentFailure admits the fingerprint and wake in the existing durable relay in
 // one write. A script may name a task, never an arbitrary recipient or another machine.
 func (s *Service) reportDeploymentFailure(ctx context.Context, machine string, f assistantwire.DeploymentFailure, now time.Time) (string, error) {
+	if f.Skip != nil {
+		return s.publishDeploymentSkip(ctx, f, now)
+	}
 	if f.TodoID == "" {
 		return "unowned", nil
 	}

@@ -15,27 +15,41 @@
 # interface that is gone. Nothing raises them, and nothing but a reviewed change adds a line.
 schedule              126  # embeds platform.Base, platform.Routes, platform.SessionLookup, platform.Request
 models                59   # embeds platform.Base, platform.Routes, platform.SessionLookup, platform.Request
-views                 53   # embeds platform.Base, platform.Routes, platform.SessionLookup
+views                 52   # embeds platform.Base, platform.Routes, platform.SessionLookup
 knowledge             30   # embeds platform.Base
 topics                28   # embeds platform.Base, platform.Routes
-logicalhistory        24   # embeds platform.Base, platform.Routes
+memorydream           25   # embeds platform.Base, platform.Routes
+logicalhistory        22   # embeds platform.Base, platform.Routes
 convswitch            21   # embeds platform.Base, platform.Routes
 feed                  19   # embeds platform.Base
 approvaldurable       18   # embeds platform.Base
+autofresh             18   # embeds platform.Base
 externalsources       18   # embeds platform.Base, platform.Request
 urgentcall            17   # embeds platform.Base, platform.Routes
+sessionreview         16   # embeds platform.Base, platform.Routes
 availability          15   # embeds platform.Base, platform.Routes, platform.SessionLookup
 fleetlive             15   # embeds platform.Base
 rulebooks             15   # embeds platform.Base
+task/records          15   # embeds platform.Base
 undelivered           15   # embeds platform.Base, platform.Routes
 platform.Base         16   # the shared base every component's Host embeds (internal/assistant/platform)
 secondopinionadapt    14   # embeds nothing
 platform.Store        14   # the assistant's durable state, the store interface the root once declared itself
+secrets               13   # embeds platform.Base
+task/recovery         13   # embeds platform.Base
+task/workspace        13   # embeds platform.Base, platform.Routes
 agentnaming           12   # embeds platform.Base, platform.Routes, platform.SessionLookup
+larkagentmodel        12   # embeds platform.Base
+notifygate            11   # embeds platform.Base
 readiness             11   # embeds platform.Base, platform.Routes
+healthtell            10   # embeds platform.Base, platform.Routes
 durablehistory        9    # embeds platform.Base, platform.Routes
+pageroutine           9    # embeds platform.Base
 ownerwords/progress   8    # embeds triage.Host
 searchindex           8    # embeds platform.Base, platform.Routes
+suggestnext           8    # embeds platform.Base
+task/routes           8    # embeds platform.Base, platform.Routes
+infotag               7    # embeds platform.Base, platform.SessionLookup
 northstar             6    # embeds platform.Base, platform.Routes
 notifylog             6    # embeds platform.Base, platform.Routes
 ownerstyle            6    # embeds platform.Base, platform.Routes
@@ -43,14 +57,24 @@ segmentrotate         6    # embeds nothing
 inboxtranslate        5    # embeds platform.Base, platform.Routes
 task/taskapp          5    # embeds platform.Base
 commandgate           4    # embeds nothing
+entitylinks           4    # embeds platform.Base, platform.Routes
 inboxvisibility       4    # embeds platform.Base
 launcherlist          4    # embeds nothing
 ownerwords/source     4    # embeds platform.Base
 ownerwords/triage     4    # embeds platform.Base
-closedtasks           3    # embeds platform.Base
+todo/categories       4    # embeds platform.Base, platform.Routes
+workouts              4    # embeds platform.Base, platform.Routes
+botmuxowner           3    # embeds platform.Base, platform.Routes
+convattention         3    # embeds platform.Base, platform.SessionLookup
+exttranscribe         3    # embeds platform.Base
+memorymerge           3    # embeds platform.Base
 ownerwords            2    # embeds nothing
+sharedresources       2    # embeds platform.Base, platform.Routes
+task/supervision      2    # embeds platform.Base
 platform.SessionLookup 2   # one session as its machine lists it, raw or decorated (internal/assistant/platform)
 agentdays             1    # embeds platform.Base
+livecalls             1    # embeds platform.Base, platform.Routes
 platform.Routes       1    # the assistant's HTTP mux, as a component serves its own routes on it
 platform.Request      1    # what the request in front of the assistant says (its language)
+savedplaces           0    # embeds platform.Base, platform.Routes
 settings              0    # embeds labsHost, tierHost, toolHost, approvalHost

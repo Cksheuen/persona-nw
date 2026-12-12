@@ -9,6 +9,7 @@ import { Switch } from "../../views/settings/SettingsParts";
 import { ago } from "../../lib/format";
 import { allowExtensionHost, errorText, revokeExtensionHost, setExtensionSandbox } from "../api";
 import { useAdminExtensionAssistant } from "../extension-scope";
+import { readAdminAssistant } from "../router";
 import { scrollBehavior } from "../../ui/stream/motion";
 import { AdminIcon } from "../icons";
 import type { AdminExtension } from "../types";
@@ -19,9 +20,7 @@ export function linkedExtension(): string {
 }
 
 export function linkedAssistant(): string | undefined {
-  const ids = new URLSearchParams(location.search).getAll("assistant");
-  // Keep empty or repeated selectors invalid, so they cannot select the Hub default.
-  return ids.length ? ids.join(",") : undefined;
+  return readAdminAssistant();
 }
 
 export function NetworkBlock({ p, onChanged, linked }: { p: AdminExtension; onChanged: (p: AdminExtension) => void; linked?: boolean }) {

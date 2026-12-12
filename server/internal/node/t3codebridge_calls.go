@@ -79,7 +79,10 @@ func (b *t3codeBridge) request(ctx context.Context, method string, params json.R
 		if strings.TrimSpace(p.Text) == "" && len(pics) == 0 {
 			return ok, nil
 		}
+		lock := b.lockThread(threadID)
+		lock.Lock()
 		queued, err := b.send(ctx, threadID, p.Text, pics, p.Steer)
+		lock.Unlock()
 		if err != nil {
 			return nil, err
 		}
@@ -87,12 +90,19 @@ func (b *t3codeBridge) request(ctx context.Context, method string, params json.R
 			return map[string]any{"ok": true, "queued": true}, nil
 		}
 		return ok, nil
+	case "session.queue.send_now":
+		return b.sendNow(ctx, threadID)
 	case "session.interrupt":
+		// Stop keeps T3 Code's meaning: thread.stop ends the turn, stops the thread's delegated tasks and holds its
+		// queue, which stays listed on the row and goes with Send now (t3codebridge_queue.go).
+		lock := b.lockThread(threadID)
+		lock.Lock()
 		var res struct {
 			Status string `json:"status"`
 		}
 		// Above the bridge's ceiling, with a full-access session signed in for this stop (actOnThread).
 		err := b.actOnThread(ctx, threadID, "stop", "t3_thread_interrupt", map[string]any{"threadId": threadID, "stop": true}, &res)
+		lock.Unlock()
 		var signIn *t3codeSignInError
 		if errors.As(err, &signIn) || t3codeEscalationDenied(err) {
 			b.logf("t3code bridge: stopping thread %s: %v", threadID, err)

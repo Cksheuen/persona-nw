@@ -49,6 +49,55 @@ afterEach(() => {
 });
 
 describe("PermissionBody persona_settings diff preview", () => {
+  const structured = {
+    version: 1,
+    labels: { order: "Order", model: "Model / launcher", effort: "Effort", permission: "Permission", details: "Full model IDs" },
+    groups: [{
+      title: "Economy · core",
+      fields: [{ label: "Description", before: "Research" }],
+      candidates: [
+        { change: "removed", change_label: "Removed", order: "1", launcher: "agent-a",
+          model: "old", model_id: "vendor/old", effort: "None", permission: "Skip confirmations" },
+        { change: "added", change_label: "Added", order: "1", launcher: "agent-b",
+          model: "new", model_id: "vendor/new", effort: "High", permission: "Unspecified" },
+        { change: "unchanged", change_label: "Unchanged", order: "2", launcher: "agent-a",
+          model: "fallback", effort: "High", permission: "Unspecified" },
+      ],
+    }],
+    context: "The change can be undone.",
+  };
+  const card: Interaction = {
+    id: "ix_structured", machine_id: "hub", session_id: "main", kind: "permission",
+    tool_name: "persona_settings", summary: "Legacy model tier summary",
+    tool_input: { settings_diff: structured },
+  };
+
+  it("shows paired candidate rows and only discloses full identifiers on demand", () => {
+    render(card);
+    const changes = host.querySelectorAll("[data-settings-candidate]");
+    expect([...changes].map((row) => row.getAttribute("data-settings-candidate"))).toEqual(["removed", "added", "unchanged"]);
+    expect(host.textContent).toContain("Skip confirmations");
+    expect(host.textContent).toContain("Research");
+    expect(host.textContent).toContain("The change can be undone.");
+    expect(host.querySelector("[data-approval-lead]")).toBeNull();
+    expect(host.textContent).not.toContain("vendor/old");
+    const button = [...host.querySelectorAll("button")].find((button) => button.textContent === "Full model IDs")!;
+    act(() => button.click());
+    expect(host.textContent).toContain("vendor/old");
+    expect(host.textContent).toContain("vendor/new");
+  });
+
+  it.each([
+    { settings_diff: { ...structured, version: 2 } },
+    { settings_diff: { ...structured, groups: [{}] } },
+    { settings_diff: structured, redacted: true },
+  ])("falls back to the summary for unsupported or redacted structured data", (tool_input) => {
+    render({ ...card, tool_input });
+    expect(host.textContent).toContain("Legacy model tier summary");
+    expect(host.querySelector("[data-settings-approval-diff]")).toBeNull();
+    expect(host.textContent).not.toContain("Skip confirmations");
+  });
+
   it("renders wrapped line-level diff and expandable full before/after for long multi-line notes", () => {
     const unchanged = Array.from({ length: 10 }, (_, i) => `第 ${i + 1} 行保留不变的背景信息。`).join("\n");
     const before = `${unchanged}\n末尾规则：默认详细说明。`;

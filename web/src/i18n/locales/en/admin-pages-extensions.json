@@ -104,5 +104,6 @@
   "host_field_label": "Address to allow {name}",
   "host_allowed": "Allowed {host}",
   "host_revoked": "Revoked {host}",
-  "signature_key": "Verified with key {key}"
+  "signature_key": "Verified with key {key}",
+  "non_default_scope_note": "Installs, toggles, and sandbox or egress changes apply only to this assistant."
 }

@@ -205,18 +205,23 @@ func TestGuestPrepareAndTools(t *testing.T) {
 		}
 	}
 	for _, c := range []struct {
+		kind  string
 		tools []string
 		ok    bool
 	}{
-		{[]string{"lark_agent_reply"}, true},
-		{nil, false},
-		{[]string{"lark_agent_reply,Bash"}, false},
-		{[]string{"mcp__persona__x"}, true}, // a name; the hub says which are a guest's
-		{[]string{"Bash"}, false},
-		{[]string{"a", "b", "c", "d", "e", "f", "g", "h", "i"}, false},
+		{"", []string{"lark_agent_reply"}, true},
+		{"", nil, false},
+		{"", []string{"lark_agent_reply,Bash"}, false},
+		{"", []string{"mcp__persona__x"}, true}, // a name; the hub says which are a guest's
+		{"", []string{"Bash"}, false},
+		{"", []string{"a", "b", "c", "d", "e", "f", "g", "h"}, true},
+		{"", []string{"a", "b", "c", "d", "e", "f", "g", "h", "i"}, false},
+		{guestMeeting, []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"}, true},
+		{guestMeeting, []string{"t01", "t02", "t03", "t04", "t05", "t06", "t07", "t08", "t09", "t10", "t11", "t12", "t13", "t14", "t15", "t16", "t17", "t18", "t19", "t20", "t21", "t22", "t23", "t24"}, true},
+		{guestMeeting, []string{"t01", "t02", "t03", "t04", "t05", "t06", "t07", "t08", "t09", "t10", "t11", "t12", "t13", "t14", "t15", "t16", "t17", "t18", "t19", "t20", "t21", "t22", "t23", "t24", "t25"}, false},
 	} {
-		if err := checkGuestTools(c.tools); (err == nil) != c.ok {
-			t.Errorf("%q: err %v, want ok %v", c.tools, err, c.ok)
+		if err := checkGuestToolsForKind(c.kind, c.tools); (err == nil) != c.ok {
+			t.Errorf("kind=%q %q: err %v, want ok %v", c.kind, c.tools, err, c.ok)
 		}
 	}
 }
@@ -297,7 +302,7 @@ func TestGuestRelayTellsTheHub(t *testing.T) {
 // --settings, which excludes the CLAUDE.md files of every directory above it and turns auto-memory off. A start under
 // an id the node already has is that conversation: nothing is sent again.
 func TestMeetingRoomStartsUnderItsID(t *testing.T) {
-	fakeClaudeHome(t, "for a in \"$@\"; do printf ' [%s]' \"$a\"; done > \"$HOME/args-$$\"\nread line\necho '{\"type\":\"system\",\"subtype\":\"init\"}'\nsleep 30\n")
+	fakeClaudeHomeBash(t, fakeClaudeSignedIn+"for a in \"$@\"; do printf ' [%s]' \"$a\"; done > \"$HOME/args-$$\"\nread line\necho '{\"type\":\"system\",\"subtype\":\"init\"}'\nsleep 30\n")
 	n := codexTestNode(t)
 	n.dir = filepath.Join(os.Getenv("HOME"), ".persona")
 	if err := os.MkdirAll(n.dir, 0o700); err != nil {
@@ -323,7 +328,8 @@ func TestMeetingRoomStartsUnderItsID(t *testing.T) {
 
 	room := "7d4a3c1e-1111-4222-8333-444455556666"
 	tools := []string{"meeting_lines", "meeting_earlier"}
-	ctx := withNewID(withGuestKind(context.Background(), tools, guestMeeting), room)
+	webOn := true
+	ctx := withNewID(withGuestSpec(context.Background(), tools, guestMeeting, &webOn), room)
 	id, err := n.assistantSend(ctx, "", cwd, "claude", "the meeting's header", nil, "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -332,7 +338,7 @@ func TestMeetingRoomStartsUnderItsID(t *testing.T) {
 	if id != room {
 		t.Fatalf("started as %s, want %s", id, room)
 	}
-	if st, _ := n.state.get(id); !slices.Equal(st.Guest, tools) || st.GuestKind != guestMeeting || st.Cwd != cwd {
+	if st, _ := n.state.get(id); !slices.Equal(st.Guest, tools) || st.GuestKind != guestMeeting || st.Cwd != cwd || st.GuestWebRead == nil || !*st.GuestWebRead {
 		t.Fatalf("state = %+v", st)
 	}
 	// It signs in as the assistant's conversations did: never a new private profile, a config directory with no login.
@@ -343,11 +349,72 @@ func TestMeetingRoomStartsUnderItsID(t *testing.T) {
 		t.Fatal("the node does not know the room it started")
 	}
 	line := startedArgs(t, "["+id+"]")
-	for _, want := range []string{"[--tools] []", "[--strict-mcp-config]", "[--setting-sources] [project]", "[--session-id] [" + room + "]",
-		"[--allowedTools] [" + strings.Join(compat.MCPToolNames(canonicalGuestTools(tools)), ",") + "]"} {
+	wantAllowed := append(compat.MCPToolNames(canonicalGuestTools(tools)), "WebSearch", "WebFetch")
+	for _, want := range []string{"[--tools] [WebSearch,WebFetch]", "[--strict-mcp-config]", "[--setting-sources] [project]", "[--session-id] [" + room + "]",
+		"[--allowedTools] [" + strings.Join(wantAllowed, ",") + "]"} {
 		if !strings.Contains(line, want) {
 			t.Fatalf("the room's process has no %s: %s", want, line)
 		}
+	}
+	for _, forbidden := range []string{"Bash", "Read", "Write", "Edit", "Skill"} {
+		if strings.Contains(line, forbidden) {
+			t.Fatalf("the room's process exposed forbidden builtin %s: %s", forbidden, line)
+		}
+	}
+	// When web_read is false or omitted, meeting rooms get WebSearch only (never WebFetch).
+	roomNoWeb := "7d4a3c1e-1111-4222-8333-444455557777"
+	webOff := false
+	ctxNoWeb := withNewID(withGuestSpec(context.Background(), tools, guestMeeting, &webOff), roomNoWeb)
+	idNoWeb, err := n.assistantSend(ctxNoWeb, "", cwd, "claude", "the meeting's header", nil, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { n.stopAssistant(idNoWeb) })
+	lineNoWeb := startedArgs(t, "["+idNoWeb+"]")
+	wantSearchAllowed := append(compat.MCPToolNames(canonicalGuestTools(tools)), "WebSearch")
+	if !strings.Contains(lineNoWeb, "[--tools] [WebSearch]") || !strings.Contains(lineNoWeb, "[--allowedTools] ["+strings.Join(wantSearchAllowed, ",")+"]") || strings.Contains(lineNoWeb, "WebFetch") {
+		t.Fatalf("meeting room with web_read=false expected WebSearch only (no WebFetch): %s", lineNoWeb)
+	}
+	// When web_read is omitted (nil, default), meeting rooms also get WebSearch only and never WebFetch.
+	roomDefaultWeb := "7d4a3c1e-1111-4222-8333-444455559999"
+	if _, err := nodeCall(t, n, "assistant.send", map[string]any{
+		"cwd": cwd, "text": "start with default web setting", "launcher": "claude", "new_session_id": roomDefaultWeb,
+		"guest": map[string]any{"tools": tools, "kind": guestMeeting},
+	}); err != nil {
+		t.Fatalf("assistant.send with omitted web_read failed: %v", err)
+	}
+	t.Cleanup(func() { n.stopAssistant(roomDefaultWeb) })
+	lineDefaultWeb := startedArgs(t, "["+roomDefaultWeb+"]")
+	if !strings.Contains(lineDefaultWeb, "[--tools] [WebSearch]") || strings.Contains(lineDefaultWeb, "WebFetch") {
+		t.Fatalf("meeting room with omitted web_read exposed WebFetch or dropped WebSearch: %s", lineDefaultWeb)
+	}
+	// Ordinary extension guests never receive web built-ins even if web_read=true is passed.
+	if flags := n.guestMCPAndTools("ext-guest", "", tools, meetingWebReadAllowed("", &webOn), false); slices.Contains(flags, "WebSearch") || slices.Contains(flags, "WebSearch,WebFetch") {
+		t.Fatalf("ordinary guest received web built-ins: %v", flags)
+	}
+	// RPC assistant.send accepts up to maxMeetingGuestTools (24) for meeting rooms, while ordinary guests stay capped at 8.
+	twelveTools := []string{
+		"meeting_lines", "meeting_earlier", "meeting_photo_note", "meeting_topics_set", "meeting_highlights_set",
+		"meeting_artifacts", "meeting_read_doc", "kb_search", "kb_list", "kb_get",
+		"phone_calendar_events", "phone_calendar_create_event",
+	}
+	room12 := "7d4a3c1e-1111-4222-8333-444455558888"
+	if _, err := nodeCall(t, n, "assistant.send", map[string]any{
+		"cwd": cwd, "text": "start with 12 tools", "launcher": "claude", "new_session_id": room12,
+		"guest": map[string]any{"tools": twelveTools, "kind": guestMeeting, "web_read": false},
+	}); err != nil {
+		t.Fatalf("assistant.send with 12 meeting tools failed: %v", err)
+	}
+	t.Cleanup(func() { n.stopAssistant(room12) })
+	line12 := startedArgs(t, "["+room12+"]")
+	if !strings.Contains(line12, "[--tools] [WebSearch]") || strings.Contains(line12, "WebFetch") {
+		t.Fatalf("12-tool room with web_read=false expected WebSearch only (no WebFetch): %s", line12)
+	}
+	if _, err := nodeCall(t, n, "assistant.send", map[string]any{
+		"cwd": t.TempDir(), "text": "ext guest", "launcher": "claude",
+		"guest": map[string]any{"tools": twelveTools},
+	}); err == nil {
+		t.Fatal("ordinary guest with 12 tools must be refused")
 	}
 	assertGuestSettings(t, line, "assistant-room-"+room+".json", cwd)
 	if guestSettingArgs()[0] != "--setting-sources" {
@@ -777,5 +844,229 @@ func TestNewSessionIDFirstMessageID(t *testing.T) {
 	out, err = n.handle(context.Background(), "assistant.send", params)
 	if err != nil || out.(map[string]any)["existed"] != true {
 		t.Fatalf("asked again: %v %v", out, err)
+	}
+}
+
+// Regression test for local Claude Code enforcement gates with a 12-tool meeting room (above the 8-tool ordinary
+// guest limit, within maxMeetingGuestTools=24): local spawn (spawnAssistantWith / spawnClaudeWith), MCP list & call
+// hooks (hooks.go), mode/effort updates (modes.go), and cold compaction (assistant_compact.go) must honor the meeting
+// room kind while continuing to fail closed for ordinary guests carrying >8 tools.
+func TestMeetingRoomTwelveToolsLocalGates(t *testing.T) {
+	fakeClaudeHomeBash(t, fakeClaudeSignedIn+"for a in \"$@\"; do printf ' [%s]' \"$a\"; done > \"$HOME/args-$$\"\nread line\necho '{\"type\":\"system\",\"subtype\":\"init\"}'\nsleep 30\n")
+	n := codexTestNode(t)
+	n.dir = filepath.Join(os.Getenv("HOME"), ".persona")
+	if err := os.MkdirAll(n.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fh := withFakeHub(t, n)
+
+	rec := "1a2b3c4d-5e6f-4789-8abc-def012345678"
+	out, err := n.assistantGuestPrepare(json.RawMessage(`{"dir":".persona/guest-meeting/` + rec + `","claude_md":"# room","kind":"meeting"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prep := out.(map[string]any)
+	cwd, _ := prep["cwd"].(string)
+	if prep["max_tools"] != maxMeetingGuestTools || prep["web_read"] != true {
+		t.Fatalf("prepare = %v, want max_tools=%d web_read=true", prep, maxMeetingGuestTools)
+	}
+
+	twelveTools := []string{
+		"meeting_lines", "meeting_earlier", "meeting_photo_note", "meeting_topics_set", "meeting_highlights_set",
+		"meeting_artifacts", "meeting_read_doc", "kb_search", "kb_list", "kb_get",
+		"phone_calendar_events", "phone_calendar_create_event",
+	}
+	hubTools := make([]proto.Tool, 0, len(twelveTools)+1)
+	for _, name := range twelveTools {
+		hubTools = append(hubTools, proto.Tool{Name: name})
+	}
+	hubTools = append(hubTools, proto.Tool{Name: "mail_list"})
+	fh.mu.Lock()
+	fh.mcpTools = hubTools
+	fh.mu.Unlock()
+
+	// 1. Local spawn gates (spawnAssistantWith + spawnClaudeWith): 12-tool meeting room starts cleanly.
+	roomID := "8d4a3c1e-1111-4222-8333-444455558888"
+	if _, err := nodeCall(t, n, "assistant.send", map[string]any{
+		"cwd": cwd, "text": "start 12-tool room", "launcher": "claude", "new_session_id": roomID,
+		"guest": map[string]any{"tools": twelveTools, "kind": guestMeeting},
+	}); err != nil {
+		t.Fatalf("12-tool meeting room spawn failed: %v", err)
+	}
+	t.Cleanup(func() { n.stopAssistant(roomID) })
+	args := startedArgs(t, "["+roomID+"]")
+	wantAllowed := append(compat.MCPToolNames(canonicalGuestTools(twelveTools)), "WebSearch")
+	if !strings.Contains(args, "[--tools] [WebSearch]") || strings.Contains(args, "WebFetch") ||
+		!strings.Contains(args, "[--allowedTools] ["+strings.Join(wantAllowed, ",")+"]") {
+		t.Fatalf("12-tool room args unexpected: %s", args)
+	}
+
+	// Ordinary guest with 12 tools in persisted state must still be refused by spawnAssistantWith and spawnClaudeWith.
+	badGuestID := "9d4a3c1e-1111-4222-8333-444455559999"
+	badGuestDir := filepath.Join(n.dir, "guest")
+	if err := os.MkdirAll(badGuestDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	n.state.put(badGuestID, sessionState{Launcher: "claude", Cwd: badGuestDir, Guest: twelveTools})
+	if _, err := n.spawnAssistant(badGuestID, badGuestDir, "claude", true, false); !errors.Is(err, errGuestAgent) {
+		t.Fatalf("spawnAssistant accepted 12-tool ordinary guest: %v", err)
+	}
+	if _, err := n.spawnClaude(badGuestID, badGuestDir, "claude", true, false); !errors.Is(err, errGuestAgent) {
+		t.Fatalf("spawnClaude accepted 12-tool ordinary guest: %v", err)
+	}
+
+	// 2. MCP hooks (hooks.go: mcp.tools list + post-discovery filter, and mcp.call).
+	// Stop the spawned fake claude child and attach the test process's PID as the live assistant proc
+	// so n.mcpSession verifies assistant=true by unix peer PID lineage.
+	n.stopAssistant(roomID)
+	n.mu.Lock()
+	n.procs[roomID] = &assistantProc{id: roomID, cmd: &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}, exited: make(chan struct{})}
+	n.mu.Unlock()
+	t.Cleanup(func() {
+		n.mu.Lock()
+		delete(n.procs, roomID)
+		delete(n.procs, badGuestID)
+		n.mu.Unlock()
+	})
+	sockDir, err := os.MkdirTemp("/tmp", "pmtg12-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockPath := filepath.Join(sockDir, "n.sock")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvDone := make(chan struct{})
+	t.Cleanup(func() {
+		_ = ln.Close()
+		<-srvDone
+	})
+	go func() {
+		defer close(srvDone)
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go n.serveSock(context.Background(), conn)
+		}
+	}()
+	relay := func(req map[string]any) map[string]any {
+		t.Helper()
+		conn, err := net.Dial("unix", sockPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		line, _ := json.Marshal(req)
+		if _, err := conn.Write(append(line, '\n')); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := bufio.NewReader(conn).ReadBytes('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		var resp map[string]any
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			t.Fatalf("unmarshal sock reply %q: %v", raw, err)
+		}
+		return resp
+	}
+
+	listResp := relay(map[string]any{"kind": "mcp.tools", "assistant": true, "session_id": roomID})
+	rawTools, _ := listResp["tools"].([]any)
+	if len(rawTools) != len(twelveTools) {
+		t.Fatalf("mcp.tools for 12-tool room returned %d tools (%v), want %d", len(rawTools), rawTools, len(twelveTools))
+	}
+	for _, item := range rawTools {
+		m, _ := item.(map[string]any)
+		if name, _ := m["name"].(string); name == "mail_list" {
+			t.Fatalf("mcp.tools leaked owner-only tool mail_list to 12-tool meeting room")
+		}
+	}
+
+	callOK := relay(map[string]any{"kind": "mcp.call", "assistant": true, "session_id": roomID, "name": "phone_calendar_events"})
+	if isErr, _ := callOK["is_error"].(bool); isErr {
+		t.Fatalf("mcp.call for allowed meeting tool failed: %v", callOK)
+	}
+	callDenied := relay(map[string]any{"kind": "mcp.call", "assistant": true, "session_id": roomID, "name": "mail_list"})
+	if isErr, _ := callDenied["is_error"].(bool); !isErr {
+		t.Fatalf("mcp.call for owner-only tool must be denied: %v", callDenied)
+	}
+
+	fh.mu.Lock()
+	relayedBeforeBad := len(fh.mcp)
+	fh.mu.Unlock()
+	if relayedBeforeBad != 2 {
+		t.Fatalf("expected 2 relayed MCP requests for meeting room (list + allowed call), got %d", relayedBeforeBad)
+	}
+
+	// Ordinary guest with 12 tools (even with verified assistant PID lineage) must be denied at both mcp.tools
+	// and mcp.call by checkGuestToolsForKind without relaying to hub.
+	n.mu.Lock()
+	delete(n.procs, roomID)
+	n.procs[badGuestID] = &assistantProc{id: badGuestID, cmd: &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}, exited: make(chan struct{})}
+	n.mu.Unlock()
+	badList := relay(map[string]any{"kind": "mcp.tools", "assistant": true, "session_id": badGuestID})
+	if badTools, _ := badList["tools"].([]any); len(badTools) != 0 {
+		t.Fatalf("mcp.tools for 12-tool ordinary guest returned %v, want empty", badTools)
+	}
+	badCall := relay(map[string]any{"kind": "mcp.call", "assistant": true, "session_id": badGuestID, "name": "meeting_lines"})
+	if isErr, _ := badCall["is_error"].(bool); !isErr {
+		t.Fatalf("mcp.call for 12-tool ordinary guest must be denied: %v", badCall)
+	}
+	fh.mu.Lock()
+	relayedAfterBad := len(fh.mcp)
+	fh.mu.Unlock()
+	if relayedAfterBad != relayedBeforeBad {
+		t.Fatalf("12-tool ordinary guest relayed %d requests to hub, want 0", relayedAfterBad-relayedBeforeBad)
+	}
+	n.mu.Lock()
+	delete(n.procs, badGuestID)
+	n.mu.Unlock()
+
+	// 3. Mode / effort gate (modes.go: updateModes).
+	if err := n.setModes(context.Background(), roomID, "", "low"); err != nil {
+		t.Fatalf("setModes(effort=low) on 12-tool meeting room failed: %v", err)
+	}
+	if st, _ := n.state.get(roomID); st.AppEffort != "low" {
+		t.Fatalf("12-tool meeting room effort = %q, want low", st.AppEffort)
+	}
+	if err := n.setModes(context.Background(), roomID, proto.ModeBypass, ""); err == nil {
+		t.Fatal("setModes allowed bypassPermissions on 12-tool meeting room")
+	}
+	if err := n.setModes(context.Background(), badGuestID, "", "low"); !errors.Is(err, errGuestAgent) {
+		t.Fatalf("setModes on 12-tool ordinary guest: %v, want errGuestAgent", err)
+	}
+
+	// 4. Cold compaction gate (assistant_compact.go: assistantCompact).
+	roomTranscript := filepath.Join(cwd, roomID+".jsonl")
+	if err := os.WriteFile(roomTranscript, []byte(`{"type":"user","message":{"role":"user","content":"previous turn"}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	n.setPath(roomID, roomTranscript)
+	if err := n.assistantCompact(context.Background(), roomID, false); err != nil {
+		t.Fatalf("cold assistantCompact on 12-tool meeting room failed: %v", err)
+	}
+	n.mu.Lock()
+	compactedProc := n.procs[roomID]
+	n.mu.Unlock()
+	if compactedProc == nil {
+		t.Fatal("cold assistantCompact did not start Claude for 12-tool meeting room")
+	}
+	if st, _ := n.state.get(roomID); st.Compaction == nil || st.Compaction.State != proto.CompactionRunning {
+		t.Fatalf("cold assistantCompact state = %+v, want running", st.Compaction)
+	}
+	n.stopAssistant(roomID)
+
+	badTranscript := filepath.Join(badGuestDir, badGuestID+".jsonl")
+	if err := os.WriteFile(badTranscript, []byte(`{"type":"user","message":{"role":"user","content":"previous turn"}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	n.setPath(badGuestID, badTranscript)
+	if err := n.assistantCompact(context.Background(), badGuestID, false); !errors.Is(err, errGuestAgent) {
+		t.Fatalf("cold assistantCompact on 12-tool ordinary guest: %v, want errGuestAgent", err)
 	}
 }

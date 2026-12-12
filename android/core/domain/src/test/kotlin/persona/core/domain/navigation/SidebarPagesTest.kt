@@ -17,6 +17,20 @@ class SidebarPagesTest {
         val group: SidebarPageGroup? = null,
     )
 
+    @Test fun omissionsMaskOnlyDrawerEntriesWithoutChangingPlacementOrAvailablePages() {
+        val work = SidebarPageGroup("work", "Work")
+        val pages = listOf(Page("home"), Page("inbox"), Page("todos"), Page("kb"), Page("p:ext/a", work), Page("settings"))
+        val prefs = SidebarPrefs(shown = listOf("inbox"), hidden = listOf("todos", "kb", "settings"), assign = mapOf("inbox" to "work"))
+        val omitted = listOf("home", "inbox", "extension:ext/a", "kb", "settings")
+        val drawer = arrangeSidebarSections(pages, prefs, { it.key }, { it.group }, sidebarOmitted = omitted)
+        assertTrue(drawer.sections.all { it.pages.isEmpty() })
+        assertEquals(listOf("todos", "settings"), drawer.more.map { it.key })
+        val unmasked = arrangeSidebarSections(pages, prefs, { it.key }, { it.group })
+        assertEquals(listOf("home", "inbox", "p:ext/a"), unmasked.sections.flatMap { it.pages }.map { it.key })
+        assertEquals(listOf("todos", "kb", "settings"), unmasked.more.map { it.key })
+        assertEquals(pages.map { it.key }, orderedSidebarPages(pages.map { it.key }, prefs.order))
+    }
+
     @Test fun orderedSidebarPagesInsertsNewPagesBeforeDefaultSuccessorAndKeepsSettingsLast() {
         val defaults = listOf("home", "inbox", "todos", "routines", "p:ext/new", "settings")
         val savedOrder = listOf("todos", "inbox", "settings", "gone-page")

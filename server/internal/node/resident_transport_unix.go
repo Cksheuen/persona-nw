@@ -3,8 +3,10 @@
 package node
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -51,6 +53,8 @@ type preparedSocket struct {
 
 type ResidentFiles struct {
 	listener, lock *os.File
+	attachPath     string
+	attachBinding  *socketBinding
 	owner          *socketOwner
 	withIdentity   bool
 	sockets        [2]preparedSocket
@@ -116,6 +120,8 @@ func (o *socketOwner) adoptSocket(path string, f *os.File, identity string) erro
 	return nil
 }
 
+// The three-field ticket cannot identify the socket at the attach path.
+// Probe the path before recording its directory entry as the inherited binding.
 func inheritedResidentTransport(config LocalConfig) (*ResidentTransport, bool, error) {
 	path := config.AttachPath
 	ticket := os.Getenv(residentHandoverEnv)
@@ -171,10 +177,50 @@ func inheritedResidentTransport(config LocalConfig) (*ResidentTransport, bool, e
 		_ = lock.Close()
 		return invalid()
 	}
+	conn, probeErr := net.DialTimeout("unix", path, socketProbeWait)
+	if probeErr == nil {
+		_ = conn.Close()
+	}
+	refused := connectionRefused(probeErr)
+	if refused {
+		binding = nil
+	}
 	t := newResidentTransport(config, lock)
-	t.sockets.installLocked(&socketBinding{path: path, ln: ul, boundFileInfo: binding})
-	t.inheritedSockets(sockets, listenerFD, lockFD)
+	o := t.sockets
+	if err := o.write(context.Background(), socketLockWait, func() error {
+		o.installLocked(&socketBinding{path: path, ln: ul, boundFileInfo: binding})
+		t.inheritedSockets(sockets, listenerFD, lockFD)
+		if refused {
+			if _, err := o.repairAttachLocked(path, "after handover"); err != nil {
+				// Keep the inherited listener while the watchdog retries the path.
+				fmt.Fprintf(os.Stderr, "node: %v\n", err)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Close()
+		return nil, true, err
+	}
 	return t, true, nil
+}
+
+func (o *socketOwner) repairAttachLocked(path, stage string) (*socketBinding, error) {
+	attachEndpoint := o.endpoints[path]
+	attachBinding := attachEndpoint.binding
+	if attachBinding != nil && attachBinding.matchesPath() {
+		return attachBinding, nil
+	}
+	repairCtx, cancel := context.WithTimeout(context.Background(), socketLockWait)
+	reason, err := o.listenReasonLocked(repairCtx, path, false, nil)
+	cancel()
+	if err != nil {
+		return nil, fmt.Errorf("repair attach socket %s %s: %w", path, stage, err)
+	}
+	if reason != "" {
+		o.logfLocked("socket %s %s, re-creating", path, reason)
+		o.logfLocked("listening on %s", path)
+	}
+	return attachEndpoint.binding, nil
 }
 
 // PrepareExec duplicates the attach listener and run lock, and each requested
@@ -184,7 +230,11 @@ func (t *ResidentTransport) PrepareExec(check nodeupdate.Check) (*ResidentFiles,
 	o := t.sockets
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	listener, err := o.endpoints[t.config.AttachPath].binding.ln.File()
+	attachBinding, err := o.repairAttachLocked(t.config.AttachPath, "before exec")
+	if err != nil {
+		return nil, err
+	}
+	listener, err := attachBinding.ln.File()
 	if err != nil {
 		return nil, err
 	}
@@ -193,7 +243,14 @@ func (t *ResidentTransport) PrepareExec(check nodeupdate.Check) (*ResidentFiles,
 		_ = listener.Close()
 		return nil, err
 	}
-	files := &ResidentFiles{listener: listener, lock: os.NewFile(uintptr(fd), "resident-lock"), owner: o, withIdentity: check.SocketHandoverIdentity}
+	files := &ResidentFiles{
+		listener:      listener,
+		lock:          os.NewFile(uintptr(fd), "resident-lock"),
+		attachPath:    t.config.AttachPath,
+		attachBinding: attachBinding,
+		owner:         o,
+		withIdentity:  check.SocketHandoverIdentity,
+	}
 	if check.SocketHandover {
 		for i, path := range t.config.handedPaths() {
 			b := o.endpoints[path].binding
@@ -264,11 +321,24 @@ func (o *socketOwner) quiesce() func() {
 func (f *ResidentFiles) Exec(path string, args, env []string) error {
 	f.owner.mu.Lock()
 	defer f.owner.mu.Unlock()
+	attachBinding, err := f.owner.repairAttachLocked(f.attachPath, "at exec")
+	if err != nil {
+		return err
+	}
+	attachFile := f.listener
+	if attachBinding != f.attachBinding {
+		fresh, err := attachBinding.ln.File()
+		if err != nil {
+			return err
+		}
+		defer fresh.Close()
+		attachFile = fresh
+	}
 	// Fd puts every copy in blocking mode. Quiesce first so Darwin's Accept
 	// cannot block past its deadline, and leave the backlog for the new image.
 	release := f.owner.quiesce()
 	defer release()
-	files := [4]*os.File{f.listener, f.lock}
+	files := [4]*os.File{attachFile, f.lock}
 	for i, s := range f.sockets {
 		// The announcement and drain ran after PrepareExec. Drop this slot
 		// if that generation or its directory entry has since changed.

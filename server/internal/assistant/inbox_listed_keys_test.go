@@ -15,10 +15,8 @@ import (
 )
 
 // listedDrops are what listed() leaves out of an item with every exported field set (TestListedKeys), as JSON key
-// paths ("agent.pending", "chain[].turn_at"; a map's one key is "x"), each with why. A path covers the paths under it.
-// The list carries everything else the item encodes. The plan's step S8 moves InboxItem into a package of its own;
-// this test and TestWireSamples are how that move shows the list did not change
-// (docs/plans/plan-inbox-vertical-slice.md, section 3.2).
+// paths ("agent.pending", "chain[].turn_at"; a map's one key is "x"), each with why; a path covers paths under it.
+// Together with TestWireSamples this locks the listed() shape (docs/plans/plan-inbox-vertical-slice.md, section 3.2).
 var listedDrops = map[string]string{
 	// The item's bookkeeping, persisted, not listed (inbox.go: InboxItem).
 	"context":                 "the conversation as text, for triage and Hand to AI; GET /api/v1/inbox/{id} returns it",
@@ -50,6 +48,8 @@ var listedDrops = map[string]string{
 	"reply_instruction":       "#11901: durable owner rewrite provenance, not another client-visible chain entry",
 	"rejected_reply_draft":    "#11901: rejected on-demand exact-text provenance, not a client draft",
 	"rejected_reply_drafts":   "#11901: every rejected on-demand exact text, not client drafts",
+	"handed_drafts":           "#28305: the drafts POST /draft handed the composer, for the sent-as-user ledger",
+	"handed_cards":            "#28985: the tone card each of those drafts was written with, for the sent-as-user ledger",
 	"title_by":                "who wrote the title (inbox_follow.go): kept, not listed",
 	"pre_merge_title":         "kept so that Undo of a merge puts the title back (inbox_merge_title.go)",
 	"pre_merge_title_by":      "kept for Undo of a merge",
@@ -65,6 +65,7 @@ var listedDrops = map[string]string{
 	"suggestion.reply_instruction":         "#11901: binds authorization to the exact instructed generated text",
 	"suggestion.reply_publication_failed":  "#11901: fail-closed unpublished-model-text tombstone, not client content",
 	"suggestion.telemetry_lint_report":     "#28372: the voice gate's raw report for sent_as_user.lint_hits telemetry; clients get lint_report",
+	"suggestion.tone_card":                 "#28985: the tone card the reply was written with, for the sent-as-user ledger",
 	// A send attempt's identity and frozen payload (inbox_suggestion_attempt.go: listedSuggestionAttempts).
 	"suggestion_attempts[].client_id":       "the attempt's send identity",
 	"suggestion_attempts[].target":          "the attempt's frozen target",
@@ -81,12 +82,18 @@ var listedDrops = map[string]string{
 	"agent.sent_of":                "Last when Persona sent a confirmed reply",
 	"agent.lost":                   "conversations found gone",
 	"agent.processing_turn":        "the latest prompt issued to the processing conversation",
+	"agent.tone_card":              "#28985: the tone card its first message carried, which a reply it suggests is written with",
 	"agent.interrupted_by_disable": "whether the off transition interrupted unfinished work, for one recovery pass",
 	"agent.deferred_at":            "when a held wake joined the eligibility queue",
 	"agent.wake_slot":              "the processing conversation's reserved slot",
 	"agent.task_match_of":          "#18841: the item's Last the task judge's match answers, so an older match never routes a newer event",
 	"agent.task_match_high":        "#18841: whether that match was an evidenced high-confidence one that may forward",
 	"agent.recovery_attempts":      "#27422: server-side backoff counter for recovering a dead processing conversation; listed() strips it and no client reads it",
+	"agent.turn_retries":           "#29731: server-side count of automatic retries of an interrupted Looking turn (inboxreconcile.TurnRetryDecision); listed() strips it and no client reads it",
+	"agent.auto_start_of":          "#29074: server-side item Last watermark preventing repeat auto-starts; listed() strips it",
+	"agent.auto_agent_notify":      "#29074: server-side pending auto-start Agent completion notification state; listed() strips it",
+	"agent.spawned_todo_ids":       "server-side tracked prep to-dos spawned by this item's processing conversation; listed() strips it",
+	"agent.debounce_until":         "server-side group chat debounce deadline; listed() strips it",
 	// Deterministic PR/Issue to-do auto-forward bookkeeping (inbox_forward.go: InboxTodoForward).
 	"todo_forward.last": "bookkeeping: the item's Last when deterministic auto-forward last acted",
 	// Each handoff's request bookkeeping (inbox_handling.go: InboxHandoff).
@@ -101,8 +108,7 @@ var listedDrops = map[string]string{
 	"translations.x.model_fingerprint": "which model translated it",
 }
 
-// listedDropsOpenPRs are paths open PRs add to the item and leave out of the list: listed here so those PRs merge
-// without touching this file. Move an entry to listedDrops when its PR lands; drop it when the PR closes.
+// listedDropsOpenPRs are paths open PRs leave out of listed() without touching this file; move to listedDrops on merge.
 var listedDropsOpenPRs = map[string]string{
 	"visibility_content_refs": "#11902: internal visibility provenance for merged and undone content, not client content",
 	"tier_was":                "#4512: what the item had before the user moved it, for Undo",

@@ -111,19 +111,20 @@ private struct SupervisionActivityDetails: View {
 
     @Environment(\.loadFullText) private var loadFullText
     @State private var fullText: String?
-    @State private var tasks: [SupervisionActivity.Task]?
+    @State private var prompt: SupervisionActivity.Prompt?
     @State private var contexts: [ContextRef]?
     @State private var loadError: String?
     @State private var loading = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.m) {
-            if let tasks = fullText == nil ? activity.tasks : tasks {
-                ForEach(tasks.indices, id: \.self) { index in
-                    SupervisionTaskDetails(task: tasks[index], parent: parent)
+            if let prompt = fullText == nil ? activity.prompt : prompt {
+                ForEach(prompt.tasks.indices, id: \.self) { index in
+                    SupervisionTaskDetails(task: prompt.tasks[index], parent: parent)
                 }
+                if prompt.stored { SupervisionStoredNote(prompt: prompt) }
             } else {
-                SupervisionDetailMarkdown(text: fullText ?? activity.rawText)
+                SupervisionWordsView(words: SupervisionActivity.words(fullText ?? activity.rawText))
             }
             if let origin = activity.sourceConversation, origin != parent.sessionID,
                let url = SupervisionTaskDetails.conversationURL(origin) {
@@ -153,16 +154,61 @@ private struct SupervisionActivityDetails: View {
         do {
             let raw = try await loadFullText(activity.item.id)
             let (context, parsed) = await Task.detached {
-                (ContextRef.parse(raw), SupervisionActivity.parse(raw))
+                (ContextRef.parse(raw), SupervisionActivity.read(raw))
             }.value
             guard !Task.isCancelled else { return }
-            tasks = parsed
+            prompt = parsed
             contexts = context.refs
             fullText = context.rest
         } catch {
             guard !Task.isCancelled else { return }
             loadError = error.shown ?? String(localized: "Can't reach the hub")
         }
+    }
+}
+
+/// Only a stored digest's start reached the conversation; the whole of it is kept on the Persona server.
+private struct SupervisionStoredNote: View {
+    let prompt: SupervisionActivity.Prompt
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+            if prompt.count > prompt.tasks.count {
+                Text("\(prompt.count - prompt.tasks.count) more tasks aren't listed. [Supervision Activity]")
+            }
+            if prompt.tasks.contains(where: { $0.url != nil || $0.id != nil }) {
+                Text("Only the start of this long supervision message is shown here. The full message is kept on the Persona server; tap a task's name to open it and see its latest progress. [Supervision Activity]")
+            } else {
+                Text("Only the start of this long supervision message is shown here. The full message is kept on the Persona server. [Supervision Activity]")
+            }
+        }
+        .font(Theme.Font.caption)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityIdentifier("supervision-stored-note")
+    }
+}
+
+/// A supervision digest no reader understands, as words: its title once, its text with short links, and never a
+/// context block, marker or stored summary's JSON (`SupervisionActivity.words`).
+struct SupervisionWordsView: View {
+    let words: SupervisionActivity.Words
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s) {
+            if let title = words.title {
+                Text(verbatim: title).font(Theme.Font.secondaryStrong).fixedSize(horizontal: false, vertical: true)
+            }
+            if !words.text.isEmpty { SupervisionDetailMarkdown(text: SupervisionActivity.shortLinks(words.text)) }
+            if words.stored {
+                Text("Only the start of this long supervision message is shown here. The full message is kept on the Persona server. [Supervision Activity]")
+                    .font(Theme.Font.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityIdentifier("supervision-words")
     }
 }
 

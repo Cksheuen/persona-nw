@@ -2,6 +2,7 @@ package recordingwire
 
 import (
 	"errors"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -59,6 +60,7 @@ const (
 	MaxArtifactURL        = 2048
 	MaxArtifactContent    = 16000 // runes kept on disk in artifacts.json
 	MinutesArtifactRunes  = 3000  // runes of extracted document text passed to the minutes model per artifact
+	RoomArtifactRunes     = 6000  // runes of extracted document text delivered inline to the live meeting room
 	MaxArtifactCaption    = 1000
 	MaxArtifactNote       = 1000
 	MaxArtifactReason     = 300
@@ -74,6 +76,13 @@ var (
 	// ErrBadArtifact wraps what is wrong with an artifact to store.
 	ErrBadArtifact = errors.New("invalid artifact")
 )
+
+// RoomWorkTool describes one extra non-meeting work tool permitted for a live meeting room.
+type RoomWorkTool struct {
+	Name   string
+	Write  bool // state-changing tool dropped first when a node advertises fewer tool slots
+	Legacy bool // kept on older nodes still capped at 8 tools
+}
 
 // Artifact is one shared meeting material as the apps read it (GET /api/v1/recordings/{id}/artifacts).
 // Cited follows the current minutes; when HasImage is true, GET /api/v1/recordings/{id}/artifacts/{n}
@@ -100,6 +109,7 @@ type Artifact struct {
 	Height           int             `json:"height,omitempty"`
 	Cited            bool            `json:"cited"`
 	AddedAt          time.Time       `json:"added_at"`
+	OwnerShared      bool            `json:"-"` // true when shared by the owner's identity (chat link owner-token fallback gate)
 }
 
 // ArtifactUpsert is a shared meeting artifact to create or update (deduplicated by ID, ShareID, or canonical URL).
@@ -124,6 +134,8 @@ type ArtifactUpsert struct {
 	Mime             string
 	Width            int
 	Height           int
+	UsedOwnerToken   bool
+	OwnerShared      bool
 }
 
 // ArtifactText is a listed artifact's words and metadata as the minutes model and artifacts.md read it:
@@ -179,6 +191,39 @@ type StoredArtifact struct {
 	Width            int                 `json:"width,omitempty"`
 	Height           int                 `json:"height,omitempty"`
 	AddedAt          time.Time           `json:"added_at"`
+	Version          int                 `json:"version,omitempty"`            // incremented on creation and material updates
+	RoomQueued       bool                `json:"room_queued,omitempty"`        // queued for delivery to the live meeting room
+	RoomSentVersion  int                 `json:"room_sent_version,omitempty"`  // latest Version delivered to the live meeting room
+	LastRoomQueuedAt time.Time           `json:"last_room_queued_at,omitzero"` // latest wall time this artifact was delivered/queued for the room
+	RoomNotBefore    time.Time           `json:"room_not_before,omitzero"`     // earliest wall time a coalesced update may be delivered to the room
+	OwnerShared      bool                `json:"owner_shared,omitempty"`       // true when posted by the owner's identity
+}
+
+// CanonicalArtifactURL normalizes scheme, host, fragment, and trailing slash for matching captured artifact URLs.
+func CanonicalArtifactURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return strings.TrimSpace(raw)
+	}
+	u.Scheme = strings.ToLower(u.Scheme)
+	u.Host = strings.ToLower(u.Host)
+	u.Fragment = ""
+	u.Path = strings.TrimRight(u.Path, "/")
+	return u.String()
+}
+
+// SameArtifactURL reports whether two non-empty artifact URLs normalize to the same canonical URL.
+func SameArtifactURL(a, b string) bool {
+	ca, cb := CanonicalArtifactURL(a), CanonicalArtifactURL(b)
+	return ca != "" && ca == cb
+}
+
+// RoomArtifact is a shared meeting artifact queued for delivery into the live meeting room conversation.
+type RoomArtifact struct {
+	Artifact
+	Version   int
+	Updated   bool      // true when an earlier version of this artifact was already delivered to the room
+	NotBefore time.Time // zero when immediately eligible; otherwise earliest wall time to deliver
 }
 
 // Artifact returns a as the apps read it, with Cited reflecting the current minutes.
@@ -205,6 +250,7 @@ func (a StoredArtifact) Artifact(cited map[int]bool) Artifact {
 		Height:           a.Height,
 		Cited:            cited[a.N],
 		AddedAt:          a.AddedAt,
+		OwnerShared:      a.OwnerShared,
 	}
 }
 

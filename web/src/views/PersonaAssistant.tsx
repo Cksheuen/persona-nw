@@ -28,8 +28,7 @@ import { Icon } from "../ui/icons";
 import { warmMarkdown } from "../ui/MarkdownOnDemand";
 import { whenIdle } from "../ui/stream/idle";
 import { ChatView, Header } from "./chat/ChatView";
-import { MainRotationNotice } from "./assistant/MainRotationNotice";
-import { MainRuntimeSlot } from "./assistant/MainRuntimeSlot";
+import { MainRotationSlot, MainRuntimeSlot } from "./assistant/MainRuntimeSlot";
 import { UserBubble } from "./chat/SegmentView";
 import { Composer, type Outgoing } from "./chat/Composer";
 import { collaborationRolesEnabled } from "./chat/chat-context";
@@ -297,7 +296,7 @@ function Starter({ main, cleared, onToggleSidebar }: { main?: boolean; cleared?:
   const manager = useShownManager();
   const selectedLauncher = usePickedLauncher(NEW_CONVERSATION);
   const collaborationRoles = collaborationRolesEnabled(assistant, manager);
-  const mention = useMemo<MentionSource>(() => ({ self: "persona-new", files: () => [], workspaces: true, repositories: manager, roles: collaborationRoles ? manager || true : undefined,
+  const mention = useMemo<MentionSource>(() => ({ self: "persona-new", files: () => [], workspaces: true, directions: manager || true, repositories: manager, roles: collaborationRoles ? manager || true : undefined,
     skills: { manager, launcher: selectedLauncher, environment: assistant?.launcher ?? "" },
   }), [manager, selectedLauncher, assistant?.launcher, collaborationRoles]);
   const persona = usePersona();
@@ -451,7 +450,7 @@ function Starter({ main, cleared, onToggleSidebar }: { main?: boolean; cleared?:
           actions={main ? <StartSessionButton compact /> : undefined}
         />
       ) : (
-      <header className="flex h-14 shrink-0 items-center gap-2 px-3 sm:px-4">
+      <header className="flex h-14 shrink-0 items-center gap-2 px-3 sm:px-4" data-chat-header>
         {/* a phone's assistant page: "Assistant | Agents" between the same side slots as ChatView's and the Agents page's */}
         {main ? (
           <ShellHeaderSlots page="assistant" onToggleSidebar={onToggleSidebar} end={<><StartSessionButton compact /><IconButton icon="info" label={t("personaassistant.profile")} onClick={() => navigate({ name: "profile" })} /></>} />
@@ -466,7 +465,7 @@ function Starter({ main, cleared, onToggleSidebar }: { main?: boolean; cleared?:
       </header>
       )}
       {main ? <MainRuntimeSlot starting={Boolean(main && sending)} /> : <NewChatStatus />}
-      {main && <MainRotationNotice manager={manager} />}
+      {main && <MainRotationSlot manager={manager} />}
       <div className={docked ? "flex min-h-0 flex-1 flex-col" : "flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-5 pb-[10vh]"}>
         <div className={docked ? "contents" : "w-full max-w-[640px]"} style={docked ? undefined : { animation: `fade-up 450ms ${EASE} backwards` }}>
           {sending ? (

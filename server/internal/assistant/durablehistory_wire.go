@@ -74,19 +74,9 @@ var (
 func (s *Service) historyCall(ctx context.Context, machine, method string, raw json.RawMessage) (json.RawMessage, bool, error) {
 	return s.durableHistory().Answer(ctx, machine, method, raw)
 }
-func (s *Service) historyGeneration(ctx context.Context, machine, sid string, through int) (string, error) {
-	return s.durableHistory().Generation(ctx, machine, sid, through)
-}
-func (s *Service) historyHandoff(ctx context.Context, st conversationHistoryStore, h *db.ConversationHistory, allowPartial, skipBackground bool) (json.RawMessage, bool) {
-	return s.durableHistory().Handoff(ctx, st, h, allowPartial, skipBackground)
-}
 func (s *Service) historyKnown(ctx context.Context, machine, sid string) bool {
 	return s.durableHistory().Known(ctx, machine, sid)
 }
-func (s *Service) historyRemember(ctx context.Context, st conversationHistoryStore, machine, sid string, previous *db.ConversationHistory, p historyParams, page historyPage, revision int64) error {
-	return s.durableHistory().Remember(ctx, st, machine, sid, previous, p, page, revision)
-}
-func (s *Service) historyRoutes() { s.durableHistory().Routes() }
 func (s *Service) historySharedRead(ctx context.Context, machine string, params map[string]any) (historyPage, error) {
 	return s.durableHistory().SharedRead(ctx, machine, params)
 }
@@ -100,13 +90,14 @@ func (s *Service) historySweep(ctx context.Context, st conversationHistoryStore)
 	s.durableHistory().Sweep(ctx, st)
 }
 func (s *Service) historySync(ctx context.Context, st conversationHistoryStore, machine string, c proto.Session) error {
-	return s.durableHistory().Sync(ctx, st, machine, c)
+	if err := s.durableHistory().Sync(ctx, st, machine, c); err != nil {
+		return err
+	}
+	s.adoptSyncedSpaceConversation(ctx, st, machine, c)
+	return nil
 }
 func (s *Service) historyWake()                       { s.durableHistory().Wake() }
 func (s *Service) historyChanged(machine, sid string) { s.durableHistory().MarkChanged(machine, sid) }
-func (s *Service) retainArchivedHistory(ctx context.Context, st conversationHistoryStore, h *db.ConversationHistory, generation string) error {
-	return s.durableHistory().RetainArchived(ctx, st, h, generation)
-}
 
 // The read marks durable history shares with the logical layer (histguard): a synchronization read of the source, a
 // call routed to one physical source of a logical conversation, a sweep that keeps only logical conversations' sources.
@@ -136,7 +127,6 @@ func withHistoryPageMeta(ctx context.Context, meta *historyPageMeta) context.Con
 		}
 	})
 }
-
 func (s *Service) historySession(ctx context.Context, machine, sid string) (proto.Session, bool) {
 	if s.devs != nil {
 		if c, ok := s.physicalDevices().Session(machine, sid); ok {
@@ -172,7 +162,6 @@ func (s *Service) historyEligible(ctx context.Context, machine, sid string) bool
 	}
 	return sid == cfg.Main && machine == cfg.mainRouteMachine()
 }
-
 func intValue(p *int) int {
 	if p == nil {
 		return 0
@@ -232,19 +221,21 @@ var _ durablehistory.Host = durableHistoryHost{}
 func (h durableHistoryHost) ConversationAvailable(ctx context.Context, machine, id string) error {
 	return h.s.conversationAvailable(ctx, machine, id)
 }
-
 func (h durableHistoryHost) Eligible(ctx context.Context, machine, sid string) bool {
 	return h.s.historyEligible(ctx, machine, sid)
 }
-
 func (h durableHistoryHost) ListedSession(ctx context.Context, machine, sid string) (proto.Session, bool) {
 	return h.s.historySession(ctx, machine, sid)
 }
 
+// AfterHistorySync is the production Sweep/Sync retry for a Space conversation whose first durable page did not exist
+// when it was registered. The optional durablehistory hook calls it after a successful page write.
+func (h durableHistoryHost) AfterHistorySync(ctx context.Context, st durablehistory.PageStore, machine string, c proto.Session) {
+	h.s.adoptSyncedSpaceConversation(ctx, st, machine, c)
+}
 func (h durableHistoryHost) PhysicalAliases(machine string) []string {
 	return h.s.physicalAliases(machine)
 }
-
 func (h durableHistoryHost) SameMachine(a, b string) bool { return h.s.physicalSameMachine(a, b) }
 
 // ListedSessions are machine's sessions as the history sweep reads them: the physical list, each marked an

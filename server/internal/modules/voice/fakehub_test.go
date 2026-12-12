@@ -75,6 +75,7 @@ type fakeHub struct {
 	// rooms are the recordings' rooms GET /api/v1/recordings/{id}/live tells (a recording not in it: 404; nil: a
 	// recording without one); liveStatus answers it instead when set; liveReads are the paths and queries it was asked.
 	rooms      map[string]*liveRoom
+	artifacts  map[string][]map[string]any
 	liveStatus int
 	liveReads  []string
 	// files are the text files POST /api/v1/machines/{mid}/files/write made ("<mid>:<path>" -> text), dirs the
@@ -438,6 +439,15 @@ func (h *fakeHub) server(t *testing.T) *httptest.Server {
 			out["room"] = room
 		}
 		_ = json.NewEncoder(w).Encode(out)
+	})
+	mux.HandleFunc("GET /api/v1/recordings/{id}/artifacts", func(w http.ResponseWriter, r *http.Request) {
+		h.mu.Lock()
+		arts := slices.Clone(h.artifacts[r.PathValue("id")])
+		h.mu.Unlock()
+		if arts == nil {
+			arts = []map[string]any{}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"artifacts": arts})
 	})
 	mux.HandleFunc("PUT /api/v1/assistant/live-calls/{id}", func(w http.ResponseWriter, r *http.Request) {
 		var report map[string]any

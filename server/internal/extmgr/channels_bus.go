@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/channel"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -306,8 +307,22 @@ func (h *Manager) feishuCall(ctx context.Context, method string, params json.Raw
 	case assistantwire.FeishuGuestEnd:
 		return map[string]any{}, h.endGuest(ctx, a.Guest, a.Outcome)
 	case assistantwire.FeishuUpdateCard:
+		// A message this hub sent as a text/rich-text fallback is not a card: the PATCH below would
+		// answer 230001 "This message is NOT a card" and the content/button retries could not fix it.
+		// Fail with that target-type error locally so callers post a fresh card instead.
+		if kind := h.messageKind(a.MessageID); kind != "" && kind != botcard.TypeInteractive {
+			h.logf("bots: card update skipped for known %s message %s; a fresh card is needed", kind, a.MessageID)
+			return nil, &botcard.APIError{Op: "update card", Code: 230001, Msg: "This message is NOT a card"}
+		}
 		card := h.decorateFeishuDMCard(ctx, set, h.messageChat(a.MessageID), a.Card)
 		err := api.UpdateCard(ctx, a.MessageID, card)
+		if err != nil && botcard.NotCard(err) {
+			// Feishu knows the target is not a card even though the hub's ring does not (a restart
+			// or an evicted kind): target-type, never strip/retry content or buttons.
+			h.logf("bots: card update targets a non-card message %s (code=%d: %v); a fresh card is needed",
+				a.MessageID, botcard.ErrorCode(err), err)
+			return map[string]any{}, err
+		}
 		if err != nil && botcard.CardRejected(err) {
 			if strippedImg, ok := botcard.StripImages(card); ok {
 				h.logf("bots: card update refused (code=%d: %v); retrying without images", botcard.ErrorCode(err), err)
@@ -470,6 +485,8 @@ func (h *Manager) channelsCall(ctx context.Context, method string, params json.R
 		On      bool              `json:"on"`
 		Step    string            `json:"step"`
 		Values  map[string]string `json:"values"`
+		// ToneCard is the tone card an answer was written with (#28985): the hub keeps it in the ledger, never the program.
+		ToneCard proto.ToneCardRef `json:"tone_card"`
 		channel.SendParams
 	}
 	if len(params) > 0 {
@@ -482,7 +499,7 @@ func (h *Manager) channelsCall(ctx context.Context, method string, params json.R
 		list, overrides := h.channelListWithOverrides(ctx)
 		return map[string]any{"channels": list, "target_overrides": overrides}, nil
 	case assistantwire.ChannelsSend:
-		return h.channelSendPiece(ctx, a.Channel, a.SendParams)
+		return h.channelSendPiece(ctx, a.Channel, a.SendParams, a.ToneCard)
 	case assistantwire.ChannelsTyping:
 		return map[string]any{}, h.extensionCall(ctx, a.Channel, channel.MTyping, channel.TypingParams{On: a.On}, nil)
 	case assistantwire.ChannelsEnable:

@@ -349,6 +349,11 @@ export function approvalAction(ix: Interaction): { verbs: string[]; impact: Impa
   return { verbs, impact, complex };
 }
 
+/** True when the impact denotes a dangerous or outward action that should stay gated from "Always allow" while confirmation is on. */
+export function isDangerousConfirmImpact(impact: ApprovalImpact | null): boolean {
+  return impact !== null && DANGEROUS_CONFIRM_IMPACTS.has(impact);
+}
+
 /** Proportional confirmation gate for approval cards without loosening approvalImpact:
  *  - Read-only and ordinary recognized local commands approve in one click.
  *  - Genuinely dangerous operations (destructive, external, push, publish, deploy, send, money, in-person)

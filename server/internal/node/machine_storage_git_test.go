@@ -17,6 +17,19 @@ import (
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 )
 
+// nodeStoreRequest is sharedStoreRequest with the plan n resolves, as the Manager sends it back: n's home as n spells
+// it and the workspace paths as they are on disk, which differ where the home is under a link (/tmp on macOS).
+func nodeStoreRequest(t *testing.T, n *Node, upstream, name, branch string) taskworkspace.Request {
+	t.Helper()
+	req := sharedStoreRequest(t, n.home, upstream, name, branch)
+	own := n.resolveWorkspacePlan(req.Plan.Source).Plan
+	if own == nil {
+		t.Fatalf("node did not resolve %s's plan", name)
+	}
+	req.Plan = *own
+	return req
+}
+
 func gitStorageReport(t *testing.T, n *Node) proto.MachineGitStorageReport {
 	t.Helper()
 	return repoMirrorCall[proto.MachineGitStorageReport](t, n, proto.MethodMachineGitStorage, struct{}{})
@@ -25,7 +38,7 @@ func gitStorageReport(t *testing.T, n *Node) proto.MachineGitStorageReport {
 func TestMachineGitStorageInventoryOwnsAndCountsStoresOnce(t *testing.T) {
 	upstream := workspaceRemote(t, "trunk")
 	n, _, _, first := reclaimWorkspace(t, repository.LayoutRoot, upstream)
-	second := workspaceCall(t, n, "prepare", sharedStoreRequest(t, n.home, upstream, "second", ""))
+	second := workspaceCall(t, n, "prepare", nodeStoreRequest(t, n, upstream, "second", ""))
 	legacy := sharedStoreRequest(t, n.home, upstream, "legacy_inventory", "")
 	seedLegacyWorkspace(t, n, legacy, nil)
 	private := workspaceCall(t, n, "prepare", legacy)
@@ -138,7 +151,7 @@ func TestMachineStorageSelectedReclaimOnlyRemovesConfirmedSafeMembers(t *testing
 	}
 	req.Reclaim.Attempt++
 	targets = previewNodeStorage(t, n, req, checkoutStorageTarget(&j, &first), checkoutStorageTarget(&j, &second))
-	newRequest := sharedStoreRequest(t, n.home, upstream, "after_preview", "")
+	newRequest := nodeStoreRequest(t, n, upstream, "after_preview", "")
 	newCheckout := workspaceCall(t, n, "prepare", newRequest).Repositories[0].Path
 	sharedLink := filepath.Join(n.home, "linked-file")
 	if err := os.Link(filepath.Join(first.Path, "file.txt"), sharedLink); err != nil {

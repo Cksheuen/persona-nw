@@ -36,10 +36,19 @@ func (p WorkPhase) Valid() bool {
 	}
 }
 
-// WorkState is a session's work state (Session.Work).
+// WorkState is a session's work state (Session.Work). Besides the hub's turn triage, the same object carries the
+// unified conversation-work counts (#29846): the todos, native subagents, workflows and child sessions that belong to
+// the conversation. A row with no triage state keeps Phase empty and carries only those counts.
 type WorkState struct {
 	Phase WorkPhase `json:"phase"`
-	On    string    `json:"on,omitempty"`
+	// Running, NeedsYou, Failed and DoneRecent summarize the conversation's child work, regardless of whether it came
+	// from a managed todo or a runtime-native background agent. DoneRecent counts units that finished within the
+	// manager's 24-hour window. They are optional and omitted when zero, so older hubs and clients stay compatible.
+	Running    int    `json:"running,omitempty"`
+	NeedsYou   int    `json:"needs_you,omitempty"`
+	Failed     int    `json:"failed,omitempty"`
+	DoneRecent int    `json:"done_recent,omitempty"`
+	On         string `json:"on,omitempty"`
 	// Line is one line for the lists: the conclusion when done, what it waits for when blocked.
 	Line string `json:"line,omitempty"`
 	// Wait / Then: what it waits for and what it will do then (agent, external).
@@ -89,6 +98,11 @@ type WorkState struct {
 	At     time.Time `json:"at,omitzero"`
 	By     string    `json:"by,omitempty"`
 }
+
+// ConversationWork is the unified child-work summary carried by WorkState. It is an alias rather than a second
+// pointer on Session: `work` already names the session's work object on the wire, and Session has no room for another
+// pointer in its allocation size class. Code that handles only the aggregate counts can use this name.
+type ConversationWork = WorkState
 
 // workTime gives a zero time the same null-clearing behavior a *time.Time had.
 type workTime struct {

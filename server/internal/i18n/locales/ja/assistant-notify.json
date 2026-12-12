@@ -29,5 +29,6 @@
   "copy_failed": "{name}へのコピーは送れませんでした。",
   "copy_pending": "{name}にコピーを送りました（届いたかは未確認）。",
   "not_alerted": "ユーザーには知らせていません。ユーザーに通知したとは言わないでください。",
+  "detail_separator": "：",
   "then": "{first}{second}"
 }

@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/donealert"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -259,7 +260,7 @@ func replyRelatedKey(sess proto.Session) string {
 
 // replyAlert is the reminder's title and text, in l: the agent's name, and what it asks.
 func replyAlert(l i18n.Lang, sess proto.Session) (head, body string) {
-	title := pushTitle(sess)
+	title := donealert.Title(sess)
 	if body = replyAsk(sess); body == "" {
 		body = workT(l, "reply_body")
 	}

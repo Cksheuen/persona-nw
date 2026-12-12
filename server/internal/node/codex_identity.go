@@ -24,6 +24,29 @@ func (n *Node) ownedAssistantSource(id string) bool {
 	return false
 }
 
+// assistantCodexParent reports whether parent is a live or owned headless assistant thread. Codex origin records the
+// raw parent thread id in the child's home; non-legacy homes expose the hashed source id instead, so check both.
+func (n *Node) assistantCodexParent(home, parent string, pass *codexListPass) bool {
+	if parent == "" {
+		return false
+	}
+	if n.isAssistantSessionIn(parent, pass) || n.ownedAssistantSource(parent) {
+		return true
+	}
+	if n.codices == nil || home == "" {
+		return false
+	}
+	r := n.codices
+	r.mu.Lock()
+	legacy := r.config.LegacyHome
+	r.mu.Unlock()
+	if legacy == "" {
+		return false
+	}
+	id := codexSourceID(home, parent, legacy)
+	return id != parent && (n.isAssistantSessionIn(id, pass) || n.ownedAssistantSource(id))
+}
+
 // A legacy id shared with another product must not redirect old outbox entries to that product.
 func (n *Node) codexBlocked(id string) bool {
 	r := n.codices

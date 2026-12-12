@@ -227,8 +227,9 @@ export function modelFamily(model: Pick<FamilyModelRef, "id" | "resolved" | "var
     return undefined;
   }
 
-  if (base.startsWith("grok-")) {
-    const clean = base.replace(DATE_STAMP, "");
+  if (base.startsWith("grok-") || base.startsWith("cursor-grok-")) {
+    const grokBase = base.startsWith("cursor-") ? base.slice("cursor-".length) : base;
+    const clean = grokBase.replace(DATE_STAMP, "");
     const m = /^grok-(\d+(?:\.\d+)*)(?:-([a-z0-9][a-z0-9.-]*))?$/.exec(clean);
     if (m) {
       const words = (m[2] ? m[2].split("-") : []).filter((w) => !QUALIFIERS.has(w));

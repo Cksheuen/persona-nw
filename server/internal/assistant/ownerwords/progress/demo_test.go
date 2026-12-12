@@ -242,7 +242,7 @@ func TestEndToEndDemo(t *testing.T) {
 	})
 
 	hours := 2 * time.Hour
-	tr := triage.New(host)
+	tr := triage.New(host, host)
 	p := progress.New(host, tr)
 	loops, stop := context.WithCancel(ctx)
 	var wg sync.WaitGroup

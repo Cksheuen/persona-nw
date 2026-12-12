@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/nwverse/persona/server/internal/assistant/acceptgap"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/turnread"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -67,15 +68,59 @@ func acceptanceEvidenceHasGap(text string) bool {
 // deliveryCloseout still enforces a complete, final, unquoted report.
 var acceptanceReportLabels = strings.NewReplacer("\n- 还缺：", "\n- Missing: ", "\n- 还缺:", "\n- Missing:") // i18n-ignore: legacy report field
 
+const (
+	acceptanceGapCriterionSource = "unmet criterion"
+	acceptanceGapEvidenceSource  = "check evidence"
+	acceptanceGapMissingSource   = "Closeout Missing"
+	acceptanceGapWaitingSource   = "Closeout Waiting"
+)
+
+// acceptanceGap keeps the unstable report text together with the check and, when
+// available, the current done_when criterion that gives it a stable identity.
+type acceptanceGap struct {
+	Text       string
+	Criterion  string
+	CheckIndex int
+	Source     string
+}
+
+// acceptanceGapDisposition is the supervisor's deferred-scope hand-off. Follow-up
+// existence and linkage are enforced again by the review write boundary.
+type acceptanceGapDisposition struct {
+	scope         string
+	followUpID    string
+	followUp      Todo
+	followUpKnown bool
+	doneWhen      []string
+}
+
+func (s *Service) acceptanceGapDisposition(doneWhen []string, scope, followUpID string) acceptanceGapDisposition {
+	d := acceptanceGapDisposition{scope: scope, followUpID: followUpID, doneWhen: doneWhen}
+	if followUpID != "" {
+		d.followUp, d.followUpKnown = s.todoNow(followUpID)
+	}
+	return d
+}
+
+func checkAcceptanceGap(check assistantwire.ReviewCheck, index int, doneWhen []string) (acceptanceGap, bool) {
+	criterion := acceptgap.StableCriterion(check.Criterion, doneWhen)
+	switch {
+	case !check.Met:
+		return acceptanceGap{Text: check.Criterion, Criterion: criterion, CheckIndex: index + 1, Source: acceptanceGapCriterionSource}, true
+	case acceptanceEvidenceHasGap(check.Evidence):
+		return acceptanceGap{Text: check.Evidence, Criterion: criterion, CheckIndex: index + 1, Source: acceptanceGapEvidenceSource}, true
+	default:
+		return acceptanceGap{}, false
+	}
+}
+
 // acceptedGapError guards concrete unfinished-work signals even when model-led review
 // accepts a short note. Dispositions are recorded in the review, not inferred from optimism.
-func (s *Service) acceptedGapError(ctx context.Context, t Todo, checks []assistantwire.ReviewCheck, note, reason, scope, followUpID string) error {
-	var gaps []string
-	for _, check := range checks {
-		if !check.Met {
-			gaps = append(gaps, check.Criterion)
-		} else if acceptanceEvidenceHasGap(check.Evidence) {
-			gaps = append(gaps, check.Evidence)
+func (s *Service) acceptedGapError(ctx context.Context, t Todo, checks []assistantwire.ReviewCheck, note, reason string, disposition acceptanceGapDisposition) error {
+	var gaps []acceptanceGap
+	for i, check := range checks {
+		if gap, ok := checkAcceptanceGap(check, i, disposition.doneWhen); ok {
+			gaps = append(gaps, gap)
 		}
 	}
 	for _, agent := range t.Agents {
@@ -103,21 +148,29 @@ func (s *Service) acceptedGapError(ctx context.Context, t Todo, checks []assista
 				// An outstanding Closeout Waiting line is the same hand-off signal as
 				// Missing: bare acceptance must name a disposition for it too (#21629).
 				if c.Missing != "" {
-					gaps = append(gaps, c.Missing)
+					gaps = append(gaps, acceptanceGap{Text: c.Missing, Source: acceptanceGapMissingSource})
 				}
 				if c.Waiting != "" {
-					gaps = append(gaps, c.Waiting)
+					gaps = append(gaps, acceptanceGap{Text: c.Waiting, Source: acceptanceGapWaitingSource})
 				}
 			}
 		}
 	}
 	// The existing write-boundary guard validates that this follow-up is open and linked.
 	for _, gap := range gaps {
-		if followUpID != "" && strings.Contains(strings.ToLower(oneLine(scope)), strings.ToLower(oneLine(gap))) {
+		if disposition.covers(gap) {
 			continue
 		}
-		if !reviewDeclinesGap(note+"\n"+reason, gap) {
-			return fmt.Errorf("bare accepted refused: outstanding acceptance gap %q (criterion not met or evidence missing). Use rework, needs_user, deferred_scope with an open linked follow_up_todo_id, or record No follow-up: <exact gap>. <reason> in note. nothing was written", clip(gap, 300))
+		if !reviewDeclinesGap(note+"\n"+reason, gap.Text) {
+			location := gap.Source
+			if gap.CheckIndex > 0 {
+				location = fmt.Sprintf("%s, check %d", gap.Source, gap.CheckIndex)
+			}
+			criterionHint := ""
+			if gap.Criterion != "" && acceptgap.NormalizedWords(gap.Criterion) != acceptgap.NormalizedWords(gap.Text) {
+				criterionHint = fmt.Sprintf(" For this check, deferred_scope may name its current criterion %q instead of unstable or clipped evidence text.", clip(gap.Criterion, 300))
+			}
+			return fmt.Errorf("bare accepted refused: outstanding acceptance gap (%s) %q. Use rework, needs_user, deferred_scope naming the criterion or the linked follow-up's title/scope with an open linked follow_up_todo_id, or record No follow-up: <exact gap>. <reason> in note.%s nothing was written", location, clip(gap.Text, 300), criterionHint)
 		}
 	}
 	return nil
@@ -158,17 +211,22 @@ func reviewDeclinesGap(text, gap string) bool {
 	return false
 }
 
+// covers reports whether the supervisor named this gap through the deferred scope (acceptgap.Covers).
+func (d acceptanceGapDisposition) covers(gap acceptanceGap) bool {
+	var followUp []string
+	if d.followUpKnown {
+		followUp = acceptgap.FollowUpParts(d.followUp.Title, d.followUp.Notes)
+	}
+	return acceptgap.Covers(d.scope, d.followUpID, followUp, gap.Text, gap.Criterion)
+}
+
 // Deferred or explicitly declined checks remain unmet in the persisted review. Only
 // their acceptance-proof requirement is settled; unrelated criteria still need proof.
-func completeGapReviewCriteriaError(doneWhen []string, checks []assistantwire.ReviewCheck, note, reason, scope, followUpID string) error {
+func completeGapReviewCriteriaError(doneWhen []string, checks []assistantwire.ReviewCheck, note, reason string, disposition acceptanceGapDisposition) error {
 	proof := slices.Clone(checks)
 	for i, check := range proof {
-		gap := check.Criterion
-		unfinished := !check.Met
-		if check.Met && acceptanceEvidenceHasGap(check.Evidence) {
-			gap, unfinished = check.Evidence, true
-		}
-		if unfinished && (followUpID != "" && strings.Contains(strings.ToLower(oneLine(scope)), strings.ToLower(oneLine(gap))) || reviewDeclinesGap(note+"\n"+reason, gap)) {
+		gap, unfinished := checkAcceptanceGap(check, i, doneWhen)
+		if unfinished && (disposition.covers(gap) || reviewDeclinesGap(note+"\n"+reason, gap.Text)) {
 			// Validate shape/coverage with the disposition as proof. Never persist this copy:
 			// the original unmet check and its evidence remain in the review audit.
 			proof[i].Met = true

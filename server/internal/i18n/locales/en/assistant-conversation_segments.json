@@ -13,6 +13,7 @@
   "busy": "This conversation is busy. Try again when its current work is finished.",
   "private_segment": "Open this message through its conversation.",
   "unavailable": "This conversation is temporarily unavailable.",
+  "unlisted": "This conversation is registered and its saved history can be read, but its computer is not listing the session right now (it may be offline or beyond the recent-session limit), so new messages cannot be sent. Try again when the computer lists it.",
   "message_id_required": "This message needs an identifier before it can be queued.",
   "retired": "This session no longer runs the conversation.",
   "missing_generation": "The conversation history is not ready yet.",

@@ -32,10 +32,11 @@ var errNoStore = errors.New("no database on this hub")
 func (w Words) Port() modapi.OwnerUtterancePort { return port{w: w} }
 
 // NewPort is the queue of host's manager with its triage (package triage) and its progress conversation (package
-// progress), as the module contract hands it to built-in modules; never to an extension. Make one for each manager:
-// its triage and its progress run while a module runs their loops.
-func NewPort(host progress.Host) modapi.OwnerUtterancePort {
-	t := triage.New(host)
+// progress), as the module contract hands it to built-in modules; never to an extension. waker is the supervisor path
+// for the triage's attached words, nil to tell nobody. Make one for each manager: its triage and its progress run while
+// a module runs their loops.
+func NewPort(host progress.Host, waker triage.Waker) modapi.OwnerUtterancePort {
+	t := triage.New(host, waker)
 	return port{w: New(host), t: t, pr: progress.New(host, t)}
 }
 

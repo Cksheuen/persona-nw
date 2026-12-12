@@ -304,9 +304,10 @@ func waitCondition(t *testing.T, within time.Duration, desc string, ok func() bo
 }
 
 type sshHubConn struct {
-	hello Message
-	conn  *websocket.Conn
-	ended chan struct{}
+	hello     Message
+	conn      *websocket.Conn
+	ended     chan struct{}
+	closeCode chan websocket.StatusCode
 }
 
 type sshTestHub struct {
@@ -359,10 +360,11 @@ func newSSHTestHub(t *testing.T, prefix string) *sshTestHub {
 			}
 			sendJSON(t, c, `{"type":"endpoints","hub_name":"home"}`)
 			sendJSON(t, c, `{"type":"node","online":true}`)
-			hc := sshHubConn{hello: hello, conn: c, ended: make(chan struct{})}
+			hc := sshHubConn{hello: hello, conn: c, ended: make(chan struct{}), closeCode: make(chan websocket.StatusCode, 1)}
 			h.links <- hc
 			for {
 				if _, _, err := c.Read(context.Background()); err != nil {
+					hc.closeCode <- websocket.CloseStatus(err)
 					close(hc.ended)
 					return
 				}
@@ -431,6 +433,27 @@ func TestSSHParseAndDefaults(t *testing.T) {
 	}.Encode()
 	if target, always, ok := PairSSHDefaults(proxyLink); !ok || target != "127.0.0.1:443" || always {
 		t.Fatalf("proxy link defaults = (%q, %v, %v)", target, always, ok)
+	}
+}
+
+func TestPairWithSSHRePairWithoutSSHUsesAndPreservesSavedTunnel(t *testing.T) {
+	ssh := newSSHHarness(t)
+	hub := newSSHTestHub(t, "")
+	path := newConfigPath(t)
+	rawLink := hub.pairingLink(hub.pin)
+	saved := SSH{Server: "user@example.com:2222", Target: hub.target, Always: true}
+	_, err := PairWithSSH(context.Background(), rawLink, "", "", path, &saved, ssh.bin)
+	requireNoError(t, err)
+	before := len(ssh.runs())
+	paired, err := PairWithSSH(context.Background(), rawLink, "", "", path, nil, ssh.bin)
+	requireNoError(t, err)
+	stored, err := Read(path)
+	requireNoError(t, err)
+	requireEqual(t, len(ssh.runs()), before+1)
+	for _, cfg := range []*Config{paired, stored} {
+		if cfg.SSH == nil || *cfg.SSH != saved {
+			t.Fatalf("SSH after re-pair = %+v, want %+v", cfg.SSH, saved)
+		}
 	}
 }
 

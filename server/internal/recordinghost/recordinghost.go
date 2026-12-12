@@ -103,6 +103,9 @@ type CaptureStopState = recordingwire.CaptureStopState
 // CaptureFeedError reports an audio feed refusal or termination with the audio socket's wire code.
 type CaptureFeedError = recordingwire.CaptureFeedError
 
+// RoomWorkTool describes one extra non-meeting work tool permitted for a live meeting room.
+type RoomWorkTool = recordingwire.RoomWorkTool
+
 // Host is what the recording module asks of the core: the same methods as the module's own Host.
 type Host interface {
 	Logf(format string, args ...any)
@@ -124,6 +127,8 @@ type Host interface {
 	MainSession(ctx context.Context) (machine, session string)
 	MeetingGlossary(ctx context.Context) []string
 	MeetingGuard(ctx context.Context) (quiet, limit time.Duration, autoEnd bool)
+	MeetingRoomWebRead(ctx context.Context) bool
+	RoomWorkTools() []RoomWorkTool
 
 	KB(ctx context.Context) (*kb.Engine, error)
 	KBOff(err error) bool
@@ -173,7 +178,7 @@ type Host interface {
 
 	GuestOf(ctx context.Context, machine, session string) ([]string, bool, error)
 	RoomOf(ctx context.Context, machine, session string) (string, bool, error)
-	GuestSetRoom(ctx context.Context, machine, id, recording string) error
+	GuestSetRoom(ctx context.Context, machine, id, recording string, tools ...string) error
 	GuestDrop(ctx context.Context, id string) error
 	IsRoom(session string) bool
 	ConversationOrigins() (map[string]Origin, bool)

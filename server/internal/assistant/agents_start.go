@@ -121,7 +121,7 @@ func (s *Service) AgentStartParams(ctx context.Context, p AgentStartParams) (map
 				}
 			}
 			if own.Tier != "" {
-				if err := checkHostLauncher(params, agent); err != nil {
+				if err := models.CheckHostLauncher(params, agent); err != nil {
 					return nil, badRequest(err, s.appLang(ctx, p.Lang))
 				}
 			}
@@ -269,8 +269,6 @@ func (s *Service) nameStartedAgent(ctx context.Context, machine string, c proto.
 }
 
 func localTabName(prompt string) string { return titlelang.LocalTabName(prompt) }
-
-func tabSlug(s string) string { return titlelang.TabSlug(s) }
 
 // orcaDefaultTabName is the name Orca gives every tab it opens without one (Orca 1.4.277): a name nobody chose too.
 const orcaDefaultTabName = "Terminal"

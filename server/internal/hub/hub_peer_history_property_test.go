@@ -71,6 +71,17 @@ func TestPeerHistory(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if host != "127.0.0.1" {
+			// managerconf.CLIDial sends from loopback to this machine's own address; a system that refuses that (macOS:
+			// "can't assign requested address") gets the plain dial, which this local-source rule refuses by design.
+			probe := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)}}
+			c, err := probe.DialContext(t.Context(), "tcp4", ln.Addr().String())
+			if err != nil {
+				_ = ln.Close()
+				t.Skipf("this system does not send from loopback to its own address %s: %v", host, err)
+			}
+			_ = c.Close()
+		}
 		server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !remoteIP(r).IsLoopback() {
 				http.Error(w, "local source required", http.StatusForbidden)
@@ -159,11 +170,16 @@ func TestPeerHistory(t *testing.T) {
 			}
 			r := httptest.NewRequest(http.MethodPost, "/api/v1/auth/tokens", nil)
 			r.RemoteAddr = net.JoinHostPort(host, "1234")
+			// Only a credential the primary read and refused is charged (#28863); one without any is not.
+			presented := rng.IntN(3) != 0
+			if presented {
+				r.Header.Set("Authorization", "Bearer jd_"+randomHex(24))
+				want[key]++
+			}
 			w := httptest.NewRecorder()
 			handler.ServeHTTP(w, r)
-			want[key]++
 			if w.Code != http.StatusUnauthorized || member.devtok.failures.buckets[key].failures != want[key] || len(primary.devtok.failures.buckets) != 0 {
-				t.Fatalf("source %s, status %d, expected member charges %v", host, w.Code, want)
+				t.Fatalf("source %s, credential %t, status %d, expected member charges %v", host, presented, w.Code, want)
 			}
 		}
 		direct := httptest.NewRequest(http.MethodPost, "/api/v1/auth/tokens", nil)

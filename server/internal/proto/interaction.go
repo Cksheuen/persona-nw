@@ -172,6 +172,30 @@ const (
 	GatedCommandUnknown GatedCommandRisk = "unknown"
 )
 
+// ApprovalMessageTargetID is the chat an outward message goes to: a conversation_id or a receive_id.
+type ApprovalMessageTargetID string
+
+// ApprovalMessageTargetKind is what kind of chat an outward message goes to. The empty kind is not known.
+type ApprovalMessageTargetKind string
+
+const (
+	ApprovalMessageTargetGroup ApprovalMessageTargetKind = "group"
+	ApprovalMessageTargetDM    ApprovalMessageTargetKind = "dm"
+	ApprovalMessageTargetTopic ApprovalMessageTargetKind = "topic"
+)
+
+// ApprovalMessagePreview is the human-readable content of one outward message a permission card asks to send.
+// Every field is optional; a nil preview means the call could not be parsed unambiguously and the card keeps its
+// ordinary detail rendering. It never carries or changes a gate decision.
+type ApprovalMessagePreview struct {
+	TargetName string                    `json:"target_name,omitempty"` // resolved chat/group/DM name when available
+	TargetID   ApprovalMessageTargetID   `json:"target_id,omitempty"`
+	TargetKind ApprovalMessageTargetKind `json:"target_kind,omitempty"`
+	Mentions   []string                  `json:"mentions,omitempty"`  // extracted @mentions when present
+	Body       string                    `json:"body,omitempty"`      // message body preserving newlines
+	Truncated  bool                      `json:"truncated,omitempty"` // true only if body exceeded the transport cap
+}
+
 // GatedCommandSummary describes the command text examined by a node's command gate. References are clues from
 // that text, including mentions in code the gate cannot follow. These fields grant no permission to execute.
 type GatedCommandSummary struct {
@@ -243,6 +267,10 @@ type Interaction struct {
 	ToolInput           json.RawMessage `json:"tool_input,omitempty"`
 	// GatedCommand is set by the node gate from the submitted command. Runtime-supplied values are discarded.
 	GatedCommand *GatedCommandSummary `json:"gated_command,omitempty"`
+	// MessagePreview is the outgoing message of a single recognized send/reply call, set by the node gate so the
+	// card can show the target, mentions and full body up front. It is display-only and grants nothing; runtime-
+	// supplied values are discarded.
+	MessagePreview *ApprovalMessagePreview `json:"message_preview,omitempty"`
 	// ReadOnlyCommand is the manager's proof that the shell command a permission card asks to run only reads
 	// (shellread): clients title it as an inspection and allow it in one step. Only the manager sets it, on a node's
 	// or Codex's permission card; values from nodes, runtimes and extensions are discarded.

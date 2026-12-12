@@ -178,7 +178,13 @@ const projectRefreshTimeout = 6 * time.Minute
 
 // refreshProjectCall rewrites p's summary; called: the model was asked (not for a project gone meanwhile).
 func (e *Engine) refreshProjectCall(ctx context.Context, p *Project) (called bool, err error) {
+	e.Store.lockArchive()
+	_, settleErr := e.Store.settleLogLocked(p.Slug)
 	current, ok := e.Store.Project(p.Slug)
+	e.Store.unlockArchive()
+	if settleErr != nil {
+		return false, settleErr
+	}
 	if !ok || current.referenceOnly() {
 		return false, nil
 	}

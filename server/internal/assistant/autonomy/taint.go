@@ -21,10 +21,14 @@ func IsExternalDataTurnContext(ctx context.Context) bool {
 	return v
 }
 
-type externalDataMark struct {
+type externalDataKey struct {
 	machine string
-	reason  string
-	at      time.Time
+	session string
+}
+
+type externalDataMark struct {
+	reason string
+	at     time.Time
 }
 
 // MarkExternalDataTurn taints session on machine as currently processing untrusted external content
@@ -42,18 +46,18 @@ func (e *Engine) MarkExternalDataTurn(machine, session, reason string, now time.
 	} else {
 		now = now.UTC()
 	}
+	key := externalDataKey{machine: strings.TrimSpace(machine), session: session}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.extDataTurns == nil {
-		e.extDataTurns = map[string]externalDataMark{}
+		e.extDataTurns = map[externalDataKey]externalDataMark{}
 	}
-	if len(e.extDataTurns) >= maxExternalDataMarks {
+	if _, exists := e.extDataTurns[key]; !exists && len(e.extDataTurns) >= maxExternalDataMarks {
 		e.pruneExternalDataTurnsLocked(now)
 	}
-	e.extDataTurns[session] = externalDataMark{
-		machine: strings.TrimSpace(machine),
-		reason:  strings.TrimSpace(reason),
-		at:      now,
+	e.extDataTurns[key] = externalDataMark{
+		reason: strings.TrimSpace(reason),
+		at:     now,
 	}
 }
 
@@ -68,12 +72,29 @@ func (e *Engine) ClearExternalDataTurn(machine, session string) {
 	}
 	machine = strings.TrimSpace(machine)
 	e.mu.Lock()
-	if m, ok := e.extDataTurns[session]; ok {
-		if m.machine == "" || machine == "" || m.machine == machine {
-			delete(e.extDataTurns, session)
+	if machine == "" {
+		for k := range e.extDataTurns {
+			if k.session == session {
+				delete(e.extDataTurns, k)
+			}
 		}
+	} else {
+		delete(e.extDataTurns, externalDataKey{machine: machine, session: session})
+		delete(e.extDataTurns, externalDataKey{machine: "", session: session})
 	}
 	e.mu.Unlock()
+}
+
+func (e *Engine) hasActiveExternalDataMarkLocked(key externalDataKey, now time.Time) bool {
+	m, ok := e.extDataTurns[key]
+	if !ok {
+		return false
+	}
+	if now.Sub(m.at) > ExternalDataTurnTTL {
+		delete(e.extDataTurns, key)
+		return false
+	}
+	return true
 }
 
 // HasExternalDataTurn reports whether (machine, session) has an active external-data-turn taint mark.
@@ -93,18 +114,26 @@ func (e *Engine) HasExternalDataTurn(machine, session string, now time.Time) boo
 	machine = strings.TrimSpace(machine)
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	m, ok := e.extDataTurns[session]
-	if !ok {
-		return false
+	if machine != "" {
+		if e.hasActiveExternalDataMarkLocked(externalDataKey{machine: machine, session: session}, now) {
+			return true
+		}
+		return e.hasActiveExternalDataMarkLocked(externalDataKey{machine: "", session: session}, now)
 	}
-	if now.Sub(m.at) > ExternalDataTurnTTL {
-		delete(e.extDataTurns, session)
-		return false
+	if e.hasActiveExternalDataMarkLocked(externalDataKey{machine: "", session: session}, now) {
+		return true
 	}
-	if m.machine != "" && machine != "" && m.machine != machine {
-		return false
+	for k, m := range e.extDataTurns {
+		if k.session != session {
+			continue
+		}
+		if now.Sub(m.at) > ExternalDataTurnTTL {
+			delete(e.extDataTurns, k)
+			continue
+		}
+		return true
 	}
-	return true
+	return false
 }
 
 func (e *Engine) pruneExternalDataTurnsLocked(now time.Time) {
@@ -114,14 +143,16 @@ func (e *Engine) pruneExternalDataTurnsLocked(now time.Time) {
 		}
 	}
 	for len(e.extDataTurns) >= maxExternalDataMarks {
-		oldestKey := ""
+		var oldestKey externalDataKey
 		var oldestAt time.Time
+		hasOldest := false
 		for k, m := range e.extDataTurns {
-			if oldestKey == "" || m.at.Before(oldestAt) || (m.at.Equal(oldestAt) && k < oldestKey) {
-				oldestKey, oldestAt = k, m.at
+			if !hasOldest || m.at.Before(oldestAt) ||
+				(m.at.Equal(oldestAt) && (k.session < oldestKey.session || (k.session == oldestKey.session && k.machine < oldestKey.machine))) {
+				oldestKey, oldestAt, hasOldest = k, m.at, true
 			}
 		}
-		if oldestKey == "" {
+		if !hasOldest {
 			break
 		}
 		delete(e.extDataTurns, oldestKey)

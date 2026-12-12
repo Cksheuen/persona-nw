@@ -124,7 +124,7 @@ func TestGoldenHealthClaudeMD(t *testing.T) {
 	if !s.healthOn() {
 		name += ".without_module"
 	}
-	golden(t, name, s.healthClaudeMD(context.Background(), "server"))
+	golden(t, name, s.healthPrompt(context.Background(), "server").Render())
 }
 
 func TestGoldenHealthClaudeMDLanguage(t *testing.T) {
@@ -137,7 +137,7 @@ func TestGoldenHealthClaudeMDLanguage(t *testing.T) {
 			if !s.healthOn() {
 				name += ".without_module"
 			}
-			golden(t, name, s.healthClaudeMD(context.Background(), "server"))
+			golden(t, name, s.healthPrompt(context.Background(), "server").Render())
 		})
 	}
 }
@@ -337,32 +337,23 @@ func testHealthPhoneNotify(t *testing.T) {
 	}
 }
 
-// The health space's CLAUDE.md says which chart goes with which numbers (#3140): line for the last days' steps and
-// sleep, bar for each meal's calories, ring for how the day's calories are split (#3069, not stacked_bar), stat for one number, a table
-// for the details, the conclusion in the text. Each example it gives is a card every app draws.
+// The health space's CLAUDE.md teaches native persona-view charts (#3140, #30024): line for daily trends, bar for each
+// meal's calories, donut for how the day's calories split, progress toward a goal, stat_grid and matrix_grid / cell_strip,
+// a table for the details, the conclusion in the text, no legacy persona-card shape. Its one example is a valid View.
 func TestHealthClaudeMDTeachesCharts(t *testing.T) {
-	md := newTestService(t, healthHub()).healthClaudeMD(context.Background(), "server")
-	examples := regexp.MustCompile("`(\\{\"type\":[^`]*\\})`").FindAllStringSubmatch(md, -1)
-	kinds := map[string]bool{}
-	for _, m := range examples {
-		var c wire.PersonaCard
-		if err := json.Unmarshal([]byte(m[1]), &c); err != nil {
-			t.Fatalf("example %s: %v", m[1], err)
-		}
-		if c.View() == nil {
-			t.Errorf("an example the apps cannot draw: %s", m[1])
-		}
-		kinds[c.Type] = true
+	md := newTestService(t, healthHub()).healthPrompt(context.Background(), "server").Render()
+	examples := regexp.MustCompile("(?s)```persona-view\n(.*?)\n```").FindAllStringSubmatch(md, -1)
+	if len(examples) != 1 {
+		t.Fatalf("want one persona-view example, got %d", len(examples))
 	}
-	for _, k := range []string{"line", "bar", "ring", "stat"} {
-		if !kinds[k] {
-			t.Errorf("no %s example", k)
-		}
+	if _, err := wire.ParseAssistantView(json.RawMessage(examples[0][1])); err != nil {
+		t.Fatalf("an example the apps cannot draw: %v", err)
 	}
-	if kinds["stacked_bar"] {
-		t.Error("a stacked_bar example: one day's split is a ring")
+	if strings.Contains(md, "persona-card") || strings.Contains(md, "`ring`") || strings.Contains(md, "`stacked_bar`") {
+		t.Error("still teaches a legacy persona-card shape")
 	}
-	for _, want := range []string{"近 7 天", "每餐", "全天", "单个", "表格", "正文", "飞书"} {
+	for _, want := range []string{`kind: "line"`, `kind: "bar"`, `kind: "donut"`, "`progress`", "`stat_grid`", "`matrix_grid`",
+		"`cell_strip`", "`pages`", "每餐", "全天", "表格", "正文", "飞书", "不放进 `html`"} {
 		if !strings.Contains(md, want) {
 			t.Errorf("CLAUDE.md does not say %q", want)
 		}

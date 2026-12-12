@@ -8,7 +8,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../i18n";
 import { api, setToken } from "../../lib/api";
-import { onDraftEvent, withQuoteBlock, type DraftEvent } from "../../lib/drafts";
+import { getQuotes, onDraftEvent, setQuotes, withQuoteBlock, type DraftEvent } from "../../lib/drafts";
 import type { Session } from "../../lib/types";
 import { resetSignedURLCache } from "../../lib/url-sign";
 import { mockUrlSignResponse } from "../../test/url-sign-fixture";
@@ -119,35 +119,99 @@ describe("QueuePanel row actions", () => {
   it("hides a withdrawn in-flight optimistic row immediately and still deletes once confirmed", async () => {
     vi.mocked(api).mockResolvedValue({ queue: ["确认后"] });
     const cancelQueued = vi.fn(() => false);
-    render(
+    const target = { id: "opt-1", raw: "确认后", before: [] };
+    const view = (queued: string[], posting: boolean) => render(
       <QueuePanel
-        session={{ ...session, queued: [] }}
+        session={{ ...session, queued }}
         draftKey="qp-withdraw"
         canEdit
-        optimistic={[{ id: "opt-1", raw: "确认后" }]}
+        pending={[target]}
+        optimistic={[{ ...target, posting }]}
         cancelQueued={cancelQueued}
       />,
     );
+    view([], true);
     expect(texts()).toEqual(["确认后"]);
     click(within(0, "[data-queue-delete]"));
     expect(cancelQueued).toHaveBeenCalledWith("opt-1");
     expect(rows()).toHaveLength(0);
     expect(host.querySelector("[data-queue-panel]")).toBeNull();
 
-    // Server confirms opt-1 with matching candidate: queued update arrives, triggers delete, and remains hidden.
-    render(
-      <QueuePanel
-        session={{ ...session, queued: ["确认后"] }}
-        draftKey="qp-withdraw"
-        canEdit
-        pending={[{ id: "opt-1", raw: "确认后", before: [] }]}
-        optimistic={[]}
-        cancelQueued={cancelQueued}
-      />,
-    );
+    // The HTTP reply can arrive first. Give the queue push time to confirm which row to delete.
+    view([], false);
+    await settle();
+    expect(api).not.toHaveBeenCalled();
+    view(["确认后"], false);
     await settle();
     expect(calls()).toEqual([["/sessions/m/s/queue", { keep: [] }]]);
     expect(rows()).toHaveLength(0);
+  });
+
+  it.each(["delete", "edit"])("completes %s locally once the target POST settles without a queue row", async (action) => {
+    const target = { id: "unconfirmed", raw: "Pull this back", images: [{ mime: "image/png", data: "AAAA" }] };
+    const other = { id: "other", raw: "Still sending", posting: true };
+    const onQueueRemoved = vi.fn();
+    const onNotify = vi.fn();
+    const events: DraftEvent[] = [];
+    const draftKey = "qp-withdraw-local";
+    const unsubscribe = onDraftEvent(draftKey, (e) => events.push(e));
+    const view = (optimistic: Array<{ id: string; raw: string; posting: boolean }>) => render(
+      <QueuePanel
+        session={{ ...session, state: "idle", queued: [] }}
+        draftKey={draftKey}
+        canEdit
+        optimistic={optimistic}
+        cancelQueued={() => false}
+        onQueueRemoved={onQueueRemoved}
+        onNotify={onNotify}
+      />,
+    );
+    try {
+      view([{ ...target, posting: true }, other]);
+      click(within(0, `[data-queue-${action}]`));
+      await settle();
+      expect(onQueueRemoved).not.toHaveBeenCalled();
+      expect(events).toEqual([]);
+
+      view([{ ...target, posting: false }, other]);
+      await settle();
+      expect(api).not.toHaveBeenCalled();
+      expect(onQueueRemoved).toHaveBeenCalledExactlyOnceWith([target.id]);
+      expect(onNotify).toHaveBeenCalledExactlyOnceWith(t(action === "delete" ? "chat-queuepanel.deleted" : "chat-queuepanel.pulled_back"), "ok");
+      expect(events).toEqual(action === "delete" ? [] : [
+        { type: "append", text: target.raw },
+        { type: "image", image: { name: "photo-1.png", ...target.images[0] } },
+      ]);
+      view([other]);
+      expect(texts()).toEqual([other.raw]);
+      expect(within(0, "[data-queue-edit]").hasAttribute("disabled")).toBe(false);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("completes a stale local withdrawal while the session keeps working", async () => {
+    vi.useFakeTimers();
+    try {
+      const onQueueRemoved = vi.fn();
+      render(
+        <QueuePanel
+          session={{ ...session, queued: [] }}
+          draftKey="qp-withdraw-working"
+          canEdit
+          optimistic={[{ id: "unconfirmed", raw: "Missing from queue" }]}
+          cancelQueued={() => false}
+          onQueueRemoved={onQueueRemoved}
+        />,
+      );
+      click(within(0, "[data-queue-delete]"));
+      expect(onQueueRemoved).not.toHaveBeenCalled();
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      expect(onQueueRemoved).toHaveBeenCalledExactlyOnceWith(["unconfirmed"]);
+      expect(api).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("drops optimistic hold when own count shrinks via queued_relayed even if queued strings stay unchanged", async () => {
@@ -916,7 +980,7 @@ describe("QueuePanel quotes and comments (#27291)", () => {
     }
   });
 
-  it("still pulls a quoted message back to edit as it was queued", async () => {
+  it("pulls a quoted message back to edit as it was composed: its comments above the box, its words in it (#29430)", async () => {
     const raw = withQuoteBlock(two, "周五前提醒我");
     vi.mocked(api).mockResolvedValue({ queue: [raw] });
     const events: DraftEvent[] = [];
@@ -926,9 +990,13 @@ describe("QueuePanel quotes and comments (#27291)", () => {
       click(within(0, "[data-queue-edit]"));
       await settle();
       expect(calls()).toEqual([["/sessions/m/s/queue", { keep: [1] }]]);
-      expect(events).toEqual([{ type: "append", text: raw }]);
+      expect(events).toEqual([{ type: "append", text: "周五前提醒我" }]);
+      expect(getQuotes("qp-quotes-edit").list.map((q) => [q.text, q.comment?.body])).toEqual(two.map((q) => [q.text, q.comment.body]));
+      // sent again, it is the same message
+      expect(withQuoteBlock(getQuotes("qp-quotes-edit").list, "周五前提醒我")).toBe(raw);
     } finally {
       unsub();
+      setQuotes("qp-quotes-edit", []);
     }
   });
 });

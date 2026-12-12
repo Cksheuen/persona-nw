@@ -150,6 +150,7 @@ func (s *Service) toolTaskCreate(ctx context.Context, machine, self string, args
 	if err != nil {
 		return "", err
 	}
+	task = s.reconcileUndispatchedWait(ctx, task, task.UpdatedAt)
 	return tododir.TaskReply(assistantwire.TaskWriteReply{Task: s.taskWritten(task)}, s.savedStatus(ctx, task.ID))
 }
 
@@ -182,11 +183,15 @@ func (s *Service) toolTaskUpdate(ctx context.Context, machine, self string, args
 	if ok, outcome, err := s.confirmOutbound(ctx, machine, self, "task_update", string(args), task.Title, args); err != nil || !ok {
 		return todoNotAllowed(outcome, err)
 	}
+	if edit.WaitingKind != nil && *edit.WaitingKind == db.WaitingKindExternal && len(task.Agents) == 0 && task.Origin == "" && task.ConversationID == "" {
+		edit.ConversationID = &self
+	}
 	edit.Title, edit.Notes, edit.Quiet = in.Title, in.Notes, in.Quiet
 	task, err = s.editTodo(ctx, task.ID, edit)
 	if err != nil {
 		return "", err
 	}
+	task = s.reconcileUndispatchedWait(ctx, task, task.UpdatedAt)
 	return tododir.TaskReply(assistantwire.TaskWriteReply{Task: s.taskWritten(task)}, s.savedStatus(ctx, task.ID))
 }
 

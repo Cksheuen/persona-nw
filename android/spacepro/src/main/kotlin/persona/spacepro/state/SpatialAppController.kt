@@ -83,6 +83,7 @@ import persona.core.contracts.api.ResolveOutcome
 import persona.core.contracts.api.ReviewApi
 import persona.core.contracts.api.TasksApi
 import persona.core.contracts.api.TerminalSize
+import persona.core.contracts.api.TerminalTransport
 import persona.core.contracts.api.UsageDay
 import persona.core.demo.DemoHub
 import persona.core.demo.fromAssets
@@ -165,10 +166,6 @@ class SpatialAppController(
     private val _state = MutableStateFlow(SpatialUiState())
     val state: StateFlow<SpatialUiState> = _state.asStateFlow()
 
-    /** High-frequency (~30 Hz) microphone meter stream isolated from [state] to avoid full-tree recompositions. */
-    private val _voiceMeter = MutableStateFlow(VoiceMeterFrame.Silent)
-    val voiceMeter: StateFlow<VoiceMeterFrame> = _voiceMeter.asStateFlow()
-
     @Volatile
     private var appContext: Context? = null
 
@@ -178,12 +175,8 @@ class SpatialAppController(
     private var activeMessageTransport: MessageTransport? = null
     /** Uploads headset photos to the session's computer; live hubs only (Demo has no upload path). */
     @Volatile private var activeComposerService: ChatComposerService? = null
-    /** The hub's hello `image_limits` table; [imageLimitsFor] picks the session agent's row, as the phone does. */
+    /** The hub's hello `image_limits` table; photo coordinator picks the session agent's row, as the phone does. */
     @Volatile private var activeImageLimits: () -> ImageLimitsTable = { ImageLimitsTable.Standard }
-    /** Photo-only stand-in words in the app's language, refreshed whenever a photo is attached. */
-    @Volatile private var photoOnlyWords: String = PhotoMessage.ENGLISH_PHOTO_ONLY
-    /** Turns a capture into the JPEG that goes up; replaced in tests, which cannot decode images. */
-    internal var photoStager: suspend (File, ImageLimits) -> File = PhotoStager::stage
     @Volatile private var activeTerminalTransport: HubTerminalTransport? = null
     private var activeInboxTransport: InboxAssistantTransport? = null
     private var activeTasksApi: TasksApi? = null
@@ -202,17 +195,12 @@ class SpatialAppController(
     @Volatile private var hubCoroutineScope: CoroutineScope? = null
     private var pendingExternalPairing: ParsedPairingInput? = null
     private var localProbeJob: Job? = null
-    private var paritySyncJob: Job? = null
     private var eventCollectorJob: Job? = null
     private var noticeCollectorJob: Job? = null
     private var connectionStateJob: Job? = null
     private var routeStateJob: Job? = null
     private var featureStateJob: Job? = null
     private var tunnelStatusJob: Job? = null
-    private val reviewLoadSeq = mutableMapOf<SessionKey, Long>()
-    private val reviewLoadJobs = mutableMapOf<SessionKey, Job>()
-    private val reviewStartingKeys = mutableSetOf<SessionKey>()
-    private val resolvingInteractionCounts = mutableMapOf<String, Int>()
     private val terminalGridsLock = Any()
     private val hubStorageLock = Any()
     private val pairing = PairingJobs(hubStorageLock)
@@ -222,59 +210,10 @@ class SpatialAppController(
     val sshTunnelView: Flow<SshTunnelForm> get() = sshTunnel.view
     // Monotonic hub-lifecycle generation guarded by hubStorageLock (lock order: hubStorageLock -> terminalGridsLock).
     private var lifecycleGen: Long = 0L
-    // Monotonic approval-receipt sequence guarded by hubStorageLock so out-of-order resolves never clobber newer receipts.
-    private var nextResolveReceiptSeq: Long = 0L
-    private var appliedResolveReceiptSeq: Long = 0L
-    private val terminalGrids = mutableMapOf<SessionKey, ScrollbackGrid>()
     private val subscribedSessions = mutableSetOf<SessionKey>()
     private val activeTerminalSessions = mutableSetOf<SessionKey>()
     /** Reference count per session key so multiple detached windows for the same session don't drop subscriptions. */
     private val detachedAgentWindows = mutableMapOf<SessionKey, Int>()
-    /** Pre-dictation draft snapshot for inline WeChat-style dictation cancel/join semantics. */
-    private val dictationLock = Any()
-    private var dictationBaseDraft: String = ""
-    private var dictationHostViewRef: java.lang.ref.WeakReference<View> = java.lang.ref.WeakReference(null)
-    private var dictationSendAfterStop: Boolean = false
-    private var dictationHandedOffToIme: Boolean = false
-    /** Grid each terminal panel measured itself at (guarded by [terminalGridsLock]); 88×26 until measured. */
-    private val terminalViewports = mutableMapOf<SessionKey, TerminalSize>()
-    /** Which visible panel of a session sets its terminal size (guarded by [terminalGridsLock]). */
-    private val terminalViewportArbiter = TerminalViewportArbiter()
-    /** The command typed so far on each Demo terminal's prompt line (guarded by [terminalGridsLock]). */
-    private val demoTerminalLines = mutableMapOf<SessionKey, String>()
-
-    /** One terminal key request, queued so keystrokes reach the hub in the order they were typed. */
-    private class TerminalKeySend(
-        val transport: HubTerminalTransport,
-        val hubScope: HubScope?,
-        val sessionKey: SessionKey,
-        val keys: List<String>,
-        val text: String,
-    )
-    private val terminalKeyQueue = Channel<TerminalKeySend>(Channel.UNLIMITED)
-
-    init {
-        scope.launch { drainTerminalKeys() }
-    }
-
-    private suspend fun drainTerminalKeys() {
-        for (send in terminalKeyQueue) {
-            val active = synchronized(hubStorageLock) {
-                activeHubScope === send.hubScope && activeTerminalTransport === send.transport
-            }
-            if (!active) continue
-            val failed = runCatching { send.transport.keys(send.sessionKey, send.keys, send.text) }.exceptionOrNull() ?: continue
-            if (failed is CancellationException) {
-                currentCoroutineContext().ensureActive()
-                continue
-            }
-            synchronized(hubStorageLock) {
-                if (activeHubScope === send.hubScope && activeTerminalTransport === send.transport) {
-                    _state.update { it.copy(bannerNotice = formatUserFacingError(failed, it.selectedLanguageTag)) }
-                }
-            }
-        }
-    }
 
     private val retryOpIds = mutableMapOf<SessionKey, Pair<String, String>>()
     private val itemsAutoRetryJobs = mutableMapOf<SessionKey, Job>()
@@ -291,112 +230,96 @@ class SpatialAppController(
             .build()
     }
 
-    private val voiceEngine: SpaceProVoiceEngine by lazy {
-        SpaceProVoiceEngine(
-            scope = scope,
-            onStateChanged = ::handleVoiceStateChanged,
-            onAutoSendTranscript = { transcript ->
-                // Inline composer dictation completes exclusively through handleVoiceStateChanged(autoSend = false).
-                if (_state.value.activeDictationSessionKey == null) {
-                    dispatchVoicePrompt(transcript)
-                }
-            },
-            onMeterChanged = { frame -> _voiceMeter.value = frame },
-            hubDictationProvider = ::currentHubDictationConfig,
-            allowDeviceFallbackProvider = { _state.value.dictationSettings.allowDeviceFallback },
-        )
-    }
+    private val parityCoordinator = SpatialParityCoordinator(
+        hubStorageLock = hubStorageLock,
+        state = _state,
+        defaultScope = scope,
+        currentGenLocked = { lifecycleGen },
+        activeScopeLocked = { hubCoroutineScope },
+        activeLiveConnectionLocked = { activeLiveConnection },
+        activeDemoHubLocked = { activeDemoHub },
+        activeChatTransportLocked = { activeChatTransport },
+        activeInboxTransportLocked = { activeInboxTransport },
+        activeTasksApiLocked = { activeTasksApi },
+        activeExtensionManagementLocked = { activeExtensionManagement },
+        activeTokenLocked = { activeToken },
+        activeHubUrlLocked = { activeHubUrl },
+        isCurrentHubGen = ::isCurrentHubGen,
+        isCurrentLiveConnection = ::isCurrentLiveConnection,
+        onSelectAssistantSession = ::selectAssistantSession,
+    )
 
-    private fun handleVoiceStateChanged(nextVoice: VoiceOrbState) {
-        val inlineKey = _state.value.activeDictationSessionKey
-        if (inlineKey != null) {
-            // If neither Hub dictation nor OS SpeechRecognizer is available, seamlessly hand off to active system IME on main thread.
-            if (nextVoice.isListening && nextVoice.engineSource == VoiceEngineSource.MicOnly && nextVoice.activeTranscript.isEmpty()) {
-                val shouldHandOff = synchronized(dictationLock) {
-                    if (!dictationHandedOffToIme) {
-                        dictationHandedOffToIme = true
-                        true
-                    } else false
-                }
-                if (shouldHandOff) {
-                    val ctx = appContext
-                    val view = synchronized(dictationLock) { dictationHostViewRef.get() }
-                    if (ctx != null) {
-                        val runHandOff: () -> Boolean = {
-                            if (_state.value.activeDictationSessionKey != inlineKey) {
-                                false
-                            } else {
-                                val outcome = PicoImeVoiceBridge.triggerVoiceInput(ctx, view)
-                                if (outcome == ImeVoiceTriggerOutcome.PicoVoiceBroadcastSent || outcome == ImeVoiceTriggerOutcome.SoftInputShown) {
-                                    _state.update { it.copy(activeDictationSessionKey = null) }
-                                    voiceEngine.cancel()
-                                    true
-                                } else {
-                                    false
-                                }
-                            }
-                        }
-                        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
-                            if (runHandOff()) return
-                        } else {
-                            val _ = android.os.Handler(android.os.Looper.getMainLooper()).post { val _ = runHandOff() }
-                        }
-                    }
-                }
-            }
-            val baseDraft = synchronized(dictationLock) { dictationBaseDraft }
-            val heard = nextVoice.activeTranscript
-            val liveDraft = if (heard.isNotEmpty()) SpatialDictationHold.joinDraft(baseDraft, heard) else baseDraft
-            val waitingPermission = nextVoice.status == VoiceCaptureStatus.PermissionRequired
-            val endedNaturally = !nextVoice.isListening &&
-                nextVoice.status != VoiceCaptureStatus.Processing &&
-                !waitingPermission
-            val sendAfter = if (endedNaturally) {
-                synchronized(dictationLock) {
-                    val send = dictationSendAfterStop
-                    dictationSendAfterStop = false
-                    dictationHandedOffToIme = false
-                    send
-                }
-            } else {
-                false
-            }
-            _state.update { current ->
-                current.withVoiceCapture(nextVoice).copy(
-                    drafts = current.drafts + (inlineKey to liveDraft),
-                    activeDictationSessionKey = if (endedNaturally) null else inlineKey,
-                )
-            }
-            if (endedNaturally) {
-                val photos = _state.value.pendingPhotos[inlineKey].orEmpty()
-                if (sendAfter && PhotoMessage.canSend(liveDraft, photos) == SendGate.Ready) {
-                    sendMessage(inlineKey, liveDraft)
-                }
-                voiceEngine.clearTranscript()
-            }
-            return
-        }
-        _state.update { current -> current.withVoiceCapture(nextVoice) }
-    }
+    private val dictationCoordinator = SpatialDictationCoordinator(
+        scope = scope,
+        state = _state,
+        getAppContext = { appContext },
+        setAppContext = { appContext = it },
+        hubDictationConfigProvider = ::currentHubDictationConfig,
+        onSendMessage = ::sendMessage,
+        onDispatchVoicePrompt = ::dispatchVoicePrompt,
+        onInterruptSession = ::interruptSession,
+    )
 
-    private fun finishInlineDictationSession(sessionKey: SessionKey, transcript: String, sendNow: Boolean) {
-        val baseDraft = synchronized(dictationLock) {
-            dictationSendAfterStop = false
-            dictationHandedOffToIme = false
-            dictationBaseDraft
-        }
-        val finalDraft = SpatialDictationHold.joinDraft(baseDraft, transcript)
-        _state.update { current ->
-            current.copy(
-                activeDictationSessionKey = null,
-                drafts = current.drafts + (sessionKey to finalDraft),
+    /** High-frequency (~30 Hz) microphone meter stream isolated from [state] to avoid full-tree recompositions. */
+    val voiceMeter: StateFlow<VoiceMeterFrame> get() = dictationCoordinator.voiceMeter
+
+    private val photoCoordinator = SpatialPhotoCoordinator(
+        state = _state,
+        defaultScope = scope,
+        activeScopeProvider = { hubCoroutineScope },
+        activeHubScopeProvider = { activeHubScope },
+        activeComposerProvider = { activeComposerService },
+        activeImageLimitsProvider = { activeImageLimits() },
+    )
+
+    /** Turns a capture into the JPEG that goes up; replaced in tests, which cannot decode images. */
+    internal var photoStager: suspend (File, ImageLimits) -> File
+        get() = photoCoordinator.photoStager
+        set(value) { photoCoordinator.photoStager = value }
+
+    private val approvalCoordinator = SpatialApprovalAndReviewCoordinator(
+        hubStorageLock = hubStorageLock,
+        state = _state,
+        defaultScope = scope,
+        currentGenLocked = { lifecycleGen },
+        activeScopeLocked = { hubCoroutineScope },
+        activeHubScopeLocked = { activeHubScope },
+        activeChatTransportLocked = { activeChatTransport },
+        activeReviewApiLocked = { reviewApiOverride ?: activeReviewApi },
+        onInteractionResolved = { interactionId, fallbackKey, hubGen, hubScope, transport, activeScope ->
+            updatePendingInteraction(
+                interactionId = interactionId,
+                fallbackSessionKey = fallbackKey,
+                expectedHubGen = hubGen,
+                expectedHubScope = hubScope,
+                chatTransport = transport,
+                childScope = activeScope,
+                reloadResolvedSession = true,
             )
-        }
-        val photos = _state.value.pendingPhotos[sessionKey].orEmpty()
-        if (sendNow && PhotoMessage.canSend(finalDraft, photos) == SendGate.Ready) {
-            sendMessage(sessionKey, finalDraft)
-        }
-    }
+        },
+    )
+
+    private val terminalCoordinator = SpatialTerminalCoordinator(
+        hubStorageLock = hubStorageLock,
+        terminalGridsLock = terminalGridsLock,
+        state = _state,
+        defaultScope = scope,
+        currentGenLocked = { lifecycleGen },
+        activeScopeLocked = { hubCoroutineScope },
+        activeHubScopeLocked = { activeHubScope },
+        activeTerminalTransportLocked = { activeTerminalTransport },
+        isTerminalInUseLocked = ::isTerminalInUseLocked,
+        isTerminalTrackedLocked = { key -> key in activeTerminalSessions },
+        markTerminalTrackedLocked = { key -> activeTerminalSessions += key },
+        subscribeTerminalIfStillTracked = { hubGen, transport, sessionKey ->
+            subscribeTerminalIfStillTracked(
+                hubGen = hubGen,
+                connection = null,
+                terminalTransport = transport,
+                sessionKey = sessionKey,
+            )
+        },
+    )
 
     private fun currentHubDictationConfig(): HubDictationConfig? = synchronized(hubStorageLock) {
         if (!_state.value.dictationSettings.shouldUseHub) return@synchronized null
@@ -461,365 +384,26 @@ class SpatialAppController(
     }
 
     /** Refreshes Hub parity snapshot (Inbox, To-dos, Machine loads, Usage, Extensions) for native workbenches. */
-    fun refreshHubParity() {
-        val hubGen: Long
-        val connection: OkHttpHubConnection?
-        val demo: DemoHub?
-        val childScope: CoroutineScope
-        synchronized(hubStorageLock) {
-            hubGen = lifecycleGen
-            connection = activeLiveConnection
-            demo = activeDemoHub
-            childScope = hubCoroutineScope ?: scope
-        }
-        if (connection != null) {
-            refreshHubParityFor(hubGen, connection, childScope)
-            return
-        }
-        if (demo != null) {
-            childScope.launch(Dispatchers.IO) {
-                val refreshed = runCatching { parseInboxItems(demo.inbox()) }.getOrNull() ?: return@launch
-                synchronized(hubStorageLock) {
-                    if (lifecycleGen != hubGen || activeDemoHub !== demo) return@launch
-                    _state.update { current ->
-                        // Keep local demo done toggles by id while picking up any refreshed demo items.
-                        val doneById = current.hubParity.inboxItems.associate { it.id to it.done }
-                        val merged = refreshed.map { item -> doneById[item.id]?.let { item.copy(done = it) } ?: item }
-                        current.copy(hubParity = current.hubParity.copy(inboxItems = merged, loading = false))
-                    }
-                }
-            }
-        }
-    }
+    fun refreshHubParity() = parityCoordinator.refreshHubParity()
 
     /** Marks an Inbox item done or reopens it with optimistic feedback and error rollback on Live hubs. */
-    fun setInboxItemDone(itemId: String, done: Boolean) {
-        if (itemId.isBlank()) return
-        val hubGen: Long
-        val inbox: InboxAssistantTransport?
-        val isDemo: Boolean
-        val activeScope: CoroutineScope
-        var previousItem: InboxItemSummary? = null
-        synchronized(hubStorageLock) {
-            if (itemId in _state.value.mutatingInboxIds) return
-            hubGen = lifecycleGen
-            inbox = activeInboxTransport
-            isDemo = activeDemoHub != null && _state.value.workspaceMode == WorkspaceMode.Demo
-            activeScope = hubCoroutineScope ?: scope
-            val currentItems = _state.value.hubParity.inboxItems
-            previousItem = currentItems.firstOrNull { it.id == itemId } ?: return
-            _state.update { current ->
-                val updated = current.hubParity.inboxItems.map { item ->
-                    if (item.id == itemId) item.copy(done = done, unread = if (done) false else item.unread) else item
-                }
-                current.copy(
-                    hubParity = current.hubParity.copy(inboxItems = updated),
-                    mutatingInboxIds = if (isDemo) current.mutatingInboxIds else current.mutatingInboxIds + itemId,
-                )
-            }
-        }
-        if (isDemo) return
-        val liveInbox = inbox ?: run {
-            synchronized(hubStorageLock) {
-                if (lifecycleGen == hubGen) {
-                    _state.update { current ->
-                        current.copy(mutatingInboxIds = current.mutatingInboxIds - itemId)
-                    }
-                }
-            }
-            return
-        }
-        activeScope.launch {
-            runCatching { liveInbox.setDone(itemId, done) }
-                .onSuccess {
-                    synchronized(hubStorageLock) {
-                        if (lifecycleGen != hubGen) return@onSuccess
-                        _state.update { it.copy(mutatingInboxIds = it.mutatingInboxIds - itemId) }
-                    }
-                }
-                .onFailure { err ->
-                    if (err is CancellationException) throw err
-                    synchronized(hubStorageLock) {
-                        if (lifecycleGen != hubGen) return@onFailure
-                        _state.update { current ->
-                            val restored = previousItem?.let { prev ->
-                                current.hubParity.inboxItems.map { if (it.id == itemId) prev else it }
-                            } ?: current.hubParity.inboxItems
-                            current.copy(
-                                hubParity = current.hubParity.copy(inboxItems = restored),
-                                mutatingInboxIds = current.mutatingInboxIds - itemId,
-                                bannerNotice = formatUserFacingError(err, current.selectedLanguageTag),
-                            )
-                        }
-                    }
-                }
-        }
-    }
+    fun setInboxItemDone(itemId: String, done: Boolean) = parityCoordinator.setInboxItemDone(itemId, done)
 
     /** Creates a new To-do item from the native spatial To-dos workbench. */
-    fun createTodo(title: String) {
-        val trimmed = title.trim()
-        if (trimmed.isEmpty()) return
-        val hubGen: Long
-        val tasks: TasksApi?
-        val isDemo: Boolean
-        val activeScope: CoroutineScope
-        synchronized(hubStorageLock) {
-            if (_state.value.creatingTodo) return
-            hubGen = lifecycleGen
-            tasks = activeTasksApi
-            isDemo = activeDemoHub != null && _state.value.workspaceMode == WorkspaceMode.Demo
-            activeScope = hubCoroutineScope ?: scope
-            if (isDemo) {
-                val nowIso = Instant.now().toString()
-                val localTodo = Todo(
-                    id = "demo-todo-${UUID.randomUUID()}",
-                    title = trimmed,
-                    createdAt = nowIso,
-                    updatedAt = nowIso,
-                )
-                _state.update { current ->
-                    current.copy(hubParity = current.hubParity.copy(todos = listOf(localTodo) + current.hubParity.todos))
-                }
-                return
-            }
-            if (tasks == null) return
-            _state.update { it.copy(creatingTodo = true) }
-        }
-        val liveTasks = tasks ?: return
-        activeScope.launch {
-            runCatching { liveTasks.createTodo(title = trimmed) }
-                .onSuccess { created ->
-                    synchronized(hubStorageLock) {
-                        if (lifecycleGen != hubGen) return@onSuccess
-                        _state.update { current ->
-                            val withoutDup = current.hubParity.todos.filterNot { it.id == created.id }
-                            current.copy(
-                                creatingTodo = false,
-                                hubParity = current.hubParity.copy(todos = listOf(created) + withoutDup),
-                            )
-                        }
-                    }
-                }
-                .onFailure { err ->
-                    if (err is CancellationException) throw err
-                    synchronized(hubStorageLock) {
-                        if (lifecycleGen != hubGen) return@onFailure
-                        _state.update { current ->
-                            current.copy(
-                                creatingTodo = false,
-                                bannerNotice = formatUserFacingError(err, current.selectedLanguageTag),
-                            )
-                        }
-                    }
-                }
-        }
-    }
+    fun createTodo(title: String) = parityCoordinator.createTodo(title)
 
     /** Completes or reopens a To-do with optimistic feedback and error rollback on Live hubs. */
-    fun setTodoDone(todoId: String, done: Boolean) {
-        if (todoId.isBlank()) return
-        val hubGen: Long
-        val tasks: TasksApi?
-        val isDemo: Boolean
-        val activeScope: CoroutineScope
-        var previousTodo: Todo? = null
-        synchronized(hubStorageLock) {
-            if (todoId in _state.value.mutatingTodoIds) return
-            hubGen = lifecycleGen
-            tasks = activeTasksApi
-            isDemo = activeDemoHub != null && _state.value.workspaceMode == WorkspaceMode.Demo
-            activeScope = hubCoroutineScope ?: scope
-            previousTodo = _state.value.hubParity.todos.firstOrNull { it.id == todoId } ?: return
-            val nowIso = Instant.now().toString()
-            _state.update { current ->
-                val updated = current.hubParity.todos.map { todo ->
-                    if (todo.id == todoId) {
-                        todo.copy(
-                            doneAt = if (done) nowIso else null,
-                            updatedAt = nowIso,
-                            reopenedAt = if (!done) nowIso else todo.reopenedAt,
-                        )
-                    } else {
-                        todo
-                    }
-                }
-                current.copy(
-                    hubParity = current.hubParity.copy(todos = updated),
-                    mutatingTodoIds = if (isDemo) current.mutatingTodoIds else current.mutatingTodoIds + todoId,
-                )
-            }
-        }
-        if (isDemo) return
-        val liveTasks = tasks ?: run {
-            synchronized(hubStorageLock) {
-                if (lifecycleGen == hubGen) {
-                    _state.update { it.copy(mutatingTodoIds = it.mutatingTodoIds - todoId) }
-                }
-            }
-            return
-        }
-        activeScope.launch {
-            runCatching { liveTasks.patchTodo(id = todoId, done = done) }
-                .onSuccess { updated ->
-                    synchronized(hubStorageLock) {
-                        if (lifecycleGen != hubGen) return@onSuccess
-                        _state.update { current ->
-                            current.copy(
-                                mutatingTodoIds = current.mutatingTodoIds - todoId,
-                                hubParity = current.hubParity.copy(
-                                    todos = current.hubParity.todos.map { if (it.id == todoId) updated else it },
-                                ),
-                            )
-                        }
-                    }
-                }
-                .onFailure { err ->
-                    if (err is CancellationException) throw err
-                    synchronized(hubStorageLock) {
-                        if (lifecycleGen != hubGen) return@onFailure
-                        _state.update { current ->
-                            val restored = previousTodo?.let { prev ->
-                                current.hubParity.todos.map { if (it.id == todoId) prev else it }
-                            } ?: current.hubParity.todos
-                            current.copy(
-                                mutatingTodoIds = current.mutatingTodoIds - todoId,
-                                hubParity = current.hubParity.copy(todos = restored),
-                                bannerNotice = formatUserFacingError(err, current.selectedLanguageTag),
-                            )
-                        }
-                    }
-                }
-        }
-    }
+    fun setTodoDone(todoId: String, done: Boolean) = parityCoordinator.setTodoDone(todoId, done)
 
     /** Retries a failed task To-do on the Live hub. */
-    fun retryTodoTask(todoId: String) {
-        if (todoId.isBlank()) return
-        val hubGen: Long
-        val tasks: TasksApi?
-        val activeScope: CoroutineScope
-        synchronized(hubStorageLock) {
-            if (todoId in _state.value.mutatingTodoIds) return
-            hubGen = lifecycleGen
-            tasks = activeTasksApi ?: return
-            activeScope = hubCoroutineScope ?: scope
-            _state.update { it.copy(mutatingTodoIds = it.mutatingTodoIds + todoId) }
-        }
-        val liveTasks = tasks ?: return
-        activeScope.launch {
-            runCatching { liveTasks.retryTask(todoId) }
-                .onSuccess { updated ->
-                    synchronized(hubStorageLock) {
-                        if (lifecycleGen != hubGen) return@onSuccess
-                        _state.update { current ->
-                            current.copy(
-                                mutatingTodoIds = current.mutatingTodoIds - todoId,
-                                hubParity = current.hubParity.copy(
-                                    todos = current.hubParity.todos.map { if (it.id == todoId) updated else it },
-                                ),
-                            )
-                        }
-                    }
-                }
-                .onFailure { err ->
-                    if (err is CancellationException) throw err
-                    synchronized(hubStorageLock) {
-                        if (lifecycleGen != hubGen) return@onFailure
-                        _state.update { current ->
-                            current.copy(
-                                mutatingTodoIds = current.mutatingTodoIds - todoId,
-                                bannerNotice = formatUserFacingError(err, current.selectedLanguageTag),
-                            )
-                        }
-                    }
-                }
-        }
-    }
+    fun retryTodoTask(todoId: String) = parityCoordinator.retryTodoTask(todoId)
 
     /** Starts a fresh Assistant conversation via the Hub (or DemoHub) and switches straight into it. */
-    fun createNewAssistantChat() {
-        val hubGen: Long
-        val inbox: InboxAssistantTransport?
-        val demo: DemoHub?
-        val chatTransport: ChatTransport?
-        val activeScope: CoroutineScope
-        synchronized(hubStorageLock) {
-            if (_state.value.creatingAssistantChat) return
-            hubGen = lifecycleGen
-            inbox = activeInboxTransport
-            demo = activeDemoHub
-            chatTransport = activeChatTransport
-            activeScope = hubCoroutineScope ?: scope
-            if (inbox == null && demo == null) return
-            _state.update { it.copy(creatingAssistantChat = true) }
-        }
-        activeScope.launch {
-            val result = runCatching {
-                val payload = if (demo != null) demo.createConversation(main = false) else inbox!!.createConversation(main = false)
-                val decoded = payload["session"]?.let { el ->
-                    runCatching { JsonCodec.decodeFromJsonElement<Session>(el) }.getOrNull()
-                }
-                decoded ?: run {
-                    val refreshed = chatTransport?.sessions().orEmpty()
-                    refreshed.firstOrNull { it.assistant && it.sessionId != _state.value.mainAssistantSessionId }
-                        ?: refreshed.firstOrNull { it.assistant }
-                }
-            }
-            result.onSuccess { created ->
-                var selectedKey: SessionKey? = null
-                synchronized(hubStorageLock) {
-                    if (lifecycleGen != hubGen) return@onSuccess
-                    _state.update { current ->
-                        if (created == null) {
-                            current.copy(creatingAssistantChat = false)
-                        } else {
-                            selectedKey = created.key
-                            val nextSessions = listOf(created) + current.sessions.filterNot { it.key == created.key }
-                            current.copy(
-                                creatingAssistantChat = false,
-                                sessions = nextSessions,
-                                primaryDestination = PrimaryDestination.Assistant,
-                                selectedAssistantSessionKey = created.key,
-                                settingsOpen = false,
-                                activeWebDestination = null,
-                                forceWebParity = false,
-                                subwindowMode = if (current.subwindowMode is SubwindowMode.AgentInspector) {
-                                    SubwindowMode.None
-                                } else {
-                                    current.subwindowMode
-                                },
-                            )
-                        }
-                    }
-                }
-                selectedKey?.let { selectAssistantSession(it) }
-            }.onFailure { err ->
-                if (err is CancellationException) throw err
-                synchronized(hubStorageLock) {
-                    if (lifecycleGen != hubGen) return@onFailure
-                    _state.update { current ->
-                        current.copy(
-                            creatingAssistantChat = false,
-                            bannerNotice = formatUserFacingError(err, current.selectedLanguageTag),
-                        )
-                    }
-                }
-            }
-        }
-    }
+    fun createNewAssistantChat() = parityCoordinator.createNewAssistantChat()
 
     /** Loads full bytes for a lazy chat image item through the active [ChatTransport], guarded by hub generation. */
-    suspend fun loadChatImage(sessionKey: SessionKey, itemId: String): ByteArray? {
-        if (itemId.isBlank()) return null
-        val (hubGen, transport) = synchronized(hubStorageLock) {
-            lifecycleGen to activeChatTransport
-        }
-        val activeTransport = transport ?: return null
-        val bytes = runCatching { activeTransport.image(sessionKey, itemId) }.getOrNull() ?: return null
-        if (!isCurrentHubGen(hubGen)) return null
-        return bytes.takeIf { it.isNotEmpty() }
-    }
+    suspend fun loadChatImage(sessionKey: SessionKey, itemId: String): ByteArray? =
+        parityCoordinator.loadChatImage(sessionKey, itemId)
 
     fun openSettings(section: SettingsSection = SettingsSection.Connection) {
         if (_state.value.subwindowMode is SubwindowMode.AgentInspector) closeSubwindow()
@@ -957,14 +541,14 @@ class SpatialAppController(
                 }
                 next
             }
-            if (clearedReceipt) appliedResolveReceiptSeq = ++nextResolveReceiptSeq
+            if (clearedReceipt) approvalCoordinator.advanceReceiptSeqLocked()
         }
     }
 
     /** Dismisses only the approval receipt strip (used by detached windows that do not show the cockpit photo strip). */
     fun dismissApprovalReceipt() {
         synchronized(hubStorageLock) {
-            appliedResolveReceiptSeq = ++nextResolveReceiptSeq
+            approvalCoordinator.advanceReceiptSeqLocked()
             _state.update { it.copy(approvalReceipt = null) }
         }
     }
@@ -1328,167 +912,42 @@ class SpatialAppController(
     // ---- Lightweight WeChat / Persona-Aligned Inline Dictation & 3D Voice Orb Controls ----
 
     /** Starts inline dictation inside [sessionKey]'s composer (tap or hold-to-talk), restoring draft on cancel. */
-    fun startInlineDictation(context: Context, sessionKey: SessionKey, hostView: View? = null) {
-        val app = context.applicationContext
-        appContext = app
-        val existingDraft = _state.value.drafts[sessionKey].orEmpty()
-        synchronized(dictationLock) {
-            dictationBaseDraft = existingDraft
-            dictationHostViewRef = java.lang.ref.WeakReference(hostView)
-            dictationSendAfterStop = false
-            dictationHandedOffToIme = false
-        }
-        voiceEngine.clearTranscript()
-        _state.update { it.copy(activeDictationSessionKey = sessionKey) }
-        voiceEngine.start(app, _state.value.selectedLanguageTag)
-    }
+    fun startInlineDictation(context: Context, sessionKey: SessionKey, hostView: View? = null) =
+        dictationCoordinator.startInlineDictation(context, sessionKey, hostView)
 
     /** Stops inline dictation: keeps joined words in draft when [sendNow] is false, or sends immediately when true. */
-    fun stopInlineDictation(sendNow: Boolean = false) {
-        val inlineKey = _state.value.activeDictationSessionKey ?: return
-        synchronized(dictationLock) { dictationSendAfterStop = sendNow }
-        if (!_state.value.voiceState.isListening && _state.value.voiceState.status != VoiceCaptureStatus.Processing) {
-            finishInlineDictationSession(inlineKey, _state.value.voiceState.activeTranscript, sendNow)
-            voiceEngine.clearTranscript()
-            return
-        }
-        // Always pass autoSend = false so finalizeToIdle preserves finalTranscript for handleVoiceStateChanged
-        // to send once to inlineKey without triggering the 3D Voice Orb's assistant-only onAutoSendTranscript.
-        voiceEngine.stop(autoSend = false)
-    }
+    fun stopInlineDictation(sendNow: Boolean = false) = dictationCoordinator.stopInlineDictation(sendNow)
 
     /** Cancels inline dictation and restores the exact pre-dictation draft untouched. */
-    fun cancelInlineDictation() {
-        val inlineKey = _state.value.activeDictationSessionKey
-        val restoreDraft = synchronized(dictationLock) {
-            dictationSendAfterStop = false
-            dictationHandedOffToIme = false
-            dictationBaseDraft
-        }
-        // Clear activeDictationSessionKey and restore draft BEFORE cancelling engine so no intermediate
-        // handleVoiceStateChanged event can momentarily overwrite the restored draft.
-        if (inlineKey != null) {
-            _state.update { current ->
-                current.copy(
-                    activeDictationSessionKey = null,
-                    drafts = current.drafts + (inlineKey to restoreDraft),
-                )
-            }
-        }
-        voiceEngine.cancel()
-        voiceEngine.clearTranscript()
-    }
+    fun cancelInlineDictation() = dictationCoordinator.cancelInlineDictation()
 
-    fun startVoiceListening(context: Context) {
-        val app = context.applicationContext
-        appContext = app
-        _state.update { it.copy(activeDictationSessionKey = null) }
-        voiceEngine.start(app, _state.value.selectedLanguageTag)
-    }
+    fun startVoiceListening(context: Context) = dictationCoordinator.startVoiceListening(context)
 
-    fun stopVoiceListening(autoSend: Boolean = false) {
-        voiceEngine.stop(autoSend = autoSend)
-    }
+    fun stopVoiceListening(autoSend: Boolean = false) = dictationCoordinator.stopVoiceListening(autoSend)
 
-    fun toggleVoiceListening(context: Context) {
-        val app = context.applicationContext
-        appContext = app
-        if (_state.value.voiceState.isListening || _state.value.voiceState.status == VoiceCaptureStatus.Processing) {
-            voiceEngine.stop(autoSend = false)
-        } else {
-            _state.update { it.copy(activeDictationSessionKey = null) }
-            voiceEngine.start(app, _state.value.selectedLanguageTag)
-        }
-    }
+    fun toggleVoiceListening(context: Context) = dictationCoordinator.toggleVoiceListening(context)
 
     /** Zero-arg compatibility overload delegating to the real AudioRecord engine when bootstrapped. */
-    fun toggleVoiceListening() {
-        val ctx = appContext
-        if (ctx != null) {
-            toggleVoiceListening(ctx)
-        } else {
-            _state.update { current ->
-                current.withVoiceCapture(
-                    current.voiceState.copy(
-                        status = VoiceCaptureStatus.PermissionRequired,
-                        isListening = false,
-                        permissionRequired = true,
-                        errorMessage = "record_audio_permission_required",
-                    ),
-                )
-            }
-        }
-    }
+    fun toggleVoiceListening() = dictationCoordinator.toggleVoiceListening()
 
-    fun cancelVoiceListening() {
-        synchronized(dictationLock) {
-            dictationSendAfterStop = false
-            dictationHandedOffToIme = false
-        }
-        voiceEngine.cancel()
-        _state.update { it.copy(activeDictationSessionKey = null) }
-    }
+    fun cancelVoiceListening() = dictationCoordinator.cancelVoiceListening()
 
-    fun clearVoiceTranscript() {
-        voiceEngine.clearTranscript()
-    }
+    fun clearVoiceTranscript() = dictationCoordinator.clearVoiceTranscript()
 
-    fun requestRecordAudioPermission(context: Context) {
-        val app = context.applicationContext
-        appContext = app
-        if (voiceEngine.hasRecordAudioPermission(app)) {
-            voiceEngine.onPermissionResult(app, true, _state.value.selectedLanguageTag)
-            return
-        }
-        _state.update { current ->
-            current.withVoiceCapture(current.voiceState.copy(status = VoiceCaptureStatus.PermissionRequired, permissionRequired = true))
-        }
-        if (!LaunchActivity.requestRecordAudioPermission(app)) {
-            persona.spacepro.voice.VoicePermissionActivity.launch(app)
-        }
-    }
+    fun requestRecordAudioPermission(context: Context) = dictationCoordinator.requestRecordAudioPermission(context)
 
-    fun onRecordAudioPermissionResult(context: Context, granted: Boolean) {
-        val app = context.applicationContext
-        appContext = app
-        if (!granted) {
-            val inlineKey = _state.value.activeDictationSessionKey
-            if (inlineKey != null) {
-                val restoreDraft = synchronized(dictationLock) {
-                    dictationSendAfterStop = false
-                    dictationHandedOffToIme = false
-                    dictationBaseDraft
-                }
-                _state.update { it.copy(activeDictationSessionKey = null, drafts = it.drafts + (inlineKey to restoreDraft)) }
-            }
-        }
-        if (_state.value.voiceState.status == VoiceCaptureStatus.PermissionRequired) {
-            voiceEngine.onPermissionResult(app, granted, _state.value.selectedLanguageTag)
-        }
-    }
+    fun onRecordAudioPermissionResult(context: Context, granted: Boolean) =
+        dictationCoordinator.onRecordAudioPermissionResult(context, granted)
 
-    fun onVoicePermissionResult(context: Context, granted: Boolean) {
-        onRecordAudioPermissionResult(context, granted)
-    }
+    fun onVoicePermissionResult(context: Context, granted: Boolean) =
+        dictationCoordinator.onRecordAudioPermissionResult(context, granted)
 
-    fun sendVoiceTranscript() {
-        val transcript = _state.value.voiceState.activeTranscript.trim()
-        voiceEngine.cancel()
-        if (transcript.isEmpty()) return
-        voiceEngine.clearTranscript()
-        dispatchVoicePrompt(transcript)
-    }
+    fun sendVoiceTranscript() = dictationCoordinator.sendVoiceTranscript()
 
-    fun interruptVoiceOrAssistant() {
-        voiceEngine.cancel()
-        val assistantKey = _state.value.activeAssistantSession?.key ?: return
-        interruptSession(assistantKey)
-    }
+    fun interruptVoiceOrAssistant() = dictationCoordinator.interruptVoiceOrAssistant()
 
-    fun dispatchQuickVoicePrompt(context: Context, prompt: String) {
-        cancelVoiceListening()
-        dispatchVoicePrompt(prompt)
-    }
+    fun dispatchQuickVoicePrompt(context: Context, prompt: String) =
+        dictationCoordinator.dispatchQuickVoicePrompt(prompt)
 
     /**
      * Sends [prompt] to the Assistant; false when there is no Assistant conversation to send it to yet. The spoken
@@ -2211,7 +1670,7 @@ class SpatialAppController(
             sentPhotos = photos.filter { it.state is PhotoState.Ready }
             sentIds = sentPhotos.map { it.id }.toSet()
             val photoPaths = sentPhotos.mapNotNull { (it.state as? PhotoState.Ready)?.remotePath }
-            text = if (photoPaths.isEmpty()) words else PhotoMessage.compose(words, photoPaths, photoOnlyWords)
+            text = if (photoPaths.isEmpty()) words else PhotoMessage.compose(words, photoPaths, photoCoordinator.photoOnlyWords)
 
             // Reuse the same opId/clientMessageId when retrying an identical restored draft after NoReceipt. Only the
             // composer's own sends read or write the saved id: a voice or quick prompt neither reuses nor overwrites it,
@@ -2270,7 +1729,7 @@ class SpatialAppController(
             synchronized(hubStorageLock) {
                 if (lifecycleGen != hubGen || activeHubScope !== hubScope) {
                     // The workspace was replaced while sending; its photos are of no further use.
-                    sentPhotos.forEach { deleteLocalPhoto(it) }
+                    sentPhotos.forEach { photoCoordinator.deleteLocalPhoto(it) }
                     return@launch
                 }
                 _state.update { current ->
@@ -2280,7 +1739,7 @@ class SpatialAppController(
                 when (result) {
                     MessageTransportResult.Accepted, MessageTransportResult.Kept -> {
                         forgetRetryOpId(sessionKey, withComposer)
-                        sentPhotos.forEach { deleteLocalPhoto(it) }
+                        sentPhotos.forEach { photoCoordinator.deleteLocalPhoto(it) }
                         _state.update { current ->
                             val updated = current.optimisticMessages[sessionKey].orEmpty().map {
                                 if (it.clientMessageId == clientMsgId) it.copy(status = OptimisticStatus.Delivered) else it
@@ -2291,7 +1750,7 @@ class SpatialAppController(
                     }
                     MessageTransportResult.Held -> {
                         forgetRetryOpId(sessionKey, withComposer)
-                        sentPhotos.forEach { deleteLocalPhoto(it) }
+                        sentPhotos.forEach { photoCoordinator.deleteLocalPhoto(it) }
                         _state.update { current ->
                             val updated = current.optimisticMessages[sessionKey].orEmpty().map {
                                 if (it.clientMessageId == clientMsgId) it.copy(status = OptimisticStatus.Held) else it
@@ -2355,188 +1814,33 @@ class SpatialAppController(
      * The composer's camera button: takes a photo for [sessionKey] through [PhotoCaptureActivity]. Demo mode has no
      * computer to send it to, so it only explains that.
      */
-    fun attachPhoto(context: Context, sessionKey: SessionKey) {
-        photoOnlyWords = SpatialLocale.wrapContext(context.applicationContext).getString(R.string.spacepro_photo_only_text)
-        val photoId = beginPhotoCapture(sessionKey) ?: return
-        try {
-            PhotoCaptureActivity.launch(context.applicationContext, sessionKey, photoId)
-        } catch (_: RuntimeException) {
-            onPhotoCaptureFailed(sessionKey, photoId, PhotoFailure.CaptureFailed)
-        }
-    }
+    fun attachPhoto(context: Context, sessionKey: SessionKey) = photoCoordinator.attachPhoto(context, sessionKey)
 
     /** Adds a Capturing tile and returns its id, or null when no photo can be taken now (Demo, offline, no room). */
-    internal fun beginPhotoCapture(sessionKey: SessionKey): String? {
-        val current = _state.value
-        if (current.workspaceMode == WorkspaceMode.Demo) {
-            _state.update { it.copy(photoNotice = PhotoFailure.DemoMode) }
-            return null
-        }
-        if (activeComposerService == null || activeHubScope == null) {
-            _state.update { it.copy(photoNotice = PhotoFailure.Offline) }
-            return null
-        }
-        // Photos of a message still on its way keep their slot: a failed send brings them back to the composer.
-        val held = current.pendingPhotos[sessionKey].orEmpty().size + current.sendingPhotos[sessionKey].orEmpty().size
-        if (PhotoSizingPolicy.roomFor(held, imageLimitsFor(sessionKey)) <= 0) return null
-        val photoId = "photo-${UUID.randomUUID()}"
-        reducePhotos(sessionKey, PhotoEvent.CaptureStarted(photoId, "$photoId.jpg"))
-        // A new attempt replaces an earlier camera notice; a failure sets it again.
-        _state.update { it.copy(photoNotice = null) }
-        return photoId
-    }
-
-    /** The image limits for [sessionKey]'s agent: its own row of the hub's table, else the top level (phone: `forAgent`). */
-    private fun imageLimitsFor(sessionKey: SessionKey): ImageLimits =
-        activeImageLimits().forAgent(_state.value.sessions.firstOrNull { it.key == sessionKey }?.agent)
+    internal fun beginPhotoCapture(sessionKey: SessionKey): String? = photoCoordinator.beginPhotoCapture(sessionKey)
 
     /** The camera wrote [file] for [photoId]: stage it as a JPEG and send it to the session's computer. */
-    fun onPhotoCaptured(sessionKey: SessionKey, photoId: String, file: File) {
-        // The camera worked (for example after a Retry that allowed it): an earlier camera notice is no longer true.
-        _state.update { it.copy(photoNotice = null) }
-        if (!reducePhotos(sessionKey, PhotoEvent.Captured(photoId, file.absolutePath))) {
-            // No tile waits for this photo any more, typically because Android ended Persona while the camera was
-            // open. It cannot be matched to a message, so say so instead of dropping it silently.
-            deleteFile(file)
-            _state.update { it.copy(photoNotice = PhotoFailure.CaptureFailed) }
-            return
-        }
-        val hubScope = activeHubScope
-        val activeScope = hubCoroutineScope ?: scope
-        val limits = imageLimitsFor(sessionKey)
-        activeScope.launch {
-            val staged = try {
-                photoStager(file, limits)
-            } catch (cancelled: CancellationException) {
-                // The workspace went away mid-staging: the stager may already have written its copy.
-                deleteFile(file)
-                deleteFile(stagedFileFor(file))
-                throw cancelled
-            } catch (_: Exception) {
-                deleteFile(file)
-                if (activeHubScope === hubScope) reducePhotos(sessionKey, PhotoEvent.CaptureFailed(photoId, PhotoFailure.CaptureFailed))
-                return@launch
-            }
-            if (activeHubScope !== hubScope || !reducePhotos(sessionKey, PhotoEvent.Staged(photoId, staged.absolutePath))) {
-                deleteFile(staged)
-                return@launch
-            }
-            uploadStagedPhoto(sessionKey, photoId, staged)
-        }
-    }
+    fun onPhotoCaptured(sessionKey: SessionKey, photoId: String, file: File) =
+        photoCoordinator.onPhotoCaptured(sessionKey, photoId, file)
 
-    /**
-     * Uploads a staged photo into the computer's attachments, waiting a little for the connection to catch up (it often
-     * lags after the camera Activity). A failure keeps the file, so the tile's Retry sends it again.
-     */
-    internal suspend fun uploadStagedPhoto(sessionKey: SessionKey, photoId: String, staged: File) {
-        val hubScope = activeHubScope
-        val service = activeComposerService
-        if (service == null) {
-            reducePhotos(sessionKey, PhotoEvent.UploadFailed(photoId, PhotoFailure.UploadOffline, retryable = true))
-            return
-        }
-        (service as? MessageTransport)?.readyToSend?.let { ready ->
-            val _ = withTimeoutOrNull(UPLOAD_READY_WAIT_MILLIS) { ready.first { it } }
-        }
-        val event = try {
-            PhotoEvent.Uploaded(photoId, service.upload(sessionKey, "$photoId.jpg", staged, "attachment"))
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: ComposerOperationException) {
-            val reason = PhotoAttachmentReducer.uploadFailureFor(error.text.key)
-            PhotoEvent.UploadFailed(photoId, reason, reason.retryable)
-        } catch (_: Exception) {
-            PhotoEvent.UploadFailed(photoId, PhotoFailure.UploadFailed, retryable = true)
-        }
-        if (activeHubScope !== hubScope) return
-        if (!reducePhotos(sessionKey, event)) deleteFile(staged)
-    }
+    internal suspend fun uploadStagedPhoto(sessionKey: SessionKey, photoId: String, staged: File) =
+        photoCoordinator.uploadStagedPhoto(sessionKey, photoId, staged)
 
     /** The capture did not produce a photo: Cancelled drops the tile silently; anything else stays as a Failed tile. */
-    fun onPhotoCaptureFailed(sessionKey: SessionKey, photoId: String, reason: PhotoFailure) {
-        val _ = reducePhotos(sessionKey, PhotoEvent.CaptureFailed(photoId, reason))
-        if (reason in setOf(PhotoFailure.NoCamera, PhotoFailure.NoCameraApp, PhotoFailure.PermissionDenied)) {
-            _state.update { it.copy(photoNotice = reason) }
-        }
-    }
+    fun onPhotoCaptureFailed(sessionKey: SessionKey, photoId: String, reason: PhotoFailure) =
+        photoCoordinator.onPhotoCaptureFailed(sessionKey, photoId, reason)
 
-    fun removePendingPhoto(sessionKey: SessionKey, photoId: String) {
-        val photo = _state.value.pendingPhotos[sessionKey].orEmpty().firstOrNull { it.id == photoId } ?: return
-        val _ = reducePhotos(sessionKey, PhotoEvent.Removed(photoId))
-        deleteLocalPhoto(photo)
-    }
+    fun removePendingPhoto(sessionKey: SessionKey, photoId: String) =
+        photoCoordinator.removePendingPhoto(sessionKey, photoId)
 
     /** The tile's Retry: sends a kept photo again, or opens the camera again when there is nothing to send. */
-    fun retryPendingPhoto(context: Context, sessionKey: SessionKey, photoId: String) {
-        val before = _state.value.pendingPhotos[sessionKey].orEmpty().firstOrNull { it.id == photoId } ?: return
-        val failed = before.state as? PhotoState.Failed ?: return
-        if (!reducePhotos(sessionKey, PhotoEvent.RetryRequested(photoId))) return
-        val after = _state.value.pendingPhotos[sessionKey].orEmpty().firstOrNull { it.id == photoId } ?: return
-        when (after.state) {
-            PhotoState.Uploading -> {
-                val staged = File(after.localPath)
-                (hubCoroutineScope ?: scope).launch { uploadStagedPhoto(sessionKey, photoId, staged) }
-            }
-            PhotoState.Capturing -> try {
-                PhotoCaptureActivity.launch(
-                    context.applicationContext,
-                    sessionKey,
-                    photoId,
-                    openSettingsIfBlocked = failed.reason == PhotoFailure.PermissionDenied,
-                )
-            } catch (_: RuntimeException) {
-                onPhotoCaptureFailed(sessionKey, photoId, PhotoFailure.CaptureFailed)
-            }
-            else -> Unit
-        }
-    }
+    fun retryPendingPhoto(context: Context, sessionKey: SessionKey, photoId: String) =
+        photoCoordinator.retryPendingPhoto(context, sessionKey, photoId)
 
-    /** Applies [event] to [sessionKey]'s photos; false when the photo is no longer there (removed or sent). */
-    private fun reducePhotos(sessionKey: SessionKey, event: PhotoEvent): Boolean {
-        var known = false
-        _state.update { current ->
-            val list = current.pendingPhotos[sessionKey].orEmpty()
-            known = event is PhotoEvent.CaptureStarted || list.any { it.id == event.id }
-            if (!known) return@update current
-            current.copy(pendingPhotos = current.pendingPhotos.withPhotos(sessionKey, PhotoAttachmentReducer.reduce(list, event)))
-        }
-        return known
-    }
-
-    private fun Map<SessionKey, List<PendingPhoto>>.withPhotos(
-        sessionKey: SessionKey,
-        photos: List<PendingPhoto>,
-    ): Map<SessionKey, List<PendingPhoto>> = if (photos.isEmpty()) this - sessionKey else this + (sessionKey to photos)
-
-    private fun deleteLocalPhoto(photo: PendingPhoto) {
-        if (photo.localPath.isNotBlank()) deleteFile(File(photo.localPath))
-    }
-
-    /** Where [PhotoStager.stage] writes the upload copy of [source]. */
-    private fun stagedFileFor(source: File): File = File(source.parentFile, "upload-${source.nameWithoutExtension}.jpg")
-
-    /**
-     * Clears what earlier runs left in the capture [directory] (a process killed mid-send, a cancelled staging), keeping
-     * the files a photo in the composer, or one being sent, still points at. Files written since [sweptBefore] stay too:
-     * the camera may still be writing one for a capture that outlived the app's process.
-     */
     internal fun sweepPhotoCaptures(
         directory: File,
-        sweptBefore: Long = System.currentTimeMillis() - CAPTURE_SWEEP_GRACE_MILLIS,
-    ) {
-        val current = _state.value
-        val kept = (current.pendingPhotos.values.flatten() + current.sendingPhotos.values.flatten())
-            .mapNotNull { photo -> photo.localPath.takeIf { it.isNotBlank() }?.let { File(it).absoluteFile } }
-            .toSet()
-        directory.listFiles()
-            ?.filter { it.isFile && it.absoluteFile !in kept && it.lastModified() < sweptBefore }
-            ?.forEach(::deleteFile)
-    }
-
-    private fun deleteFile(file: File) {
-        if (file.exists() && !file.delete()) file.deleteOnExit()
-    }
+        sweptBefore: Long = System.currentTimeMillis() - SpatialPhotoCoordinator.CAPTURE_SWEEP_GRACE_MILLIS,
+    ) = photoCoordinator.sweepPhotoCaptures(directory, sweptBefore)
 
     /** Wires live transports without a hub connection, so the composer's send and photo paths run on the JVM. */
     internal fun installLiveTransportsForTest(
@@ -2562,7 +1866,7 @@ class SpatialAppController(
             itemsAutoRetryJobs.values.forEach { it.cancel() }
             itemsAutoRetryJobs.clear()
             itemsAutoRetryAttempts.clear()
-            resolvingInteractionCounts.clear()
+            approvalCoordinator.clearResolvingCountsLocked()
         }
         _state.update { current ->
             current.copy(
@@ -2575,317 +1879,39 @@ class SpatialAppController(
         }
     }
 
-    fun toggleSessionReviewPicker(sessionKey: SessionKey) {
-        val currentlyOpen = _state.value.sessionReviews[sessionKey]?.pickerOpen == true
-        if (currentlyOpen) {
-            closeSessionReviewPicker(sessionKey)
-        } else {
-            openSessionReviewPicker(sessionKey)
-        }
-    }
+    fun toggleSessionReviewPicker(sessionKey: SessionKey) = approvalCoordinator.toggleSessionReviewPicker(sessionKey)
 
-    fun openSessionReviewPicker(sessionKey: SessionKey) {
-        _state.update { current ->
-            val existing = current.sessionReviews[sessionKey] ?: SpatialSessionReviewState()
-            current.copy(sessionReviews = current.sessionReviews + (sessionKey to existing.copy(pickerOpen = true)))
-        }
-        refreshSessionReview(sessionKey)
-    }
+    fun openSessionReviewPicker(sessionKey: SessionKey) = approvalCoordinator.openSessionReviewPicker(sessionKey)
 
-    fun closeSessionReviewPicker(sessionKey: SessionKey) {
-        _state.update { current ->
-            val existing = current.sessionReviews[sessionKey] ?: return@update current
-            current.copy(sessionReviews = current.sessionReviews + (sessionKey to existing.copy(pickerOpen = false)))
-        }
-    }
+    fun closeSessionReviewPicker(sessionKey: SessionKey) = approvalCoordinator.closeSessionReviewPicker(sessionKey)
 
     /** Refreshes `GET /api/v1/sessions/{mid}/{sid}/review` strictly scoped to [sessionKey], clearing any prior error. */
-    fun refreshSessionReview(sessionKey: SessionKey) {
-        val api: ReviewApi
-        val activeScope: CoroutineScope
-        val expectedGen: Long
-        val seq: Long
-        synchronized(hubStorageLock) {
-            api = reviewApiOverride ?: activeReviewApi ?: return
-            activeScope = hubCoroutineScope ?: scope
-            expectedGen = lifecycleGen
-            reviewLoadJobs[sessionKey]?.cancel()
-            seq = (reviewLoadSeq[sessionKey] ?: 0L) + 1L
-            reviewLoadSeq[sessionKey] = seq
-        }
-        _state.update { current ->
-            val existing = current.sessionReviews[sessionKey] ?: SpatialSessionReviewState()
-            current.copy(
-                sessionReviews = current.sessionReviews + (
-                    sessionKey to existing.copy(loading = true, error = null)
-                    ),
-            )
-        }
-        val launched = activeScope.launch {
-            val outcome = runCatching { api.getSessionReviewState(sessionKey.machineId, sessionKey.sessionId) }
-            val err = outcome.exceptionOrNull()
-            if (err is CancellationException) throw err
-            synchronized(hubStorageLock) {
-                if (lifecycleGen != expectedGen || reviewLoadSeq[sessionKey] != seq) return@launch
-                reviewLoadJobs.remove(sessionKey)
-                _state.update { current ->
-                    val existing = current.sessionReviews[sessionKey] ?: SpatialSessionReviewState()
-                    val next = if (outcome.isSuccess) {
-                        existing.copy(status = outcome.getOrThrow(), loading = false, error = null)
-                    } else {
-                        existing.copy(
-                            loading = false,
-                            error = formatUserFacingError(err!!, current.selectedLanguageTag),
-                        )
-                    }
-                    current.copy(sessionReviews = current.sessionReviews + (sessionKey to next))
-                }
-            }
-        }
-        synchronized(hubStorageLock) {
-            if (lifecycleGen == expectedGen && reviewLoadSeq[sessionKey] == seq) {
-                reviewLoadJobs[sessionKey] = launched
-            } else {
-                launched.cancel()
-            }
-        }
-    }
+    fun refreshSessionReview(sessionKey: SessionKey) = approvalCoordinator.refreshSessionReview(sessionKey)
 
     /** Starts an independent review strictly scoped to [sessionKey], never polluting another session's `running` state. */
-    fun startSessionReview(sessionKey: SessionKey, request: SessionReviewRequest = SessionReviewRequest()) {
-        val api: ReviewApi
-        val activeScope: CoroutineScope
-        val expectedGen: Long
-        synchronized(hubStorageLock) {
-            api = reviewApiOverride ?: activeReviewApi ?: return
-            if (!reviewStartingKeys.add(sessionKey)) return
-            activeScope = hubCoroutineScope ?: scope
-            expectedGen = lifecycleGen
-            reviewLoadJobs.remove(sessionKey)?.cancel()
-            reviewLoadSeq[sessionKey] = (reviewLoadSeq[sessionKey] ?: 0L) + 1L
-        }
-        _state.update { current ->
-            val existing = current.sessionReviews[sessionKey] ?: SpatialSessionReviewState()
-            current.copy(
-                sessionReviews = current.sessionReviews + (
-                    sessionKey to existing.copy(loading = false, starting = true, error = null, pickerOpen = false)
-                    ),
-            )
-        }
-        activeScope.launch {
-            val outcome = runCatching { api.startSessionReview(sessionKey.machineId, sessionKey.sessionId, request) }
-            val err = outcome.exceptionOrNull()
-            if (err is CancellationException) {
-                synchronized(hubStorageLock) { reviewStartingKeys.remove(sessionKey) }
-                throw err
-            }
-            synchronized(hubStorageLock) {
-                reviewStartingKeys.remove(sessionKey)
-                if (lifecycleGen != expectedGen) return@launch
-                if (outcome.isSuccess) {
-                    reviewLoadJobs.remove(sessionKey)?.cancel()
-                    reviewLoadSeq[sessionKey] = (reviewLoadSeq[sessionKey] ?: 0L) + 1L
-                }
-                _state.update { current ->
-                    val existing = current.sessionReviews[sessionKey] ?: SpatialSessionReviewState()
-                    if (outcome.isSuccess) {
-                        val started = outcome.getOrThrow()
-                        val updatedStatus = (existing.status ?: SessionReviewStateResponse(hasChanges = true)).copy(
-                            running = started.running || true,
-                            startedAt = started.startedAt ?: existing.status?.startedAt,
-                            hasChanges = existing.status?.hasChanges ?: true,
-                        )
-                        current.copy(
-                            sessionReviews = current.sessionReviews + (
-                                sessionKey to existing.copy(status = updatedStatus, loading = false, starting = false, error = null)
-                                ),
-                        )
-                    } else {
-                        val message = formatUserFacingError(err!!, current.selectedLanguageTag)
-                        current.copy(
-                            sessionReviews = current.sessionReviews + (
-                                sessionKey to existing.copy(starting = false, error = message)
-                                ),
-                            bannerNotice = message,
-                        )
-                    }
-                }
-            }
-        }
-    }
+    fun startSessionReview(sessionKey: SessionKey, request: SessionReviewRequest = SessionReviewRequest()) =
+        approvalCoordinator.startSessionReview(sessionKey, request)
 
     fun resolveInteraction(
         interaction: Interaction,
         action: AnswerAction,
         draft: AnswerDraft = AnswerDraft(),
-    ) {
-        val hasReviewedNonBlankPlan = !interaction.plan.isNullOrBlank() && interaction.id in _state.value.reviewedPlanIds
-        val context = AnswerContext(
-            fullPlanRead = interaction.kind != "plan" || hasReviewedNonBlankPlan,
-        )
-        val built = AnswerBuilder.build(interaction, action, draft, context)
-        val resolution = built.resolution ?: return
-        val resolveKey = SessionReviewPresentation.occurrenceKey(interaction)
-        val hubGen: Long
-        val receiptSeq: Long
-        val transport: ChatTransport
-        val hubScope: HubScope
-        val activeScope: CoroutineScope
-        synchronized(hubStorageLock) {
-            if (interaction.isSessionReview && resolveKey in resolvingInteractionCounts) return
-            transport = activeChatTransport ?: return
-            hubScope = activeHubScope ?: return
-            activeScope = hubCoroutineScope ?: scope
-            hubGen = lifecycleGen
-            receiptSeq = ++nextResolveReceiptSeq
-            resolvingInteractionCounts[resolveKey] = (resolvingInteractionCounts[resolveKey] ?: 0) + 1
-            val snapshot = resolvingInteractionCounts.keys.toSet()
-            _state.update { it.copy(resolvingInteractionIds = snapshot) }
-        }
-        activeScope.launch {
-            try {
-                val outcome = transport.resolveOccurrence(interaction, resolution)
-                if (!outcome.queued) {
-                    val receipt = buildApprovalReceipt(interaction, resolution, outcome)
-                    if (receipt != null) {
-                        synchronized(hubStorageLock) {
-                            if (lifecycleGen == hubGen && activeHubScope === hubScope && receiptSeq >= appliedResolveReceiptSeq) {
-                                appliedResolveReceiptSeq = receiptSeq
-                                _state.update { it.copy(bannerNotice = null, approvalReceipt = receipt) }
-                            }
-                        }
-                    }
-                    updatePendingInteraction(
-                        interactionId = interaction.id,
-                        fallbackSessionKey = interaction.sessionKey,
-                        expectedHubGen = hubGen,
-                        expectedHubScope = hubScope,
-                        chatTransport = transport,
-                        childScope = activeScope,
-                        reloadResolvedSession = true,
-                    )
-                }
-            } catch (err: CancellationException) {
-                throw err
-            } catch (err: Exception) {
-                val failure = HubFailure.from(err)
-                val voiceGateRefusal = OutboundSenderRules.isVoiceGateError(failure.status, failure.code, failure.message)
-                val senderRefusal = OutboundSenderRules.isPermissionSenderError(failure.status, failure.code, failure.message)
-                val shouldResetAck = OutboundSenderRules.isApprovedTextMismatchError(failure.status, failure.code, failure.message) ||
-                    OutboundSenderRules.isVoiceLintAckRequiredError(failure.status, failure.code, failure.message)
-                synchronized(hubStorageLock) {
-                    if (lifecycleGen == hubGen && activeHubScope === hubScope) {
-                        val clearReceipt = receiptSeq >= appliedResolveReceiptSeq
-                        if (clearReceipt) appliedResolveReceiptSeq = receiptSeq
-                        _state.update { current ->
-                            val nextResets = if (shouldResetAck) {
-                                current.interactionAckResetGenerations +
-                                    (resolveKey to ((current.interactionAckResetGenerations[resolveKey] ?: 0) + 1))
-                            } else {
-                                current.interactionAckResetGenerations
-                            }
-                            current.copy(
-                                bannerNotice = formatUserFacingError(err, current.selectedLanguageTag),
-                                approvalReceipt = if (clearReceipt) null else current.approvalReceipt,
-                                interactionAckResetGenerations = nextResets,
-                            )
-                        }
-                    }
-                }
-                if (voiceGateRefusal || senderRefusal) {
-                    try {
-                        val refreshed = transport.interactions()
-                        synchronized(hubStorageLock) {
-                            if (lifecycleGen == hubGen && activeHubScope === hubScope) {
-                                _state.update { current -> current.withPendingInteractions(refreshed) }
-                            }
-                        }
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {}
-                }
-            } finally {
-                synchronized(hubStorageLock) {
-                    if (lifecycleGen == hubGen && activeHubScope === hubScope) {
-                        val remaining = (resolvingInteractionCounts[resolveKey] ?: 0) - 1
-                        if (remaining > 0) resolvingInteractionCounts[resolveKey] = remaining
-                        else resolvingInteractionCounts.remove(resolveKey)
-                        val snapshot = resolvingInteractionCounts.keys.toSet()
-                        _state.update { it.copy(resolvingInteractionIds = snapshot) }
-                    }
-                }
-            }
-        }
-    }
+    ) = approvalCoordinator.resolveInteraction(interaction, action, draft)
 
-    fun sendTerminalKeys(sessionKey: SessionKey, keys: List<String>, text: String = "") {
-        synchronized(hubStorageLock) {
-            activeTerminalTransport?.let { terminal ->
-                terminalKeyQueue.trySend(TerminalKeySend(terminal, activeHubScope, sessionKey, keys, text))
-                return
-            }
-            if (_state.value.workspaceMode != WorkspaceMode.Demo) return
-            // Demo Mode: typed text joins the current prompt line and Enter submits it (herdr/orca key names).
-            val snapshot = synchronized(terminalGridsLock) {
-                val input = DemoTerminalInput.apply(demoTerminalLines[sessionKey].orEmpty(), keys, text)
-                demoTerminalLines[sessionKey] = input.line
-                if (input.bytes.isEmpty()) return
-                val grid = terminalGrids.getOrPut(sessionKey) { createDemoTerminalGrid(sessionKey) }
-                val size = terminalSizeForLocked(sessionKey)
-                grid.apply(full = false, cols = size.cols, rows = size.rows, bytes = input.bytes.toByteArray(), keep = true)
-                buildTerminalSnapshotLocked(grid, isLive = false)
-            }
-            publishTerminalSnapshot(sessionKey, snapshot)
-        }
-    }
+    fun sendTerminalKeys(sessionKey: SessionKey, keys: List<String>, text: String = "") =
+        terminalCoordinator.sendTerminalKeys(sessionKey, keys, text)
 
     /**
      * The terminal panel measured itself at [size]: remember it for later subscribes and, when it differs from the
      * grid the panel was drawn at, ask the hub to resize the terminal (`terminal_input` with `control`, #21529).
      * Demo terminals redraw their sample at the new width.
      */
-    fun setTerminalViewport(sessionKey: SessionKey, role: TerminalPanelRole, size: TerminalSize) {
-        val outcome = synchronized(terminalGridsLock) {
-            terminalViewportArbiter.report(sessionKey, role, size)
-        }
-        // Only the driving panel sizes the terminal: a second panel of another size would fight it (#21529 review).
-        if (!outcome.isDriver) return
-        applyTerminalViewport(sessionKey, outcome.effective ?: return, outcome.changed)
-    }
+    fun setTerminalViewport(sessionKey: SessionKey, role: TerminalPanelRole, size: TerminalSize) =
+        terminalCoordinator.setTerminalViewport(sessionKey, role, size)
 
     /** A terminal panel left the screen; the session's next panel, if any, takes over the size. */
-    fun releaseTerminalViewport(sessionKey: SessionKey, role: TerminalPanelRole) {
-        val outcome = synchronized(terminalGridsLock) { terminalViewportArbiter.release(sessionKey, role) }
-        if (outcome.changed) applyTerminalViewport(sessionKey, outcome.effective ?: return, arbiterChanged = true)
-    }
-
-    private fun applyTerminalViewport(sessionKey: SessionKey, size: TerminalSize, arbiterChanged: Boolean) {
-        val changed = synchronized(terminalGridsLock) {
-            val previous = terminalViewports.put(sessionKey, size)
-            arbiterChanged || previous != size
-        }
-        val current = _state.value.terminalSnapshots[sessionKey]
-        if (!changed && !TerminalGeometry.shouldResize(current, size)) return
-        val liveTerminal = activeTerminalTransport
-        if (liveTerminal != null) {
-            val active = synchronized(terminalGridsLock) { sessionKey in activeTerminalSessions }
-            if (active && TerminalGeometry.shouldResize(current, size)) {
-                liveTerminal.input(sessionKey, "", size)
-            }
-            return
-        }
-        if (_state.value.workspaceMode != WorkspaceMode.Demo || current == null || !TerminalGeometry.shouldResize(current, size)) return
-        val snapshot = synchronized(terminalGridsLock) {
-            val grid = createDemoTerminalGrid(sessionKey, size)
-            terminalGrids[sessionKey] = grid
-            demoTerminalLines.remove(sessionKey)
-            buildTerminalSnapshotLocked(grid, isLive = false)
-        }
-        publishTerminalSnapshot(sessionKey, snapshot)
-    }
-
-    private fun terminalSizeForLocked(sessionKey: SessionKey): TerminalSize =
-        terminalViewports[sessionKey] ?: TerminalGeometry.defaultSize
+    fun releaseTerminalViewport(sessionKey: SessionKey, role: TerminalPanelRole) =
+        terminalCoordinator.releaseTerminalViewport(sessionKey, role)
 
     fun handleIncomingCommand(context: Context, command: PicoOsHooks.ResolvedIntentCommand) {
         when (command) {
@@ -3317,7 +2343,7 @@ class SpatialAppController(
     private fun subscribeTerminalIfStillTracked(
         hubGen: Long,
         connection: OkHttpHubConnection?,
-        terminalTransport: HubTerminalTransport,
+        terminalTransport: TerminalTransport,
         sessionKey: SessionKey,
     ): Boolean = reconcileWireAction(
         isSameConn = {
@@ -3327,15 +2353,7 @@ class SpatialAppController(
         },
         isTracked = { sessionKey in activeTerminalSessions },
         wantTracked = true,
-        perform = {
-            terminalTransport.subscribe(
-                key = sessionKey,
-                epoch = null,
-                after = 0,
-                size = synchronized(terminalGridsLock) { terminalSizeForLocked(sessionKey) },
-                takeover = false,
-            )
-        },
+        perform = { terminalCoordinator.subscribeAtCurrentSize(terminalTransport, sessionKey) },
         compensate = { terminalTransport.unsubscribe(sessionKey) },
         fallback = false,
     )
@@ -3349,15 +2367,7 @@ class SpatialAppController(
         isTracked = { sessionKey in activeTerminalSessions },
         wantTracked = false,
         perform = { terminalTransport.unsubscribe(sessionKey) },
-        compensate = {
-            terminalTransport.subscribe(
-                key = sessionKey,
-                epoch = null,
-                after = 0,
-                size = synchronized(terminalGridsLock) { terminalSizeForLocked(sessionKey) },
-                takeover = false,
-            )
-        },
+        compensate = { terminalCoordinator.subscribeAtCurrentSize(terminalTransport, sessionKey) },
         fallback = Unit,
     )
 
@@ -3442,161 +2452,10 @@ class SpatialAppController(
         reviewKeyToRefresh?.let(::refreshSessionReview)
     }
 
-    private fun ensureTerminalPreview(sessionKey: SessionKey) {
-        val hubGen: Long
-        val liveTerminal: HubTerminalTransport?
-        val hubScope: HubScope?
-        val activeScope: CoroutineScope
-        synchronized(hubStorageLock) {
-            hubGen = lifecycleGen
-            liveTerminal = activeTerminalTransport
-            hubScope = activeHubScope
-            activeScope = hubCoroutineScope ?: scope
-            if (liveTerminal != null) {
-                val current = _state.value
-                synchronized(terminalGridsLock) {
-                    val terminalExpected = isTerminalInUseLocked(current, sessionKey) ||
-                        current.poppedAgentWindowKey == sessionKey
-                    if (!terminalExpected) return
-                    activeTerminalSessions += sessionKey
-                }
-            }
-        }
-        if (liveTerminal != null) {
-            activeScope.launch {
-                runCatching { liveTerminal.screen(sessionKey) }.onFailure { err ->
-                    if (err is CancellationException) throw err
-                }.onSuccess { screen ->
-                    synchronized(hubStorageLock) {
-                        if (lifecycleGen != hubGen || activeHubScope !== hubScope) return@onSuccess
-                        val snapshot = synchronized(terminalGridsLock) {
-                            if (sessionKey !in activeTerminalSessions) return@onSuccess
-                            val grid = terminalGrids.getOrPut(sessionKey) { ScrollbackGrid() }
-                            val size = terminalSizeForLocked(sessionKey)
-                            grid.apply(
-                                full = true,
-                                cols = size.cols,
-                                rows = size.rows,
-                                bytes = screen.text.toByteArray(),
-                                keep = false,
-                            )
-                            buildTerminalSnapshotLocked(grid, isLive = true)
-                        }
-                        publishTerminalSnapshot(sessionKey, snapshot)
-                    }
-                }
-                val subscribed = subscribeTerminalIfStillTracked(
-                    hubGen = hubGen,
-                    connection = null,
-                    terminalTransport = liveTerminal,
-                    sessionKey = sessionKey,
-                )
-                if (!subscribed) {
-                    synchronized(hubStorageLock) {
-                        if (lifecycleGen != hubGen || activeHubScope !== hubScope) return@launch
-                        // Keep genuine captured text readable after a stream ends.
-                        _state.update { current ->
-                            val snapshot = current.terminalSnapshots[sessionKey] ?: return@update current
-                            current.copy(terminalSnapshots = current.terminalSnapshots + (sessionKey to snapshot.copy(isLive = false)))
-                        }
-                    }
-                }
-            }
-            return
-        }
-        if (_state.value.workspaceMode != WorkspaceMode.Demo) return
-        val snapshot = synchronized(terminalGridsLock) {
-            val grid = terminalGrids.getOrPut(sessionKey) { createDemoTerminalGrid(sessionKey) }
-            buildTerminalSnapshotLocked(grid, isLive = false)
-        }
-        publishTerminalSnapshot(sessionKey, snapshot)
-    }
+    private fun ensureTerminalPreview(sessionKey: SessionKey) = terminalCoordinator.ensureTerminalPreview(sessionKey)
 
-    private fun createDemoTerminalGrid(
-        sessionKey: SessionKey,
-        size: TerminalSize = terminalSizeForLocked(sessionKey),
-    ): ScrollbackGrid {
-        val session = _state.value.sessions.firstOrNull { it.key == sessionKey }
-        val title = session?.displayTitle ?: sessionKey.sessionId
-        val machine = _state.value.machines.firstOrNull { it.id == sessionKey.machineId }?.displayName
-            ?: sessionKey.machineId
-        val sample = buildString {
-            append("persona-node · ").append(machine).append(" · ").append(title).append("\r\n")
-            append("------------------------------------------------------------\r\n")
-            append("$ git status -sb\r\n")
-            append("## main...origin/main\r\n")
-            append("$ ./gradlew :spacepro:testDebugUnitTest\r\n")
-            append("BUILD SUCCESSFUL in 4s\r\n")
-            append("agent> Waiting for approval in Spatial Subwindow...\r\n")
-            append("$ ")
-        }
-        return ScrollbackGrid().apply {
-            apply(
-                full = true,
-                cols = size.cols,
-                rows = size.rows,
-                bytes = sample.toByteArray(),
-                keep = false,
-            )
-        }
-    }
-
-    internal fun applyTerminalEvent(event: TerminalEvent, expectedHubGen: Long? = null) {
-        val key = SessionKey(event.machineId, event.sessionId)
-        if (event.streamEnded) {
-            synchronized(hubStorageLock) {
-                if (expectedHubGen != null && lifecycleGen != expectedHubGen) return
-                _state.update { current ->
-                    val prev = current.terminalSnapshots[key]
-                    val updated = if (prev != null) {
-                        current.terminalSnapshots + (key to prev.copy(isLive = false))
-                    } else {
-                        current.terminalSnapshots
-                    }
-                    current.copy(
-                        terminalSnapshots = updated,
-                        bannerNotice = event.error?.takeIf(String::isNotBlank) ?: current.bannerNotice,
-                    )
-                }
-            }
-            return
-        }
-        val bytes = event.frameBytes ?: return
-        synchronized(hubStorageLock) {
-            if (expectedHubGen != null && lifecycleGen != expectedHubGen) return
-            val snapshot = synchronized(terminalGridsLock) {
-                val grid = terminalGrids.getOrPut(key) { ScrollbackGrid() }
-                val cols = (if (event.cols > 0) event.cols else (grid.cols.takeIf { it > 0 } ?: terminalSizeForLocked(key).cols)).coerceIn(1, MAX_TERMINAL_DIM)
-                val rows = (if (event.rows > 0) event.rows else (grid.rows.takeIf { it > 0 } ?: terminalSizeForLocked(key).rows)).coerceIn(1, MAX_TERMINAL_DIM)
-                grid.apply(
-                    full = event.full,
-                    cols = cols,
-                    rows = rows,
-                    bytes = bytes,
-                    keep = !event.full,
-                )
-                buildTerminalSnapshotLocked(grid, isLive = true)
-            }
-            publishTerminalSnapshot(key, snapshot)
-        }
-    }
-
-    private fun buildTerminalSnapshotLocked(grid: ScrollbackGrid, isLive: Boolean): TerminalSnapshot {
-        val shown = TerminalText.shownRows(grid.screen, grid.cursor?.row)
-        val plain = TerminalText.readable(TerminalText.plain(grid.screen.take(shown)))
-        return TerminalSnapshot(
-            cols = grid.cols,
-            rows = grid.rows,
-            lines = plain.lines(),
-            isLive = isLive,
-        )
-    }
-
-    private fun publishTerminalSnapshot(sessionKey: SessionKey, snapshot: TerminalSnapshot) {
-        _state.update { current ->
-            current.copy(terminalSnapshots = current.terminalSnapshots + (sessionKey to snapshot))
-        }
-    }
+    internal fun applyTerminalEvent(event: TerminalEvent, expectedHubGen: Long? = null) =
+        terminalCoordinator.applyTerminalEvent(event, expectedHubGen)
 
     private fun createHubCoroutineScopeLocked(): CoroutineScope {
         hubJob?.cancel()
@@ -3968,94 +2827,7 @@ class SpatialAppController(
         hubGen: Long,
         connection: OkHttpHubConnection,
         childScope: CoroutineScope,
-    ) {
-        val inbox: InboxAssistantTransport?
-        val tasks: TasksApi?
-        val extMgmt: HttpExtensionManagement?
-        val token: String?
-        val baseUrl: String?
-        synchronized(hubStorageLock) {
-            if (lifecycleGen != hubGen || activeLiveConnection !== connection) return
-            paritySyncJob?.cancel()
-            inbox = activeInboxTransport
-            tasks = activeTasksApi
-            extMgmt = activeExtensionManagement
-            token = activeToken
-            baseUrl = connection.route.value?.endpoint?.url ?: activeHubUrl
-            _state.update { it.copy(hubParity = it.hubParity.copy(loading = true)) }
-        }
-
-        val job = childScope.launch(Dispatchers.IO) {
-            coroutineScope {
-                val inboxDeferred = async {
-                    if (inbox == null) null
-                    else runCatching { parseInboxItems(inbox.inbox("0", InboxFolded.Include)) }.getOrNull()
-                }
-                val todosDeferred = async {
-                    if (tasks == null) null
-                    else runCatching { tasks.todos() }.getOrNull()
-                }
-                val usageDeferred = async {
-                    if (token == null || baseUrl == null) null
-                    else runCatching {
-                        val assistantMgmt = HttpAssistantManagement(
-                            baseUrl = baseUrl,
-                            token = token,
-                            client = connection.http.client,
-                            isCurrent = { isCurrentLiveConnection(hubGen, connection) },
-                        )
-                        summarizeTokenUsage(assistantMgmt.usageDays(30).days, 0)
-                    }.getOrNull()
-                }
-                val extensionsDeferred = async {
-                    if (extMgmt == null) null
-                    else runCatching { extMgmt.listing().extensions }.getOrNull()
-                }
-                val loadsDeferred = async {
-                    if (token == null || baseUrl == null) null
-                    else runCatching {
-                        HttpMachineMetricsApi(
-                            baseUrl = baseUrl,
-                            token = token,
-                            client = connection.http.client,
-                            isCurrent = { isCurrentLiveConnection(hubGen, connection) },
-                        ).dashboard().machines.mapNotNull { m -> m.latest?.let { m.machineId to it } }.toMap()
-                    }.getOrNull()
-                }
-
-                val inboxItems = inboxDeferred.await()
-                val todos = todosDeferred.await()
-                val usage = usageDeferred.await()
-                val extensions = extensionsDeferred.await()
-                val loads = loadsDeferred.await()
-
-                synchronized(hubStorageLock) {
-                    if (lifecycleGen != hubGen || activeLiveConnection !== connection) return@coroutineScope
-                    _state.update { current ->
-                        val prev = current.hubParity
-                        current.copy(
-                            hubParity = HubParitySnapshot(
-                                inboxItems = inboxItems ?: prev.inboxItems,
-                                todos = todos ?: prev.todos,
-                                directions = prev.directions,
-                                tokenUsage = usage ?: prev.tokenUsage,
-                                extensions = extensions ?: prev.extensions,
-                                machineLoads = loads ?: prev.machineLoads,
-                                loading = false,
-                            ),
-                        )
-                    }
-                }
-            }
-        }
-        synchronized(hubStorageLock) {
-            if (lifecycleGen == hubGen && activeLiveConnection === connection) {
-                paritySyncJob = job
-            } else {
-                job.cancel()
-            }
-        }
-    }
+    ) = parityCoordinator.refreshHubParityFor(hubGen, connection, childScope)
 
     private fun attachHubCollectorsLocked(
         connection: HubConnection,
@@ -4140,8 +2912,7 @@ class SpatialAppController(
         if (cancelPairing) pairing.cancel()
         localProbeJob?.cancel()
         localProbeJob = null
-        paritySyncJob?.cancel()
-        paritySyncJob = null
+        parityCoordinator.clearLocked()
         eventCollectorJob?.cancel()
         noticeCollectorJob?.cancel()
         connectionStateJob?.cancel()
@@ -4161,7 +2932,8 @@ class SpatialAppController(
         val previousDemo = activeDemoHub
         activeDemoHub = null
         // The rebuilt workspace starts with an empty composer: drop the photos this one was holding or sending.
-        (_state.value.pendingPhotos.values.flatten() + _state.value.sendingPhotos.values.flatten()).forEach(::deleteLocalPhoto)
+        (_state.value.pendingPhotos.values.flatten() + _state.value.sendingPhotos.values.flatten())
+            .forEach(photoCoordinator::deleteLocalPhoto)
         val previousLive = activeLiveConnection
         activeLiveConnection = null
         activeChatTransport = null
@@ -4172,11 +2944,7 @@ class SpatialAppController(
         activeInboxTransport = null
         activeTasksApi = null
         activeReviewApi = null
-        reviewLoadJobs.values.forEach { it.cancel() }
-        reviewLoadJobs.clear()
-        reviewLoadSeq.clear()
-        reviewStartingKeys.clear()
-        resolvingInteractionCounts.clear()
+        approvalCoordinator.clearForTeardownLocked()
         activeExtensionManagement = null
         activeHubScope = null
         activeHubId = null
@@ -4188,7 +2956,6 @@ class SpatialAppController(
         itemsAutoRetryJobs.values.forEach { it.cancel() }
         itemsAutoRetryJobs.clear()
         itemsAutoRetryAttempts.clear()
-        appliedResolveReceiptSeq = ++nextResolveReceiptSeq
         _state.update {
             it.copy(
                 approvalReceipt = null,
@@ -4199,10 +2966,7 @@ class SpatialAppController(
             )
         }
         synchronized(terminalGridsLock) {
-            terminalGrids.clear()
-            terminalViewports.clear()
-            terminalViewportArbiter.clear()
-            demoTerminalLines.clear()
+            terminalCoordinator.clearGridsLocked()
             subscribedSessions.clear()
             activeTerminalSessions.clear()
             retryOpIds.clear()
@@ -4284,20 +3048,8 @@ class SpatialAppController(
         }
     }
 
-    internal fun simulateInlineDictationForTest(sessionKey: SessionKey, baseDraft: String, voice: VoiceOrbState) {
-        synchronized(dictationLock) {
-            dictationBaseDraft = baseDraft
-            dictationSendAfterStop = false
-            dictationHandedOffToIme = false
-        }
-        _state.update {
-            it.copy(
-                activeDictationSessionKey = sessionKey,
-                drafts = it.drafts + (sessionKey to baseDraft),
-            )
-        }
-        voiceEngine.seedListeningStateForTest(voice)
-    }
+    internal fun simulateInlineDictationForTest(sessionKey: SessionKey, baseDraft: String, voice: VoiceOrbState) =
+        dictationCoordinator.simulateInlineDictationForTest(sessionKey, baseDraft, voice)
 
     internal fun applyInteractionResolvedForTest(interactionId: String) {
         updatePendingInteraction(interactionId = interactionId)
@@ -4320,533 +3072,74 @@ class SpatialAppController(
     }
 
     companion object {
-        private const val MAX_TERMINAL_DIM = 1000
-        /** How long a photo upload waits for the connection to catch up after the camera (the phone waits as long). */
-        private const val UPLOAD_READY_WAIT_MILLIS = 15_000L
-        /** How old a capture file must be before the start-up sweep may delete it. */
-        private const val CAPTURE_SWEEP_GRACE_MILLIS = 10 * 60 * 1000L
-        const val DEFAULT_LOCAL_HUB_URL = "http://127.0.0.1:18660"
+        const val DEFAULT_LOCAL_HUB_URL = SpatialHubEndpoints.DEFAULT_LOCAL_HUB_URL
         /** Pairing's stage while it goes through the SSH tunnel. */
-        internal const val SSH_TUNNEL_STAGE = "ssh_tunnel"
+        internal const val SSH_TUNNEL_STAGE = SpatialErrorFormatting.SSH_TUNNEL_STAGE
         /** Pairing failed in the SSH tunnel; [localizedPairingError] points at the tunnel's section. */
-        internal const val SSH_TUNNEL_FAILED = "ssh_tunnel_failed"
+        internal const val SSH_TUNNEL_FAILED = SpatialErrorFormatting.SSH_TUNNEL_FAILED
+        internal val ITEMS_AUTO_RETRY_DELAYS_MS = SpatialErrorFormatting.ITEMS_AUTO_RETRY_DELAYS_MS
+
         val shared: SpatialAppController = SpatialAppController()
-
-        /**
-         * O(k) fast-path incremental merge when [incoming] items strictly append after [existing] with unique IDs
-         * (the 99% streaming WS case); falls back to full dedupe+sort for out-of-order or updated items.
-         */
-        internal fun mergeSessionItems(existing: List<Item>, incoming: List<Item>): List<Item> {
-            if (incoming.isEmpty()) return existing
-            if (existing.isEmpty()) {
-                return if (incoming.size == 1) incoming else incoming.associateBy { it.id }.values.sortedBy { it.seq }
-            }
-            val lastExistingSeq = existing.last().seq
-            var existingSorted = true
-            for (i in 1 until existing.size) {
-                if (existing[i].seq < existing[i - 1].seq) {
-                    existingSorted = false
-                    break
-                }
-            }
-            if (existingSorted) {
-                var strictlyAfter = true
-                var prevSeq = lastExistingSeq
-                for (item in incoming) {
-                    if (item.seq <= prevSeq) {
-                        strictlyAfter = false
-                        break
-                    }
-                    prevSeq = item.seq
-                }
-                if (strictlyAfter) {
-                    // Verify incoming has distinct IDs internally AND no ID collision against existing (O(k)).
-                    val incomingDistinct = when (incoming.size) {
-                        1 -> true
-                        2 -> incoming[0].id != incoming[1].id
-                        else -> {
-                            val seen = HashSet<String>(incoming.size)
-                            incoming.all { seen.add(it.id) }
-                        }
-                    }
-                    if (incomingDistinct) {
-                        val existingIds = if (existing.size <= 32) null else HashSet<String>(existing.size).apply { existing.forEach { add(it.id) } }
-                        val noCollision = incoming.all { inc ->
-                            if (existingIds != null) inc.id !in existingIds else existing.none { it.id == inc.id }
-                        }
-                        if (noCollision) {
-                            return ArrayList<Item>(existing.size + incoming.size).apply {
-                                addAll(existing)
-                                addAll(incoming)
-                            }
-                        }
-                    }
-                }
-            }
-            return (existing + incoming)
-                .associateBy { it.id }
-                .values
-                .sortedBy { it.seq }
-        }
-
-        internal fun parseHubDictationSettings(assistantJson: JsonObject): HubDictationSettings {
-            val rawMode = (assistantJson["dictation_transcription_mode"] as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase().orEmpty()
-            val mode = if (rawMode in setOf("auto", "hub", "device")) rawMode else "auto"
-            val ready = (assistantJson["dictation_transcription_ready"] as? JsonPrimitive)?.booleanOrNull == true
-            return HubDictationSettings(mode = mode, ready = ready)
-        }
 
         private data class Quadruple<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 
+        internal fun mergeSessionItems(existing: List<Item>, incoming: List<Item>): List<Item> =
+            SpatialParityCodecs.mergeSessionItems(existing, incoming)
+
+        internal fun parseHubDictationSettings(assistantJson: JsonObject): HubDictationSettings =
+            SpatialParityCodecs.parseHubDictationSettings(assistantJson)
+
         internal fun filterAllowedHubUrls(address: String, candidates: List<String> = emptyList()): List<String> =
-            (listOf(address) + candidates)
-                .mapNotNull(PairingInputParser::normalizeConnectionUrl)
-                .distinctBy(::endpointKey)
+            SpatialHubEndpoints.filterAllowedHubUrls(address, candidates)
 
-        internal fun pairedHubUrls(paired: PairedHub, previous: SecureHubStore.StoredHub?, loopback: Boolean): List<String> {
-            val saved = previous?.takeIf { it.hubId == paired.hubId }
-            val urls = filterAllowedHubUrls(paired.address, paired.candidates + listOfNotNull(saved?.address) + saved?.candidates.orEmpty())
-            return if (loopback) prioritizeLoopbackUrls(urls) else urls
-        }
+        internal fun pairedHubUrls(paired: PairedHub, previous: SecureHubStore.StoredHub?, loopback: Boolean): List<String> =
+            SpatialHubEndpoints.pairedHubUrls(paired, previous, loopback)
 
-        /** Keeps loopback endpoints ahead of LAN/remote fallbacks when paired over wireless adb reverse. */
-        internal fun prioritizeLoopbackUrls(urls: List<String>): List<String> {
-            val allowed = urls
-                .mapNotNull(PairingInputParser::normalizeConnectionUrl)
-                .distinctBy(::endpointKey)
-            val loopback = allowed.filter(PairingInputParser::isLoopbackUrl)
-            val others = allowed.filterNot(PairingInputParser::isLoopbackUrl)
-            return (loopback + others).distinct()
-        }
+        internal fun prioritizeLoopbackUrls(urls: List<String>): List<String> =
+            SpatialHubEndpoints.prioritizeLoopbackUrls(urls)
 
-        /**
-         * Selects the safest functional WebView endpoint for the active Hub.
-         * Prefers loopback HTTP (`http://127.0.0.1:18660`) over self-signed loopback HTTPS (`https://127.0.0.1:18662`)
-         * when paired with loopback so Android WebView WebSockets (`ws://`) connect without self-signed cert blocks.
-         */
         internal fun resolveHubWebAccess(
             liveUrl: String,
             allAllowedUrls: List<String>,
             token: String,
             fingerprint: String?,
             systemOrigins: Set<String>,
-        ): HubWebAccess? {
-            if (token.isBlank()) return null
-            val normalizedLive = PairingInputParser.normalizeUrl(liveUrl)
-                ?.takeIf(HubScreenPage::isAllowedHubUrl)
-                ?: return null
-            val liveSystemTrusted = fingerprint == null ||
-                (HubScreenPage.originKey(normalizedLive)?.let { it in systemOrigins } == true)
-            val loopbackHttp = allAllowedUrls
-                .mapNotNull(PairingInputParser::normalizeUrl)
-                .firstOrNull { url ->
-                    url.startsWith("http://", ignoreCase = true) && PairingInputParser.isLoopbackUrl(url)
-                }
-            if (
-                loopbackHttp != null &&
-                PairingInputParser.isLoopbackUrl(normalizedLive) &&
-                normalizedLive.startsWith("https://", ignoreCase = true) &&
-                !liveSystemTrusted
-            ) {
-                return HubWebAccess(
-                    hubUrl = loopbackHttp,
-                    bearerToken = token,
-                    hubFingerprint = null,
-                    systemTrusted = true,
-                    loopbackPreferred = true,
-                )
-            }
-            return HubWebAccess(
-                hubUrl = normalizedLive,
-                bearerToken = token,
-                hubFingerprint = fingerprint,
-                systemTrusted = liveSystemTrusted,
-                loopbackPreferred = PairingInputParser.isLoopbackUrl(normalizedLive),
-            )
-        }
+        ): HubWebAccess? = SpatialHubEndpoints.resolveHubWebAccess(liveUrl, allAllowedUrls, token, fingerprint, systemOrigins)
 
-        /**
-         * Builds an authenticated Hub web URL for embedded full-parity views, placing the bearer token strictly
-         * in the URL fragment (`#token=...`) so `web/src/lib/auth.ts` `takeToken()` consumes and strips it cleanly.
-         */
-        fun buildAuthenticatedWebUrl(access: HubWebAccess, path: String): String? {
-            if (access.bearerToken.isBlank()) return null
-            val base = PairingInputParser.normalizeUrl(access.hubUrl)
-                ?.takeIf(HubScreenPage::isAllowedHubUrl)
-                ?.trimEnd('/')
-                ?: return null
-            // Only the app's own workspace entries receive the sign-in fragment.
-            val destination = HubWebDestination.entries.firstOrNull { it.routePath == path } ?: return null
-            val baseUri = runCatching { java.net.URI(base) }.getOrNull() ?: return null
-            if (baseUri.rawQuery != null || baseUri.rawFragment != null) return null
-            val target = base + destination.routePath
-            if (!HubScreenPage.isSameHubOrigin(target, base)) return null
-            val encodedToken = URLEncoder.encode(access.bearerToken, StandardCharsets.UTF_8.name())
-            return "$target#token=$encodedToken"
-        }
+        fun buildAuthenticatedWebUrl(access: HubWebAccess, path: String): String? =
+            SpatialHubEndpoints.buildAuthenticatedWebUrl(access, path)
 
-        internal fun parseLocalHealthPayload(endpoint: String, bodyText: String): LocalHubProbeState {
-            val root = runCatching { JsonCodec.parseToJsonElement(bodyText).jsonObject }.getOrNull()
-                ?: return LocalHubProbeState(probing = false, detected = false, endpoint = endpoint, lastError = "invalid_json")
-            val ok = (root["ok"] as? JsonPrimitive)?.booleanOrNull ?: true
-            val hubId = (root["hub_id"] as? JsonPrimitive)?.contentOrNull
-                ?: (root["id"] as? JsonPrimitive)?.contentOrNull
-            val hubName = (root["hub_name"] as? JsonPrimitive)?.contentOrNull
-            val version = (root["version"] as? JsonPrimitive)?.contentOrNull
-            val tlsPort = (root["tls_port"] as? JsonPrimitive)?.intOrNull
-            val fp = (root["fp"] as? JsonPrimitive)?.contentOrNull
-            val detected = ok && (!hubId.isNullOrBlank() || !version.isNullOrBlank())
-            return LocalHubProbeState(
-                probing = false,
-                detected = detected,
-                endpoint = endpoint,
-                hubId = hubId,
-                hubName = hubName,
-                version = version,
-                tlsPort = tlsPort,
-                fingerprint = fp,
-                lastError = if (detected) null else "unhealthy",
-            )
-        }
+        internal fun parseLocalHealthPayload(endpoint: String, bodyText: String): LocalHubProbeState =
+            SpatialHubEndpoints.parseLocalHealthPayload(endpoint, bodyText)
 
-        internal fun parseInboxItems(root: JsonObject): List<InboxItemSummary> {
-            val array = (root["items"] as? JsonArray) ?: return emptyList()
-            return array.mapNotNull { elem ->
-                val obj = elem as? JsonObject ?: return@mapNotNull null
-                val id = (obj["id"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
-                    ?: return@mapNotNull null
-                val title = (obj["title"] as? JsonPrimitive)?.contentOrNull
-                    ?: (obj["subject"] as? JsonPrimitive)?.contentOrNull
-                    ?: (obj["chat_name"] as? JsonPrimitive)?.contentOrNull
-                    ?: id
-                val preview = (obj["summary"] as? JsonPrimitive)?.contentOrNull
-                    ?: (obj["preview"] as? JsonPrimitive)?.contentOrNull
-                    ?: (obj["snippet"] as? JsonPrimitive)?.contentOrNull
-                    ?: (obj["text"] as? JsonPrimitive)?.contentOrNull
-                    ?: ""
-                val source = (obj["source"] as? JsonPrimitive)?.contentOrNull
-                    ?: (obj["channel"] as? JsonPrimitive)?.contentOrNull
-                    ?: "inbox"
-                val sender = (obj["sender"] as? JsonPrimitive)?.contentOrNull
-                    ?: (obj["from"] as? JsonPrimitive)?.contentOrNull
-                val updatedAt = (obj["updated_at"] as? JsonPrimitive)?.contentOrNull
-                    ?: (obj["ts"] as? JsonPrimitive)?.contentOrNull
-                val event = persona.core.contracts.inboxEventFields(obj)
-                val doneAt = (obj["done_at"] as? JsonPrimitive)?.contentOrNull
-                val done = (obj["done"] as? JsonPrimitive)?.booleanOrNull == true ||
-                    persona.core.domain.inbox.isInboxItemDone(doneAt, event.now)
-                val unread = (obj["unread"] as? JsonPrimitive)?.booleanOrNull ?: !done
-                val manager = (obj["manager"] as? JsonPrimitive)?.contentOrNull
-                val rawThreadState = ((obj["connector"] as? JsonObject)?.get("thread_state") as? JsonPrimitive)?.contentOrNull
-                val threadState = persona.core.domain.inbox.terminalThreadState(rawThreadState)?.wire
-                val primaryTask = persona.core.domain.inbox.primaryConfirmedTaskProgress(event.linkedTasks)
-                InboxItemSummary(
-                    id = id,
-                    title = title.trim(),
-                    preview = preview.trim().take(200),
-                    source = source,
-                    sender = sender,
-                    updatedAt = updatedAt,
-                    unread = unread,
-                    done = done,
-                    manager = manager,
-                    now = event.now,
-                    doneBy = event.doneBy,
-                    threadState = threadState,
-                    linkedStatusLine = primaryTask?.statusLine?.trim()?.takeIf(String::isNotEmpty),
-                    linkedLeaderName = primaryTask?.leaderName?.trim()?.takeIf(String::isNotEmpty),
-                    linkedProgressState = primaryTask?.progressState?.trim()?.takeIf(String::isNotEmpty),
-                )
-            }
-        }
+        internal fun parseInboxItems(root: JsonObject): List<InboxItemSummary> =
+            SpatialParityCodecs.parseInboxItems(root)
 
-        internal fun parseDirectionSummaries(root: JsonObject): List<DirectionSummary> {
-            val array = (root["directions"] as? JsonArray) ?: return emptyList()
-            return array.mapNotNull { elem ->
-                val obj = elem as? JsonObject ?: return@mapNotNull null
-                val id = (obj["id"] as? JsonPrimitive)?.contentOrNull ?: ""
-                val name = (obj["name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-                val secretary = (obj["secretary"] as? JsonPrimitive)?.booleanOrNull == true
-                val running = (obj["running"] as? JsonPrimitive)?.booleanOrNull == true
-                val counts = obj["counts"] as? JsonObject
-                val needsYou = (counts?.get("needs_you") as? JsonPrimitive)?.intOrNull ?: 0
-                val working = (counts?.get("working") as? JsonPrimitive)?.intOrNull ?: 0
-                val tasksCount = (obj["tasks"] as? JsonArray)?.size ?: 0
-                DirectionSummary(
-                    id = id,
-                    name = name,
-                    secretary = secretary,
-                    running = running,
-                    needsYouCount = needsYou,
-                    workingCount = working,
-                    totalTasks = tasksCount,
-                )
-            }
-        }
+        internal fun parseDirectionSummaries(root: JsonObject): List<DirectionSummary> =
+            SpatialParityCodecs.parseDirectionSummaries(root)
 
-        internal fun summarizeTokenUsage(days: List<UsageDay>, activeWindowsCount: Int = 0): TokenUsageSummary {
-            val today = days.lastOrNull()
-            val last7 = days.takeLast(7)
-            val last30 = days.takeLast(30)
-            return TokenUsageSummary(
-                todayTokens = today?.total ?: 0L,
-                last7DaysTokens = last7.sumOf { it.total },
-                last30DaysTokens = last30.sumOf { it.total },
-                todayRequests = today?.requests ?: 0,
-                recentDays = last30,
-                activeWindowsCount = activeWindowsCount,
-            )
-        }
+        internal fun summarizeTokenUsage(days: List<UsageDay>, activeWindowsCount: Int = 0): TokenUsageSummary =
+            SpatialParityCodecs.summarizeTokenUsage(days, activeWindowsCount)
 
-        internal fun normalizeQuickAgentId(rawAgent: String): String = when (rawAgent.trim().lowercase()) {
-            "antigravity", "agy", "antigravity-cli" -> "agy"
-            "codex", "codex-cli" -> "codex"
-            "claude", "claude-code", "" -> "claude"
-            else -> rawAgent.trim().lowercase()
-        }
-
-        private val CANONICAL_PAIRING_ERROR_CODES = setOf(
-            "invalid_input",
-            "invalid_https_address",
-            "invalid_hub_endpoint",
-            "secure_storage_unavailable",
-            "password_login_in_progress",
-            "password_login_unavailable",
-            "password_login_disabled",
-            "password_login_invalid_code",
-            "password_login_expired",
-            "password_login_certificate",
-            "password_login_protocol",
-        )
-
-        private val HTTP_STATUS_CODE_REGEX = Regex("(?i)^http[_\\s]+(\\d{3})$")
-
-        private val RAW_TECHNICAL_ERROR_MARKERS = listOf(
-            "exception",
-            "java.",
-            "javax.",
-            "okhttp3.",
-            "kotlin.",
-            "econnrefused",
-            "ehostunreach",
-            "etimedout",
-            "failed to connect",
-            "unable to resolve host",
-            "socket closed",
-            "broken pipe",
-            "connection reset",
-            "unexpected end of stream",
-            "cleartext",
-            "trust anchor",
-            "sslhandshake",
-            "certpath",
-            "chain validation",
-            "pkix",
-        )
+        internal fun normalizeQuickAgentId(rawAgent: String): String =
+            SpatialParityCodecs.normalizeQuickAgentId(rawAgent)
 
         internal fun buildApprovalReceipt(
             interaction: Interaction,
             submitted: Resolution,
             outcome: ResolveOutcome,
-        ): SpatialApprovalReceipt? {
-            if (interaction.kind != "permission") return null
-            val effective = if (outcome.already) outcome.resolution ?: submitted else submitted
-            val allow = effective.allow ?: return null
-            val kind = when {
-                !allow -> SpatialApprovalReceipt.Kind.Denied
-                effective.always == true -> SpatialApprovalReceipt.Kind.AlwaysAllowed
-                else -> SpatialApprovalReceipt.Kind.Allowed
-            }
-            val edited = allow && !effective.editedText.isNullOrBlank()
-            val senderKey = if (allow) effective.selectedSender?.trim()?.takeIf(String::isNotEmpty) else null
-            val senderLabel = senderKey?.let { key ->
-                interaction.senderOptions?.firstOrNull { it.key == key }?.label?.trim()?.takeIf(String::isNotEmpty) ?: key
-            }
-            val denyReason = if (!allow) effective.message?.trim()?.takeIf(String::isNotEmpty) else null
-            return SpatialApprovalReceipt(
-                sessionKey = interaction.sessionKey,
-                interactionId = interaction.id,
-                kind = kind,
-                edited = edited,
-                senderLabel = senderLabel,
-                denyReason = denyReason,
-            )
-        }
+        ): SpatialApprovalReceipt? = SpatialParityCodecs.buildApprovalReceipt(interaction, submitted, outcome)
 
-        internal fun formatCoreText(text: CoreText, languageTag: String = ""): String {
-            return when (text.key) {
-                CoreText.Key.Verbatim -> {
-                    text.args.firstOrNull()?.toString()?.trim()?.takeIf(String::isNotEmpty)
-                        ?: "core_err_start_rejected"
-                }
-                CoreText.Key.Joined -> {
-                    val separator = text.args.firstOrNull()?.let {
-                        if (it is CoreText) formatCoreText(it, languageTag) else it.toString()
-                    }.orEmpty()
-                    text.args.drop(1)
-                        .mapNotNull { part ->
-                            when (part) {
-                                is CoreText -> formatCoreText(part, languageTag)
-                                else -> part.toString()
-                            }.takeIf(String::isNotEmpty)
-                        }
-                        .joinToString(separator)
-                }
-                CoreText.Key.StartRejected -> "core_err_start_rejected"
-                CoreText.Key.ApiNoGpu -> "core_err_api_no_gpu"
-                CoreText.Key.ApiOverloaded -> "core_err_api_overloaded"
-                CoreText.Key.ApiLogin -> "core_err_api_login"
-                CoreText.Key.ApiRateLimited -> "core_err_api_rate_limited"
-                CoreText.Key.ApiTimeout -> "core_err_api_timeout"
-                CoreText.Key.ApiConnection -> "core_err_api_connection"
-                CoreText.Key.ApiBadRequest -> "core_err_api_bad_request"
-                CoreText.Key.ApiUnavailable -> "core_err_api_unavailable"
-                CoreText.Key.ApiFailed -> "core_err_api_failed"
-                CoreText.Key.RequestExpired -> "core_err_request_expired"
-                else -> text.english()
-            }
-        }
+        internal fun formatCoreText(text: CoreText, languageTag: String = ""): String =
+            SpatialErrorFormatting.formatCoreText(text, languageTag)
 
-        internal fun formatPairingFailure(error: Throwable, languageTag: String = ""): String {
-            // The tunnel's own words are under Settings › Connection › SSH tunnel.
-            if (generateSequence(error) { it.cause }.take(16).any { it is TunnelException }) return SSH_TUNNEL_FAILED
-            val raw = error.message?.trim().orEmpty()
-            val lower = raw.lowercase(Locale.ROOT)
-            if (lower in CANONICAL_PAIRING_ERROR_CODES || lower.startsWith("password_login_")) {
-                return lower
-            }
-            return formatUserFacingError(error, languageTag)
-        }
+        internal fun formatPairingFailure(error: Throwable, languageTag: String = ""): String =
+            SpatialErrorFormatting.formatPairingFailure(error, languageTag)
 
-        internal fun formatUserFacingError(error: Throwable, languageTag: String = ""): String {
-            val effective = SpatialLocale.resolveEffectiveTag(languageTag, Locale.getDefault().toLanguageTag())
-            val causes = generateSequence(error) { it.cause }.take(16).toList()
-            causes.filterIsInstance<CoreTextFailure>().firstOrNull()?.let { coreFailure ->
-                return formatCoreText(coreFailure.text, effective)
-            }
-            val failure = HubFailure.from(error)
-            failure.userMessage?.trim()?.takeIf(String::isNotEmpty)?.let { return it }
-            if (OutboundSenderRules.isVoiceLintAckRequiredError(failure.status, failure.code, failure.message)) {
-                return "hub_err_voice_lint_ack_required"
-            }
-            if (OutboundSenderRules.isApprovedTextMismatchError(failure.status, failure.code, failure.message)) {
-                return "hub_err_approved_text_mismatch"
-            }
-            if (OutboundSenderRules.isInvalidEditReasonError(failure.status, failure.code, failure.message)) {
-                return "hub_err_invalid_edit_reason"
-            }
-            if (OutboundSenderRules.isPermissionSenderError(failure.status, failure.code, failure.message)) {
-                return "hub_err_sender_invalid"
-            }
-            if (OutboundSenderRules.isPermissionEditedTextError(failure.status, failure.code, failure.message)) {
-                return "hub_err_edited_text_invalid"
-            }
-            val authOrTransportBoundary = failure.kind in setOf(
-                HubError.PairingExpired, HubError.HubMismatch, HubError.CertificateMismatch,
-                HubError.Incompatible, HubError.TlsRequired, HubError.LocalNetworkPermission,
-                HubError.AccessRequired, HubError.AccessRejected,
-            )
-            if (!authOrTransportBoundary) {
-                if (failure.delivered == "unknown" || failure.code == "assistant_in_doubt") {
-                    return "hub_err_unknown"
-                }
-                if (failure.code == "node_unreachable") {
-                    return "hub_err_computer_offline"
-                }
-                if (failure.code == "node_reconnecting") {
-                    return "hub_err_computer_reconnecting"
-                }
-                val status = failure.status
-                if (status != null && status !in 500..599 && failure.code in ServerWordedRefusalCodes && failure.delivered != "yes") {
-                    failure.message.trim().takeIf { it.isNotEmpty() && !it.startsWith("HTTP ") }?.let { return it }
-                }
-            }
+        internal fun formatUserFacingError(error: Throwable, languageTag: String = ""): String =
+            SpatialErrorFormatting.formatUserFacingError(error, languageTag)
 
-            val rawMessage = error.message?.trim().orEmpty()
-            val httpStatus = HTTP_STATUS_CODE_REGEX.matchEntire(rawMessage)?.groupValues?.getOrNull(1)?.toIntOrNull()
-            val effectiveKind = when {
-                httpStatus == 401 || httpStatus == 403 -> HubError.PairingExpired
-                httpStatus == 429 -> HubError.RateLimited
-                httpStatus != null -> HubError.Server
-                else -> failure.kind
-            }
-            val is5xx = (failure.status ?: httpStatus ?: 0) in 500..599
-            if (effective == SpatialLocale.EN && effectiveKind == HubError.Server &&
-                !is5xx && failure.code != "internal" && failure.delivered != "yes"
-            ) {
-                val candidate = failure.detail?.trim()?.takeIf(String::isNotEmpty)
-                    ?: failure.message.trim().takeIf(String::isNotEmpty)
-                if (candidate != null && isCleanHumanErrorMessage(candidate)) {
-                    return candidate
-                }
-            }
-            return canonicalHubErrorCode(effectiveKind)
-        }
-
-        private fun isCleanHumanErrorMessage(text: String): Boolean {
-            if (text.length !in 2..200) return false
-            if (HTTP_STATUS_CODE_REGEX.matches(text)) return false
-            if (HubError.entries.any { it.name.equals(text, ignoreCase = true) }) return false
-            if (text.all { it.isLowerCase() || it.isDigit() || it == '_' || it == '-' }) return false
-            val lower = text.lowercase(Locale.ROOT)
-            return RAW_TECHNICAL_ERROR_MARKERS.none { it in lower }
-        }
-
-        private fun canonicalHubErrorCode(kind: HubError): String = when (kind) {
-            HubError.ConnectionRefused -> "hub_err_connection_refused"
-            HubError.AddressNotFound -> "hub_err_address_not_found"
-            HubError.Unreachable -> "hub_err_unreachable"
-            HubError.Timeout -> "hub_err_timeout"
-            HubError.CertificateMismatch -> "hub_err_certificate_mismatch"
-            HubError.PairingExpired -> "hub_err_pairing_expired"
-            HubError.HubMismatch -> "hub_err_hub_mismatch"
-            HubError.TlsRequired -> "hub_err_tls_required"
-            HubError.Incompatible -> "hub_err_incompatible"
-            HubError.LocalNetworkPermission -> "hub_err_local_network_permission"
-            HubError.NoNetwork -> "hub_err_no_network"
-            HubError.RateLimited -> "hub_err_rate_limited"
-            HubError.AccessRequired, HubError.AccessRejected -> "hub_err_access_rejected"
-            HubError.Server -> "hub_err_server"
-            HubError.Protocol -> "hub_err_protocol"
-            HubError.Transport -> "hub_err_transport"
-        }
-
-        internal val ITEMS_AUTO_RETRY_DELAYS_MS = longArrayOf(2_000L, 5_000L, 10_000L)
-
-        private val NON_RETRYABLE_ITEM_CODES = setOf(
-            "assistant_offline",
-            "agent_stopped",
-            "conversation_deleted",
-            "not_found",
-            "not_loaded",
-            "session_not_found",
-            "forbidden",
-            "unauthorized",
-            "pairing_expired",
-            "incompatible",
-            "tls_required",
-        )
-
-        /** Classifies `/items` failures into `(ItemsErrorKind, retryable)` aligned with `HubChatRepository` (#22336). */
-        internal fun classifySpatialItemsError(error: Throwable): Pair<ItemsErrorKind, Boolean> {
-            val coded = hubCodedFailure(error)
-            val failure = HubFailure.from(error)
-            val status = coded?.status ?: failure.status
-            val code = coded?.code ?: failure.code
-            val isTimeout = failure.kind == HubError.Timeout || status == 408 || status == 504 ||
-                code in setOf("timeout", "request_timeout", "gateway_timeout")
-            if (isTimeout) return ItemsErrorKind.Timeout to true
-            val nonRetryable = (code != null && code in NON_RETRYABLE_ITEM_CODES) ||
-                (status != null && status in 400..499 && status != 408 && status != 429) ||
-                failure.kind in setOf(
-                    HubError.PairingExpired,
-                    HubError.CertificateMismatch,
-                    HubError.Incompatible,
-                    HubError.HubMismatch,
-                    HubError.TlsRequired,
-                )
-            if (nonRetryable) return ItemsErrorKind.Unavailable to false
-            return ItemsErrorKind.Failed to true
-        }
+        internal fun classifySpatialItemsError(error: Throwable): Pair<ItemsErrorKind, Boolean> =
+            SpatialErrorFormatting.classifySpatialItemsError(error)
     }
 }

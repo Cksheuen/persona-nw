@@ -1403,9 +1403,6 @@ func TestMessageSendM5Pass1SecurityReviewRegressions(t *testing.T) {
 	})
 
 	t.Run("MAJOR-1 zero-width unicode.Cf and case-variant raw IDs rejected as blind targets", func(t *testing.T) {
-		if got := formatOutboundTarget(i18n.En, "oc_example_group", "OC_EXAMPLE_GROUP"); got != "oc_example_group" {
-			t.Fatalf("formatOutboundTarget duplicated case-variant target: %q", got)
-		}
 		for _, tc := range []struct {
 			name         string
 			target       string

@@ -88,6 +88,10 @@ type Manifest struct {
 	// one kind of conversation kept apart from the rest (a feed's posts the user is in, besides the chats), or ids
 	// the knowledge base had before a connector moved (docs/protocol/connector-protocol.md "Knowledge base"). Same pattern as an id.
 	ArchiveSources []string
+	// HistoryFill is the read mode its history import currently uses, when it reports one. It is runtime
+	// information rather than a capability: the hub passes it to the knowledge base so a change can release
+	// conversations deferred under an earlier mode. Empty: the source reports no mode.
+	HistoryFill string
 	// MetaDescription says what its events' meta is, for the model that relates new messages to them: required with
 	// CapMeta, refused without it.
 	MetaDescription string

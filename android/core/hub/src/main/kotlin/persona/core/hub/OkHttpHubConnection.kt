@@ -1217,6 +1217,8 @@ class OkHttpHubConnection(
             }
             is MessageSendStateEvent -> if (!state.receivedHello ||
                 _currentHello.value?.takeIf { it.generation == state.socketNumber }?.hello?.messageSendState != 1) return
+            is persona.core.contracts.UIPlacementsChangedEvent ->
+                if (_currentHello.value?.generation != state.socketNumber) return
             is CountsEvent -> if (event.view != null && event.manager.isNotBlank()) {
                 val incoming = event.view!!
                 synchronized(countsViewsLock) {
@@ -1506,7 +1508,7 @@ class OkHttpHubConnection(
         put("locale", persona.core.contracts.ClientLanguage.tag)
         putJsonArray("features") {
             (setOf("endpoints", "ws_notify", "app_ping", "elicitation", "approval_mirrors", persona.core.contracts.api.AgentMessageHoldFeature,
-                persona.core.contracts.generated.ExtensionHubCapability.TOOL_VIEWS, ProtocolCompatibility.CAPABILITY, CountsViewFeature) + config.clientFeatures).forEach { add(it) }
+                persona.core.contracts.generated.ExtensionHubCapability.TOOL_VIEWS, ProtocolCompatibility.CAPABILITY, CountsViewFeature, persona.core.contracts.SessionLiveFeature) + config.clientFeatures).forEach { add(it) }
             if ("ws_notify_replay_v1" in features) add("ws_notify_replay_v1")
         }
         if ("heartbeat" in features) {
@@ -1520,7 +1522,7 @@ class OkHttpHubConnection(
     /** The socket's URL; with the stream and last broadcast seen, so the hub replays what was missed (#1574). */
     internal fun socketUrl(base: HttpUrl, resumeFrom: Pair<String, Long>?): HttpUrl =
         base.hubUrl("/api/v1/ws").newBuilder().apply {
-            addQueryParameter("features", "sessions_list,sessions_hierarchy,extension_ui_stream_v1,approval_mirrors,${ProtocolCompatibility.CAPABILITY},${persona.core.contracts.generated.ExtensionHubCapability.TOOL_VIEWS},$CountsViewFeature,${SocketSnapshot.Feature}")
+            addQueryParameter("features", "sessions_list,sessions_hierarchy,extension_ui_stream_v1,approval_mirrors,${ProtocolCompatibility.CAPABILITY},${persona.core.contracts.generated.ExtensionHubCapability.TOOL_VIEWS},$CountsViewFeature,${SocketSnapshot.Feature},${persona.core.contracts.UIPlacementsFeature},${persona.core.contracts.SessionLiveFeature}")
             resumeFrom?.let { (stream, seq) ->
                 addQueryParameter("event_stream", stream)
                 addQueryParameter("event_seq", seq.toString())

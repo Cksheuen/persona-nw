@@ -416,7 +416,7 @@ export function sidebarConversationLabel(row: ResourceRow, history: ScheduledCha
 
 export function assistantSidebarChats(conversations: ResourceRow[], main: string, mainMachine: string,
   options: Record<string,Object>, history: ScheduledChatOrigins, group: string, manager: string,
-  order: readonly string[] = []): SidebarChats {
+  order: readonly string[] = [], runningIds?: ReadonlySet<string>): SidebarChats {
   const result = new SidebarChats();
   const leaders = Wire.strings(options,'leaders'), background = Wire.text(options,'background_supervisor');
   const showScheduled = Wire.bool(options,'recent_task_chats');
@@ -438,7 +438,11 @@ export function assistantSidebarChats(conversations: ResourceRow[], main: string
     const row = leadRows.get(id);
     if (row) { result.directions.push(row); leadRows.delete(id); }
   }
-  result.recent = sortByConversationOrder(newestChats(result.recent), order, (row: ResourceRow): string => row.session || row.id).slice(0, 5);
+  const ordered = sortByConversationOrder(newestChats(result.recent), order, (row: ResourceRow): string => row.session || row.id);
+  result.recent = runningIds ? ordered.filter((row: ResourceRow, index: number) => {
+    const state = assistantChatState(row);
+    return index < 5 || runningIds.has(row.session || row.id) || state === 'working' || state === 'running';
+  }) : ordered.slice(0, 5);
   return result;
 }
 

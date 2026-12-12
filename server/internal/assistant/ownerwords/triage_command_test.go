@@ -27,6 +27,14 @@ type triageDB struct {
 	*ownerwordstest.Store
 }
 
+// Setting is the settings' (MemStore), else the queue's (the directions the triage reads, #29256).
+func (d triageDB) Setting(ctx context.Context, key string, out any) (bool, error) {
+	if ok, err := d.MemStore.Setting(ctx, key, out); ok || err != nil {
+		return ok, err
+	}
+	return d.Store.Setting(ctx, key, out)
+}
+
 // modelServer is a model that says every line is not a task, counting its calls.
 func modelServer(t *testing.T) (string, *atomic.Int32) {
 	t.Helper()

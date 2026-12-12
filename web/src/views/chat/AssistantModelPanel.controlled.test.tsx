@@ -203,6 +203,14 @@ const flush = async () => {
   }
 };
 
+async function chooseComputer(trigger: HTMLButtonElement, name: string) {
+  await act(async () => { trigger.click(); });
+  const choices = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')];
+  const target = choices.find((item) => item.textContent?.includes(name));
+  expect(target).toBeDefined();
+  await act(async () => { target!.click(); });
+}
+
 const dialogButton = (label: string) =>
   [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === label)!;
 
@@ -926,15 +934,11 @@ describe("AssistantModelPanel default fallback compatibility", () => {
       onRefreshAssistant,
       onNotice: vi.fn(),
     });
-    const select = host.querySelector<HTMLSelectElement>("[data-testid=panel-computer-select]")!;
+    const select = host.querySelector<HTMLButtonElement>("[data-testid=panel-computer-select]")!;
     expect(select).not.toBeNull();
-    expect(select.value).toBe("example-machine");
+    expect(select.dataset.value).toBe("example-machine");
 
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!;
-      setter.call(select, "second-machine");
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    await chooseComputer(select, "Studio Mac");
     expect(document.body.querySelector("[role=dialog]")?.textContent).toContain("Studio Mac");
 
     await act(async () => {
@@ -990,18 +994,12 @@ describe("AssistantModelPanel default fallback compatibility", () => {
       onNotice: vi.fn(),
     });
 
-    const select = host.querySelector<HTMLSelectElement>("[data-testid=panel-computer-select]")!;
-    expect(select.value).toBe("second-machine");
-    const labels = [...select.options].map((o) => o.textContent);
-    expect(labels).toContain(t("chat-modelpanel.switch_computer_current", { name: "Studio Mac" }));
-    expect(labels).toContain("Main Mac");
+    const select = host.querySelector<HTMLButtonElement>("[data-testid=panel-computer-select]")!;
+    expect(select.dataset.value).toBe("second-machine");
+    expect(select.textContent).toContain(t("chat-modelpanel.switch_computer_current", { name: "Studio Mac" }));
 
     // Switching back to the original logical machine must work instead of being treated as a no-op.
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!;
-      setter.call(select, "example-machine");
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    await chooseComputer(select, "Main Mac");
     expect(document.body.querySelector("[role=dialog]")?.textContent).toContain("Main Mac");
 
     await act(async () => {
@@ -1081,22 +1079,14 @@ describe("AssistantModelPanel default fallback compatibility", () => {
       machines: twoMachines,
       onPickMachine,
     });
-    const select = host.querySelector<HTMLSelectElement>("[data-testid=start-computer-bar] [data-testid=panel-computer-select]")!;
+    const select = host.querySelector<HTMLButtonElement>("[data-testid=start-computer-bar] [data-testid=panel-computer-select]")!;
     expect(select).not.toBeNull();
-    expect(select.value).toBe("example-machine");
+    expect(select.dataset.value).toBe("example-machine");
 
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!;
-      setter.call(select, "second-machine");
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    await chooseComputer(select, "Studio Mac");
     expect(onPickMachine).toHaveBeenLastCalledWith("second-machine");
 
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!;
-      setter.call(select, "example-machine");
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    await chooseComputer(select, "Main Mac");
     expect(onPickMachine).toHaveBeenLastCalledWith(undefined);
     expectNoDefaultSingletons();
   });

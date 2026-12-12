@@ -32,9 +32,6 @@ func TestContextTooLongTurnErrorCodeAndContinueSuppression(t *testing.T) {
 		if got := turnErrorCode(text); got != proto.TurnErrorContextTooLong {
 			t.Errorf("turnErrorCode(%q) = %q, want %q", text, got, proto.TurnErrorContextTooLong)
 		}
-		if transientError(text) {
-			t.Errorf("transientError(%q) = true, want false", text)
-		}
 		// Even a generic transient kind from a runtime must not auto-continue a context-overflow failure.
 		sess := apiErrorTurn("s1", text)
 		sess.TurnErrorKind = proto.TurnErrorTransient
@@ -65,55 +62,6 @@ func TestContextTooLongTurnErrorCodeAndContinueSuppression(t *testing.T) {
 		if providerRecoveryEligible(sess, text) {
 			t.Errorf("providerRecoveryEligible(%q) = true, want false", text)
 		}
-	}
-}
-
-// Precedence pins the shared chain order: context sits under tool-search and image classes and over account
-// exhaustion and the launcher classifier.
-func TestContextTooLongCodePrecedence(t *testing.T) {
-	cases := []struct {
-		name string
-		text string
-		want string
-	}{
-		{
-			"under tool search refused",
-			"API Error: 400 request is not representable on this edge: ToolSearch is not supported on this endpoint; prompt length 1202961 exceeds max length 1040384",
-			proto.TurnErrorToolSearchUnsupported,
-		},
-		{
-			"under image limit",
-			"API Error: 400 Request too large (max 32MB); prompt length 1202961 exceeds max length 1040384",
-			proto.TurnErrorImagesTooLarge,
-		},
-		{
-			"over account exhausted",
-			"prompt length 1202961 exceeds max length 1040384; no eligible upstream account",
-			proto.TurnErrorContextTooLong,
-		},
-		{
-			"account exhausted alone still maps upstream",
-			"API Error: no eligible upstream account",
-			proto.TurnErrorUpstreamUnavailable,
-		},
-		{
-			"command too long is not context overflow",
-			"command too long",
-			"",
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := turnErrorCode(tc.text); got != tc.want {
-				t.Fatalf("turnErrorCode(%q) = %q, want %q", tc.text, got, tc.want)
-			}
-		})
-	}
-
-	// Output-side max_tokens errors must never map to context_too_long; whatever the launcher/rate fallback
-	// yields, the new code is excluded.
-	if got := turnErrorCode("API Error: 400 max_tokens 1000000 exceeds the maximum output token limit of 64000"); got == proto.TurnErrorContextTooLong {
-		t.Fatalf("output token error classified as context_too_long: %q", got)
 	}
 }
 

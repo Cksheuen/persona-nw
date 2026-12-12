@@ -124,6 +124,7 @@ describe("FileView external review snapshot button", () => {
           });
           return new Response(svgBytes, { status: 200, headers: { "Content-Type": "image/svg+xml" } });
         }
+        if (u.pathname === "/api/v1/review-shares" && (!init?.method || init.method === "GET")) return jsonResp({ reviews: [] });
         if (u.pathname === "/api/v1/review-shares" && init?.method === "POST") {
           const body = JSON.parse(String(init.body)) as Record<string, unknown>;
           postedBodies.push(body);
@@ -166,7 +167,8 @@ describe("FileView external review snapshot button", () => {
 
     await act(async () => btn!.click());
     await waitFor(() => Boolean(document.body.querySelector('[role="dialog"]')));
-    await waitFor(() => Boolean(document.body.querySelector('[role="dialog"] input[type="checkbox"]:not(:disabled)')));
+    // Publish is the go-ahead (no checkbox); it can be pressed once the document's images are read.
+    await waitFor(() => Boolean(document.body.querySelector('[role="dialog"] [data-testid="review-publish"]:not(:disabled)')));
 
     const dialog = document.body.querySelector('[role="dialog"]');
     expect(dialog).toBeTruthy();
@@ -176,10 +178,7 @@ describe("FileView external review snapshot button", () => {
       cwd: "/work/docs/product",
     });
 
-    const ack = dialog!.querySelector<HTMLInputElement>('input[type="checkbox"]');
-    expect(ack).toBeTruthy();
-    await act(async () => ack!.click());
-    await flush();
+    expect(dialog!.querySelector('input[type="checkbox"]')).toBeNull();
 
     const submit = [...dialog!.querySelectorAll("button")].find(
       (b) => b.textContent?.trim() === t("review-sharing.publish"),

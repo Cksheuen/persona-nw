@@ -3,7 +3,7 @@ import { api, ApiError, credentialOwner, errorText, getToken, subscribeCredentia
 import { lazyPage } from "../../lib/lazy-page";
 import { onDefaultManager, onManagerChoice, MANAGER_HEADER, shownManager } from "../../lib/manager-choice";
 import { providerAgent, providerName, type ModelConfigurationBody, type ModelProvider, type ModelPurpose } from "../../lib/model-config";
-import { permissionModesForLauncher, permissionModesForProvider, parseJumpTarget, pinnedChildOverrides, resolvedModelDisplay, resolvedProviderDisplay, supportsField } from "../../lib/model-config-execution";
+import { permissionModesForLauncher, permissionModesForProvider, parseJumpTarget, resolvedModelDisplay, resolvedProviderDisplay, supportsField, unchangedPinnedOverrides } from "../../lib/model-config-execution";
 import {
   captureProfileInput,
   clearModelProfiles,
@@ -218,9 +218,22 @@ function describeChange(
       planner: t("settings-modelconfiguration.orchestrator_planner_short"),
       executor: t("settings-modelconfiguration.orchestrator_executor_short"),
     });
+    const resolved = profile?.purposes_resolved?.[parsed.id];
+    const resolvedDetail = !binding?.provider && !binding?.model && resolved
+      ? [
+          resolvedProviderDisplay(resolved, providers),
+          resolvedModelDisplay(resolved),
+          !isOrchestratorModelId(resolved.model) && resolved.effort ? effortTitle(resolved.effort) : "",
+        ].filter(Boolean).join(" · ")
+      : "";
+    const providerTarget = binding?.provider
+      ? (providerName(binding.provider, providers) ?? binding.provider)
+      : resolvedDetail
+        ? t("settings-modelprofiles.purpose_follow_resolved", { detail: resolvedDetail })
+        : t("settings-modelprofiles.purpose_follow_default");
     const target = binding
       ? [
-          binding.provider ? (providerName(binding.provider, providers) ?? binding.provider) : t("settings-modelprofiles.purpose_follow_default"),
+          providerTarget,
           binding.model,
           orchText,
           !isOrchestratorModelId(binding.model) && binding.effort && effortTitle(binding.effort),
@@ -847,7 +860,7 @@ function ModelProfilesForOwner({
     activeProfileChanged.current?.(activeProfile);
   }, [activeProfile]);
   const drift = profile ? profileApplyDrift(profile, activeProfile) : null;
-  const pinnedOverrides = pinnedChildOverrides(purposes ?? []);
+  const pinnedOverrides = unchangedPinnedOverrides(purposes ?? [], profile?.purposes);
   const dialogOpen = Boolean(profile || creating || confirmingClearAll);
   const tiers = Object.entries(profile?.tiers ?? {}).sort(([a], [b]) => a.localeCompare(b));
   const purposeEntries = Object.entries(profile?.purposes ?? {}).sort(([a], [b]) => {

@@ -57,7 +57,7 @@ func TestPreparedCustomMCPUsesPrivateLaunchConfig(t *testing.T) {
 	}
 	cwd := out.(map[string]any)["cwd"].(string)
 	installed := n.preparedMCPMounts(cwd)
-	flags, private := n.claudeAssistantMCPFlags("fixture", cwd, false, "", false, installed)
+	flags, private := n.claudeAssistantMCPFlags("fixture", cwd, false, "", false, installed, false)
 	if !private {
 		t.Fatal("credential-bearing MCP flags must use a private config")
 	}
@@ -92,7 +92,7 @@ func TestPreparedCustomMCPUsesPrivateLaunchConfig(t *testing.T) {
 		toolSet string
 		inbox   bool
 	}{{toolSet: "supervise"}, {inbox: true}} {
-		flags, private := n.claudeAssistantMCPFlags("fixture", cwd, false, restrictions.toolSet, restrictions.inbox, installed)
+		flags, private := n.claudeAssistantMCPFlags("fixture", cwd, false, restrictions.toolSet, restrictions.inbox, installed, false)
 		if private || strings.Contains(strings.Join(flags, " "), "custom-stdio") {
 			t.Fatal("a restricted conversation received custom mounts")
 		}

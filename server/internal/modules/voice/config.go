@@ -65,15 +65,26 @@ type Config struct {
 	TTSDefaultVoice string `json:"tts_default_voice,omitempty"`
 	TTSSampleRate   int    `json:"tts_sample_rate,omitempty"`
 	TTSKey          string `json:"-"`
+	// The avatar stage's settings (#29340, avatar_config.go): empty AvatarURL leaves calls without an avatar. The
+	// service's key and the room's API key and secret come only from extension secrets (never JSON).
+	AvatarURL           string `json:"avatar_url,omitempty"`
+	AvatarDialect       string `json:"avatar_dialect,omitempty"`
+	AvatarID            string `json:"avatar_id,omitempty"`
+	AvatarRoomURL       string `json:"avatar_room_url,omitempty"`
+	AvatarVideo         string `json:"avatar_video,omitempty"`
+	AvatarKey           string `json:"-"`
+	AvatarRoomAPIKey    string `json:"-"`
+	AvatarRoomAPISecret string `json:"-"`
 
 	// Setup is what is missing before a conversation can start when no upstream is usable (SetupURLAndKey, SetupKey,
 	// SetupURL); "" when one is. The plugin runs either way.
 	Setup string `json:"-"`
 	// Warnings are settings that were not taken (WarnFormIDTaken, WarnFormNoKey, WarnDefaultUnknown, WarnArchiveDir,
-	// WarnTTSURL, WarnTTSModel, WarnTTSDefaultVoice, WarnTTSSampleRate).
+	// WarnTTSURL, WarnTTSModel, WarnTTSDefaultVoice, WarnTTSSampleRate, and the avatar's WarnAvatar…).
 	Warnings []string `json:"-"`
 
-	tts TTSEndpoint
+	tts    TTSEndpoint
+	avatar AvatarEndpoint
 }
 
 // What a configuration without a usable upstream lacks (Config.Setup).
@@ -116,6 +127,12 @@ type Form struct {
 	TTSModel        string `json:"tts_model"`
 	TTSDefaultVoice string `json:"tts_default_voice"`
 	TTSSampleRate   int    `json:"tts_sample_rate"`
+	// The avatar stage's settings (#29340, avatar_config.go).
+	AvatarURL     string `json:"avatar_url"`
+	AvatarDialect string `json:"avatar_dialect"`
+	AvatarID      string `json:"avatar_id"`
+	AvatarRoomURL string `json:"avatar_room_url"`
+	AvatarVideo   string `json:"avatar_video"`
 }
 
 // Sources are where the built-in extension's settings come from (docs/assistant/voice.md "How the extension receives config").
@@ -124,6 +141,8 @@ type Sources struct {
 	Form   json.RawMessage
 	Key    string
 	TTSKey string
+	// The avatar's secrets (#29340): the service's key and the room's API key and secret.
+	AvatarKey, AvatarRoomAPIKey, AvatarRoomAPISecret string
 	// HubJSON is the config of the hub.json entry the hub took over (PERSONA_VOICE_HUB_CONFIG): providers, default,
 	// owner, notes, archive, and TTS settings (never secrets).
 	HubJSON json.RawMessage
@@ -153,6 +172,7 @@ func Merge(s Sources) (Config, error) {
 			if strings.TrimSpace(c.TTSURL) != "" {
 				c.TTSKey = strings.TrimSpace(s.TTSKey)
 			}
+			c.AvatarKey, c.AvatarRoomAPIKey, c.AvatarRoomAPISecret = s.AvatarKey, s.AvatarRoomAPIKey, s.AvatarRoomAPISecret
 			return c, c.validate()
 		}
 	}
@@ -187,6 +207,10 @@ func Merge(s Sources) (Config, error) {
 		c.TTSKey = strings.TrimSpace(s.TTSKey)
 	}
 	c.validateTTS()
+	// The avatar is the form's only: its secrets are the extension's, and nothing of it comes from hub.json.
+	c.AvatarURL, c.AvatarDialect, c.AvatarID, c.AvatarRoomURL, c.AvatarVideo = f.AvatarURL, f.AvatarDialect, f.AvatarID, f.AvatarRoomURL, f.AvatarVideo
+	c.AvatarKey, c.AvatarRoomAPIKey, c.AvatarRoomAPISecret = s.AvatarKey, s.AvatarRoomAPIKey, s.AvatarRoomAPISecret
+	c.validateAvatar()
 	fromHubJSON := len(c.Providers) > 0
 	switch {
 	case f.URL == "":
@@ -289,9 +313,11 @@ func LoadConfig() (Config, error) {
 		}
 	}
 	return Merge(Sources{Form: json.RawMessage(extensionEnv("CONFIG")), Key: secrets["key"], TTSKey: secrets["tts_key"],
-		HubJSON: json.RawMessage(identity.Getenv("PERSONA_VOICE_HUB_CONFIG")),
-		Gateway: json.RawMessage(identity.Getenv("PERSONA_VOICE_GATEWAY_CONFIG")),
-		Volc:    json.RawMessage(identity.Getenv("PERSONA_VOICE_VOLC_CONFIG"))})
+		AvatarKey: secrets["avatar_key"], AvatarRoomAPIKey: secrets["avatar_room_api_key"],
+		AvatarRoomAPISecret: secrets["avatar_room_api_secret"],
+		HubJSON:             json.RawMessage(identity.Getenv("PERSONA_VOICE_HUB_CONFIG")),
+		Gateway:             json.RawMessage(identity.Getenv("PERSONA_VOICE_GATEWAY_CONFIG")),
+		Volc:                json.RawMessage(identity.Getenv("PERSONA_VOICE_VOLC_CONFIG"))})
 }
 
 // isLoopbackHost reports whether h is a loopback host on this machine (127.0.0.1, localhost or ::1).
@@ -382,6 +408,7 @@ func (c *Config) validate() error {
 		return err
 	}
 	c.validateTTS()
+	c.validateAvatar()
 	return c.validateProviders()
 }
 

@@ -16,6 +16,7 @@ export type NavigationSyncStatus = 'unknown' | 'synced' | 'localOnly' | 'readOnl
 export interface SidebarPageGroup {
   readonly id: string;
   readonly title?: string;
+  readonly otherFields?: Record<string, Object>;
 }
 
 export interface SidebarPagesConfig {
@@ -26,11 +27,13 @@ export interface SidebarPagesConfig {
   readonly groups?: SidebarPageGroup[];
   readonly assign?: Record<string, string>;
   readonly removed?: string[];
+  readonly otherFields?: Record<string, Object>;
 }
 
 export interface HubNavigationRecord {
   readonly start?: string;
   readonly pages?: SidebarPagesConfig;
+  readonly sidebar_omitted?: string[];
   readonly overview?: Object[];
 }
 
@@ -41,8 +44,8 @@ export const DEFAULT_HARMONY_SIDEBAR_KEYS: readonly string[] = [
   'recordings',
   'inbox',
   'todos',
-  'schedules',
-  'knowledge',
+  'routines',
+  'kb',
   'health',
   'machines',
   'applications',
@@ -51,13 +54,20 @@ export const DEFAULT_HARMONY_SIDEBAR_KEYS: readonly string[] = [
 
 export const TOP_SIDEBAR_KEYS: ReadonlySet<string> = new Set<string>(['home', 'overview', 'inbox', 'todos']);
 
+/** Use the shared page IDs on the wire while accepting Harmony's older saved keys. */
+export function sharedSidebarPageKey(key: string): string {
+  if (key === 'knowledge') return 'kb';
+  if (key === 'schedules') return 'routines';
+  return key;
+}
+
 export function canonicalSidebarPageKey(spaceOrKey: string): string {
   const k = spaceOrKey.trim();
   if (k === 'overview') return 'home';
   if (k === 'persona') return 'persona';
   if (k === 'todo') return 'todos';
   if (k === 'machines' || k === 'resources' || k === 'devices' || k === 'token_usage') return 'machines';
-  return k;
+  return sharedSidebarPageKey(k);
 }
 
 export function harmonySpaceForPageKey(pageKey: string): string {
@@ -66,6 +76,8 @@ export function harmonySpaceForPageKey(pageKey: string): string {
   if (k === 'home' || k === 'overview') return 'overview';
   if (k === 'todos' || k === 'todo') return 'todo';
   if (k === 'machines' || k === 'resources' || k === 'devices' || k === 'token_usage') return 'resources';
+  if (k === 'kb') return 'knowledge';
+  if (k === 'routines') return 'schedules';
   return k;
 }
 
@@ -81,6 +93,8 @@ export function sidebarPageAliases(pageKey: string): string[] {
   if (canon === 'persona') return ['persona'];
   if (canon === 'todos') return ['todos', 'todo'];
   if (canon === 'machines') return ['machines', 'resources', 'devices', 'token_usage'];
+  if (canon === 'kb') return ['kb', 'knowledge'];
+  if (canon === 'routines') return ['routines', 'schedules'];
   return canon ? [canon] : [];
 }
 
@@ -111,19 +125,69 @@ function asObj(value: Object | undefined | null): Record<string, Object> | undef
   return value as Record<string, Object>;
 }
 
+function copyOtherFields(record: Record<string, Object>, knownKeys: readonly string[]): Record<string, Object> | undefined {
+  const fields: Record<string, Object> = { ...record };
+  for (const key of knownKeys) delete fields[key];
+  return Object.keys(fields).length ? fields : undefined;
+}
+
 function cleanKeyList(raw: Object | undefined): string[] {
   if (!Array.isArray(raw)) return [];
   const out: string[] = [];
   for (const item of raw as Object[]) {
     if (typeof item !== 'string' || item.length === 0) continue;
     // Upgrade legacy Harmony underscore key `'token_usage'` to canonical wire key `'machines'`.
-    const normalized = item === 'token_usage' ? 'machines' : item;
+    const normalized = item === 'token_usage' ? 'machines' : sharedSidebarPageKey(item);
     if (isValidNavigationPageKey(normalized) && !out.includes(normalized)) {
       out.push(normalized);
       if (out.length >= SIDEBAR_PAGES_MAX) break;
     }
   }
   return out;
+}
+
+export function readSidebarOmitted(raw: Object | undefined): string[] {
+  return cleanKeyList(raw).filter((key: string) => key !== 'settings');
+}
+
+export interface SidebarLayoutRows {
+  pages: string[];
+  omitted: string[];
+}
+
+export function sidebarLayoutRows(config: SidebarPagesConfig, mask: string[]): SidebarLayoutRows {
+  const omitted = readSidebarOmitted(mask);
+  const excluded = new Set(normalizeNavigationOrderList([...omitted, ...config.hidden]));
+  const pages = orderNavigationKeys(DEFAULT_HARMONY_SIDEBAR_KEYS, normalizeNavigationOrderList(config.order))
+    .filter((key: string) => key === 'settings' || !excluded.has(key));
+  return { pages, omitted };
+}
+
+export function moveSidebarPage(config: SidebarPagesConfig, rows: SidebarLayoutRows, key: string,
+  delta: -1 | 1): SidebarPagesConfig | undefined {
+  const index = rows.pages.indexOf(key);
+  const neighbor = rows.pages[index + delta];
+  if (index < 0 || !neighbor) return undefined;
+  const existing = normalizeNavigationOrderList(config.order);
+  const order = preserveReorderedNavigationKeys(existing, orderNavigationKeys(DEFAULT_HARMONY_SIDEBAR_KEYS, existing));
+  return { ...config, order: order.map((page: string) => page === key ? neighbor : page === neighbor ? key : page) };
+}
+
+function cleanPageAssignments(raw: Object | undefined): Record<string, string> | undefined {
+  const assign = asObj(raw);
+  if (!assign) return undefined;
+  const out: Record<string, string> = {};
+  const seen = new Set<string>();
+  for (const key of Object.keys(assign)) {
+    const value = assign[key];
+    if (typeof value !== 'string' || !key || !isValidNavigationPageKey(key) || !isValidSidebarGroupId(value)) continue;
+    const canonical = sharedSidebarPageKey(key);
+    // When both spellings are saved, use the assignment under the shared key.
+    if (key === canonical || !seen.has(canonical)) out[canonical] = value;
+    seen.add(canonical);
+    if (seen.size >= SIDEBAR_PAGES_MAX) break;
+  }
+  return seen.size ? out : undefined;
 }
 
 export function emptySidebarPagesConfig(): SidebarPagesConfig {
@@ -138,7 +202,8 @@ export function hasSidebarPagesChoices(pages: SidebarPagesConfig | undefined): b
     pages.more !== undefined ||
     (pages.groups !== undefined && pages.groups.length > 0) ||
     (pages.removed !== undefined && pages.removed.length > 0) ||
-    (pages.assign !== undefined && Object.keys(pages.assign).length > 0);
+    (pages.assign !== undefined && Object.keys(pages.assign).length > 0) ||
+    pages.otherFields !== undefined;
 }
 
 export function readSidebarPages(raw: Object | undefined | null): SidebarPagesConfig | undefined {
@@ -162,26 +227,12 @@ export function readSidebarPages(raw: Object | undefined | null): SidebarPagesCo
       const titleRunes = Array.from(titleRaw).length;
       if (titleRunes > SIDEBAR_GROUP_TITLE_MAX || (id.startsWith('u:') && titleRunes === 0)) continue;
       seen.add(id);
-      collected.push(titleRaw ? { id, title: titleRaw } : { id });
+      const group: SidebarPageGroup = titleRaw ? { id, title: titleRaw } : { id };
+      const otherFields = copyOtherFields(rec, ['id', 'title']);
+      collected.push(otherFields ? { ...group, otherFields } : group);
       if (collected.length >= SIDEBAR_GROUPS_MAX) break;
     }
     if (collected.length > 0) groups = collected;
-  }
-
-  let assign: Record<string, string> | undefined = undefined;
-  const rawAssign = asObj(obj['assign']);
-  if (rawAssign) {
-    const outAssign: Record<string, string> = {};
-    let count = 0;
-    for (const key of Object.keys(rawAssign)) {
-      if (count >= SIDEBAR_PAGES_MAX) break;
-      const val = rawAssign[key];
-      if (typeof val === 'string' && key.length > 0 && isValidNavigationPageKey(key) && isValidSidebarGroupId(val)) {
-        outAssign[key] = val;
-        count++;
-      }
-    }
-    if (count > 0) assign = outAssign;
   }
 
   let removed: string[] | undefined = undefined;
@@ -196,32 +247,16 @@ export function readSidebarPages(raw: Object | undefined | null): SidebarPagesCo
     if (outRemoved.length > 0) removed = outRemoved;
   }
 
-  const out: SidebarPagesConfig = { order, shown, hidden };
-  if (more !== undefined) {
-    return buildSidebarPagesObject(order, shown, hidden, more, groups, assign, removed);
-  }
-  return buildSidebarPagesObject(order, shown, hidden, undefined, groups, assign, removed);
-}
-
-function buildSidebarPagesObject(
-  order: string[],
-  shown: string[],
-  hidden: string[],
-  more?: boolean,
-  groups?: SidebarPageGroup[],
-  assign?: Record<string, string>,
-  removed?: string[]
-): SidebarPagesConfig {
-  const result: SidebarPagesConfig = {
+  return {
     order,
     shown,
     hidden,
     more,
     groups,
-    assign,
-    removed
+    assign: cleanPageAssignments(obj['assign']),
+    removed,
+    otherFields: copyOtherFields(obj, ['order', 'shown', 'hidden', 'more', 'groups', 'assign', 'removed'])
   };
-  return result;
 }
 
 export function validateSidebarPages(pages: SidebarPagesConfig): string {
@@ -262,23 +297,20 @@ export function validateSidebarPages(pages: SidebarPagesConfig): string {
 }
 
 export function serializeSidebarPagesForWire(pages: SidebarPagesConfig): Record<string, Object> {
-  const obj: Record<string, Object> = {};
-  obj['order'] = pages.order.slice(0, SIDEBAR_PAGES_MAX);
-  obj['shown'] = pages.shown.slice(0, SIDEBAR_PAGES_MAX);
-  obj['hidden'] = pages.hidden.slice(0, SIDEBAR_PAGES_MAX);
+  const obj: Record<string, Object> = { ...pages.otherFields };
+  obj['order'] = cleanKeyList(pages.order);
+  obj['shown'] = cleanKeyList(pages.shown);
+  obj['hidden'] = cleanKeyList(pages.hidden);
   if (pages.more !== undefined) obj['more'] = pages.more;
   if (pages.groups && pages.groups.length > 0) {
     obj['groups'] = pages.groups.slice(0, SIDEBAR_GROUPS_MAX).map((g: SidebarPageGroup): Record<string, Object> => {
-      const entry: Record<string, Object> = { id: g.id };
+      const entry: Record<string, Object> = { ...g.otherFields, id: g.id };
       if (g.title && g.title.trim()) entry['title'] = g.title.trim();
       return entry;
     });
   }
-  if (pages.assign && Object.keys(pages.assign).length > 0) {
-    const assignObj: Record<string, Object> = {};
-    for (const k of Object.keys(pages.assign)) assignObj[k] = pages.assign[k];
-    obj['assign'] = assignObj;
-  }
+  const assign = cleanPageAssignments(pages.assign);
+  if (assign) obj['assign'] = assign;
   if (pages.removed && pages.removed.length > 0) {
     obj['removed'] = pages.removed.slice(0, SIDEBAR_GROUPS_MAX);
   }
@@ -291,13 +323,26 @@ export interface NavigationPatchOptions {
   readonly resetPages?: boolean;
 }
 
-export function buildNavigationPutPayload(options: NavigationPatchOptions): Record<string, Object> {
+function navigationPassthrough(record: Record<string, Object>): Record<string, Object> {
+  const fields: Record<string, Object> = copyOtherFields(record, [
+    'type', 'manager', 'machine_id', 'main', 'main_machine_id', 'leaders', 'conversations', 'background_supervisor', 'recent_task_chats',
+    'start', 'pages', 'overview', 'tabs', 'hidden', 'hidden_pages', 'sidebar_omitted'
+  ]) || {};
+  if (Array.isArray(record['sidebar_omitted'])) fields['sidebar_omitted'] = readSidebarOmitted(record['sidebar_omitted']);
+  return fields;
+}
+
+export function buildNavigationPutPayload(
+  options: NavigationPatchOptions,
+  current: Record<string, Object> = {},
+  separateVisibility: boolean = false
+): Record<string, Object> {
   const payload: Record<string, Object> = {};
   if (options.start !== undefined) {
     if (!isValidNavigationPageKey(options.start)) {
       throw new Error('navigation_invalid_page_key');
     }
-    payload['start'] = options.start;
+    payload['start'] = sharedSidebarPageKey(options.start);
   }
   if (options.pages !== undefined) {
     const err = validateSidebarPages(options.pages);
@@ -307,7 +352,9 @@ export function buildNavigationPutPayload(options: NavigationPatchOptions): Reco
   if (Object.keys(payload).length === 0) {
     throw new Error('navigation_empty_patch');
   }
-  return payload;
+  const fields = navigationPassthrough(current);
+  if (separateVisibility) delete fields['sidebar_omitted'];
+  return { ...fields, ...payload };
 }
 
 /**
@@ -317,16 +364,15 @@ export function buildNavigationPutPayload(options: NavigationPatchOptions): Reco
  */
 export function mergeNavigationRecord(
   existing: Record<string, Object>,
-  incoming: Record<string, Object>
+  incoming: Record<string, Object>,
+  preserveLocalEdits: boolean = false
 ): Record<string, Object> {
-  const out: Record<string, Object> = {};
-  for (const key of Object.keys(existing)) {
-    out[key] = existing[key];
-  }
+  const out: Record<string, Object> = { ...existing, ...navigationPassthrough(incoming) };
+  if (preserveLocalEdits) return out;
   if (Object.keys(incoming).includes('start') && typeof incoming['start'] === 'string') {
     const startVal = incoming['start'] as string;
     if (isValidNavigationPageKey(startVal)) {
-      out['start'] = startVal;
+      out['start'] = sharedSidebarPageKey(startVal);
     }
   }
   if (Object.keys(incoming).includes('pages')) {
@@ -343,6 +389,7 @@ export function mergeNavigationRecord(
   if (Object.keys(incoming).includes('overview') && Array.isArray(incoming['overview'])) {
     out['overview'] = incoming['overview'];
   }
+  if (Array.isArray(incoming['tabs'])) out['tabs'] = incoming['tabs'];
   if (Object.keys(incoming).includes('hidden')) {
     out['hidden'] = incoming['hidden'];
   }
@@ -467,14 +514,14 @@ export function isCanonicalPageHidden(
 
 /**
  * Apply synced `SidebarPagesConfig` to Harmony's available space list, ensuring `'settings'`
- * stays reachable (never stripped from every navigation entry) and mapping Hub keys
- * (`home`/`overview` -> `overview`, `todos` <-> `todo`, `machines`/`devices`/`token_usage` -> `resources`)
- * transparently while preserving explicit order and deduplicating aliases.
+ * stays reachable. Use shared page IDs for ordering and visibility, then resolve
+ * them to the available native spaces.
  */
 export function arrangeHarmonyNavigationPages(
   availableSpaces: readonly string[],
   pages: SidebarPagesConfig | undefined,
-  hiddenHubPages: ReadonlySet<string>
+  hiddenHubPages: ReadonlySet<string>,
+  sidebarOmitted: readonly string[] = []
 ): ArrangedHarmonyPages {
   const defaultCanon: string[] = [];
   const seenDefault = new Set<string>();
@@ -486,7 +533,9 @@ export function arrangeHarmonyNavigationPages(
     }
   }
   const canonicalOrder = (pages?.order || []).map((k: string) => canonicalSidebarPageKey(k));
-  const orderedCanon = orderNavigationKeys(defaultCanon, canonicalOrder);
+  const omitted = new Set<string>(sidebarOmitted.map(canonicalSidebarPageKey));
+  const orderedCanon = orderNavigationKeys(defaultCanon, canonicalOrder)
+    .filter((key: string) => key === 'settings' || !omitted.has(key));
   const shownExplicit = new Set<string>((pages?.shown || []).map((k: string) => canonicalSidebarPageKey(k)));
   const hiddenExplicit = new Set<string>((pages?.hidden || []).map((k: string) => canonicalSidebarPageKey(k)));
   const hiddenHubCanon = new Set<string>();

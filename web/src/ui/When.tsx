@@ -28,13 +28,13 @@ export function useWhenNow(): number {
   return useSyncExternalStore(subscribe, tickNow, tickNow);
 }
 
-export function When({ at, className }: { at?: string; className?: string }) {
+export function When({ at, className, placementId }: { at?: string; className?: string; placementId?: string }) {
   const now = useWhenNow();
   const text = when(at, now);
   if (!text) return null;
   const exact = whenExact(at);
   return (
-    <time dateTime={at} title={exact} className={cx("tabular-nums", className)}>
+    <time dateTime={at} title={exact} data-ui-placement={placementId} className={cx("tabular-nums", className)}>
       <span aria-hidden>{text}</span>
       <span className="sr-only">{exact}</span>
     </time>

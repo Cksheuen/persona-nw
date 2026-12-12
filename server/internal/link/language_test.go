@@ -44,7 +44,7 @@ func TestStatusErrorTextRecognizesOnlyKnownShapes(t *testing.T) {
 	}{
 		{"candidate", "内网 192.0.2.10:18662：超时", "LAN 192.0.2.10:18662: timed out"},
 		{"listener", ":18663：端口被占用了", ":18663: the port is already in use"},
-		{"node down", "本机的常驻 node 没在运行（/tmp/node.sock 连不上）：persona-link node install（systemd 用户服务）", "This computer's resident node isn't running (cannot connect to /tmp/node.sock): run persona-link node install (systemd user service)"},
+		{"node down", "本机的常驻 node 没在运行（/tmp/node.sock 连不上）：persona-link node install（systemd 用户服务）", "This computer's Persona background service isn't running (cannot connect to /tmp/node.sock): run persona-link node install (systemd user service)"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			requireEqual(t, StatusErrorText(i18n.En, test.canonical), test.english)
@@ -67,7 +67,7 @@ func TestNodeMissingCanonicalAndLocalizedViews(t *testing.T) {
 	err := nodeMissing("linux", "/tmp/node.sock")
 	canonical := "本机的常驻 node 没在运行（/tmp/node.sock 连不上）：persona-link node install（systemd 用户服务）"
 	requireThat(t, err.Error() == canonical, "Error = %q", err)
-	requireEqual(t, ErrorText(i18n.En, err), "This computer's resident node isn't running (cannot connect to /tmp/node.sock): run persona-link node install (systemd user service)")
+	requireEqual(t, ErrorText(i18n.En, err), "This computer's Persona background service isn't running (cannot connect to /tmp/node.sock): run persona-link node install (systemd user service)")
 	if got := ErrorText(i18n.Ja, err); got == canonical || !strings.Contains(got, "/tmp/node.sock") {
 		t.Fatalf("Japanese = %q", got)
 	}
@@ -76,10 +76,10 @@ func TestNodeMissingCanonicalAndLocalizedViews(t *testing.T) {
 
 func TestMaintainerLogAndTerminalErrorViews(t *testing.T) {
 	err := NewTextError("link-errors.heartbeat_timeout", errors.New("boom"))
-	if got, want := err.Error(), "hub 没有回应心跳：boom"; got != want {
+	if got, want := err.Error(), "Persona 服务器没有回应心跳：boom"; got != want {
 		t.Fatalf("canonical error = %q, want %q", got, want)
 	}
-	requireEqual(t, ErrorText(i18n.En, err), "The hub didn't answer the heartbeat: boom")
+	requireEqual(t, ErrorText(i18n.En, err), "The Persona server didn't answer the heartbeat: boom")
 	if got := ErrorText(i18n.Ja, err); got == err.Error() || !strings.HasSuffix(got, "boom") {
 		t.Fatalf("terminal view = %q", got)
 	}
@@ -92,11 +92,11 @@ func TestPassivePeerTextDoesNotFollowTerminalLanguage(t *testing.T) {
 		want string
 	}{
 		{"rate_limited", "认证失败太多次，稍后再试"},
-		{"wrong_credential", "凭据不对：这台电脑只认配对它的那台 hub"},
+		{"wrong_credential", "凭据不对：这台电脑只认配对它的那台 Persona 服务器"},
 		{"pair_json_required", "要一个 JSON：{code, token, machine, hub_id, hub_name}"},
 		{"code_required", "没有 code"},
 		{"token_invalid", "token 要 32 到 512 个可打印的 ASCII 字符，不含空白"},
-		{"machine_required", "没有 machine（hub 给这台电脑的机器 id）"},
+		{"machine_required", "没有 machine（Persona 服务器给这台电脑的机器 id）"},
 		{"bad_code", "配对码不对、过期了或者已经用过：在这台电脑上重新 persona-link pair --listen"},
 		{"pair_save_failed", "存不下配对结果"},
 		{"websocket_required", "要 WebSocket 升级"},

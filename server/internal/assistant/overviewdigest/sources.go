@@ -16,17 +16,20 @@ type LifecycleReader interface {
 	ListOpenTodoLifecycle(context.Context) ([]db.TodoLifecycleColumns, error)
 }
 
-// LifecycleSignals is the per-id lifecycle projection the root maps into the digest input DTO. Fields stay
-// unexported with accessors so the application package adds no exported-field record to the domain ratchet.
+// LifecycleSignals is the per-id lifecycle projection the root maps into the digest input DTO and the main to-do
+// DTO. Fields stay unexported with accessors so the application package adds no exported-field record to the
+// domain ratchet.
 type LifecycleSignals struct {
-	state     string
-	expiresAt *time.Time
-	reviewAt  *time.Time
+	state          string
+	expiresAt      *time.Time
+	reviewAt       *time.Time
+	lastReviewedAt *time.Time
 }
 
-func (s LifecycleSignals) State() string         { return s.state }
-func (s LifecycleSignals) ExpiresAt() *time.Time { return s.expiresAt }
-func (s LifecycleSignals) ReviewAt() *time.Time  { return s.reviewAt }
+func (s LifecycleSignals) State() string              { return s.state }
+func (s LifecycleSignals) ExpiresAt() *time.Time      { return s.expiresAt }
+func (s LifecycleSignals) ReviewAt() *time.Time       { return s.reviewAt }
+func (s LifecycleSignals) LastReviewedAt() *time.Time { return s.lastReviewedAt }
 
 // LifecycleRows batch-reads open-row lifecycle columns keyed by todo id. A read error yields an empty map so the
 // digest still renders its other hard signals.
@@ -40,9 +43,30 @@ func LifecycleRows(ctx context.Context, reader LifecycleReader) map[string]Lifec
 	}
 	out := make(map[string]LifecycleSignals, len(rows))
 	for _, row := range rows {
-		out[row.ID] = LifecycleSignals{state: row.LifecycleState, expiresAt: row.ExpiresAt, reviewAt: row.ReviewAt}
+		out[row.ID] = LifecycleSignals{
+			state:          row.LifecycleState,
+			expiresAt:      row.ExpiresAt,
+			reviewAt:       row.ReviewAt,
+			lastReviewedAt: row.LastReviewedAt,
+		}
 	}
 	return out
+}
+
+// LifecycleSink is the main to-do DTO's lifecycle projection surface (assistantwire.TodoLifecycle). Keeping the
+// mapping here lets the assistant root stay a thin field copy without a second lifecycle source.
+type LifecycleSink interface {
+	SetLifecycleSignals(state string, reviewAt, expiresAt, lastReviewedAt *time.Time)
+}
+
+// ApplyLifecycleRows batch-reads LifecycleRows and writes each signal onto the matching sink. A store without the
+// reader or a read error yields no writes, exactly like LifecycleRows itself.
+func ApplyLifecycleRows(ctx context.Context, reader LifecycleReader, sinks map[string]LifecycleSink) {
+	for id, signal := range LifecycleRows(ctx, reader) {
+		if sink, ok := sinks[id]; ok {
+			sink.SetLifecycleSignals(signal.state, signal.reviewAt, signal.expiresAt, signal.lastReviewedAt)
+		}
+	}
 }
 
 // TimeValue dereferences a persisted optional clock into a value-time DTO field (zero when unset).

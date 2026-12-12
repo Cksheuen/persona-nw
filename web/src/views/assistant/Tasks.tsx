@@ -97,6 +97,9 @@ import type { DecisionScroll } from "./decision-scroll";
 import { requestHome, requestHomeMachine } from "../../lib/child-sessions";
 import type { WaitReason } from "../../lib/state-labels";
 import { waitOf } from "../../lib/todo-wait-reason";
+import { usePublicUIPlacements } from "../../lib/ui-placements-client";
+import { PHONE, useMedia } from "../../lib/viewport";
+import { projectConversationTaskTray } from "./conversation-task-tray-placements";
 
 /** A card chunk that cannot load gets its own Retry instead of reaching the route's PageBoundary. The stateful card
  *  wrappers stay outside this boundary, so retrying keeps their local choices. */
@@ -620,6 +623,12 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
   onDecisionCardShownChange?: (shown: boolean) => void;
 }) {
   const [tray, setTrayNow] = useState<AssistantTray | null>(null);
+  const publicPlacements = usePublicUIPlacements();
+  const phoneViewport = useMedia(PHONE);
+  const trayPlacements = useMemo(
+    () => projectConversationTaskTray(publicPlacements, phoneViewport ? "compact" : "regular"),
+    [publicPlacements, phoneViewport],
+  );
   // the Needs you rows opened in place (#5569), by key; every row is folded again when the tray changes
   const [openRows, setOpenRows] = useState<ReadonlySet<string>>(new Set());
   const bar = useRef<HTMLDivElement>(null);
@@ -629,8 +638,17 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
     setTrayNow(null);
     setOpenRows(new Set());
   }, []);
+  const trayAllowed = useCallback(
+    (candidate: AssistantTray) => trayPlacements.showBar && trayPlacements.capsuleOrder.includes(candidate),
+    [trayPlacements],
+  );
+  const trayAllowedRef = useRef(trayAllowed);
+  trayAllowedRef.current = trayAllowed;
+  useEffect(() => {
+    if (tray && !trayAllowed(tray)) clearTray();
+  }, [tray, trayAllowed, clearTray]);
   const setTray = (next: AssistantTray | null) => {
-    if (!next) { clearTray(); return; }
+    if (!next || !trayAllowedRef.current(next)) { clearTray(); return; }
     // the owner opened the summary: what it shows no longer needs their look, on every device (#24076)
     if (next === "summary") openedSummary(conversation, summaryNow.current);
     setTrayNow(next);
@@ -766,14 +784,20 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
   // Parked is a peer, not folded inside In progress; keep an emptied tray reachable until it closes. To verify
   // (`user_check`) sits beside In progress as a calm non-attention entry while present. Finished comes last, as what
   // just finished comes after the unfinished work on the To-dos page (#10922).
-  const entryKeys: AssistantTray[] = ["needs", "running", ...(entries.verify.length > 0 || tray === "verify" ? ["verify" as const] : []), ...(entries.parked.length > 0 || tray === "parked" ? ["parked" as const] : []), ...(entries.review.length > 0 || tray === "review" ? ["review" as const] : []), ...(entries.finished.length > 0 || tray === "finished" ? ["finished" as const] : []),
-    // the items this conversation must still write back to, where their chips used to be a second row (#24989)
-    ...(directWaiting && (wrapUp.length > 0 || tray === "wrapup") ? ["wrapup" as const] : []),
-    // the progress summary the hub keeps current (#25535): last, so the row's places never move for it
-    ...(summary || tray === "summary" ? ["summary" as const] : [])];
-  const trayPanel = tray && (
+  const eligible = new Set<AssistantTray>(["needs", "running"]);
+  if (entries.verify.length > 0 || tray === "verify") eligible.add("verify");
+  if (entries.parked.length > 0 || tray === "parked") eligible.add("parked");
+  if (entries.review.length > 0 || tray === "review") eligible.add("review");
+  if (entries.finished.length > 0 || tray === "finished") eligible.add("finished");
+  if (directWaiting && (wrapUp.length > 0 || tray === "wrapup")) eligible.add("wrapup");
+  if (summary || tray === "summary") eligible.add("summary");
+  const entryKeys: AssistantTray[] = trayPlacements.showBar
+    ? trayPlacements.capsuleOrder.filter((key) => eligible.has(key))
+    : [];
+  const activeTray = tray && trayAllowed(tray) ? tray : null;
+  const trayPanel = activeTray && (
     <Suspense fallback={<Loading />}>
-      <LazyAssistantTray tray={tray} id={trayId} label={tray === "summary" ? summary?.view.title || labels.summary : labels[tray]} count={counts[tray]} summary={summary}
+      <LazyAssistantTray tray={activeTray} id={trayId} label={activeTray === "summary" ? summary?.view.title || labels.summary : labels[activeTray]} count={counts[activeTray]} summary={summary}
         openTodos={() => {
           clearTray();
           navigate({ name: "todos", view: "list", ...(main !== conversation && { conversation, manager }) });
@@ -784,16 +808,17 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
         clearerReview={clearerReview} replying={replying} />
     </Suspense>
   );
+  const showNextOwn = stackedAsks.length > 0 && !directWaiting;
   const capsules = (
     <>
-      {stackedAsks.length > 0 && !directWaiting && (
+      {showNextOwn && (
         <button type="button" data-next-own-ask onClick={openNextOwn} className={cx(DOCK_CAPSULE, "gap-2 bg-field font-medium text-ink hover:bg-hover")}>
           <span className="whitespace-nowrap">{t("assistant-tasks.next_unanswered")}</span>
           <span className="tabular-nums text-ink-2">{stackedAsks.length}</span>
         </button>
       )}
       {entryKeys.map((key) => {
-        const open = tray === key;
+        const open = activeTray === key;
         // An empty entry is drawn quiet (grey), Needs you and In progress alike, and still opens its "nothing here" line.
         // Against a hub without trays In progress has no number; it is quiet only while none of its rows is at work
         // (#25810 D5, the owner chose B: the number goes, the mark stays).
@@ -832,20 +857,22 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
       <Suspense fallback={<div className="flex h-11 shrink-0 items-center justify-center"><Loading /></div>}>
         <LazyDecisionDock turnAsks={turnAsks} taskDecisions={taskDecisions} focusDecision={focusDecision} clearTray={clearTray} decisionId={decisionId}
           turnItems={turnItems} conversation={conversation} openDecisionSource={openDecisionSource} inCall
-          sourceOpen={sourceOpen} trayOpen={Boolean(tray)} capsule={DOCK_CAPSULE} revealRef={revealDecision} ownEntry={ownDecisionEntry} onShownChange={setPagerShown} />
+          sourceOpen={sourceOpen} trayOpen={Boolean(activeTray)} capsule={DOCK_CAPSULE} revealRef={revealDecision} ownEntry={ownDecisionEntry} onShownChange={setPagerShown} />
       </Suspense>
     );
   }
+  const showCapsuleRow = hasDecisions || showNextOwn || entryKeys.length > 0 || Boolean(jump);
+  if (!hasDecisions && !trayPanel && !showCapsuleRow) return null;
   return (
     // shrinks with the dock (ChatView's DOCK_MAX): an open tray or decision pager gives up its height and scrolls
     // inside, instead of standing taller than the dock and leaving its bottom (a card's answer row) and the entries
     // under the composer; closed it is the capsules alone, which never give way to the cards over them (#10347, #11794)
-    <div ref={bar} className={cx("flex min-h-0 flex-col gap-2", !tray && !(hasDecisions && pagerShown) ? "shrink-0" : "shrink")} data-assistant-actionbar>
+    <div ref={bar} className={cx("flex min-h-0 flex-col gap-2", !activeTray && !(hasDecisions && pagerShown) ? "shrink-0" : "shrink")} data-assistant-actionbar>
       {hasDecisions && (
         <Suspense fallback={null}>
           <LazyDecisionDock turnAsks={turnAsks} taskDecisions={taskDecisions} focusDecision={focusDecision} clearTray={clearTray} decisionId={decisionId}
             turnItems={turnItems} conversation={conversation} openDecisionSource={openDecisionSource} inCall={false}
-            sourceOpen={sourceOpen} trayOpen={Boolean(tray)} capsule={DOCK_CAPSULE} revealRef={revealDecision} ownEntry={ownDecisionEntry}
+            sourceOpen={sourceOpen} trayOpen={Boolean(activeTray)} capsule={DOCK_CAPSULE} revealRef={revealDecision} ownEntry={ownDecisionEntry}
             entrySlot={entrySlot} onShownChange={setPagerShown} decisionScroll={decisionScroll} />
         </Suspense>
       )}
@@ -854,13 +881,15 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
           open tray is the selected capsule. The scroller pads by a capsule's touch area beyond it (6 px, #24551) and
           takes it back, as the dock's did for the focus ring, so a large font scrolls sideways instead of clipping
           either. */}
-      <div className="flex shrink-0 items-center gap-2">
-        <div ref={entriesRow} className="scrollbar-none -my-1.5 flex min-w-0 flex-1 items-center gap-2 overflow-x-auto py-1.5">
-          <span ref={setEntrySlot} className="contents" />
-          {capsules}
+      {showCapsuleRow && (
+        <div className="flex shrink-0 items-center gap-2">
+          <div ref={entriesRow} className="scrollbar-none -my-1.5 flex min-w-0 flex-1 items-center gap-2 overflow-x-auto py-1.5">
+            <span ref={setEntrySlot} className="contents" />
+            {capsules}
+          </div>
+          {jump}
         </div>
-        {jump}
-      </div>
+      )}
     </div>
   );
 });

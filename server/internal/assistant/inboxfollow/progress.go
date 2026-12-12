@@ -178,6 +178,51 @@ func (n ExternalSyncNeed) Accept(v ExternalSyncNeedVisitor) {
 	}
 }
 
+// ProgressWakeCooldown captures whether a recent progress wake on the same linked task is still within its cooldown window.
+// The zero ProgressWakeCooldown is invalid and every method raises a defect on it.
+type ProgressWakeCooldown struct{ progressWakeCooldown uint8 }
+
+const (
+	progressWakeReady uint8 = iota + 1
+	progressWakeCoolingDown
+)
+
+// ProgressWakeCooldownReady marks a task with no active progress-wake cooldown (or a deferred event awaiting coalescing).
+func ProgressWakeCooldownReady() ProgressWakeCooldown {
+	return ProgressWakeCooldown{progressWakeCooldown: progressWakeReady}
+}
+
+// ProgressWakeCooldownCoolingDown marks a task whose prior admitted progress wake occurred within the cooldown window.
+func ProgressWakeCooldownCoolingDown() ProgressWakeCooldown {
+	return ProgressWakeCooldown{progressWakeCooldown: progressWakeCoolingDown}
+}
+
+// ProgressWakeCooldownVisitor receives each progress-wake cooldown state.
+type ProgressWakeCooldownVisitor interface {
+	VisitWakeReady()
+	VisitWakeCoolingDown()
+}
+
+// Accept visits c's cooldown state.
+func (c ProgressWakeCooldown) Accept(v ProgressWakeCooldownVisitor) {
+	switch c.progressWakeCooldown {
+	case progressWakeReady:
+		v.VisitWakeReady()
+	case progressWakeCoolingDown:
+		v.VisitWakeCoolingDown()
+	default:
+		defect.Raise("inboxfollow.ProgressWakeCooldown.Accept", "the zero ProgressWakeCooldown")
+	}
+}
+
+// IsCoolingDown reports whether progress wakes for this task are currently in cooldown.
+func (c ProgressWakeCooldown) IsCoolingDown() bool {
+	if c.progressWakeCooldown == 0 {
+		defect.Raise("inboxfollow.ProgressWakeCooldown.IsCoolingDown", "the zero ProgressWakeCooldown")
+	}
+	return c.progressWakeCooldown == progressWakeCoolingDown
+}
+
 // ProgressContext carries every pure domain fact needed to decide how an Inbox item responds to
 // a non-terminal task progress transition. The zero ProgressContext is invalid; construct via NewProgressContextBuilder.
 type ProgressContext struct {
@@ -188,6 +233,7 @@ type ProgressContext struct {
 	budget      FollowBudget
 	syncNeed    ExternalSyncNeed
 	twinState   TwinState
+	cooldown    ProgressWakeCooldown
 }
 
 // ProgressContextFollowStep is the second stage of ProgressContextBuilder.
@@ -220,10 +266,10 @@ func (s ProgressContextFollowStep) Follow(waitLink TaskWaitLink, budget FollowBu
 	return ProgressContextTwinStep{progressContextTwinStep: c}
 }
 
-// Twin supplies AI twin session availability.
-func (s ProgressContextTwinStep) Twin(twinState TwinState) ProgressContextBuilder {
+// Twin supplies AI twin session availability and per-task progress-wake cooldown state.
+func (s ProgressContextTwinStep) Twin(twinState TwinState, cooldown ProgressWakeCooldown) ProgressContextBuilder {
 	c := s.progressContextTwinStep
-	c.twinState = twinState
+	c.twinState, c.cooldown = twinState, cooldown
 	return ProgressContextBuilder{progressContextBuilder: c}
 }
 
@@ -238,6 +284,7 @@ func (b ProgressContextBuilder) Build() (out outcome.Of[ProgressContext, Fail]) 
 	parts = wrong(parts, c.budget != (FollowBudget{}), "inboxfollow.progress.no_budget", "budget")
 	parts = wrong(parts, c.syncNeed != (ExternalSyncNeed{}), "inboxfollow.progress.no_sync_need", "syncNeed")
 	parts = wrong(parts, c.twinState != (TwinState{}), "inboxfollow.progress.no_twin_state", "twinState")
+	parts = wrong(parts, c.cooldown != (ProgressWakeCooldown{}), "inboxfollow.progress.no_cooldown", "cooldown")
 	if len(parts) > 0 {
 		return out.Err(invalidParts(parts))
 	}
@@ -371,7 +418,7 @@ func DecideTaskProgressSignal(ctx ProgressContext) ProgressDecision {
 	if ctx.kind == (TaskProgressKind{}) || ctx.eligibility == (ItemEligibility{}) ||
 		ctx.settlement == (SettlementState{}) || ctx.waitLink == (TaskWaitLink{}) ||
 		ctx.budget == (FollowBudget{}) || ctx.syncNeed == (ExternalSyncNeed{}) ||
-		ctx.twinState == (TwinState{}) {
+		ctx.twinState == (TwinState{}) || ctx.cooldown == (ProgressWakeCooldown{}) {
 		defect.Raise("inboxfollow.DecideTaskProgressSignal", "the zero ProgressContext")
 	}
 	if ctx.eligibility == ItemEligibilityBlocked() || ctx.waitLink != TaskWaitLinkExplicit() {
@@ -384,7 +431,7 @@ func DecideTaskProgressSignal(ctx ProgressContext) ProgressDecision {
 		return ProgressDecisionNoop()
 	}
 	if ctx.kind.IsNeedsOwner() {
-		if ctx.syncNeed == ExternalSyncNeedWanted() && !ctx.budget.IsExhausted() {
+		if ctx.syncNeed == ExternalSyncNeedWanted() && !ctx.budget.IsExhausted() && !ctx.cooldown.IsCoolingDown() {
 			switch ctx.twinState {
 			case TwinStateReady():
 				return ProgressDecisionWakeTwinOnce()
@@ -396,6 +443,9 @@ func DecideTaskProgressSignal(ctx ProgressContext) ProgressDecision {
 	}
 	if ctx.budget.IsExhausted() {
 		return ProgressDecisionSurfaceFollowUpAsk()
+	}
+	if ctx.cooldown.IsCoolingDown() {
+		return ProgressDecisionRecordChainOnly()
 	}
 	switch ctx.twinState {
 	case TwinStateReady():

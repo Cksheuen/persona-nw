@@ -23,9 +23,9 @@ func (s *Service) externalSources() *externalsources.Component {
 }
 
 // The names the rest of the package reads the component by, each forwarding to it, so that its callers compile
-// unchanged: dispatch_guard.go, task_writes.go and orchestration_policy.go, which #19908's lane owns, the tools'
-// switch (tools.go) and the modules' tool list (modules.go), the Inbox's watch delivery, and the root's tests. They are
-// the move's debt, listed in externalsources.map's header: each goes once its callers name the component themselves.
+// unchanged: dispatch_guard.go and orchestration_policy.go (#19908's lane), the inbox commit in taskroutes_wire.go, the
+// tools' switch (tools.go), the modules' tool list (modules.go), the Inbox's watch delivery and the root's tests. They
+// are the move's debt, listed in externalsources.map: each goes once its callers name the component themselves.
 
 const (
 	externalSourcesReadTool  = externalsources.ReadTool

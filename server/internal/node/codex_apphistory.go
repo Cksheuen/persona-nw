@@ -104,22 +104,31 @@ func codexHomeTag(home string) string {
 	return hex.EncodeToString(h[:6])
 }
 
+// codexAppHistoryEnabled reports whether the node can store App history in its state directory.
+func (n *Node) codexAppHistoryEnabled() bool {
+	return n.dir != "" && n.sessionScope == nil
+}
+
 // codexAppHistoryDir is where the transcripts of App chats with no rollout are written ("" without a state directory, or
 // in a scoped node, which reads transcripts only from its own directories).
 func (n *Node) codexAppHistoryDir() string {
-	if n.dir == "" || n.sessionScope != nil {
+	if !n.codexAppHistoryEnabled() {
 		return ""
 	}
 	return filepath.Join(n.dir, "codex-app-history")
 }
 
+// codexAppHistoryWritable reports whether src can have an App history file on this node.
+func (n *Node) codexAppHistoryWritable(src codexSource) bool {
+	return n.codexAppHistoryEnabled() && validID(src.thread)
+}
+
 // codexAppHistoryFile is where the transcript of src, an App chat with no rollout, is written ("" when none can be).
 func (n *Node) codexAppHistoryFile(src codexSource) string {
-	dir := n.codexAppHistoryDir()
-	if dir == "" || !validID(src.thread) {
+	if !n.codexAppHistoryWritable(src) {
 		return ""
 	}
-	return filepath.Join(dir, codexHomeTag(src.home)+"-"+src.thread+".jsonl")
+	return filepath.Join(n.codexAppHistoryDir(), codexHomeTag(src.home)+"-"+src.thread+".jsonl")
 }
 
 // withoutGoneRollout clears a source's rollout when the file is gone: the registry keeps a path once known (the App
@@ -137,12 +146,11 @@ func withoutGoneRollout(src codexSource, pass *codexListPass) codexSource {
 
 // codexAppHistoryPath: the transcript written for src while it exists, else "": for an App chat with no rollout, and for
 // a paginated chat whose history goes on in another rollout segment (its rollout path, or the lineage the file was
-// written from: codex_history_lineage.go) whether a rollout is there or not. The list asks for every Codex row each
-// second, and almost every row is an ordinary chat whose rollout is its transcript: that is known from the rollout's
-// existence check, which the list pass shares, so the App history file is not checked for it (#5970).
+// written from: codex_history_lineage.go) whether a rollout is there or not. Almost every row is an ordinary chat whose
+// rollout is its transcript: that is known from the rollout's existence check, which the list pass shares (#5970).
+// Build the App history path only when needed, since the list asks two or three times per second for each Codex row.
 func (n *Node) codexAppHistoryPath(src codexSource, pass *codexListPass) string {
-	p := n.codexAppHistoryFile(src)
-	if p == "" {
+	if !n.codexAppHistoryWritable(src) {
 		return ""
 	}
 	rolloutless := func() bool { // an App chat whose rollout is gone, as the App still lists it
@@ -157,6 +165,7 @@ func (n *Node) codexAppHistoryPath(src codexSource, pass *codexListPass) string 
 	if !paginated && !rolloutless() {
 		return ""
 	}
+	p := n.codexAppHistoryFile(src)
 	if _, err := pass.pathPresence(p); err != nil {
 		return ""
 	}
@@ -197,84 +206,12 @@ func (n *Node) codexAppHistoryChat(id string) (codexSource, codexAppThread, bool
 // App's databases changed since: the turns finished since are appended, or the file is written anew. One writer at a
 // time, across processes too (two nodes on one computer share the state directory): the others wait for its write (up to
 // codexAppHistoryLockWait), so a chat opened by several requests at once has its transcript for each.
+//
+// It runs the history database read under context.Background(), as every caller before sessions.search relied on:
+// use refreshCodexAppHistoryCtx (sessions_search_codexapp.go) to bound it by a caller's own deadline or
+// cancellation instead.
 func (n *Node) refreshCodexAppHistory(id string) error {
-	src, t, ok := n.codexAppHistoryChat(id)
-	if !ok {
-		return nil
-	}
-	p := n.codexAppHistoryFile(src)
-	if p == "" {
-		return nil
-	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		return err
-	}
-	release, err := lockCodexAppHistory(p + ".lock")
-	if err != nil {
-		n.logf("codex app history %s: %v", src.thread, err)
-		return err
-	}
-	defer release()
-	mark, size := readCodexHistoryMark(p)
-	db := codexHistoryDBPath(src.home)
-	history := ""
-	if db != "" {
-		history = fileStamp(db) + fileStamp(db+"-wal")
-		if t.includeRunning {
-			history = traexHistoryStamp(db, t.ID, history)
-		}
-	}
-	if mark.Version == codexAppHistoryVersion && mark.Updated == t.UpdatedAtMs && mark.History == history && mark.Size == size && (!t.Paginated || mark.Lineage == t.RolloutPath) {
-		return nil // up to date
-	}
-	if db == "" {
-		return nil
-	}
-	codexAppHistoryFailed.Lock()
-	f, failed := codexAppHistoryFailed.byPath[p]
-	codexAppHistoryFailed.Unlock()
-	if failed && f.updated == t.UpdatedAtMs && (time.Since(f.at) < codexAppHistoryRetrySoon || f.history == history && time.Since(f.at) < codexAppHistoryRetry) {
-		return errors.New("Codex history is waiting to retry a failed read")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), codexAppHistoryWait)
-	defer cancel()
-	lineage := ""
-	if t.Paginated {
-		lineage = t.RolloutPath
-	}
-	grow := !t.includeRunning && mark.Version == codexAppHistoryVersion && mark.Size >= 0 && mark.Size == size && mark.TurnID != "" && mark.Lineage == lineage
-	res, err := writeCodexAppHistory(ctx, db, t, p, mark, grow)
-	if errors.Is(err, errCodexHistoryChanged) { // a written turn is not what it was (the App rolled back): anew
-		res, err = writeCodexAppHistory(ctx, db, t, p, codexHistoryMark{Turn: -1}, false)
-	}
-	if err == nil {
-		_, size = readCodexHistoryMark(p)
-		err = writeCodexHistoryMark(p, codexHistoryMark{Version: codexAppHistoryVersion, Turn: res.turn, TurnID: res.turnID, Status: res.status,
-			Updated: t.UpdatedAtMs, History: history, Size: size, Lineage: lineage})
-	}
-	codexAppHistoryFailed.Lock()
-	if err != nil {
-		codexAppHistoryFailed.byPath[p] = codexHistoryFailure{t.UpdatedAtMs, history, time.Now()}
-	} else {
-		delete(codexAppHistoryFailed.byPath, p)
-	}
-	codexAppHistoryFailed.Unlock()
-	if err != nil {
-		n.logf("codex app history %s: %v", src.thread, err)
-		return err
-	}
-	n.mu.Lock()
-	delete(n.metas, p)
-	n.mu.Unlock()
-	live := map[string]codexAppThread{}
-	for id, row := range codexAppThreads(src.home) {
-		live[id] = row
-	}
-	for id, row := range codexPaginatedThreads(src.home) {
-		live[id] = row
-	}
-	pruneCodexAppHistory(filepath.Dir(p), codexHomeTag(src.home), live)
-	return nil
+	return n.refreshCodexAppHistoryCtx(context.Background(), id)
 }
 
 // lockCodexAppHistory takes the lock at path, waiting up to codexAppHistoryLockWait for another writer (of this process

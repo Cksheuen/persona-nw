@@ -57,6 +57,13 @@ var gateToolTimeout = 6 * time.Minute
 // the login shell has a launcher of that name (except discovered agy account wrappers routed through isolated ACP channel
 // pools when an assistant-capable agy runtime is connected).
 func (n *Node) assistantRuntime(launcher string) *runtimeConn {
+	if strings.HasPrefix(launcher, agyProfilePrefix) {
+		h := n.runtimeOf(launcher)
+		if h != nil && h.assistant() {
+			return h
+		}
+		return nil
+	}
 	if launcher == "" {
 		return nil
 	}
@@ -211,6 +218,13 @@ func runtimeInterjectFrom(ctx context.Context) bool {
 	return interject
 }
 
+// runtimeSupervisionRole is the task follow-up role the manager resolved for this send (the execution assistant.go
+// hands the runtime path), and whether there is one to go by.
+func runtimeSupervisionRole(ctx context.Context) (assistantwire.SupervisionRole, bool) {
+	e, ok := ctx.Value(runtimeCacheExecutionKey{}).(modelExecution)
+	return e.SupervisionRole, ok
+}
+
 // assistantSendRuntime is assistantSend on a runtime (h, nil when it is not connected): a new conversation is started
 // there (session.start with assistant), then the message goes with the snapshot as its context unless public is true,
 // the conversation's permission mode and its memory directory; a new conversation's first message also carries the
@@ -322,8 +336,20 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 		}
 		policy = ""
 	}
+	role, roleKnown := runtimeSupervisionRole(ctx)
+	// Only the policy's wording changed for the role the runtime already runs (a hub upgrade revised the prose): as a
+	// Claude process's sameRoleRevision (assistant.go), the message goes in on the policy the runtime runs, and the new
+	// wording goes with the first message once it is idle. A changed role still waits for the current work (#29571).
+	revision := supportsPolicy && id != "" && known && st.SupervisionInstructions != policy &&
+		roleKnown && role != assistantwire.SupervisionRoleNone && role == st.SupervisionRole
+	revisionDeferred := false
 	if supportsPolicy && id != "" && known && st.SupervisionInstructions != policy && n.runtimeStatus(h, id) == proto.StatusWorking {
-		return "", refusal(assistantwire.CodeConversationBusy, i18n.T(i18n.From(ctx), "rpc-errors.assistant_supervision_busy"), nil)
+		if !revision {
+			n.logf("assistant %s: refused a message: its task follow-up role changed (%q to %q) while the runtime works", short(id), st.SupervisionRole, role)
+			return "", refusal(assistantwire.CodeConversationBusy, i18n.T(i18n.From(ctx), "rpc-errors.assistant_supervision_busy"), nil)
+		}
+		policy, revisionDeferred = st.SupervisionInstructions, true
+		n.logf("assistant %s: supervision policy text revised for the same role (%s) while the runtime works: the message goes in on the current text, the new text with the first message once idle", short(id), role)
 	}
 	if !supportsPolicy {
 		style = "" // a runtime without a policy channel has nowhere to keep a card: dropped, never refused
@@ -372,6 +398,19 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	if isAgy && proto.IsOrchestratorModelID(pickedModel) {
 		pickedEffort = ""
 	}
+	recordedEffort := pickedEffort
+	if isAgy && pickedModel != "" && pickedEffort != "" {
+		pickedModel, pickedEffort = n.agyRuntimeModelEffort(launcher, pickedModel, pickedEffort)
+	}
+	main, mainKnown := ctx.Value(runtimeMainConversationKey{}).(bool)
+	if !mainKnown {
+		main = st.IsMain
+	}
+	main = main && !isGuest && origin != originInbox
+	writeProfile, boundaryErr := n.runtimeWriteBoundary(ctx, h, cwd, main)
+	if boundaryErr != nil {
+		return "", boundaryErr
+	}
 	var memDir string
 	if !isGuest {
 		n.assistantRuntimeSkillsForSend(cwd)
@@ -387,7 +426,15 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	} else {
 		environment, releaseEnv, bindEnv = n.assistantEnvForRuntimeLease(h, cwd, id)
 	}
+	environment, releaseCache, bindCache, restartCache := n.agyCacheWarmEnvironment(ctx, h, id, launcher, agyChannel, environment, isGuest || origin == originInbox)
+	defer releaseCache()
 	turn := map[string]any{"assistant": true}
+	if restartCache {
+		turn["restart_worker"] = true
+	}
+	if main && isAgy {
+		writeProfile.apply(turn, h)
+	}
 	if memDir != "" {
 		turn["memory_dir"] = memDir
 	}
@@ -423,6 +470,9 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	}
 	if startedNew {
 		startParams := map[string]any{"cwd": cwd, "assistant": true}
+		if main && isAgy {
+			writeProfile.apply(startParams, h)
+		}
 		if environment != nil {
 			startParams["env"] = environment
 		}
@@ -557,6 +607,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 			st.AutoDegraded = true
 		}
 		id = s.SessionID
+		bindCache(id)
 		if localAgy && id != "" {
 			defer n.typing.lock(id)()
 		}
@@ -585,6 +636,9 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 		st.AwaitingFirstMessage = true
 		if supportsPolicy {
 			st.SupervisionInstructions, st.StyleInstructions = policy, style
+			if roleKnown {
+				st.SupervisionRole = role
+			}
 		}
 	}
 	if remote {
@@ -604,13 +658,13 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 			}
 		}
 	} else {
-		n.noteModes(id, mode, pickedEffort)
+		n.noteModes(id, mode, recordedEffort)
 		if m := n.assistantModeOf(id); m != "" {
 			turn["mode"] = m
 		}
 	}
 	originStateChanged := !deferOriginPersist && (st.Origin != origin || st.OriginKnown != originKnown)
-	if startedNew || !known || !st.RuntimeAssistant || st.Launcher != launcher || st.Cwd != cwd || hasInput && st.TaskExecution != strict || (remote && !wasRemote) || originStateChanged || (isGuest && (st.Guest == nil || st.GuestKind == "")) {
+	if startedNew || !known || !st.RuntimeAssistant || st.IsMain != main || st.Launcher != launcher || st.Cwd != cwd || hasInput && st.TaskExecution != strict || (remote && !wasRemote) || originStateChanged || (isGuest && (st.Guest == nil || st.GuestKind == "")) {
 		if st.StartedAt.IsZero() {
 			st.StartedAt = time.Now().UTC()
 		}
@@ -618,7 +672,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 		if !deferOriginPersist {
 			st.Origin, st.OriginKnown = origin, originKnown
 		}
-		st.RuntimeAssistant = true
+		st.RuntimeAssistant, st.IsMain = true, main
 		if isGuest {
 			if st.Guest == nil {
 				st.Guest = slices.Clone(guestTools)
@@ -633,7 +687,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 		n.state.put(id, st)
 	}
 	if !deferOriginPersist {
-		n.persistModes(id, mode, pickedEffort, modeExplicit && origin != originInbox)
+		n.persistModes(id, mode, recordedEffort, modeExplicit && origin != originInbox)
 		if startedNew {
 			if st.AutoDegraded {
 				n.setAutoDegraded(id, true)
@@ -821,12 +875,22 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	defer n.invalidateRuntimeReadFlights(id)
 	finishAgy := n.runtimes.agyWorkBegin(h, "session.send", id)
 	err := h.peer.Call(cctx, "session.send", params, &said)
+	if err != nil && revision && !revisionDeferred && supportsPolicy && !isGuest && rpcCode(err) == assistantwire.CodeConversationBusy {
+		// The runtime still works although its row did not say so (it refuses a policy change until its turn ends, and
+		// nothing was typed): the message goes in on the policy and card it runs, as above.
+		policy, style, revisionDeferred = st.SupervisionInstructions, st.StyleInstructions, true
+		params["supervision_instructions"] = joinInstructionRemainderAndPolicy(policy, style)
+		n.logf("assistant %s: the runtime refused a revised supervision policy text for the same role (%s) while it works: sent again on the current text", short(id), role)
+		rctx, rcancel := context.WithTimeout(ctx, runtimeSendCallTimeout(h))
+		err = h.peer.Call(rctx, "session.send", params, &said)
+		rcancel()
+	}
 	if err != nil && origin != originInbox && !isGuest && h.agent() == agyAgent && params["mode"] == "auto" && isAgyAutoModeUnavailableErr(err) {
 		mode = proto.ModeBypass
 		params["mode"] = mode
 		sendAutoDegraded = true
 		if !deferOriginPersist {
-			n.noteModes(id, mode, pickedEffort)
+			n.noteModes(id, mode, recordedEffort)
 			n.persistModes(id, mode, pickedEffort, modeExplicit)
 			n.setAutoDegraded(id, true)
 		}
@@ -855,7 +919,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 			mode = proto.ModeBypass
 			sendAutoDegraded = true
 			if !deferOriginPersist {
-				n.noteModes(id, mode, pickedEffort)
+				n.noteModes(id, mode, recordedEffort)
 				n.persistModes(id, mode, pickedEffort, modeExplicit)
 				n.setAutoDegraded(id, true)
 			}
@@ -905,14 +969,15 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 			cur.RuntimeAssistant = true
 			return true
 		})
-		n.noteModes(id, mode, pickedEffort)
-		n.persistModes(id, mode, pickedEffort, modeExplicit && origin != originInbox)
+		n.noteModes(id, mode, recordedEffort)
+		n.persistModes(id, mode, recordedEffort, modeExplicit && origin != originInbox)
 		if sendAutoDegraded {
 			n.setAutoDegraded(id, true)
 		} else if modeExplicit && mode != "" && mode != "auto" {
 			n.setAutoDegraded(id, false)
 		}
 	}
+	bindCache(id)
 	n.state.clearStopAfterAssistantInput(id, previousStopAt)
 	if h.agent() == agyAgent {
 		n.clearAgyStopped(id, sentAt)
@@ -927,9 +992,12 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	if !compactCommand && !queued && (st.AwaitingFirstMessage || beforeSend != nil) {
 		n.noteRuntimeWorking(h, id, beforeSend)
 	}
-	if supportsPolicy && (st.SupervisionInstructions != policy || st.StyleInstructions != style) {
+	if supportsPolicy && (st.SupervisionInstructions != policy || st.StyleInstructions != style || roleKnown && st.SupervisionRole != role) {
 		n.state.update(id, func(cur *sessionState) bool {
 			cur.SupervisionInstructions, cur.StyleInstructions = policy, style
+			if roleKnown {
+				cur.SupervisionRole = role // what a later revision of the policy's wording is compared with
+			}
 			return true
 		})
 	}

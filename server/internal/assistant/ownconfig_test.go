@@ -3,122 +3,26 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/aiwire"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The manager's manager.json goes over the hub's hello section by section; what it lacks keeps the hello's (an older
-// hub still sends them), and a machine it names that the hub doesn't have is not used.
-func TestOwnConfigOverTheHello(t *testing.T) {
+// manager.json's supervision_batch_minutes is read with supervise_batch.go's bound, which managerjson_wire.go hands
+// ownconfig: through readOwnConfig and readCommandGatePolicy, the bound reads and one past it does not.
+func TestOwnConfigReadsWithTheSupervisionBatchBound(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "manager.json")
-	mine := `{"id":"x","token":"bus","assistant":{"owner":" Example ","machine":"laptop","launcher":"codex","memory_dreaming":true,"outbound_voice_gate":"advisory","complete_agentless_todos":true,"auto_approve_reversible_settings":true,"internal_fleet_autonomy":true,"supervision_batch_minutes":45,"closed_worktree_ttl_hours":72},
-		"agents":{"triage":{"max_retries":2,"account_exhaustion_max_retries":3}},"kb":{"enabled":false,"read_only":true,"text_days":30,"trash_days":15,"select_days":7,"ai":{"model":"k"},"attachment_days_by_source":{"chat":3650,"off":0,"neg":-1}},
-		"ai":{"base_url":"https://gateway.example.com","model":"m"},
-		"inbox":{"triage_ai":{"model":"t"},"agent":{"machine":"gone"}},"hook_timeout_minutes":0}`
-	if err := os.WriteFile(file, []byte(mine), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	c, err := readOwnConfig(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	hub := Hello{OwnerNotes: "the hub's notes", Assistant: assistantwire.Placement{MachineID: "server", Machines: []string{"server", "laptop"}},
-		Models: assistantwire.HubModels{JudgeAI: &aiwire.Config{Model: "old"}, InboxAgentMachine: "server"},
-		Notify: assistantwire.NotifyTimings{LongTurnMS: 5}}
-	h := c.over(hub)
-	if h.Owner != "Example" || h.OwnerNotes != "the hub's notes" || h.Assistant.MachineID != "laptop" || h.Assistant.Launcher != "codex" ||
-		!h.Assistant.MemoryDreaming || h.Assistant.OutboundVoiceGate != proto.OutboundVoiceGateModeAdvisory || !h.Assistant.CompleteAgentlessTodos || !h.Assistant.AutoApproveReversibleSettings || !h.Assistant.InternalFleetAutonomy || h.Assistant.SupervisionBatchMinutes == nil ||
-		*h.Assistant.SupervisionBatchMinutes != 45 || h.Assistant.ClosedWorktreeTTLHours == nil || *h.Assistant.ClosedWorktreeTTLHours != 72 {
-		t.Fatalf("assistant %+v %q %q", h.Assistant, h.Owner, h.OwnerNotes)
-	}
-	if h.Agents.Triage.MaxRetries != 2 || h.Agents.Triage.AccountExhaustionMaxRetries != 3 || h.KB == nil || !h.KB.Off || !h.KB.ReadOnly || h.KB.TextDays != 30 || h.Models.KBAI == nil || h.Models.KBAI.Model != "k" {
-		t.Fatalf("agents/kb %+v %+v %+v", h.Agents, h.KB, h.Models.KBAI)
-	}
-	if len(h.KB.AttachmentDaysBySource) != 1 || h.KB.AttachmentDaysBySource["chat"] != 3650 || h.KB.AttachmentDays != 0 || h.KB.TrashDays != 15 || h.KB.SelectDays != 7 {
-		t.Fatalf("attachment/gc days %+v", h.KB)
-	}
-	// Of inbox each of the hello's keys is replaced only when manager.json has it: its judge model stays the hello's.
-	if h.Models.AI.Model != "m" || h.Models.TriageAI == nil || h.Models.TriageAI.Model != "t" || h.Models.JudgeAI == nil ||
-		h.Models.JudgeAI.Model != "old" || h.Models.InboxAgentMachine != "" {
-		t.Fatalf("models %+v", h.Models)
-	}
-	if h.Notify.HookTimeoutMS != 1800000 || h.Notify.LongTurnMS != 5 {
-		t.Fatalf("notify %+v", h.Notify)
-	}
-	// Nothing in manager.json: the hello as it came, with the knowledge base's defaults. The manager-only approval
-	// switch is the exception: a hello cannot enable it, even one from a newer or modified hub.
-	fromHub := hub
-	fromHub.Assistant.AutoApproveReversibleSettings, fromHub.Assistant.InternalFleetAutonomy = true, true
-	none, _ := readOwnConfig(filepath.Join(t.TempDir(), "manager.json"))
-	if h := none.over(fromHub); h.OwnerNotes != "the hub's notes" || h.Models.JudgeAI.Model != "old" || h.KB == nil || h.KB.Off || h.KB.AttachmentDaysBySource != nil || h.Assistant.OutboundVoiceGate != "" || h.Assistant.CompleteAgentlessTodos || h.Assistant.AutoApproveReversibleSettings || h.Assistant.InternalFleetAutonomy {
-		t.Fatalf("empty %+v", h)
-	}
-	// A machine the hub doesn't have keeps the hub's default; invalid outbound_voice_gate or TTL fails closed.
-	if os.WriteFile(file, []byte(`{"assistant":{"outbound_voice_gate":"bogus"}}`), 0o600) != nil || func() bool { _, err := readOwnConfig(file); return err == nil }() ||
-		os.WriteFile(file, []byte(`{"assistant":{"closed_worktree_ttl_hours":8761}}`), 0o600) != nil || func() bool { _, err := readOwnConfig(file); return err == nil }() || os.WriteFile(file, []byte(`{"assistant":{"machine":"elsewhere"}}`), 0o600) != nil {
-		t.Fatal("a closed_worktree_ttl_hours over a year was read, or manager.json did not write")
-	}
-	c, _ = readOwnConfig(file)
-	if h := c.over(hub); h.Assistant.MachineID != "server" {
-		t.Fatalf("machine %q", h.Assistant.MachineID)
-	}
-}
-
-func TestOwnConfigKBProjectsExistingOnly(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "manager.json")
-	if err := os.WriteFile(file, []byte(`{"kb":{"projects_existing_only":true}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	c, err := readOwnConfig(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	h := c.over(Hello{})
-	if h.KB == nil || !h.KB.ProjectsExistingOnly {
-		t.Fatalf("expected KB.ProjectsExistingOnly=true, got %+v", h.KB)
-	}
-
-	if err := os.WriteFile(file, []byte(`{"kb":{"text_days":30}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	c, err = readOwnConfig(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	h = c.over(Hello{})
-	if h.KB == nil || h.KB.ProjectsExistingOnly {
-		t.Fatalf("expected KB.ProjectsExistingOnly=false when omitted, got %+v", h.KB)
-	}
-}
-
-func TestOwnConfigSupervisionBatchRange(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "manager.json")
-	write := func(value string) {
-		t.Helper()
-		if err := os.WriteFile(file, []byte(`{"assistant":{"supervision_batch_minutes":`+value+`}}`), 0o600); err != nil {
+	for _, minutes := range []int{maxSupervisionBatchMinutes, maxSupervisionBatchMinutes + 1} {
+		if err := os.WriteFile(file, []byte(fmt.Sprintf(`{"assistant":{"supervision_batch_minutes":%d}}`, minutes)), 0o600); err != nil {
 			t.Fatal(err)
 		}
-	}
-	for _, value := range []string{"-1", "1441"} {
-		write(value)
-		if _, err := readOwnConfig(file); err == nil {
-			t.Fatalf("accepted out-of-range supervision batch %s", value)
-		}
-	}
-	for _, test := range []struct {
-		value string
-		want  int
-	}{{"0", 0}, {"45", 45}, {"1440", 1440}} {
-		write(test.value)
-		c, err := readOwnConfig(file)
-		if err != nil || c.Assistant == nil || c.Assistant.SupervisionBatchMinutes == nil ||
-			*c.Assistant.SupervisionBatchMinutes != test.want {
-			t.Fatalf("valid supervision batch %s: %+v, %v", test.value, c.Assistant, err)
+		_, err := readOwnConfig(file)
+		_, gateErr := readCommandGatePolicy(file)
+		if want := minutes <= maxSupervisionBatchMinutes; (err == nil) != want || (gateErr == nil) != want {
+			t.Fatalf("supervision_batch_minutes %d: %v, %v", minutes, err, gateErr)
 		}
 	}
 }
@@ -219,7 +123,7 @@ func TestOwnConfigIgnoresLegacyWorkMachines(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := c.over(h); got.Assistant.MachineID != "work" || len(got.Assistant.WorkMachines) != 0 {
+	if got := c.Over(h); got.Assistant.MachineID != "work" || len(got.Assistant.WorkMachines) != 0 {
 		t.Fatalf("legacy work override: %+v", got.Assistant)
 	}
 	if got := b.setHello(h); got.Assistant.MachineID != "work" {

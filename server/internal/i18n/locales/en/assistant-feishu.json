@@ -27,6 +27,8 @@
   "recalled_folded": "Recalled; the other messages are still answered",
   "took": "{label} · took {took}",
   "working_summary_took": "Working · {took} so far",
+  "wait_for_owner": "Waiting for your decision. Answer on the question or approval card, or open Persona.",
+  "wait_cards_off": "Waiting for your decision in Persona. To answer here next time, enable Questions and approvals in the Lark bot settings.",
   "end_done": "Done",
   "end_stopped": "Stopped",
   "end_error": "Failed",

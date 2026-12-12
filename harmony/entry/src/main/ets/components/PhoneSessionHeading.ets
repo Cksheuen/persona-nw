@@ -15,6 +15,7 @@ import { computeContextUsage } from '../core/ContextUsage';
 import type { UnifiedContextUsage } from '../core/ContextUsage';
 import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
 import { Haptics } from '../platform/Haptics';
+import { AgentCommunicationScopesCard } from './AgentCommunicationScopesCard';
 import { ContextUsageDetailRow } from './ContextUsageGauge';
 import { NeedsYouPulseDot, WorkingArcSpinner } from './StatusMotionMarks';
 
@@ -264,6 +265,12 @@ export struct PhoneSessionHeading {
             .minFontScale(Tokens.typeMinScale('secondary'))
             .maxFontScale(Tokens.typeMaxScale('secondary'))
             .fontColor(Colors.secondary).width('100%').margin({top:12})
+          if (this.info.owns(this.model) && this.model.selected.machine && (this.model.selected.session || this.model.selected.id)) {
+            AgentCommunicationScopesCard({
+              model: this.model, showSwitch: false, collapsible: true, machineId: this.model.selected.machine,
+              sessionId: this.model.selected.session || this.model.selected.id, managerOverride: this.model.selected.manager
+            })
+          }
           if (Object.keys(this.info.detail).length) {
             this.sectionTitle('phone_session_runtime')
             this.rows(this.runtimeRows())

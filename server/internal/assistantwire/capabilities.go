@@ -71,6 +71,8 @@ const (
 	CapabilityStateEager    CapabilityLoadingState = "eager"
 	CapabilityStateFolded   CapabilityLoadingState = "folded"
 	CapabilityStateExcluded CapabilityLoadingState = "excluded"
+	// CapabilityStateAggregate marks a cross-scene report entry that has no single loading state.
+	CapabilityStateAggregate CapabilityLoadingState = "aggregate"
 )
 
 // CapabilityVisibility is the owner's role visibility decision. The zero value is unknown.
@@ -95,14 +97,15 @@ const (
 )
 
 type CapabilityUsageCounts struct {
-	CallsTotal    int64     `json:"calls_total"`
-	CallsDirect   int64     `json:"calls_direct"`
-	CallsFolded   int64     `json:"calls_folded"`
-	CallsError    int64     `json:"calls_error"`
-	FoldRate      float64   `json:"fold_rate"`
-	ErrorRate     float64   `json:"error_rate"`
-	AvgDurationMS float64   `json:"avg_duration_ms"`
-	LastUsedAt    time.Time `json:"last_used_at,omitzero"`
+	CallsTotal      int64     `json:"calls_total"`
+	CallsDirect     int64     `json:"calls_direct"`
+	CallsFolded     int64     `json:"calls_folded"`
+	CallsError      int64     `json:"calls_error"`
+	CallsDiscovered int64     `json:"calls_discovered,omitempty"`
+	FoldRate        float64   `json:"fold_rate"`
+	ErrorRate       float64   `json:"error_rate"`
+	AvgDurationMS   float64   `json:"avg_duration_ms"`
+	LastUsedAt      time.Time `json:"last_used_at,omitzero"`
 }
 
 type CapabilityUsageEntry struct {
@@ -116,6 +119,7 @@ type CapabilityUsageEntry struct {
 	PinOverride     CapabilityPinMode        `json:"pin_override"`
 	SensitiveLocked bool                     `json:"sensitive_locked"`
 	Recommendation  CapabilityRecommendation `json:"recommendation"`
+	LoadingReason   CapabilityLoadingReason  `json:"loading_reason,omitempty"`
 
 	// Description comes from the current Persona tool definition, shortened for the report.
 	Description string `json:"description,omitempty"`
@@ -167,16 +171,100 @@ func (e *CapabilityUsageEntry) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// CapabilityUsage covers inclusive UTC calendar days. For scene=all, LoadingScene identifies the baseline used
-// for current loading states and bytes while counters cover every recorded scene.
+// CapabilityUsage covers inclusive UTC calendar days. A concrete scene reports that scene's loading
+// states, bytes and budget. For scene=all the report is a read-only cross-scene aggregate: counters
+// cover every recorded scene, LoadingScene is "all", EagerContextBytes and RecommendedBudgetBytes
+// stay zero, BudgetProjection is omitted, entries carry CapabilityStateAggregate, and no pin or fold
+// recommendation is produced. The fields stay present so older clients can read the reply.
 type CapabilityUsage struct {
-	Window                 string                 `json:"window"`
-	StartDay               string                 `json:"start_day"`
-	EndDay                 string                 `json:"end_day"`
-	Scene                  string                 `json:"scene"`
-	LoadingScene           string                 `json:"loading_scene"`
-	EagerContextBytes      int                    `json:"eager_context_bytes"`
-	RecommendedBudgetBytes int                    `json:"recommended_budget_bytes"`
-	Totals                 CapabilityUsageCounts  `json:"totals"`
-	Items                  []CapabilityUsageEntry `json:"items"`
+	Window                 string                      `json:"window"`
+	StartDay               string                      `json:"start_day"`
+	EndDay                 string                      `json:"end_day"`
+	Scene                  string                      `json:"scene"`
+	LoadingScene           string                      `json:"loading_scene"`
+	EagerContextBytes      int                         `json:"eager_context_bytes"`
+	RecommendedBudgetBytes int                         `json:"recommended_budget_bytes"`
+	BudgetProjection       *CapabilityBudgetProjection `json:"budget_projection,omitempty"`
+	Totals                 CapabilityUsageCounts       `json:"totals"`
+	Items                  []CapabilityUsageEntry      `json:"items"`
+}
+
+// CapabilityBudgetProjection describes the startup list at a negotiated or reference client budget.
+type CapabilityBudgetProjection struct {
+	Source   CapabilityBudgetSource    `json:"source"`
+	Unit     CapabilityBudgetUnit      `json:"unit"`
+	Profiles []CapabilityBudgetProfile `json:"profiles"`
+}
+
+type CapabilityBudgetProfile struct {
+	Client               CapabilityBudgetClient         `json:"client"`
+	StartupBudgetBytes   int                            `json:"startup_budget_bytes"`
+	DiscoveryBudgetBytes int                            `json:"discovery_budget_bytes"`
+	EagerContextBytes    int                            `json:"eager_context_bytes"`
+	DiscoverySpareBytes  int                            `json:"discovery_spare_bytes"`
+	LastAdvertised       *CapabilityBudgetAdvertisement `json:"last_advertised,omitempty"`
+}
+
+// CapabilityBudgetAdvertisement shows the recent observed client list, which may include promotions.
+type CapabilityBudgetAdvertisement struct {
+	Revision       string `json:"revision"`
+	UsedBytes      int    `json:"used_bytes"`
+	PromotedCount  int    `json:"promoted_count"`
+	RemainingBytes int    `json:"remaining_bytes"`
+}
+
+type CapabilityLoadingReason string
+
+const (
+	CapabilityLoadingDefault    CapabilityLoadingReason = "default"
+	CapabilityLoadingRequired   CapabilityLoadingReason = "required"
+	CapabilityLoadingPinned     CapabilityLoadingReason = "pinned"
+	CapabilityLoadingFolded     CapabilityLoadingReason = "folded"
+	CapabilityLoadingBudget     CapabilityLoadingReason = "budget"
+	CapabilityLoadingLocked     CapabilityLoadingReason = "locked"
+	CapabilityLoadingVisibility CapabilityLoadingReason = "visibility"
+)
+
+func (r CapabilityLoadingReason) Valid() bool {
+	switch r {
+	case CapabilityLoadingDefault, CapabilityLoadingRequired, CapabilityLoadingPinned, CapabilityLoadingFolded, CapabilityLoadingBudget, CapabilityLoadingLocked, CapabilityLoadingVisibility:
+		return true
+	default:
+		return false
+	}
+}
+
+type CapabilityBudgetSource string
+
+const (
+	CapabilityBudgetReference CapabilityBudgetSource = "reference"
+	CapabilityBudgetSession   CapabilityBudgetSource = "session"
+)
+
+func (s CapabilityBudgetSource) Valid() bool {
+	return s == CapabilityBudgetReference || s == CapabilityBudgetSession
+}
+
+type CapabilityBudgetUnit string
+
+const CapabilityWeightedBytes CapabilityBudgetUnit = "weighted_bytes"
+
+func (u CapabilityBudgetUnit) Valid() bool { return u == CapabilityWeightedBytes }
+
+type CapabilityBudgetClient string
+
+const (
+	CapabilityBudgetAntigravity CapabilityBudgetClient = "antigravity"
+	CapabilityBudgetClaudeCode  CapabilityBudgetClient = "claude_code"
+	CapabilityBudgetCodex       CapabilityBudgetClient = "codex"
+	CapabilityBudgetUnknown     CapabilityBudgetClient = "unknown"
+)
+
+func (c CapabilityBudgetClient) Valid() bool {
+	switch c {
+	case CapabilityBudgetAntigravity, CapabilityBudgetClaudeCode, CapabilityBudgetCodex, CapabilityBudgetUnknown:
+		return true
+	default:
+		return false
+	}
 }

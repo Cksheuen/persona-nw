@@ -455,7 +455,7 @@ func TestTodoDecisionsGolden(t *testing.T) {
 }
 
 // A node's assistant.context reads and acks the view errors of its own machine only: the hub names the machine from
-// the connection, not from what the node sent (assistant/context_view_errors.go).
+// the connection, not from what the node sent (assistant/views/view_errors.go).
 func TestAssistantContextViewErrorsAreTheConnectionsMachine(t *testing.T) {
 	store := testDB(t)
 	ctx := context.Background()

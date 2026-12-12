@@ -8,7 +8,10 @@ import { Symbols } from '../design/Symbols';
 import { Tokens } from '../design/Tokens';
 import { tr } from '../design/Strings';
 import { ClientModel } from '../models/ClientModel';
-import { savedPromptsStore, SavedPromptsStore } from '../models/SavedPromptsStore';
+import { savedPromptsFor, SavedPromptsStore } from '../models/SavedPromptsStore';
+import { quickCommandSavedPrompts, savedPromptPlacementProjection } from '../core/SavedPromptPlacements';
+import type { UIPlacementFormFactor } from '../core/UIPlacementProjection';
+import type { SavedPrompt } from '../core/SavedPrompts';
 import { starredStore } from '../models/StarredStore';
 import { ResourceRow, Wire } from '../models/Wire';
 import { herdrTabName } from '../core/SessionNaming';
@@ -45,6 +48,8 @@ export struct QuickCommandSheet {
   @Param showLiveView: boolean = true;
   @Param showExportChat: boolean = false;
   @Param showSavedPrompts: boolean = true;
+  @Param placementFormFactor: UIPlacementFormFactor = 'compact';
+  @Param promptDraftVisible: boolean = true;
   @Param showShortcuts: boolean = false;
   @Param autoFocus: boolean = false;
   @Event onSelectEntry: (entry: QuickCommandEntry) => void = () => {};
@@ -54,7 +59,7 @@ export struct QuickCommandSheet {
   @Local private highlightedIndex: number = 0;
   @Local private searchComposing: boolean = false;
   @Local private savedPromptsOpen: boolean = false;
-  @Local private savedPromptsStore: SavedPromptsStore = savedPromptsStore;
+  private get savedPromptsStore(): SavedPromptsStore { return savedPromptsFor(this.model); }
   @Local private env: NativeEnvironment = nativeEnvironment;
   private searchFieldController: TextInputController = new TextInputController();
   private resultsScroller: Scroller = new Scroller();
@@ -183,7 +188,7 @@ export struct QuickCommandSheet {
       showOwnerApproval: this.model.connected,
       showStorageMap: this.model.connected || this.model.machines.length > 0,
       showSavedPrompts: this.showSavedPrompts,
-      savedPrompts: this.showSavedPrompts ? this.savedPromptsStore.prompts : [],
+      savedPrompts: this.visiblePrompts,
       showShortcuts: this.showShortcuts,
       isDark: this.env.dark,
       labels: this.paletteLabels()
@@ -253,13 +258,25 @@ export struct QuickCommandSheet {
     return Symbols.agent;
   }
 
-  private triggerEntry(entry: QuickCommandEntry): void {
-    Haptics.selection();
-    if (entry.category === 'prompts' && entry.promptText) {
-      this.savedPromptsStore.insertIntoDraft(this.model, entry.promptText);
-      this.onClose();
+  @Computed get visiblePrompts(): SavedPrompt[] {
+    return this.showSavedPrompts ? quickCommandSavedPrompts(
+      savedPromptPlacementProjection(this.model.activePrivatePlacements(), this.placementFormFactor),
+      this.savedPromptsStore.promptsFor(this.model)) : [];
+  }
+
+  private triggerEntry(entry: QuickCommandEntry, draftTarget: string): void {
+    if (entry.category === 'prompts') {
+      const prompt = this.visiblePrompts.find((item: SavedPrompt) => item.id === entry.promptId);
+      if (!prompt || draftTarget !== this.model.composerPlacementTarget()) return;
+      if (!this.promptDraftVisible || !this.model.isChat()) {
+        if (this.savedPromptsStore.copyPromptText(prompt.text)) this.onClose();
+      } else if (!this.model.draftLoading && this.model.canCompose() &&
+        this.savedPromptsStore.insertIntoDraft(this.model, prompt.text)) {
+        this.onClose();
+      }
       return;
     }
+    Haptics.selection();
     if (entry.actionId === 'open_saved_prompts') {
       this.searchFieldController.stopEditing();
       Motion.run(this.getUIContext(), Motion.sharedElement(this.env.reduceMotion), () => {
@@ -364,7 +381,7 @@ export struct QuickCommandSheet {
     const idx = this.effectiveHighlightIndex();
     const target = idx >= 0 && idx < this.flatEntries.length ? this.flatEntries[idx] : this.flatEntries[0];
     if (target) {
-      this.triggerEntry(target);
+      this.triggerEntry(target, this.model.composerPlacementTarget());
     }
   }
 
@@ -452,7 +469,7 @@ export struct QuickCommandSheet {
     }
   }
 
-  @Builder entryRow(entry: QuickCommandEntry) {
+  @Builder entryRow(entry: QuickCommandEntry, draftTarget: string) {
     Button({ type: ButtonType.Normal }) {
       Row({ space: Tokens.spaceM }) {
         if (this.highlightedEntryId() === entry.id) {
@@ -527,7 +544,7 @@ export struct QuickCommandSheet {
         if (this.pressedEntryId === entry.id) this.pressedEntryId = '';
       }
     })
-    .onClick(() => this.triggerEntry(entry))
+    .onClick(() => this.triggerEntry(entry, draftTarget))
     .id('quick.palette.item.' + entry.id)
   }
 
@@ -651,8 +668,10 @@ export struct QuickCommandSheet {
                     if (index > 0) {
                       Divider().strokeWidth(Tokens.divider).color(Colors.divider).margin({ left: 56 })
                     }
-                    this.entryRow(entry)
-                  }, (entry: QuickCommandEntry) => entry.id + ':' + entry.title + ':' + entry.subtitle + ':' + entry.badge + ':' + entry.iconKey + ':' + (this.highlightedEntryId() === entry.id ? '1' : '0'))
+                    this.entryRow(entry, this.model.composerPlacementTarget())
+                  }, (entry: QuickCommandEntry) => entry.id + ':' + entry.title + ':' + entry.subtitle + ':' + entry.badge + ':' +
+                    entry.iconKey + ':' + (this.highlightedEntryId() === entry.id ? '1' : '0') + ':' +
+                    (entry.category === 'prompts' ? this.model.composerPlacementTarget() : ''))
                 }
                 .width('100%')
                 .backgroundColor(Colors.sheetCard)

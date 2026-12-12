@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { currentLanguage, initI18n } from "../i18n";
 import {
-  archivedMainTitle, COMMAND_TEXT, compactBody, compactionLabel, compactionView, compactPath, DONE_RECENT_MS, FAILED_RECENT_MS, foldCompactions,
+  archivedMainTitle, COMMAND_TEXT, COMPACTED_TEXT, compactBody, compactionLabel, compactionNoteText, compactionView, compactPath, CONTINUED_TEXT, DONE_RECENT_MS, FAILED_RECENT_MS, foldCompactions,
   isCompaction, newMainBody, NEW_MAIN_PATH,
 } from "./compaction";
 import { formatTokens } from "./tokens";
@@ -152,5 +153,20 @@ describe("the divider", () => {
   it("opens the chat when the page starts with it", () => {
     const ls = chatLines([notice(1, "已从压缩的上下文继续"), u(2, "go"), a(3, "ok")]);
     expect(ls.map((l) => l.kind)).toEqual(["compact", "segment"]);
+  });
+
+  it("localizes rendered compaction notes while preserving historical Chinese parsing", async () => {
+    const prev = currentLanguage();
+    try {
+      await initI18n("en");
+      const ls = chatLines([u(1, "hi"), a(2, "done"), boundary(3, { trigger: "manual", pre_tokens: 89119 }), notice(4, CONTINUED_TEXT), notice(5, COMMAND_TEXT)]);
+      expect(ls.map((l) => l.kind)).toEqual(["segment", "compact"]);
+      expect(compactionNoteText(COMPACTED_TEXT)).toBe("Context compacted");
+      expect(compactionNoteText(CONTINUED_TEXT)).toBe("Continued from compacted context");
+      expect(compactionNoteText(COMMAND_TEXT)).toBe("Compact context");
+      expect(compactionNoteText("Compacted")).toBe("Compacted");
+    } finally {
+      await initI18n(prev);
+    }
   });
 });

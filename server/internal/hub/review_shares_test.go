@@ -2403,4 +2403,51 @@ func TestSanitizeSVGBytesSecurityAndWellFormedness(t *testing.T) {
 			t.Fatal("expected multiple root <svg> elements to be rejected")
 		}
 	})
+
+	t.Run("handles Unicode case-folding byte length changes in url() without panic or bypass", func(t *testing.T) {
+		// Under Go's strings.ToLower:
+		// - U+023A ('Ⱥ', 2 UTF-8 bytes) expands to U+2C65 ('ⱥ', 3 UTF-8 bytes), causing
+		//   val[start : start+endRel] to panic out-of-bounds or shift forward onto trailing #fragment text.
+		// - U+0130 ('İ', 2 UTF-8 bytes) shrinks to 'i' (1 UTF-8 byte), causing val[start : start+endRel]
+		//   to mis-slice valid local fragments or shift backward onto preceding #fragment text.
+		localIn := []byte(`<svg xmlns="http://www.w3.org/2000/svg"><rect fill="ȺȺurl(#Grad)" stroke="İİurl(#Stroke)" clip-path="/*Ⱥİ*/URL(&#39;#Clip&#39;)"/></svg>`)
+		out, err := sanitizeSVGBytes(localIn)
+		if err != nil {
+			t.Fatalf("sanitizeSVGBytes failed on valid Unicode + local url(): %v", err)
+		}
+		assertWellFormedSingleRootSVG(t, out)
+		for _, want := range []string{
+			`fill="ȺȺurl(#Grad)"`,
+			`stroke="İİurl(#Stroke)"`,
+			`clip-path="/*Ⱥİ*/URL(&#39;#Clip&#39;)"`,
+		} {
+			if !strings.Contains(string(out), want) {
+				t.Fatalf("expected valid local fragment attribute %s to be preserved, got: %s", want, string(out))
+			}
+		}
+
+		// Expanding prefix shifts start forward onto trailing #fragment text.
+		forwardBypass := fmt.Sprintf("/*%s*/url(https://evil.example/x)/*#%s*/", strings.Repeat("Ⱥ", 25), strings.Repeat("a", 25))
+		if allSVGURLsAreLocalFragments(forwardBypass) {
+			t.Fatalf("allSVGURLsAreLocalFragments bypassed by expanding Unicode case-fold on %q", forwardBypass)
+		}
+		// Shrinking prefix shifts start backward onto preceding #fragment text.
+		backwardBypass := fmt.Sprintf("/*%s#%s*/url(https://evil.example/x)", strings.Repeat("İ", 28), strings.Repeat("a", 21))
+		if allSVGURLsAreLocalFragments(backwardBypass) {
+			t.Fatalf("allSVGURLsAreLocalFragments bypassed by shrinking Unicode case-fold on %q", backwardBypass)
+		}
+
+		bypassIn := []byte(fmt.Sprintf(
+			`<svg xmlns="http://www.w3.org/2000/svg"><rect fill=%q stroke=%q clip-path="ȺȺurl(#ok) url(https://evil.example/second)"/></svg>`,
+			forwardBypass, backwardBypass,
+		))
+		bypassOut, err := sanitizeSVGBytes(bypassIn)
+		if err != nil {
+			t.Fatalf("sanitizeSVGBytes failed on Unicode bypass payload: %v", err)
+		}
+		assertWellFormedSingleRootSVG(t, bypassOut)
+		if strings.Contains(strings.ToLower(string(bypassOut)), "evil.example") {
+			t.Fatalf("external url() survived Unicode case-folding sanitization: %s", string(bypassOut))
+		}
+	})
 }

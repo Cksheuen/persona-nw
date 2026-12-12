@@ -312,6 +312,12 @@ export function href(r: Route, base = BASE): string {
   return base + routePath(r);
 }
 
+/** The main chat's address for a link a browser may open itself (⌘-click, a middle click, a new tab): `/` opens the
+ *  Start page in a new tab (lib/start-page.ts), `/persona` always the main chat. */
+export function mainChatHref(base = BASE): string {
+  return `${base}/persona`;
+}
+
 /** A route's path in the app, without the sub-path (what parse reads). */
 export function routePath(r: Route): string {
   switch (r.name) {

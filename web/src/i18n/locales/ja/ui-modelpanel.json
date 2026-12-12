@@ -99,5 +99,9 @@
   "effort_not_kept": "{model} には思考の強さ「{effort}」がないため、このモデルのデフォルトを使います",
   "desc_efforts": "思考の強さ：{from}〜{to}",
   "desc_effort": "思考の強さ：{level}",
-  "desc_no_efforts": "思考の強さの設定なし"
+  "desc_no_efforts": "思考の強さの設定なし",
+  "hide_launcher": "{provider} をピッカーから隠す",
+  "hidden_launchers": "非表示（{count}）",
+  "restore_launcher": "再表示",
+  "restore_all_launchers": "非表示をすべて表示"
 }

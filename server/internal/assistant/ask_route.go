@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
+	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/assistant/cardburst"
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/cardreceipt"
@@ -1435,7 +1436,7 @@ func (s *Service) answeredApproval(ctx context.Context, todo, self string, ix pr
 		return sent, nil
 	}
 	l := s.lang(ctx)
-	q, c := decisionText(interactionQuestion(l, ix)), decisionText(resolutionText(l, ix, r))
+	q, c := decisionText(cardanswer.Question(l, ix)), decisionText(resolutionText(l, ix, r))
 	if q == "" || c == "" {
 		return sent, nil
 	}
@@ -1468,7 +1469,7 @@ func (s *Service) answeredScreen(ctx context.Context, todo, self string, ix prot
 		return nil
 	}
 	l := s.lang(ctx)
-	q, c := decisionText(screenQuestion(l, ix)), decisionText(o.Label)
+	q, c := decisionText(cardanswer.ScreenQuestion(l, ix)), decisionText(o.Label)
 	if q == "" || c == "" {
 		return nil
 	}
@@ -1521,7 +1522,7 @@ func (s *Service) escalatedResolved(ctx context.Context, ix proto.Interaction, r
 		return // answered for the user (the assistant, a supervisor, the terminal, a default), not the user's own decision
 	}
 	l := s.lang(ctx)
-	q, c := decisionText(interactionQuestion(l, ix)), decisionText(resolutionText(l, ix, r))
+	q, c := decisionText(cardanswer.Question(l, ix)), decisionText(resolutionText(l, ix, r))
 	if q == "" || c == "" {
 		return
 	}

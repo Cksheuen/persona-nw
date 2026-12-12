@@ -5,11 +5,15 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 from urllib.error import URLError
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 # LarkConversation's non-optional properties (apple/Persona/Views/Inbox/Lark/LarkModels.swift), by their JSON keys.
@@ -59,6 +63,64 @@ class MockHub:
             self.process.kill()
             self.process.wait(timeout=5)
         self.log.close()
+
+
+class LarkDocsOnlyTests(unittest.TestCase):
+    def test_announces_and_serves_only_the_document_read(self):
+        with patch.dict(os.environ, {"MOCK_LARK_DOCS_ONLY": "1"}):
+            hub = runpy.run_path(str(Path(__file__).with_name("mock_hub.py")))
+
+        def get(path):
+            replies = []
+            handler = SimpleNamespace(path=path, headers={}, token_refused=lambda: False, bad_network=lambda: False,
+                                      send_json=lambda obj, status=200: replies.append((status, obj)))
+            hub["H"].do_GET(handler)
+            self.assertEqual(len(replies), 1, path)
+            return replies[0]
+
+        status, health = get("/api/v1/health")
+        self.assertEqual(status, 200)
+        features = set(health["features"])
+        self.assertIn("lark_docs", features)
+        self.assertFalse({"lark", "lark_moments", "lark_attachments", "lark_doc_comments"} & features)
+
+        docx = "https://example.feishu.cn/docx/AbC123"
+        read = "/api/v1/lark/raw/documents/read"
+
+        def request(url, fmt):
+            return read + "?" + urlencode({"url": url, "format": fmt})
+
+        for kind, url, token in (("docx", docx, "AbC123"), ("wiki", "https://larksuite.com/wiki/Wiki123/?from=share", "Wiki123")):
+            with self.subTest(kind=kind):
+                status, doc = get(request(url, "json"))
+                self.assertEqual(status, 200)
+                self.assertEqual(
+                    (doc["type"], doc["token"], doc["title"], doc["outline"], doc["partial"], doc["isBase"]),
+                    (kind, token, "新版图标评审", [], False, False),
+                )
+                self.assertEqual(doc["content"]["type"], "doc")
+                self.assertEqual(doc["url"], url.split("?")[0].rstrip("/"))
+                paragraph, image = doc["content"]["content"]
+                self.assertEqual(paragraph["content"][0]["text"], "这一版统一了圆角和描边，深色模式单独调了对比度。")
+                self.assertEqual(image, {"type": "image", "attrs": {"caption": "新版图标预览", "alt": ""}})
+
+        status, body = get(request(docx, "markdown"))
+        self.assertEqual(status, 422)
+        self.assertEqual(body, {"error": "only format=json is read here", "code": "DOCUMENT_FORMAT_UNSUPPORTED"})
+
+        status, body = get(request("https://example.feishu.cn/sheets/AbC123", "json"))
+        self.assertEqual((status, body["code"]), (422, "DOCUMENT_FORMAT_UNSUPPORTED"))
+        status, _ = get(request("https://example.com/docx/AbC123", "json"))
+        self.assertEqual(status, 400)
+
+        for path in ("header", "reader/info", "ai-summary", "comments", "drive/files/sample/download"):
+            with self.subTest(path=path):
+                status, _ = get("/api/v1/lark/raw/documents/" + path)
+                self.assertEqual(status, 404)
+
+        status, history = get("/api/v1/sessions/server/" + hub["ASK1"] + "/items")
+        self.assertEqual(status, 200)
+        self.assertTrue(any(docx in (item.get("text") or "") for item in history["items"]))
 
 
 class LarkChatListTests(unittest.TestCase):

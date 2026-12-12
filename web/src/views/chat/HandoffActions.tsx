@@ -2,6 +2,7 @@ import { useState } from "react";
 import { t } from "../../i18n";
 import { api, enc, errorText } from "../../lib/api";
 import { managerHeaderFor } from "../../lib/manager-choice";
+import { resolveCollaborationRole, roleMention } from "../../lib/collaboration-roles";
 import { useReadOnlyFile } from "../../lib/panel";
 import { Button, cx, toast } from "../../ui/atoms";
 
@@ -42,8 +43,8 @@ export function HandoffActions({ todo, machine }: { todo: string; machine?: stri
       if (next === "tier") {
         const { modelRoles } = await import("../../lib/model-profiles");
         const catalog = await modelRoles(manager);
-        setChoices(Object.entries(catalog?.roles ?? {}).map(([id, role]) => ({
-          id, label: `@${role.display_name?.replace(/^@/, "") || id}`,
+        setChoices(Object.keys(catalog?.roles ?? {}).map((id) => ({
+          id, label: roleMention(resolveCollaborationRole({ handle: id }, catalog).name ?? id),
         })));
       } else if (machine) {
         const { machineLaunchers } = await import("../../lib/launcher-models");

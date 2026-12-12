@@ -420,8 +420,8 @@ func TestCheckProgramCatchesHistoryDrift(t *testing.T) {
 		{"a stop without a reason", "archive.history.paced.json", "without a reason", func(v map[string]any) {
 			v["pace"] = map[string]any{"stop": true}
 		}},
-		{"an empty page with more", "archive.history.json", "more on a page with no messages", func(v map[string]any) {
-			v["messages"] = []any{}
+		{"retry on a complete page", "archive.history.json", "retry without deferred", func(v map[string]any) {
+			v["retry"] = true
 		}},
 		{"an older cursor at the start", "archive.history.start.json", "an older cursor without more", func(v map[string]any) {
 			v["older"] = "1"
@@ -663,4 +663,14 @@ func startFixtureServer(t *testing.T, script string) map[string]string {
 		t.Fatal(err)
 	}
 	return login
+}
+
+func TestHistoryEmptyCursorConformance(t *testing.T) {
+	q := connectorwire.HistoryQuery{Chat: "a", Before: "8"}
+	if _, err := checkHistoryPage(q, json.RawMessage(`{"more":true,"older":"4"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checkHistoryPage(q, json.RawMessage(`{"more":true,"older":"8"}`)); err == nil {
+		t.Fatal("stuck cursor accepted")
+	}
 }

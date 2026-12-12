@@ -41,7 +41,7 @@ const stale = 6 * time.Hour
 
 var ownName = lazyre.New(`^persona_test_(\d{10})_[0-9a-f]{8}$`)
 
-// ownLeftover is a run's database or one made next to it: the second one the assistant made (owndb.go,
+// ownLeftover is a run's database or one made next to it: the second one the assistant made (assistant/owndb,
 // "<database>_manager"; a test that starts the assistant with a state directory of its own gets one), a template a
 // test migrated once to copy (Template, "<database>_tpl_<random>"), or one test's own database (Scratch,
 // "<database>_t_<random>"). Each outlives the run unless dropped.

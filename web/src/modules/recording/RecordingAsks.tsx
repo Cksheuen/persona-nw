@@ -29,25 +29,45 @@ export function RecordingAsks({ detail, rec, auth, current }: Props) {
   const hubAttends = useStore((s) => s.features.includes(MEETING_ATTENDANCE_FEATURE));
   // Turning attending off mid-meeting keeps its asks, so a meeting on a hub that attends is read even without a role.
   const wanted = !!rec.attendance || (hubAttends && detail.meta?.kind === "meeting");
-  const [live, setLive] = useState<RecordingLive | null>(null);
-  const [gone, setGone] = useState(false);
-  const [error, setError] = useState("");
+  const [state, setState] = useState<{ id: string; live: RecordingLive | null; gone: boolean; error: string }>({
+    id: detail.id,
+    live: null,
+    gone: false,
+    error: "",
+  });
+  const live = state.id === detail.id ? state.live : null;
+  const gone = state.id === detail.id ? state.gone : false;
+  const error = state.id === detail.id ? state.error : "";
   const request = useRef(auth);
   request.current = auth;
 
   useEffect(() => {
+    setState((prev) => (prev.id === detail.id ? prev : { id: detail.id, live: null, gone: false, error: "" }));
     if (!wanted || gone) return;
     let alive = true, reading = false;
+    const targetId = detail.id;
     const read = () => {
       if (reading || !current()) return;
       reading = true;
-      api<RecordingLive>(`/recordings/${enc(detail.id)}/live`, request.current)
-        .then((r) => { if (alive && current()) { setLive(r); setError(""); } })
+      api<RecordingLive>(`/recordings/${enc(targetId)}/live`, request.current)
+        .then((r) => {
+          if (alive && current()) {
+            setState({ id: targetId, live: r, gone: false, error: "" });
+          }
+        })
         .catch((err) => {
           if (!alive || !current()) return;
           // No route (an older hub or manager), no upload, or deleted: there is nothing to show, and nothing to say about it.
-          if (err instanceof ApiError && (err.status === 404 || err.status === 410)) setGone(true);
-          else setError(errorText(err));
+          if (err instanceof ApiError && (err.status === 404 || err.status === 410)) {
+            setState({ id: targetId, live: null, gone: true, error: "" });
+          } else {
+            setState((prev) => ({
+              id: targetId,
+              live: prev.id === targetId ? prev.live : null,
+              gone: false,
+              error: errorText(err),
+            }));
+          }
         })
         .finally(() => { reading = false; });
     };

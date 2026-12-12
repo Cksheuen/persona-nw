@@ -236,5 +236,9 @@
   "keep_seen_unread_saving": "Saving Unread list preference…",
   "hide_agent_introduced_unread": "Quiet Agent-introduced sessions",
   "hide_agent_introduced_unread_hint": "Skip finished notifications and hide sessions introduced by Agents (Codex, Antigravity, Claude, or Persona) from Unread by default. Approvals and questions always stay visible. Syncs across your devices.",
-  "hide_agent_introduced_unread_saving": "Saving Unread noise setting…"
+  "hide_agent_introduced_unread_saving": "Saving Unread noise setting…",
+  "cursor_default_permission_mode_title": "Permissions",
+  "cursor_default_permission_mode_label": "Default permission mode",
+  "cursor_default_permission_mode_hint": "Used when starting a new Cursor session without an explicit mode. Existing sessions keep their own mode when resumed.",
+  "cursor_default_permission_mode_saved": "Saved Cursor default permission mode"
 }

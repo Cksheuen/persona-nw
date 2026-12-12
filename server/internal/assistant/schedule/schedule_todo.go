@@ -123,9 +123,6 @@ func todoLinkArg(id, policy *string) (todoLink, error) {
 func bindScheduleTodo(t *Task, link todoLink) error {
 	if id := link.id; id != nil {
 		value := strings.TrimSpace(*id)
-		if value != "" && t.Repeat == RepeatOnce {
-			return errors.New("todo_id progress tracking requires a recurring schedule")
-		}
 		if t.TodoID != value {
 			// A policy was given for the wait of the to-do it named, not for another one.
 			t.TodoID, t.TodoProgress, t.StallPolicy = value, nil, ""

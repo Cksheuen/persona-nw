@@ -5,6 +5,7 @@ import persona.core.contracts.api.SIDEBAR_GROUP_TITLE_MAX
 import persona.core.contracts.api.SIDEBAR_PAGES_MAX
 import persona.core.contracts.api.SidebarPageGroup
 import persona.core.contracts.api.SidebarPrefs
+import persona.core.contracts.api.canonicalSidebarPageKey
 import persona.core.contracts.api.clampSidebarTitleCodePoints
 import persona.core.contracts.api.isExtensionSidebarPage
 import persona.core.contracts.api.isValidSidebarGroupId
@@ -113,6 +114,7 @@ fun <T> arrangeSidebarPages(
     keyOf: (T) -> String,
     groupOf: (T) -> SidebarPageGroup? = { null },
     topOf: (T) -> Boolean = { false },
+    sidebarOmitted: List<String> = emptyList(),
 ): ArrangedSidebarPages<T> {
     val byKey = LinkedHashMap<String, T>(pages.size)
     val defaultKeys = ArrayList<String>(pages.size)
@@ -122,10 +124,13 @@ fun <T> arrangeSidebarPages(
     }
     val orderedPages = orderedSidebarPages(defaultKeys, prefs.order).mapNotNull { byKey[it] }
     val listed = inSidebarList(orderedPages, prefs, keyOf, groupOf, topOf)
+    val omitted = sidebarOmitted.mapTo(mutableSetOf(), ::canonicalSidebarPageKey)
     val shown = ArrayList<T>(orderedPages.size)
     val more = ArrayList<T>()
     for (page in orderedPages) {
-        if (keyOf(page) in listed) shown.add(page) else more.add(page)
+        val key = keyOf(page)
+        if (key != SIDEBAR_SETTINGS_PAGE && canonicalSidebarPageKey(key) in omitted) continue
+        if (key in listed) shown.add(page) else more.add(page)
     }
     return ArrangedSidebarPages(shown = shown, more = more)
 }
@@ -201,8 +206,9 @@ fun <T> arrangeSidebarSections(
     keyOf: (T) -> String,
     groupOf: (T) -> SidebarPageGroup?,
     topOf: (T) -> Boolean = { false },
+    sidebarOmitted: List<String> = emptyList(),
 ): ArrangedSidebarSections<T> {
-    val arranged = arrangeSidebarPages(pages, prefs, keyOf, groupOf, topOf)
+    val arranged = arrangeSidebarPages(pages, prefs, keyOf, groupOf, topOf, sidebarOmitted)
     val groups = sidebarPageGroups(pages, prefs, groupOf)
     val validIds = groups.mapTo(LinkedHashSet()) { it.id }
     val buckets = LinkedHashMap<String, MutableList<T>>(groups.size).apply {
@@ -321,7 +327,7 @@ fun SidebarPrefs.withSidebarGroupRenamed(
     val trimmed = clampSidebarTitleCodePoints(title.trim(), SIDEBAR_GROUP_TITLE_MAX)
     if (groupId.startsWith("u:") && trimmed.isEmpty()) return this
     val updated = listedGroups(currentGroupIds).map { g ->
-        if (g.id == groupId) SidebarPageGroup(groupId, trimmed.takeIf { it.isNotEmpty() }) else g
+        if (g.id == groupId) g.copy(title = trimmed.takeIf { it.isNotEmpty() }) else g
     }
     return copy(groups = updated)
 }

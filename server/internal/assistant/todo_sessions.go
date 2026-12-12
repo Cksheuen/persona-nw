@@ -9,6 +9,8 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/nwverse/persona/server/internal/assistant/convwork/convworkapply"
+	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/assistant/startfailure"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/host"
@@ -16,24 +18,16 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The todos and the machines' session lists (sessions.changed, docs/assistant/todos.md "Whole-project linking and automatic linking", "Following spawned agents", "herdr marks and reconciling"):
-// an online agent in a workspace linked to a todo, or spawned by an agent of one, joins it; the herdr panes of the
-// agents that work for open todos carry the persona_todo marks (the node keeps them, todo.sync_session_tokens); the
-// links keep the agents' titles and start errors for when they are gone from the lists. And what the hub shows of the
-// todos: the report in the snapshot (TodoReport).
+// The todos and the machines' session lists (sessions.changed, docs/assistant/todos.md "Whole-project linking and automatic linking", "Following spawned agents", "herdr marks and reconciling"): an online agent in a workspace linked to a todo, or spawned by an agent of one, joins it; the herdr panes of the agents that work for open todos carry the persona_todo marks (the node keeps them, todo.sync_session_tokens); the links keep the agents' titles and start errors for when they are gone from the lists. And what the hub shows of the todos: the report in the snapshot (TodoReport).
 
 // Node methods the todos call through device.call.
 const (
 	deviceTodoTokens = "todo.sync_session_tokens" // {tokens: {session_id: {name: value}}} → {}
-	// {session_id, close_terminal: true} → {closed}: the user's "Archive and close" (agent_archive_close.go); without
-	// close_terminal a node since #4754 only stops the agent.
+	// {session_id, close_terminal: true} → {closed}: the user's "Archive and close" (agent_archive_close.go); without close_terminal a node since #4754 only stops the agent.
 	deviceSessionRetire = "session.retire"
-	// {session_id, close_terminal: true, expected_rev, has_expected_rev, expected_updated_at, expected_pane_id}
-	// → {closed, guard_verified: true}: guarded idle terminal close (agent_archive_idle.go, node retire.go).
-	// Older nodes reject it with "unknown method" rather than executing an unguarded close.
+	// {session_id, close_terminal: true, expected_rev, has_expected_rev, expected_updated_at, expected_pane_id} → {closed, guard_verified: true}: guarded idle terminal close (agent_archive_idle.go, node retire.go). Older nodes reject it with "unknown method" rather than executing an unguarded close.
 	deviceSessionRetireGuarded = "session.retire_guarded"
-	// {session_id, retire?} → {stopped}: the agent quits, its terminal stays (tasks_close.go, tasks_idle.go,
-	// supervise_leader.go; node retire.go). A node before #4754 does not know it: a refusal, nothing closed.
+	// {session_id, retire?} → {stopped}: the agent quits, its terminal stays (tasks_close.go, tasks_idle.go, supervise_leader.go; node retire.go). A node before #4754 does not know it: a refusal, nothing closed.
 	deviceSessionStop = "session.stop"
 )
 
@@ -67,12 +61,7 @@ type pendingAutoLink struct {
 	released   []string // the done todos it took part in, whose links it released
 }
 
-// undoAutoLink takes back in memory an automatic link the store did not keep (b.mu held): only while its entry is
-// still the one item made (same LinkedAt, not dismissed). Then the entry goes, also when a hand link to another todo
-// released it meanwhile (#2704), and the agent's active todo with it if that is still item's. One relinked by hand since
-// has another LinkedAt and stays, with its active todo; one the user dismissed stays too (the unlink cleared that
-// already). The links on done todos it released come back while the agent is linked to no todo (#2904): a link by
-// hand since released them in the store as well. True when memory changed.
+// undoAutoLink takes back in memory an automatic link the store did not keep (b.mu held): only while its entry is still the one item made (same LinkedAt, not dismissed). Then the entry goes, also when a hand link to another todo released it meanwhile (#2704), and the agent's active todo with it if that is still item's. One relinked by hand since has another LinkedAt and stays, with its active todo; one the user dismissed stays too (the unlink cleared that already). The links on done todos it released come back while the agent is linked to no todo (#2904): a link by hand since released them in the store as well. True when memory changed.
 func (b *todoBook) undoAutoLink(item pendingAutoLink, now time.Time) bool {
 	key := [2]string{item.machineID, item.sessionID}
 	changed := false
@@ -128,17 +117,12 @@ func (b *todoBook) linkedNow(key [2]string) bool {
 	return false
 }
 
-// delayedDoneCreationStore is the database's guarded automatic link for an exact done creation-id. Stores without it
-// must not fall back to the manual upsert, which could override a newer manual membership.
+// delayedDoneCreationStore is the database's guarded automatic link for an exact done creation-id. Stores without it must not fall back to the manual upsert, which could override a newer manual membership.
 type delayedDoneCreationStore interface {
 	AutoLinkUnlinkedTodoAgentOfDoneTask(ctx context.Context, todoID, machineID, sessionID, title, cwd, agent, startError, source, via string, linkedAt time.Time, run *db.TodoRun) (bool, []string, error)
 }
 
-// linkDelayedDoneCreation handles a session whose persisted creation id names a card closed after its start outcome
-// became unknown. It is not a general done-card auto-link: only that exact identity qualifies, prior/dismissed links are
-// left alone, and the session does not fall through to workspace or chat adoption. handled means the done identity was
-// recognized (including an already linked session), so the ordinary open-todo passes must skip it; linked reports a new
-// retained link whose change notifications the outer autoLinkTodos caller publishes with the others.
+// linkDelayedDoneCreation handles a session whose persisted creation id names a card closed after its start outcome became unknown. It is not a general done-card auto-link: only that exact identity qualifies, prior/dismissed links are left alone, and the session does not fall through to workspace or chat adoption. handled means the done identity was recognized (including an already linked session), so the ordinary open-todo passes must skip it; linked reports a new retained link whose change notifications the outer autoLinkTodos caller publishes with the others.
 func (s *Service) linkDelayedDoneCreation(machine string, c proto.Session, creationID, startError string, run *db.TodoRun) (handled, linked bool) {
 	key := [2]string{machine, c.SessionID}
 	s.todos.writing.Lock()
@@ -174,15 +158,12 @@ func (s *Service) linkDelayedDoneCreation(machine string, c proto.Session, creat
 	} else {
 		s.confirmPendingPlacement(ctx, creationID, machine, c.SessionID)
 	}
-	// The exact done identity is confirmed on every handled path, not only after insertion. The provisional unknown
-	// result is stale even when membership was already present, dismissed, or guarded by a newer manual choice (#5732).
+	// The exact done identity is confirmed on every handled path, not only after insertion. The provisional unknown result is stale even when membership was already present, dismissed, or guarded by a newer manual choice (#5732).
 	s.retractStartUnknown(ctx, creationID)
 	return true, linked
 }
 
-// writeDelayedDoneCreation persists an exact done creation-id with the same guards as every other automatic link.
-// todoBook.writing is held. The database commits first; memory mirrors only an actual insert and its released ids, so a
-// newer manual membership that made the guarded insert a no-op is never overridden locally either.
+// writeDelayedDoneCreation persists an exact done creation-id with the same guards as every other automatic link. todoBook.writing is held. The database commits first; memory mirrors only an actual insert and its released ids, so a newer manual membership that made the guarded insert a no-op is never overridden locally either.
 func (s *Service) writeDelayedDoneCreation(ctx context.Context, todoID, machine string, c proto.Session, startError string, linkedAt time.Time, run *db.TodoRun) (bool, error) {
 	st := s.todoDB()
 	if st == nil {
@@ -773,6 +754,7 @@ func (s *Service) todoReport(ctx context.Context) *TodoReport {
 		return latest
 	}
 	r := &TodoReport{Links: []TodoLink{}}
+	r.Origins = convworkapply.TodoWork(now, todoWorkSource(s.todos.todos))
 	for key, id := range s.todos.activeBySession {
 		if t := s.todos.todos[id]; t != nil && t.DoneAt == nil {
 			link := TodoLink{MachineID: key[0], SessionID: key[1], TodoID: t.ID, Title: t.Title, Task: t.Origin != ""}
@@ -821,6 +803,18 @@ func (s *Service) todoReport(ctx context.Context) *TodoReport {
 		return r.Quiet[i].MachineID+"/"+r.Quiet[i].SessionID < r.Quiet[j].MachineID+"/"+r.Quiet[j].SessionID
 	})
 	return r
+}
+
+// originWorkChanged reports whether the current todo-only conversation work differs from the last published report.
+func (s *Service) originWorkChanged() bool {
+	s.todos.mu.RLock()
+	next := convworkapply.TodoWork(time.Now(), todoWorkSource(s.todos.todos))
+	s.todos.mu.RUnlock()
+	r := &s.fleet.rep
+	r.mu.RLock()
+	old := r.originWork
+	r.mu.RUnlock()
+	return !fleetinventory.SameOriginWork(old, next)
 }
 
 // quietSessionsLocked are the agents (machine, session) of quiet tasks (#1731), done ones too (for quietKeep): a quiet

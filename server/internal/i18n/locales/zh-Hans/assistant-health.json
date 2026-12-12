@@ -5,5 +5,8 @@
   "sensitive_notice_title": "Persona",
   "sensitive_notice_body": "有新消息，打开 Persona 查看",
   "sensitive_outbound": "把可能涉及个人隐私（健康、钱、人际关系、情绪或证件法务）的内容交到这个对话以外（交出去以后，对方那边的记录会留着）：\n\n{what}",
-  "node_no_track_spaces": "请先更新 {machine} 上的 Persona Link，才能在那里使用这个空间。什么都没写入。"
+  "node_no_track_spaces": "请先更新 {machine} 上的 Persona Link，才能在那里使用这个空间。什么都没写入。",
+  "borrow_card": "让主对话只读一次你的 {space} 空间里{scope}。只用于这一次回答，不会记进记忆、知识库或聊天搜索。",
+  "borrow_scope_recent": "最近那个对话的最后 {turns} 轮",
+  "borrow_scope_chosen": "它指定的那个对话的最后 {turns} 轮"
 }

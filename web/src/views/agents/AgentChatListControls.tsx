@@ -28,7 +28,9 @@ import { draftLine, rowLine } from "../../lib/row-line";
 import { useLeftDraft } from "../../lib/drafts";
 import { rememberSessionRow, useStore } from "../../lib/store";
 import type { Session } from "../../lib/types";
+import { usePublicUIPlacements } from "../../lib/ui-placements-client";
 import { ultracodeMarkShown } from "../../lib/ultracode";
+import { PHONE, useMedia } from "../../lib/viewport";
 import { CodingAgentAvatar } from "../../ui/CodingAgentAvatar";
 import { BackgroundStallHint } from "../../ui/BackgroundStallHint";
 import { cx } from "../../ui/atoms";
@@ -38,6 +40,8 @@ import { UltraMark } from "../chat/Ultracode";
 import { CURRENT_ROW, type GoFn, type RegFn, type RowMenuFn, useRowMenuSource } from "../SidebarParts";
 import { sidebarRowHover } from "../SidebarRowHover";
 import { FACET_PAGES, resetOf } from "./agent-filter-shared";
+import { AGENT_ROW_PIN, projectAgentRowMenu } from "./agent-row-menu-placements";
+import { projectAgentsDirectory } from "./agents-directory-placements";
 
 export { applyDimensionFilters, buildAgentFacets } from "../../lib/agent-chatlist-filter";
 
@@ -56,6 +60,9 @@ export function AgentFilterChips({
   plan?: SearchPlan;
 }) {
   const [editingPlan, setEditingPlan] = useState(false);
+  const publicPlacements = usePublicUIPlacements();
+  const formFactor = useMedia(PHONE) ? "compact" : "regular";
+  const dirPlacements = useMemo(() => projectAgentsDirectory(publicPlacements, formFactor), [publicPlacements, formFactor]);
   const activeScope = SEARCH_SCOPES.find((s) => s.key === filters.scope) ?? SEARCH_SCOPES[0];
 
   const chips: { key: string; label: string; onRemove: () => void; onEdit?: () => void }[] = [];
@@ -87,7 +94,7 @@ export function AgentFilterChips({
   if (filters.since) {
     chips.push({ key: "since", label: `since:${filters.since}`, onRemove: () => onChange({ ...filters, since: undefined }) });
   }
-  if (chips.length === 0 && !filters.searchAsCode) return null;
+  if (!dirPlacements.showFilters || (chips.length === 0 && !filters.searchAsCode)) return null;
 
   return (
     <div className="mt-1.5 flex flex-col gap-1.5 px-1" data-testid="agent-filter-chips">
@@ -100,12 +107,14 @@ export function AgentFilterChips({
               className="inline-flex max-w-full items-center gap-1 rounded-full bg-inset py-0.5 pr-1 pl-2 font-medium text-ink shadow-hairline"
             >
               {chip.onEdit ? (
+                /* ui-placement-ok: edits the active query chip inside projected filter strip */
                 <button type="button" onClick={chip.onEdit} title={t("sidebar.search_sessions")} className="min-w-0 truncate text-left hover:text-accent-ink">
                   {chip.label}
                 </button>
               ) : (
                 <span className="min-w-0 truncate">{chip.label}</span>
               )}
+              {/* ui-placement-ok: removes one active filter chip */}
               <button
                 type="button"
                 aria-label={t("lib-agent-filter.remove_filter", { name: chip.label })}
@@ -116,6 +125,7 @@ export function AgentFilterChips({
               </button>
             </span>
           ))}
+          {/* ui-placement-ok: resets active filter chips */}
           <button
             type="button"
             data-testid="scoped-filter-reset"
@@ -147,6 +157,7 @@ export function AgentFilterChips({
               className="min-w-0 flex-1 bg-transparent font-mono text-ink outline-none"
             />
           ) : (
+            /* ui-placement-ok: edits the search-as-code query plan */
             <button
               type="button"
               onClick={() => setEditingPlan(true)}
@@ -156,6 +167,7 @@ export function AgentFilterChips({
               {plan.code}
             </button>
           )}
+          {/* ui-placement-ok: turns off search-as-code plan bar */}
           <button
             type="button"
             data-testid="search-as-code-off"
@@ -235,6 +247,12 @@ export const AgentChatListRow = memo(function AgentChatListRow({
   const source = sessionSource(s);
   const regRow = useMemo(() => reg(k), [reg, k]);
   const readSource = useRowMenuSource(ownRow(s));
+  const publicPlacements = usePublicUIPlacements();
+  const formFactor = useMedia(PHONE) ? "compact" : "regular";
+  const showPinButton = useMemo(
+    () => projectAgentRowMenu(publicPlacements, formFactor).visibility[AGENT_ROW_PIN] !== "hidden",
+    [publicPlacements, formFactor],
+  );
 
   return (
     <div
@@ -367,41 +385,47 @@ export const AgentChatListRow = memo(function AgentChatListRow({
       </a>
 
       {/* Hover / right actions: One-click Pin/Unpin button + More menu button */}
-      <div className="absolute top-1.5 right-1.5 z-20 hidden items-center gap-0.5 group-hover/row:flex [@media(hover:none)]:flex">
-        <button
-          type="button"
-          data-testid="agent-row-pin-button"
-          aria-label={pinned ? t("sidebar.unpin") : t("sidebar.pin")}
-          title={pinned ? t("sidebar.unpin") : t("sidebar.pin")}
-          onClick={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            void flipPin(s);
-          }}
-          className={cx(
-            "flex size-6 items-center justify-center rounded-[6px] bg-hover transition-colors hover:bg-hover-2",
-            pinned ? "text-accent" : "text-ink-3 hover:text-ink",
+      {(showPinButton || onMenu) && (
+        <div className="absolute top-1.5 right-1.5 z-20 hidden items-center gap-0.5 group-hover/row:flex [@media(hover:none)]:flex">
+          {showPinButton && (
+            /* ui-placement-ok: projected core/agents.row-pin quick action */
+            <button
+              type="button"
+              data-testid="agent-row-pin-button"
+              aria-label={pinned ? t("sidebar.unpin") : t("sidebar.pin")}
+              title={pinned ? t("sidebar.unpin") : t("sidebar.pin")}
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                void flipPin(s);
+              }}
+              className={cx(
+                "flex size-6 items-center justify-center rounded-[6px] bg-hover transition-colors hover:bg-hover-2",
+                pinned ? "text-accent" : "text-ink-3 hover:text-ink",
+              )}
+            >
+              <Icon name="pin" size={12} stroke={2.1} />
+            </button>
           )}
-        >
-          <Icon name="pin" size={12} stroke={2.1} />
-        </button>
-        {onMenu && (
-          <button
-            type="button"
-            aria-label={t("sidebar.agent_actions")}
-            aria-haspopup="menu"
-            title={t("sidebar.more")}
-            onClick={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              onMenu(s, e.currentTarget.parentElement ?? e.currentTarget, undefined, readSource);
-            }}
-            className="flex size-6 items-center justify-center rounded-[6px] bg-hover text-ink-3 hover:bg-hover-2 hover:text-ink"
-          >
-            <Icon name="more" size={13} />
-          </button>
-        )}
-      </div>
+          {onMenu && (
+            /* ui-placement-ok: host-protected row overflow trigger */
+            <button
+              type="button"
+              aria-label={t("sidebar.agent_actions")}
+              aria-haspopup="menu"
+              title={t("sidebar.more")}
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onMenu(s, e.currentTarget.parentElement ?? e.currentTarget, undefined, readSource);
+              }}
+              className="flex size-6 items-center justify-center rounded-[6px] bg-hover text-ink-3 hover:bg-hover-2 hover:text-ink"
+            >
+              <Icon name="more" size={13} />
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 });

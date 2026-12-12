@@ -2,6 +2,7 @@ package cardpolicy
 
 import (
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 
@@ -160,5 +161,36 @@ func TestCheckOptionsAndAnswersPreserveLabelsContainingCommaSpace(t *testing.T) 
 	}
 	if err := CheckOptions(multi, "Yes, log metrics, Unknown"); err == nil {
 		t.Fatal("CheckOptions accepted unknown option alongside comma-containing option")
+	}
+}
+
+// A supervisor answers Claude Code's usage-limit question with a choice that waits, never with the one that spends
+// the user's money (usage credits), whether it names that choice by label or by number.
+func TestScreenPickLeavesUsageCreditsToTheOwner(t *testing.T) {
+	b, err := os.ReadFile("../../screen/testdata/claude-limit-question.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ix := proto.Interaction{ID: "scr_box_s1", Kind: proto.IxScreen, Dialog: screen.ParseDialog(string(b))}
+	q := ix.Dialog.Question
+	for want, picks := range map[string][]string{"1": {"1", "Stop and wait for limit to reset"}, "2": {"2", "2. " + ix.Dialog.Options[1].Label}} {
+		for _, pick := range picks {
+			answers, _ := json.Marshal(map[string]string{q: pick})
+			if o, err := ScreenPick(ix, answers, nil); err != nil || o.Key != want {
+				t.Errorf("%q: %+v, %v", pick, o, err)
+			}
+		}
+	}
+	for _, pick := range []string{"3", "Switch to usage credits", "switch to usage credits", "3. Switch to usage credits"} {
+		answers, _ := json.Marshal(map[string]string{q: pick})
+		if o, err := ScreenPick(ix, answers, nil); err == nil || !strings.Contains(err.Error(), "only the user") {
+			t.Errorf("%q picked %+v, %v", pick, o, err)
+		}
+	}
+	// Another dialog's option that names credits is not the limit question's.
+	other := proto.Interaction{Kind: proto.IxScreen, Dialog: &screen.Dialog{Question: "Pick one",
+		Options: []screen.Option{{Key: "1", Label: "Show usage credits"}, {Key: "2", Label: "Cancel"}}}}
+	if o, err := ScreenPick(other, json.RawMessage(`{"Pick one":"1"}`), nil); err != nil || o.Key != "1" {
+		t.Errorf("other dialog: %+v, %v", o, err)
 	}
 }

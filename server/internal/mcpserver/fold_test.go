@@ -17,7 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/toolfold"
 )
 
-// This file covers the ST2 protocol-layer folding matrix from the #23568 design (§7 ST2):
+// This file covers the protocol-layer folding matrix from #23568:
 //  1. Folding=false keeps the legacy tools/list bytes/shape;
 //  2. Folding=true advertises the sorted core plus the two meta-tools, stable across reply order;
 //  3. A folded-set change stays silent; only an advertised core change sends list_changed;
@@ -159,6 +159,31 @@ func TestFoldDisabledListKeepsLegacyBytes(t *testing.T) {
 }
 
 // --- Matrix 2: folded advertisement = sorted core + two meta-tools, order-stable. ---
+
+func TestFoldedEmptyCatalogListsNoTools(t *testing.T) {
+	t.Setenv("PERSONA_ASSISTANT", "1")
+	for _, tc := range []struct{ name, body string }{
+		{"folded", `{"revision":"r1","folding":true,"tools":[]}`},
+		{"compact", `{"revision":"r1","folding":true,"sota_surface":true,"tools":[]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			installFoldRecorder(t, []byte(tc.body), nil)
+			var snapshot toolSnapshot
+			ctx := context.WithValue(t.Context(), toolsListedKey{}, func(list toolSnapshot) { snapshot = list })
+			res, rerr := handle(ctx, "test", listRequest())
+			if rerr != nil {
+				t.Fatalf("tools/list: %+v", rerr)
+			}
+			wire, err := json.Marshal(res)
+			if err != nil || string(wire) != `{"tools":[]}` {
+				t.Fatalf("empty Persona catalog advertised %s (%v)", wire, err)
+			}
+			if snapshot.Revision != "r1" || snapshot.Fold != nil || snapshot.SOTA != nil {
+				t.Fatalf("empty Persona catalog retained folding state: %+v", snapshot)
+			}
+		})
+	}
+}
 
 func TestFoldAdvertisesSortedCoreAndMetaToolsStably(t *testing.T) {
 	t.Setenv("PERSONA_ASSISTANT", "1")
@@ -370,7 +395,13 @@ func TestWatchToolsFoldChangeSilentUntilCoreChanges(t *testing.T) {
 	if snap0.Fold == nil {
 		t.Fatal("body0 must build a fold snapshot")
 	}
-	go watchTools(ctx, snap0, func(notification) { notifications.Add(1) }, nil)
+	var ad listAdvertisement
+	ad.sent(snap0)
+	go watchTools(ctx, snap0, func(next toolSnapshot) {
+		if ad.changed(next) {
+			notifications.Add(1)
+		}
+	})
 
 	waitFor(t, "the core change to notify exactly once", func() bool { return notifications.Load() == 1 })
 	// Wait until the watcher has processed body2 and its following poll is parked on the exhausted script: no
@@ -1260,14 +1291,14 @@ func TestFoldInitializeInstructions(t *testing.T) {
 	}
 }
 
-// --- Matrix 9 (quantitative): real Main fixture replay. ---
+// --- Matrix 9 (quantitative): Main catalog fixture replay. ---
 
-// TestFoldingMainFixtureByteReduction replays a Main-session catalog through the real handle tools/list path with a
+// TestFoldingMainFixtureByteReduction replays a Main-session catalog through the server tools/list path with a
 // fake node. The built-in definitions are the exact shipped prompts (English render, the same byte convention as
 // toolfold.TestSceneCoreByteBudgets and the #23568 static measurement); the app-declared phone catalog (announced by
 // the iPhone app at runtime, not present as server prompt files) is loaded from testdata/main_phone_tools.json with
-// representative full-depth schemas and model-facing descriptions at the scale of the real app catalog (design §5
-// measures ~1.1+ KiB per phone tool). Folding=false advertises every definition (today's behavior); folding=true
+// representative full-depth schemas and model-facing descriptions at the scale of the mobile app catalog.
+// Folding=false advertises every definition (today's behavior); folding=true
 // advertises the pinned SceneMain core plus the two meta-tools.
 func TestFoldingMainFixtureByteReduction(t *testing.T) {
 	t.Setenv("PERSONA_ASSISTANT", "1")

@@ -610,7 +610,7 @@ fun buildFlatAgentList(
             val placed = mutableSetOf<SessionKey>()
             fun take(key: SessionKey): AgentSession? = byKey[key]?.takeIf { placed.add(key) }
             var above = false
-            directions?.directions.orEmpty().forEach { direction ->
+            directions?.homes.orEmpty().forEach { direction ->
                 val id = DirectionGroupPrefix + direction.id
                 val tasks = direction.tasks.mapNotNull { task ->
                     val rows = mutableListOf<AgentSession>()

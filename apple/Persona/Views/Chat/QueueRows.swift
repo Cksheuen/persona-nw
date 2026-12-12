@@ -47,6 +47,8 @@ struct QueueStrip: View {
     var sendsNow = false
     /// Move Up / Down (`Session.reordersQueue`).
     var reorders = false
+    /// Take Back to Edit / Delete (`Session.canEditQueue`, `capabilities.queue_edit`).
+    var edits = false
     /// A Persona chat names the persona; an Agent chat names its agent (`agentName`).
     var persona: String? = nil
     /// The Agent chat's agent as its row names it (`Session.agentLabel`): Claude, Codex, a Paseo provider such as Grok
@@ -64,7 +66,7 @@ struct QueueStrip: View {
     private static let visibleRows: CGFloat = 3
 
     init(key: SessionKey, queued: [String], own: Int, sending: [PendingMessage] = [], photoMarks: [Int] = [],
-         sendsNow: Bool = false, reorders: Bool = false, persona: String? = nil, agentName: String = "Claude") {
+         sendsNow: Bool = false, reorders: Bool = false, edits: Bool = false, persona: String? = nil, agentName: String = "Claude") {
         self.key = key
         self.queued = queued
         self.own = own
@@ -72,6 +74,7 @@ struct QueueStrip: View {
         self.photoMarks = photoMarks
         self.sendsNow = sendsNow
         self.reorders = reorders
+        self.edits = edits
         self.persona = persona
         self.agentName = agentName
         relays = queued.dropFirst(own).map { QueuedRelay($0) }
@@ -88,6 +91,7 @@ struct QueueStrip: View {
                     sending: sending,
                     photoMarks: photoMarks,
                     reorders: reorders,
+                    edits: edits,
                     relayedCount: relayedCount,
                     drawnCount: drawnCount,
                     relayedExpanded: $relayedExpanded,
@@ -193,6 +197,8 @@ struct QueueRowsView: View {
     var photoMarks: [Int]
     /// Move Up / Down (`Session.reordersQueue`).
     var reorders: Bool
+    /// Take Back to Edit / Delete (`Session.canEditQueue`, `capabilities.queue_edit`).
+    var edits: Bool = true
     var relayedCount: Int
     var drawnCount: Int
     @Binding var relayedExpanded: Bool
@@ -247,8 +253,10 @@ struct QueueRowsView: View {
         let photos = photoMarks.indices.contains(i) ? photoMarks[i] : 0
         let draft = QueuedDraft(q, photoCount: photos)
         return Menu {
-            Button { act(i, delete: false) } label: { Label("Take Back to Edit", systemImage: Theme.Icon.edit) }
-            if reorders, own > 1 {
+            if edits {
+                Button { act(i, delete: false) } label: { Label("Take Back to Edit", systemImage: Theme.Icon.edit) }
+            }
+            if edits && reorders, own > 1 {
                 Button { move(i, by: -1) } label: { Label("Move Up [Queue Strip]", systemImage: Theme.Icon.queueUp) }
                     .disabled(i == 0)
                     .accessibilityIdentifier("queue-move-up")
@@ -257,7 +265,9 @@ struct QueueRowsView: View {
                     .accessibilityIdentifier("queue-move-down")
             }
             Button { UIPasteboard.general.string = draft.text.isEmpty ? q : draft.text } label: { Label("Copy [Readiness Views d37380]", systemImage: Theme.Icon.copy) }
-            Button(role: .destructive) { act(i, delete: true) } label: { Label("Delete", systemImage: Theme.Icon.delete) }
+            if edits {
+                Button(role: .destructive) { act(i, delete: true) } label: { Label("Delete", systemImage: Theme.Icon.delete) }
+            }
         } label: {
             HStack(alignment: .top, spacing: Theme.Space.s) {
                 Text("\(i + 1)")
@@ -285,7 +295,7 @@ struct QueueRowsView: View {
         .disabled(busy)
         .accessibilityLabel(Text("Item \(i + 1): \(QueuedWords.spoken(draft))"))
         .accessibilityIdentifier("queue-item")
-        .accessibilityHint(Text("Edit, copy or delete"))
+        .accessibilityHint(edits ? Text("Edit, copy or delete") : Text("Copy"))
         .accessibilityValue(photos > 0 ? Text("\(photos) images") : Text(""))
     }
 

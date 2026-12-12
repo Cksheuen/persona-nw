@@ -40,6 +40,9 @@ extension AppModel {
         managerRosterReads[group] = read
         let answer = await ManagerRoster.ask(api)
         guard read == managerRosterReads[group], connection === link(group), generation == connection?.live.generation else { return }
+        #if os(iOS)
+        defer { if group == hub?.group { refreshSavedPromptPlacements() } }
+        #endif
         let wasPick = assistantPick(in: group)
         let roster: ManagerRoster?
         var countsChanged = false

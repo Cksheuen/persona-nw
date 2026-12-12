@@ -301,9 +301,9 @@ func forgottenLogLine(line string, names map[string]bool) bool {
 
 // dropLogLines rewrites a project's timeline without the lines from forgotten sources.
 func (s *Store) dropLogLines(slug string, names map[string]bool) (err error) {
-	s.mu.Lock()
+	s.lockArchive()
 	defer func() {
-		s.mu.Unlock()
+		s.unlockArchive()
 		if err == nil {
 			s.notify(KindProject, slug, "log")
 		}

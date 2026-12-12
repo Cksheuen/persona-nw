@@ -118,6 +118,7 @@ func TestTaskLeaderTaskPlanCallEnforcement(t *testing.T) {
 	refused("a call with no session", call("", workerArgs(nil)), "unknown tool task_plan")
 	refused("a leader taking another todo", call("s1", workerArgs(map[string]any{"todo_id": other.ID})), "todo_id")
 	refused("a leader making a leader", call("s1", workerArgs(map[string]any{"role": "leader"})), "role")
+	refused("a leader delegating an irreversible step", call("s1", workerArgs(map[string]any{"owner_step": "irreversible"})), "owner_step")
 	refused("a leader attaching files", call("s1", workerArgs(map[string]any{"attachments": []string{"/tmp/a.png"}})), "attachments")
 	if got := len(todosOpenedBy(s, "box/s1")); got != 0 {
 		t.Fatalf("refused calls opened %d todos", got)
@@ -630,29 +631,6 @@ func TestTaskLeaderListRefreshesAfterItsLink(t *testing.T) {
 	closed := s.sessionMCPToolsSince(ctx, "box", "sx", false, false, after["revision"].(string))
 	if got := leaderToolNames(closed["tools"].([]proto.Tool)); slices.Contains(got, "task_plan") || slices.Contains(got, "task_review") {
 		t.Fatalf("closed task kept leader tools: %v", got)
-	}
-}
-
-// The messages the leader and its workers are given.
-func TestTaskLeaderMessages(t *testing.T) {
-	for _, want := range []string{"you are the leader of this task", "task_plan", "default permission mode", "Persona · supervision", "task_review", "stop and ask the user"} {
-		if !strings.Contains(prompts.RenderTaskLeader(prompts.TaskLeader{}), want) {
-			t.Errorf("the leader's brief lacks %q", want)
-		}
-	}
-	for _, want := range []string{"handed to you by the leader", "report_to_supervisor", "cannot hand it on", "stop and ask the user"} {
-		if !strings.Contains(prompts.RenderTaskWorker(false), want) {
-			t.Errorf("the worker's brief lacks %q", want)
-		}
-	}
-	entries := []prompts.SuperviseEntry{{ID: "todo_1", Title: "改登录页", Kind: "report", Report: "question", Said: "用哪个分支？", Step: 2, Steps: 5,
-		DoneWhen: []string{"测试通过"}, Round: 1}}
-	got := prompts.RenderWorkerSupervise(entries)
-	for _, want := range []string{"Persona · supervision: 1 of the worker tasks", `1. "改登录页" (todo_1): the worker reports a question for you (step 2 of 5)`,
-		"sent back 1 time(s)", "Done when: 测试通过", "It said:\n   用哪个分支？", "task_review", "You can review your own workers only"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("the worker supervision message lacks %q:\n%s", want, got)
-		}
 	}
 }
 

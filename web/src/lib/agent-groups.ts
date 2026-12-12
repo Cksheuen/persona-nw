@@ -261,11 +261,14 @@ function byDate(a: Session, b: Session): number {
 }
 
 /** By status uses the manager's phase and rank, including on a mixed-version fleet. */
-export function buildAgentGroups(all: Session[], machines: Machine[], _grouping: "state", mutes: AgentMutes = NO_MUTES, compareSessions: (a: Session, b: Session) => number = byDate, held?: HeldOrderOptions): AgentGroup[] {
+export function buildAgentGroups(all: Session[], machines: Machine[], _grouping: "state", mutes: AgentMutes = NO_MUTES, compareSessions: (a: Session, b: Session) => number = byDate, held?: HeldOrderOptions, activity?: { phaseOf?: (s: Session) => AgentPhase; rankOf?: (s: Session) => number }): AgentGroup[] {
   const { live } = splitAgentSessions(all, machines);
   const groups = new Map<AgentPhase, AgentGroup>();
+  // the section and the place in it, as of the sidebar's hold when it holds still (lib/agent-sort.ts useActivityPhases)
+  const phaseOf = activity?.phaseOf ?? stateOf;
+  const rankOf = activity?.rankOf ?? ((s: Session) => viewOf(s).rank);
   for (const s of live) {
-    const phase = stateOf(s);
+    const phase = phaseOf(s);
     const section = phase === "idle" && held && isHeldSeen(s, mutes, held) ? "done" : phase;
     let group = groups.get(section);
     if (!group) {
@@ -275,7 +278,7 @@ export function buildAgentGroups(all: Session[], machines: Machine[], _grouping:
     group.sessions.push(s);
   }
   for (const group of groups.values()) {
-    group.sessions.sort((a, b) => viewOf(a).rank - viewOf(b).rank || compareSessions(a, b));
+    group.sessions.sort((a, b) => rankOf(a) - rankOf(b) || compareSessions(a, b));
     if (held) group.heldSeen = group.sessions.filter((s) => isHeldSeen(s, mutes, held));
   }
   const order: AgentPhase[] = ["error", "needs_you", "done", "working", "idle"];

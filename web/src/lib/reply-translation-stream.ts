@@ -7,7 +7,8 @@
 // and exact text: showing, hiding, switching between Bilingual and Translation only or opening the reply again never
 // asks again. An entry whose last view went away (the chat closed, the reply scrolled out of a list, the language
 // changed) cancels its translation on the hub at once; drawn again, it goes on from what the hub kept (each block's
-// translation is cached there). No message text is stored in browser storage.
+// translation is cached there). No message text is stored in browser storage; only which replies were left showing
+// their translation is (lib/reply-translation-memory.ts).
 
 import type { Components } from "react-markdown";
 import type { PluggableList } from "unified";
@@ -163,9 +164,10 @@ export class ReplyTranslationEntry {
     this.changed();
   }
 
-  /** Show it: ask the hub when nothing is running or done yet. Shown the first time, it takes the default way. */
-  show() {
-    if (!this.everShown) this.mode = defaultReplyMode();
+  /** Show it: ask the hub when nothing is running or done yet. Shown the first time, it takes `mode` (the way it was
+   *  left showing, lib/reply-translation-memory.ts), else the default way. */
+  show(mode?: ReplyTranslationMode) {
+    if (!this.everShown) this.mode = mode ?? defaultReplyMode();
     this.everShown = this.shown = true;
     this.error = undefined;
     if (this.phase !== "done" && !this.running) this.start();

@@ -1,0 +1,498 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "model-switch-all.schema.json",
+  "title": "Switch all models",
+  "description": "Settings › Models › Switch all models on the selected Assistant Manager: grouped model sources, a previewable one-write switch of the three everyday defaults (and optionally their explicit overrides and the active profile's Agent presets) with a signed undo receipt, and the conversations and scheduled tasks that run on a model of their own.",
+  "x-decode": "strict",
+  "x-out": {
+    "go": "server/internal/assistantwire/model_switch_all_gen.go",
+    "ts": "web/src/lib/model-switch-all-wire.ts",
+    "swift": "apple/Packages/PersonaWire/Sources/PersonaWire/ModelSwitchAllWire.swift",
+    "kotlin": "android/core/contracts/src/main/kotlin/persona/core/contracts/generated/ModelSwitchAllWire.kt"
+  },
+  "x-guard": [
+    "arkts",
+    "rust"
+  ],
+  "$defs": {
+    "ModelSwitchSourceGroup": {
+      "type": "string",
+      "x-enum": "closed",
+      "description": "Where a source runs: a launcher on one of your computers, a managed channel, or a direct API or extension connection.",
+      "enum": [
+        "launcher",
+        "managed",
+        "api"
+      ]
+    },
+    "ModelSwitchSourceHealth": {
+      "type": "string",
+      "x-enum": "closed",
+      "description": "The last known health of a source. unknown when nothing has been checked yet.",
+      "enum": [
+        "ok",
+        "limited",
+        "down",
+        "unknown"
+      ]
+    },
+    "ModelSwitchSourceModel": {
+      "type": "object",
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "efforts": {
+          "type": "array",
+          "description": "The thinking levels the model takes, weakest first. Empty when the model takes none or they are not known.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "default_effort": {
+          "type": "string"
+        }
+      }
+    },
+    "ModelSwitchSource": {
+      "type": "object",
+      "required": [
+        "provider",
+        "name",
+        "group",
+        "health",
+        "models"
+      ],
+      "properties": {
+        "provider": {
+          "type": "string",
+          "description": "The provider id a purpose binding names, such as launcher.claude."
+        },
+        "name": {
+          "type": "string",
+          "description": "The provider's display name."
+        },
+        "group": {
+          "$ref": "#/$defs/ModelSwitchSourceGroup"
+        },
+        "agent": {
+          "type": "string",
+          "description": "The kind of agent a launcher runs (claude, codex, ...). Empty for API connections."
+        },
+        "machines": {
+          "type": "array",
+          "description": "The computers a launcher is available on.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "health": {
+          "$ref": "#/$defs/ModelSwitchSourceHealth"
+        },
+        "health_note": {
+          "type": "string",
+          "description": "A short localized explanation of a health other than ok."
+        },
+        "quota_left_percent": {
+          "type": "integer",
+          "description": "The tightest remaining quota window in percent, when one is known."
+        },
+        "default_model": {
+          "type": "string"
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ModelSwitchSourceModel"
+          }
+        }
+      }
+    },
+    "ModelSwitchSources": {
+      "type": "object",
+      "required": [
+        "sources"
+      ],
+      "properties": {
+        "sources": {
+          "type": "array",
+          "description": "Every source the switch can name, grouped and in display order.",
+          "items": {
+            "$ref": "#/$defs/ModelSwitchSource"
+          }
+        }
+      }
+    },
+    "ModelSwitchTiersMode": {
+      "type": "string",
+      "x-enum": "closed",
+      "description": "What the switch does to Agent presets with several paced candidates. keep_balanced, the default, leaves them as they are; all replaces them with the single target too.",
+      "enum": [
+        "keep_balanced",
+        "all"
+      ]
+    },
+    "ModelSwitchAllRequest": {
+      "type": "object",
+      "required": [
+        "provider",
+        "expected_revision",
+        "dry_run"
+      ],
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string",
+          "description": "Empty keeps the provider's own default model."
+        },
+        "effort": {
+          "type": "string",
+          "description": "Empty keeps each target's own thinking level where the new model takes it, else gives it its rung of the level ladder."
+        },
+        "include_overrides": {
+          "type": "boolean",
+          "description": "Also switch the explicit per-use overrides under the three defaults. Uses that inherit follow without a write."
+        },
+        "include_tiers": {
+          "type": "boolean",
+          "description": "Also switch the active model profile's Agent presets."
+        },
+        "tiers_mode": {
+          "$ref": "#/$defs/ModelSwitchTiersMode"
+        },
+        "follow_defaults": {
+          "type": "boolean",
+          "description": "Make every current conversation with a model of its own follow the defaults from its next turn. Off by default; the undo receipt does not give them their old model back."
+        },
+        "clear_routine_overrides": {
+          "type": "boolean",
+          "description": "Also reset the model fields of scheduled tasks so they follow the defaults. Undo restores them."
+        },
+        "dry_run": {
+          "type": "boolean",
+          "description": "Preview the result without writing."
+        },
+        "expected_revision": {
+          "type": "string",
+          "description": "The overrides_revision from this Manager's inheritance catalog."
+        }
+      }
+    },
+    "ModelSwitchBinding": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "provider_name": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "effort": {
+          "type": "string"
+        }
+      }
+    },
+    "ModelSwitchTargetKind": {
+      "type": "string",
+      "x-enum": "closed",
+      "description": "What a change or a skipped row is: one of the three defaults, an explicit override under one, a scheduled task's own model, or an Agent preset of the active profile, or a conversation that keeps a model of its own.",
+      "enum": [
+        "default",
+        "override",
+        "routine",
+        "preset",
+        "conversation"
+      ]
+    },
+    "ModelSwitchChange": {
+      "type": "object",
+      "required": [
+        "kind",
+        "id",
+        "name",
+        "before",
+        "after"
+      ],
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ModelSwitchTargetKind"
+        },
+        "id": {
+          "type": "string",
+          "description": "The purpose id, or the preset's name."
+        },
+        "name": {
+          "type": "string"
+        },
+        "before": {
+          "$ref": "#/$defs/ModelSwitchBinding"
+        },
+        "after": {
+          "$ref": "#/$defs/ModelSwitchBinding"
+        }
+      }
+    },
+    "ModelSwitchSkipCode": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": [
+        "already_matches",
+        "incompatible",
+        "read_only",
+        "triage_in_use",
+        "launcher_required",
+        "invalid_model",
+        "no_active_profile",
+        "balanced_kept",
+        "keeps_its_agent",
+        "pinned_direction"
+      ]
+    },
+    "ModelSwitchSkipped": {
+      "type": "object",
+      "required": [
+        "kind",
+        "id",
+        "name",
+        "code",
+        "reason"
+      ],
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ModelSwitchTargetKind"
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "code": {
+          "$ref": "#/$defs/ModelSwitchSkipCode"
+        },
+        "reason": {
+          "type": "string",
+          "description": "Localized in the request language."
+        }
+      }
+    },
+    "ModelConversationRole": {
+      "type": "string",
+      "x-enum": "closed",
+      "description": "What a conversation is to the assistant: its main conversation, a resident direction's supervisor, or another conversation.",
+      "enum": [
+        "main",
+        "supervisor",
+        "other"
+      ]
+    },
+    "ModelConversationPick": {
+      "type": "object",
+      "required": [
+        "session_id",
+        "machine_id",
+        "title",
+        "current",
+        "role"
+      ],
+      "properties": {
+        "session_id": {
+          "$ref": "ids.schema.json#/$defs/SessionID"
+        },
+        "machine_id": {
+          "$ref": "ids.schema.json#/$defs/MachineID"
+        },
+        "title": {
+          "type": "string"
+        },
+        "current": {
+          "$ref": "#/$defs/ModelSwitchBinding"
+        },
+        "role": {
+          "$ref": "#/$defs/ModelConversationRole"
+        },
+        "picked_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "When the conversation's own model was set, when it is known."
+        },
+        "launcher_change": {
+          "type": "boolean",
+          "description": "Following the defaults runs its next turn on another launcher of the same kind of agent."
+        },
+        "other_engine": {
+          "type": "boolean",
+          "description": "The defaults run another kind of agent. Such a conversation keeps its own agent unless a cross-engine handoff is turned on."
+        }
+      }
+    },
+    "ModelRoutinePick": {
+      "type": "object",
+      "required": [
+        "task_id",
+        "title",
+        "current"
+      ],
+      "properties": {
+        "task_id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "current": {
+          "$ref": "#/$defs/ModelSwitchBinding"
+        }
+      }
+    },
+    "ModelConversationPicks": {
+      "type": "object",
+      "required": [
+        "conversations",
+        "routines"
+      ],
+      "properties": {
+        "conversations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ModelConversationPick"
+          }
+        },
+        "routines": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ModelRoutinePick"
+          }
+        }
+      }
+    },
+    "ModelSwitchAllResult": {
+      "type": "object",
+      "required": [
+        "dry_run",
+        "applied",
+        "revision",
+        "target",
+        "changes",
+        "skipped",
+        "conversations"
+      ],
+      "properties": {
+        "dry_run": {
+          "type": "boolean"
+        },
+        "applied": {
+          "type": "boolean",
+          "description": "True when this call wrote something."
+        },
+        "revision": {
+          "type": "string",
+          "description": "The overrides_revision after the switch (projected in a dry run)."
+        },
+        "target": {
+          "$ref": "#/$defs/ModelSwitchBinding"
+        },
+        "active_profile_id": {
+          "type": "string"
+        },
+        "active_profile_name": {
+          "type": "string"
+        },
+        "changes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ModelSwitchChange"
+          }
+        },
+        "skipped": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ModelSwitchSkipped"
+          }
+        },
+        "conversations": {
+          "type": "array",
+          "description": "With follow_defaults: the conversations that follow (will follow, in a dry run) the defaults. Conversations that keep their agent are listed in skipped.",
+          "items": {
+            "$ref": "#/$defs/ModelConversationPick"
+          }
+        },
+        "undo_receipt": {
+          "$ref": "model-inheritance.schema.json#/$defs/ModelOverrideUndoReceipt"
+        }
+      }
+    },
+    "ModelDirectionPin": {
+      "type": "object",
+      "description": "A model a direction lead pinned for itself and the Agents it starts. Switch all models never changes it.",
+      "required": [
+        "direction_id",
+        "provider"
+      ],
+      "properties": {
+        "direction_id": {
+          "$ref": "ids.schema.json#/$defs/SessionID",
+          "description": "The direction lead's conversation."
+        },
+        "provider": {
+          "type": "string",
+          "description": "A launcher provider, such as launcher.claude."
+        },
+        "model": {
+          "type": "string"
+        },
+        "effort": {
+          "type": "string"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "ModelDirectionPins": {
+      "type": "object",
+      "required": [
+        "pins"
+      ],
+      "properties": {
+        "pins": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ModelDirectionPin"
+          }
+        }
+      }
+    },
+    "ModelDirectionPinRequest": {
+      "type": "object",
+      "description": "The body of PUT /api/v1/model-config/direction-pins/{direction}.",
+      "required": [
+        "provider"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "effort": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

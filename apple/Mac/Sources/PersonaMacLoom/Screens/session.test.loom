@@ -64,6 +64,25 @@ test "watches the open session's live items" {
     expectCall("hub.watch", args: ["laptop", "s-1"], count: 1)
 }
 
+test "Terminal stays native in the toolbar or its More menu" {
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    handle("appear")
+    advance(20)
+    expect(element("terminal").exists && element("web").exists)
+    tap("terminal")
+    expectCall("app.open", args: ["/terminal/laptop/s-1"], count: 1)
+    set(terminalPlacement: "more")
+    expect(!element("terminal").exists && element("session-more").exists)
+    tap("session-more")
+    expectCall("app.openTerminalMenu", args: ["/terminal/laptop/s-1"], count: 1)
+    set(terminalPlacement: "hidden")
+    expect(!element("terminal").exists)
+    expect(!element("session-more").exists)
+    expect(element("web").exists && element("composer").exists && element("allow-p1").exists)
+    set(terminalPlacement: "pinned")
+    expect(element("terminal").exists)
+}
+
 test "the header shows the session's title from the sessions list, since /info has none" {
     set(params: ["mid": "laptop", "sid": "s-1"])
     handle("appear")
@@ -82,4 +101,14 @@ test "ids are escaped as one path segment and one query value" {
     expectCall("hub.get", args: ["/api/v1/sessions?machine_id=m%201"], count: 1)
     tap("web")
     expectCall("app.openWeb", args: ["/s/m%201/a%2Fb"], count: 1)
+}
+
+test "the session's saved prompt fills without sending" {
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    set(savedPromptChoices: [["id": "p1", "name": "Plan", "pinned": true, "machine": "laptop", "session": "s-1"]])
+    tap("saved-prompt-p1")
+    expect(state("draft") == "Review the plan.")
+    expectCall("hub.post", count: 0)
+    handle("fillSavedPrompt", args: [["id": "p1", "machine": "laptop", "session": "s-2"]])
+    expectCall("app.savedPromptDraft", count: 1)
 }

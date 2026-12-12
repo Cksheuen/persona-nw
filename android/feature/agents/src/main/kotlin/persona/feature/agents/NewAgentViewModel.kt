@@ -282,7 +282,7 @@ internal data class NewAgentState(
     /** There is a list and a pick reaches the agent (the launcher does not pass its own --model). */
     val canPickModel: Boolean get() = modelList.let { it != null && it.locked == null }
     val pickedModel: AgentModel? get() = model.takeIf { it.isNotEmpty() && canPickModel }
-        ?.let { id -> modelList?.models?.firstOrNull { it.id == id } }
+        ?.let { id -> modelList?.models?.firstOrNull { it.id == id } ?: modelList?.models?.firstOrNull { id in it.aliases } }
     fun typedModel(id: String): String? = if (ompStart && canPickModel) ModelPanel.typedModelId(id) else null
     /**
      * The `model` a start sends: a manual pick omits the default, while a preset's default stays explicit so Model
@@ -298,12 +298,19 @@ internal data class NewAgentState(
     /** The thinking efforts the model that will run takes, weakest first; null: not known, every level is offered. */
     val modelEfforts: List<String>? get() {
         val list = modelList ?: return null
+        if (list.effortRule == "none") return emptyList()
         val running = pickedModel ?: if (configuredModel.isEmpty()) list.models.firstOrNull { it.isDefault }
-            else list.models.firstOrNull { it.id == configuredModel }
-        return running?.efforts
+            else list.models.firstOrNull { it.id == configuredModel } ?: list.models.firstOrNull { configuredModel in it.aliases }
+        if (running == null || running.custom) return null
+        return running.selectableEfforts
     }
-    /** Codex and TRAE take the efforts their model lists even when they do not also list permission modes (#13764). */
-    private val listedEffortLauncher: Boolean get() = providerModes != null || agentType == "codex" || agentType == "traex"
+    /** Launchers that take only the efforts their model lists: server-declared `effort_rule == "listed"`, or legacy
+     *  permission-mode / Codex / TRAE launchers when `effort_rule` is absent (#13764). */
+    private val listedEffortLauncher: Boolean get() = when (modelList?.effortRule) {
+        "listed" -> true
+        "any", "none" -> false
+        else -> providerModes != null || agentType == "codex" || agentType == "traex"
+    }
     /** No permission-mode menu, but a model effort menu as on the web. */
     val listedEffortControl: Boolean get() = providerModes == null && listedEffortLauncher
     /** The efforts a listed-effort launcher takes (#8261): only those its model lists, none while not known. */

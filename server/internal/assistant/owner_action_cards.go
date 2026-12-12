@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/ownercard"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -170,7 +171,7 @@ func (s *Service) toolOwnerActionPrepare(ctx context.Context, machine, self stri
 	drafts := make([]ownerActionDraft, 0, len(in.Items))
 	ctx = models.WithOwnerProfilePlan(ctx)
 	for _, item := range in.Items {
-		canonical, err := canonicalOwnerAction(item.Input)
+		canonical, err := ownercard.CanonicalAction(item.Input)
 		if err != nil {
 			return "", err
 		}

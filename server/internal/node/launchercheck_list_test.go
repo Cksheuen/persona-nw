@@ -169,7 +169,7 @@ func TestCheckArgsPerAgent(t *testing.T) {
 		{piAgent, ` -p 'say hi'`, "--no-session", ""},
 		{ompAgent, ` -p 'say hi'`, "", ""},
 		{"agy", ` -p 'say hi'`, "", ""},
-		{"cursor", ` -p 'say hi'`, "", ""},
+		{"cursor", ` -p 'say hi' --trust`, "", ""},
 	}
 	for _, c := range cases {
 		before, noSave, after := checkArgs(c.agent, "say hi")

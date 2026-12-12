@@ -1,9 +1,9 @@
 // Package views is the assistant's conversation cards and pages (docs/assistant/assistant-views.md,
 // docs/assistant/dashboards.md): the view tools and their stored cards, the card actions and their delivery, the inline
-// views a reply carries, the pages (Dashboards: the page tool, their UI, events, taps, alerts, Overview cards, history
-// and refresh) and the timeline's highlights and importance judge. It moved out of the root package as one component
-// (#23800): it reaches the rest of the assistant only through its Host, and the root reaches it only through its
-// exported methods.
+// views a reply carries and the problems they tell the conversation's next message (view_errors.go), the pages
+// (Dashboards: the page tool, their UI, events, taps, alerts, Overview cards, history and refresh) and the timeline's
+// highlights and importance judge. It moved out of the root package as one component (#23800): it reaches the rest of
+// the assistant only through its Host, and the root reaches it only through its exported methods.
 //
 //persona:layer application
 package views
@@ -36,13 +36,13 @@ type Host interface {
 
 	// AgentCallerSpace is Service.agentCallerSpace.
 	AgentCallerSpace(ctx context.Context, machine string, self string) string
-	// ArmPageRoutine is Service.armPageRoutine.
+	// ArmPageRoutine is the page routines' Arm (pageroutine.Component).
 	ArmPageRoutine(ctx context.Context, id string, routineID string, now time.Time)
 	// AssistantID is Service.id.
 	AssistantID() string
 	// BroadcastFeedItem is Service.broadcastFeedItem.
 	BroadcastFeedItem(ctx context.Context, conversation string, item assistantwire.FeedItem)
-	// BusyTaskRun is Service.busyTaskRun.
+	// BusyTaskRun is the page routines' BusyRun (pageroutine.Component).
 	BusyTaskRun(ctx context.Context, id string, err error) (proto.Session, bool)
 	// CanonicalMachine is Service.canonicalMachine.
 	CanonicalMachine(machine string) string
@@ -84,19 +84,19 @@ type Host interface {
 	OwnerInterjects(id string, params map[string]any)
 	// OwnerWordsProgress is Service.ownerWordsProgress.
 	OwnerWordsProgress() modapi.OwnerWordsProgressPort
-	// PageRoutineDeleted is Service.pageRoutineDeleted.
+	// PageRoutineDeleted is the page routines' Deleted (pageroutine.Component).
 	PageRoutineDeleted(ctx context.Context, id string, routineID string)
-	// PageRoutineGrant is Service.pageRoutineGrant.
+	// PageRoutineGrant is the page routines' Grant (pageroutine.Component).
 	PageRoutineGrant(ctx context.Context, machine string, session string, id string, routinePage string, action string, pageID string, listing bool) (*db.AssistantPageRow, string, string, error)
-	// PageRoutineOf is Service.pageRoutineOf.
+	// PageRoutineOf is the page routines' Of (pageroutine.Component).
 	PageRoutineOf(ctx context.Context, machine string, session string) (string, string, bool, error)
-	// PageRoutineRemoved is Service.pageRoutineRemoved.
+	// PageRoutineRemoved is the page routines' Removed (pageroutine.Component).
 	PageRoutineRemoved(ctx context.Context, id string, routineID string)
-	// PageRoutineRestored is Service.pageRoutineRestored.
+	// PageRoutineRestored is the page routines' Restored (pageroutine.Component).
 	PageRoutineRestored(ctx context.Context, id string, routineID string)
-	// PageRoutineRule is Service.pageRoutineRule.
+	// PageRoutineRule is the page routines' Rule (pageroutine.Component).
 	PageRoutineRule(ctx context.Context, id string, l i18n.Lang) string
-	// PageRoutineTimes is Service.pageRoutineTimes.
+	// PageRoutineTimes is the page routines' Times (pageroutine.Component).
 	PageRoutineTimes(ctx context.Context, id string) (time.Time, time.Time, time.Time, bool)
 	// PendingInteractionsForSession is Service.pendingInteractionsForSession.
 	PendingInteractionsForSession(machine string, session string) []proto.Interaction
@@ -106,7 +106,7 @@ type Host interface {
 	ReadTimelineImportanceItems(ctx context.Context, machine string, sid string, wantHistory string, wantTurns int, allowLiveFallback bool) (string, []proto.Item, bool)
 	// RedactedNotice is Service.redactedNotice.
 	RedactedNotice(ctx context.Context, l i18n.Lang, space string) (string, string)
-	// RoutineConversation is Service.routineConversation.
+	// RoutineConversation is the page routines' RoutineConversation (pageroutine.Component).
 	RoutineConversation(ctx context.Context, machine string, session string) (bool, error)
 	// RunTaskNow is Service.runTaskNow.
 	RunTaskNow(ctx context.Context, id string, now time.Time) (proto.Session, error)
@@ -133,14 +133,12 @@ type Host interface {
 	// ZoneName is Service.zoneName.
 	ZoneName(ctx context.Context) string
 
-	// The root's request, model-error and view-check rules the views apply as the rest of the assistant does.
+	// The root's request, model-error and card-action rules the views apply as the rest of the assistant does.
 
 	// InfoTagFailure is the root's infoTagFailure: why a model call failed, never the text.
 	InfoTagFailure(err error) string
 	// ModelPaused is the root's modelPaused: the model's connection is held; quota: its quota is used up.
 	ModelPaused(err error) (paused, quota bool)
-	// ScrubViewError is the root's scrubViewError: a view check's message without the view's own text, on one line.
-	ScrubViewError(e string) string
 	// ViewActionRetryable is the root's viewActionRetryable: a card action's failed delivery is tried again, and the
 	// words for what it waits on.
 	ViewActionRetryable(l i18n.Lang, err error) (bool, string)

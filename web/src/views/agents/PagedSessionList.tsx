@@ -103,8 +103,9 @@ export interface PagedGrouping<T> {
   /** "Sort Agents by recent activity" (Settings › Agents): the computers' and spaces' sections by their newest session,
    *  the rows in the transport's newest-first order (no `rowOrder`). */
   byUpdate?: boolean;
-  /** Keep the order the list is drawn in while someone is using the sidebar (lib/sidebar-engaged.ts); the activity
-   *  order then moves once they look away. Rows and sections still update in place. */
+  /** Keep the order the list is drawn in while someone is using the sidebar (lib/sidebar-engaged.ts) under an order that
+   *  follows activity (the latest update, priority, smart); it then moves once they look away. Rows and sections still
+   *  update in place. */
   hold?: boolean;
   /** What the Filter button narrows the list by, beyond the chips and ⌘K's words (the computer, as `machine_id`). */
   filters?: ListFilters;
@@ -386,7 +387,7 @@ export function PagedSessionList<T>({ root, path, identity, compare, removeIdent
     [page.rows, excludeIdentities, identity],
   );
   // held still while someone uses the sidebar under the activity order: a row updates in place, it does not move
-  const pageRows = useHeldOrder(visibleRows, identity, Boolean(grouping?.hold) && Boolean(grouping?.byUpdate)) as T[];
+  const pageRows = useHeldOrder(visibleRows, identity, Boolean(grouping?.hold)) as T[];
   const visiblePageTotal = Math.max(0, page.total - (page.rows.length - visibleRows.length));
   // Activity totals need their own newest-first transport groups: structural presentation can put an unrelated older
   // row between a recent side session and its parent, which must not end the transport's recent prefix (#11801).
@@ -551,8 +552,8 @@ export function PagedSessionList<T>({ root, path, identity, compare, removeIdent
   };
   const chooseGroup = (key: string) => setPicked(key ? groups.find((g) => g.key === key) ?? null : null);
   // an open section reads the collection as the list above it does
-  const source: GroupedSource<T> = useMemo(() => ({ path, identity, compare, removeIdentity, event, summary: summaryMode, roots: rootsMode, crossMachineHierarchy: crossMachineMode, parentOf, rowOrder, excludeIdentities, hold: Boolean(grouping?.hold) && Boolean(grouping?.byUpdate), noteRows }),
-    [path, identity, compare, removeIdentity, event, summaryMode, rootsMode, crossMachineMode, parentOf, rowOrder, excludeIdentities, grouping?.hold, grouping?.byUpdate, noteRows]);
+  const source: GroupedSource<T> = useMemo(() => ({ path, identity, compare, removeIdentity, event, summary: summaryMode, roots: rootsMode, crossMachineHierarchy: crossMachineMode, parentOf, rowOrder, excludeIdentities, hold: Boolean(grouping?.hold), noteRows }),
+    [path, identity, compare, removeIdentity, event, summaryMode, rootsMode, crossMachineMode, parentOf, rowOrder, excludeIdentities, grouping?.hold, noteRows]);
   const openRow = sections && isOpen && placeOf ? (rootPage.rows.find(isOpen) ?? openSession) : undefined;
   const autoMore = useRef(0);
   useEffect(() => {

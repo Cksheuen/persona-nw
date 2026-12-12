@@ -50,6 +50,7 @@ var runnerInputs = handover.NewInSeqTracker()
 type runnerProcess struct {
 	conv           string               // the conversation it hosts ("" numbers no input)
 	runtime        string               // what its child is (runnerRuntimes), recorded in the runner's metadata
+	slot           string               // launch slot key, guarded by runnerSlotTable.mu
 	inputMu        sync.Mutex           // one input numbered and written at a time
 	prepared       *noderunner.Prepared // nil for a runner taken over
 	client         *noderunner.Client
@@ -130,8 +131,6 @@ func (r *runnerProcess) attach(c *noderunner.Client, meta runnerproto.Metadata, 
 	r.runnerPID = meta.PID
 	r.streams = newRunnerStreams(base)
 	r.stdout, r.stderr = r.streams.reader(runnerStdout), r.streams.reader(runnerStderr)
-	r.done = make(chan struct{})
-	r.childDone = make(chan struct{})
 	go func() {
 		defer func() {
 			if r.handedOff.Load() {
@@ -142,11 +141,11 @@ func (r *runnerProcess) attach(c *noderunner.Client, meta runnerproto.Metadata, 
 				close(r.done)
 				return
 			}
+			r.beginRetire()
 			if r.conv != "" {
 				// Before the cleanup frees the conversation for a new runner, whose inputs start again from 1.
 				runnerInputs.Forget(sessionhost.ConvID(r.conv))
 			}
-			r.cleanup()
 			r.streams.closeWrite()
 			_ = c.Close()
 			if r.prepared != nil {
@@ -158,6 +157,8 @@ func (r *runnerProcess) attach(c *noderunner.Client, meta runnerproto.Metadata, 
 			if r.retire != nil {
 				r.retire() // after finishChild: no record write of this runner follows (handoverCapable)
 			}
+			// A lost control stream can end before its child. Keep the launch slot through child cleanup.
+			r.cleanup()
 			close(r.done)
 		}()
 		heartbeat := time.NewTicker(30 * time.Second)
@@ -368,8 +369,8 @@ func runnerPathsFit(dataDir, conv string) error {
 
 // prepareRunnerProcess launches a detached runner process and exchanges its
 // bootstrap resources before the runtime command is started. Both Claude
-// headless sessions (PR-4) and future hosted runtimes (PR-5) share this entry.
-func (n *Node) prepareRunnerProcess(parent context.Context, id string, resources runnerproto.Resources, withGate bool) (*runnerProcess, error) {
+// headless sessions and future hosted runtimes share this entry.
+func (n *Node) prepareRunnerProcess(parent context.Context, id, slot string, resources runnerproto.Resources, withGate bool) (*runnerProcess, error) {
 	if err := runnerPathsFit(n.dir, id); err != nil {
 		n.logf("runner conv=%s: %v", short(id), noderunner.CheckSocketPaths(n.dir, id))
 		return nil, err
@@ -379,10 +380,10 @@ func (n *Node) prepareRunnerProcess(parent context.Context, id string, resources
 	// of another node process left for the conversation is reclaimed first, or its names would fail this launch
 	// (noderunner/reclaim.go).
 	r := &runnerProcess{conv: id}
-	if err := runnerSlots.acquireRunnerSlot(parent, id, r); err != nil {
+	if err := runnerSlots.acquireRunnerSlot(parent, slot, r); err != nil {
 		return nil, err
 	}
-	releaseSlot := func() { runnerSlots.release(id, r) }
+	releaseSlot := func() { runnerSlots.release(r) }
 	r.cleanup = releaseSlot
 	if rr, err := noderunner.Reclaim(parent, n.dir, id); err != nil {
 		r.cleanup()
@@ -442,7 +443,7 @@ func (n *Node) prepareClaudeRunner(parent context.Context, id, launcher, cwd, se
 	// The unified slot acquisition inside prepareRunnerProcess waits out a cache-only or retiring previous runner
 	// (including the cache-warm sweep's Close) and returns a coded busy refusal only on a live collision.
 	resources, route, stamp, cacheOK := n.cacheWarmResources(id, launcher, cwd, settings, configPath, c, e, excluded)
-	process, err := n.prepareRunnerProcess(parent, id, resources, true)
+	process, err := n.prepareRunnerProcess(parent, id, id, resources, true)
 	if err != nil {
 		return nil, nil, "", "", err
 	}

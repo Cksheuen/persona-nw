@@ -31,7 +31,7 @@ func TestDiscoveredDefaultShieldingAcrossAllFourHooks(t *testing.T) {
 	for _, v := range views {
 		viewNames = append(viewNames, v.Name)
 	}
-	for _, core := range []string{"gw-primary", "codex", "agy"} {
+	for _, core := range []string{"gw-primary", "codex", "cursor", "agy"} {
 		if !slices.Contains(viewNames, core) {
 			t.Errorf("launcherViewsFrom missing Core entry %q: %v", core, viewNames)
 		}
@@ -52,7 +52,7 @@ func TestDiscoveredDefaultShieldingAcrossAllFourHooks(t *testing.T) {
 	for _, l := range ml {
 		mlNames = append(mlNames, l.Name)
 	}
-	for _, core := range []string{"claude", "codex", "agy", "gw-primary"} {
+	for _, core := range []string{"claude", "codex", "cursor", "agy", "gw-primary"} {
 		if !slices.Contains(mlNames, core) {
 			t.Errorf("machineLaunchersFrom missing Core entry %q: %v", core, mlNames)
 		}
@@ -66,7 +66,7 @@ func TestDiscoveredDefaultShieldingAcrossAllFourHooks(t *testing.T) {
 	// 3. execDeclOf (must not pollute mr.Runtimes or mr.Channels)
 	decl := s.models().ExecDeclOf(ctx, true, "", nil)
 	mr := decl.Machines["box-a"]
-	for _, coreRT := range []string{"claude", "codex", "agy"} {
+	for _, coreRT := range []string{"claude", "codex", "cursor", "agy"} {
 		if !slices.Contains(mr.Runtimes, coreRT) {
 			t.Errorf("execDeclOf mr.Runtimes missing Core %q: %v", coreRT, mr.Runtimes)
 		}
@@ -76,7 +76,7 @@ func TestDiscoveredDefaultShieldingAcrossAllFourHooks(t *testing.T) {
 			t.Errorf("execDeclOf mr.Runtimes polluted by %q: %v", badRT, mr.Runtimes)
 		}
 	}
-	for _, coreCh := range []string{"gw-primary", "native:claude", "native:codex", "native:agy"} {
+	for _, coreCh := range []string{"gw-primary", "native:claude", "native:codex", "native:cursor", "native:agy"} {
 		if !slices.Contains(mr.Channels, coreCh) {
 			t.Errorf("execDeclOf mr.Channels missing Core %q: %v", coreCh, mr.Channels)
 		}
@@ -89,7 +89,7 @@ func TestDiscoveredDefaultShieldingAcrossAllFourHooks(t *testing.T) {
 
 	// 4. healthLaunchersOf
 	hNames, _, hRuntimes := s.models().HealthLaunchersOf(ctx, "box-a", f.zshrc["box-a"], true)
-	for _, core := range []string{"claude", "codex", "agy"} {
+	for _, core := range []string{"claude", "codex", "cursor", "agy"} {
 		if !slices.Contains(hNames, core) {
 			t.Errorf("healthLaunchersOf missing Core %q: names=%v runtimes=%v", core, hNames, hRuntimes)
 		}

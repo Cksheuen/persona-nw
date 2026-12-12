@@ -57,6 +57,7 @@ struct ComposerQueuedTop: View {
                             sending: sending,
                             photoMarks: photoMarks,
                             reorders: session?.reordersQueue == true,
+                            edits: session?.canEditQueue == true,
                             relayedCount: relayedCount,
                             drawnCount: drawnCount,
                             relayedExpanded: $relayedExpanded,

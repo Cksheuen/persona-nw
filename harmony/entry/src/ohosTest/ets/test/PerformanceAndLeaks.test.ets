@@ -43,6 +43,20 @@ import { HubRepository } from '../../../main/ets/models/HubRepository';
 import { EndpointConfig } from '../../../main/ets/platform/HubTransport';
 import { LocalStore } from '../../../main/ets/platform/LocalStore';
 import { NativeMemoryOptimizer } from '../../../main/ets/platform/NativeMemoryOptimizer';
+import {
+  CHAT_TRACE_CAPACITY,
+  CHAT_TRACE_MAX_CHATS,
+  ChatTraceRecorder,
+  SnapshotIndexCache,
+  SnapshotStringSetCache
+} from '../../../main/ets/core/ChatDiagnostics';
+
+import { TimelinePositionIndex } from '../../../main/ets/core/ConversationTimeline';
+
+interface BenchSnapshotRow {
+  id: string;
+  readingId: string;
+}
 
 const EMPTY_PREFS: AgentListPreferences = {
   pinsSpaces: [],
@@ -512,6 +526,64 @@ export default function performanceAndLeaksTests(): void {
         clearAgentListSortCaches();
         clearNativeCoreCaches();
       }
+    });
+
+    it('verifies_linear_snapshot_index_caches_and_bounded_chat_trace_recorder', 0, (): void => {
+      const count = 2000;
+      const rows: BenchSnapshotRow[] = [];
+      const blocked: string[] = [];
+      for (let i = 0; i < count; i++) {
+        const key = 'row-' + String(i);
+        rows.push({ id: key, readingId: key });
+        if (i % 4 === 0) blocked.push(key);
+      }
+
+      const indexCache = new SnapshotIndexCache<BenchSnapshotRow>();
+      const positionCache = new TimelinePositionIndex();
+      const setCache = new SnapshotStringSetCache();
+      const keyOf = (row: BenchSnapshotRow): string => row.id;
+
+      const startMs = Date.now();
+      let hits = 0;
+      let blockedHits = 0;
+      for (let pass = 0; pass < 3; pass++) {
+        const blockedSet = setCache.forArray(blocked);
+        for (let i = 0; i < count; i++) {
+          const probe = 'row-' + String((i * 37) % count);
+          const item = indexCache.get(rows, probe, keyOf);
+          const idx = positionCache.get(rows, 0, 'reading', probe);
+          if (item && idx === (i * 37) % count) hits++;
+          if (blockedSet.has(probe)) blockedHits++;
+        }
+      }
+      const elapsedMs = Date.now() - startMs;
+      logBench('snapshot_index_caches_6000_lookups', 'elapsedMs=' + String(elapsedMs) + ' hits=' + String(hits));
+      expect(hits).assertEqual(count * 3);
+      expect(blockedHits).assertEqual((count / 4) * 3);
+      expect(elapsedMs < ROW_CACHE_HANG_GUARD_MS).assertTrue();
+
+      const replacement: BenchSnapshotRow[] = rows.slice(1);
+      expect(indexCache.has(replacement, 'row-0', keyOf)).assertFalse();
+      expect(positionCache.get(replacement, 0, 'reading', 'row-1')).assertEqual(0);
+
+      const recorder = new ChatTraceRecorder();
+      recorder.setEnabled('chat-ring', true);
+      recorder.noteLines('chat-noop', 7, false);
+      expect(recorder.count('chat-noop')).assertEqual(0);
+      for (let i = 0; i < CHAT_TRACE_CAPACITY + 25; i++) {
+        recorder.noteLines('chat-ring', i, false, 1780000000000 + i * 10);
+      }
+      const traceLines = recorder.text('chat-ring', '{count} entries').split('\n');
+      expect(recorder.count('chat-ring')).assertEqual(CHAT_TRACE_CAPACITY);
+      expect(traceLines[1].endsWith('lines=25 running=0')).assertTrue();
+      expect(traceLines[traceLines.length - 1].endsWith('lines=' + String(CHAT_TRACE_CAPACITY + 24) + ' running=0')).assertTrue();
+
+      for (let c = 0; c < CHAT_TRACE_MAX_CHATS; c++) recorder.setEnabled('lru-' + String(c), true);
+      expect(recorder.isEnabled('chat-ring')).assertFalse();
+      recorder.noteHubErrorFrame('lru-0', 2, true);
+      expect(recorder.count('lru-0')).assertEqual(1);
+      recorder.setEnabled('lru-0', false);
+      expect(recorder.text('lru-0', '{count} entries')).assertEqual('');
     });
   });
 }

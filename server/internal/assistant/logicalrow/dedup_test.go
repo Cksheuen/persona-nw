@@ -228,3 +228,30 @@ func TestConversationSpaceIDsDeduplicatesInOrder(t *testing.T) {
 		t.Fatalf("ConversationSpaceIDs = %v, want %v", got, want)
 	}
 }
+
+func TestDedupePrefersPhysicalOfflineRowOverNewerPlaceholder(t *testing.T) {
+	at := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	physical := proto.Session{MachineID: "m", SessionID: "space-chat", Assistant: true, Status: proto.StatusOffline,
+		Cwd: "/space/work", LastText: "latest preview", UpdatedAt: at}
+	placeholder := proto.Session{MachineID: "m", SessionID: "space-chat", Assistant: true, Status: proto.StatusOffline,
+		LogicalPlaceholder: true, UpdatedAt: at.Add(time.Minute)}
+	got := DedupeConversations([]proto.Session{placeholder, physical}, "m", nil, nil, nil)
+	if len(got) != 1 || got[0].LogicalPlaceholder || got[0].Cwd != "/space/work" || got[0].LastText != "latest preview" {
+		t.Fatalf("physical row lost: %+v", got)
+	}
+}
+
+func TestDedupeHidesNonRootPhysicalSegments(t *testing.T) {
+	logical := []db.LogicalConversation{{MachineID: "m", SessionID: "root", Segments: []conversationlog.Segment{
+		activeSegment("seg-root", "m", "root"),
+		activeSegment("seg-old", "old", "physical-old"),
+	}}}
+	rows := []proto.Session{
+		{MachineID: "m", SessionID: "root", Assistant: true},
+		{MachineID: "old", SessionID: "physical-old", Assistant: true},
+	}
+	got := DedupeConversations(rows, "m", nil, nil, logical)
+	if len(got) != 1 || got[0].SessionID != "root" {
+		t.Fatalf("non-root physical segment leaked: %+v", got)
+	}
+}

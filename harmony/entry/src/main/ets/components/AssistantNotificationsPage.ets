@@ -1,3 +1,6 @@
+import { secondaryAction, secondaryPlacementLayout } from '../core/SecondaryPlacements';
+import type { UIPlacementFormFactor } from '../core/UIPlacementProjection';
+import { SecondaryMore } from './SecondaryPlacementActions';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { LengthMetrics } from '@kit.ArkUI';
 import { i18n } from '@kit.LocalizationKit';
@@ -51,6 +54,7 @@ const RELATIVE_TIME_TICK_MS = 15000;
 @ComponentV2
 export struct AssistantNotificationsPage {
   @Require @Param model: ClientModel;
+  @Param placementFormFactor: UIPlacementFormFactor = 'compact';
   @Param embedded: boolean = false;
   @Param visible: boolean = true;
   @Param focusId: string = '';
@@ -611,6 +615,11 @@ export struct AssistantNotificationsPage {
     .width(Tokens.popupWidth)
   }
 
+  @Computed get historyRefreshPlacement(): string {
+    return secondaryPlacementLayout(this.model.publicPlacementRead, this.placementFormFactor, 'inboxList')
+      .visibility.get('core/inbox.history-refresh') ?? 'hidden';
+  }
+
   @Builder filterBar() {
     Column({ space: Tokens.spaceXs }) {
       Row({ space: Tokens.spaceS }) {
@@ -655,7 +664,7 @@ export struct AssistantNotificationsPage {
           })
           .id('notifications.search')
 
-        if (this.embedded && this.store.state !== 'unsupported') {
+        if (this.embedded && this.store.state !== 'unsupported' && this.historyRefreshPlacement === 'pinned') {
           Button({ type: ButtonType.Circle }) {
             SymbolGlyph(Symbols.refresh)
               .fontSize('16vp')
@@ -674,6 +683,17 @@ export struct AssistantNotificationsPage {
             void this.refreshList();
           })
           .id('notifications.center.refresh')
+        }
+        if (this.embedded && this.store.state !== 'unsupported' && this.historyRefreshPlacement === 'more') {
+          SecondaryMore({
+            items: [secondaryAction('core/inbox.history-refresh', tr('inbox_history_refresh'), !this.refreshing)],
+            run: () => {
+              if (this.historyRefreshPlacement === 'more' && !this.refreshing) {
+                Haptics.tap();
+                void this.refreshList();
+              }
+            }
+          })
         }
 
         Button({ type: ButtonType.Circle }) {

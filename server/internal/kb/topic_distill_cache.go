@@ -186,23 +186,23 @@ type distillLogCount struct {
 }
 
 // distillLogLines reuses the scan's path stat and checks the zone so a hit can skip even the header read. On a miss
-// it settles the log and opens it under Store.mu, then releases Store.mu before scanning the open file.
+// it settles the log and opens it under the archive locks, then releases them before scanning the open file.
 func (s *Store) distillLogLines(slug, path string, info os.FileInfo) int {
 	key := distillSourceKey{KindProject, slug}
 	c := &s.distillLogCounts
-	s.mu.Lock()
+	s.lockArchive()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	header := logHeader(s.zoneLocked())
 	if saved, ok := c.match(key, info); ok && saved.header == header {
-		s.mu.Unlock()
+		s.unlockArchive()
 		return saved.lines
 	}
 	delete(c.entries, key)
 	c.reads++
 	_, settleErr := s.settleLogLocked(slug)
 	f, err := os.Open(path)
-	s.mu.Unlock()
+	s.unlockArchive()
 	if err != nil {
 		return 0
 	}

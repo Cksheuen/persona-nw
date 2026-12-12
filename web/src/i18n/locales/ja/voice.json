@@ -117,5 +117,9 @@
   "device_phone": "スマートフォン",
   "device_web": "別のブラウザ",
   "device_watch": "スマートウォッチ",
-  "device_other": "別のデバイス"
+  "device_other": "別のデバイス",
+  "avatar_toggle": "アバターを表示",
+  "avatar_label": "アバター",
+  "avatar_collapse": "アバターを折りたたむ",
+  "avatar_expand": "アバターを展開"
 }

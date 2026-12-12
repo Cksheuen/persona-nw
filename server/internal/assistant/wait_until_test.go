@@ -9,9 +9,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/callerror"
 	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 type waitErrStore struct{ failingSupervisionStore }
@@ -129,44 +131,115 @@ func TestWaitUntilRejectsAmbiguousCondition(t *testing.T) {
 	}
 }
 
-func TestWaitUntilHitWakesExactWorkerWithoutSupervisorReview(t *testing.T) {
-	s, f, task := newWaitUntilFixture(t)
-	mustUpdateSup(t, s, task.ID, func(v *Supervision) bool {
-		p := &v.Reviews[len(v.Reviews)-1]
-		p.ExternalPR = &externalPRObservation{URL: p.Evidence.URL, State: "merged", CheckedAt: time.Now()}
-		v.State = reviewPending
-		return true
-	})
-	if !s.interceptAgentWaitReview(superviseSignal{Todo: task.ID, Kind: sigReview, Key: "provider-hit"}) {
-		t.Fatal("provider hit was not claimed by the Agent wait")
+func TestWaitUntilDefaultsTimeoutAndExplainsRegistrationErrors(t *testing.T) {
+	s, _, task := newSupervisedService(t)
+	enableWaitUntilForTest(t, s)
+	for _, tc := range []struct{ raw, example string }{
+		{`{"watch":{"command":"gh run list","trigger":"changed"}}`, callerror.WaitWatchChangedExample},
+		{`{"reason":"CI","watch":{"trigger":"changed"}}`, callerror.WaitWatchChangedExample},
+		{`{"reason":"CI","watch":{"command":"gh run list","trigger":"match","match":"succeeded|failed"}}`, callerror.WaitWatchAnyExample},
+		{`{"reason":"CI","watch":{"command":"gh run list","trigger":"changed"},"pr_event":"merged"}`, callerror.WaitWatchAnyExample},
+		{`{"reason":"PR","pr_event":"merged"}`, callerror.WaitPRExample},
+		{`{"reason":"deploy","deploy_contains":{"environment":"local_hub"}}`, callerror.WaitDeployExample},
+	} {
+		res := s.agentTool(t.Context(), "box", "s1", "wait_until", json.RawMessage(tc.raw))
+		if !res.IsError || !strings.Contains(resultText(res), tc.example) || !json.Valid([]byte(tc.example)) {
+			t.Fatalf("%s: %s", tc.raw, resultText(res))
+		}
 	}
-	s.sweepAgentWaits(context.Background(), time.Now())
-	sent := sentWakes(f, "wait_until")
-	if len(sent) != 1 {
-		t.Fatalf("worker wakes = %d, want 1", len(sent))
+	before := time.Now()
+	res := s.agentTool(t.Context(), "box", "s1", "wait_until", json.RawMessage(callerror.WaitPRExample))
+	if res.IsError {
+		t.Fatal(resultText(res))
 	}
-	if msgID, _ := sent[0]["client_msg_id"].(string); msgID == "" {
-		t.Fatal("wake has no idempotency id")
-	}
-	if got := todoNow(s, task.ID); got.WaitingKind != "" || got.Supervision.State == reviewPending {
-		t.Fatalf("hit left review/wait state: state=%q waiting=%q", got.Supervision.State, got.WaitingKind)
+	park := todoNow(s, task.ID).Supervision.parking()
+	if park == nil || park.Until.Before(before.Add(2*time.Hour)) || park.Until.After(time.Now().Add(2*time.Hour)) {
+		t.Fatalf("missing two-hour default: %+v", park)
 	}
 }
 
-func TestWaitUntilTimeoutWakesWorkerAndKeepsParkedDue(t *testing.T) {
-	s, f, task := newWaitUntilFixture(t)
-	expireWaitUntil(t, s, task.ID)
-	s.sweepAgentWaits(context.Background(), time.Now()) // records timeout
-	s.sweepAgentWaits(context.Background(), time.Now()) // delivers the wake
-	got := todoNow(s, task.ID)
-	if p := got.Supervision.parking(); p == nil || p.AgentWait == nil || p.AgentWait.Outcome != agentWaitOutcomeTimeout || p.AgentWait.WakeSentAt.IsZero() {
-		t.Fatalf("timeout state = %+v", p)
-	}
-	if _, ok := parkedDueSignal(got, time.Now()); !ok {
-		t.Fatal("timeout did not leave parked_due for the supervisor")
-	}
-	if len(sentWakes(f, "")) == 0 {
-		t.Fatal("timeout did not wake the worker")
+func TestWaitUntilDialogRetryKeepsOriginalWake(t *testing.T) {
+	for _, outcome := range []string{agentWaitOutcomeHit, agentWaitOutcomeTimeout} {
+		t.Run(outcome, func(t *testing.T) {
+			s, f, task := newWaitUntilFixture(t)
+			f.setSessions("box", reviewWorker(proto.StatusDone))
+			if outcome == agentWaitOutcomeHit {
+				mustUpdateSup(t, s, task.ID, func(v *Supervision) bool {
+					p := &v.Reviews[len(v.Reviews)-1]
+					p.ExternalPR = &externalPRObservation{URL: p.Evidence.URL, State: "merged", CheckedAt: time.Now()}
+					v.State = reviewPending
+					return true
+				})
+				if !s.interceptAgentWaitReview(superviseSignal{Todo: task.ID, Kind: sigReview}) {
+					t.Fatal("provider wake not intercepted")
+				}
+			} else {
+				expireWaitUntil(t, s, task.ID)
+				s.sweepAgentWaits(t.Context(), time.Now())
+			}
+			original := waitUntilMessageID(task.ID, latestAgentWaitReview(todoNow(s, task.ID)))
+			f.mu.Lock()
+			f.failSend = &rpc.Error{Code: "dialog_open", Message: "picker", Data: json.RawMessage(`{"delivered":"none","dialog":"Approaching rate limits"}`)}
+			f.mu.Unlock()
+			for i := 0; i < 2; i++ {
+				s.sweepAgentWaits(t.Context(), time.Now().Add(time.Duration(i)*2*time.Minute))
+			}
+			wait := latestAgentWaitReview(todoNow(s, task.ID)).AgentWait
+			if !wait.DialogNotified || !wait.WakeSentAt.IsZero() || len(sentWakes(f, "")) != 0 {
+				t.Fatalf("pending wake: %+v", wait)
+			}
+			s.supervise.mu.Lock()
+			var notice superviseSignal
+			count := 0
+			for _, g := range s.supervise.pending {
+				if strings.HasPrefix(g.Key, "wait-until-dialog@") {
+					notice = g
+					count++
+				}
+			}
+			s.supervise.mu.Unlock()
+			if count != 1 || !strings.Contains(notice.Detail, "Approaching rate limits") || !strings.Contains(notice.Detail, "s1") {
+				t.Fatalf("pending notices: %d %+v", count, notice)
+			}
+			if _, ok := s.digestEntry(t.Context(), notice, ""); !ok {
+				t.Fatal("pending notice invisible to supervisor")
+			}
+			f.mu.Lock()
+			f.failSend = nil
+			f.mu.Unlock()
+			s.sweepAgentWaits(t.Context(), time.Now().Add(4*time.Minute))
+			s.sweepAgentWaits(t.Context(), time.Now().Add(6*time.Minute))
+			sent := sentWakes(f, "wait_until")
+			if len(sent) != 1 || sent[0]["client_msg_id"] != original {
+				t.Fatalf("confirmed wakes: %v", sent)
+			}
+			got := todoNow(s, task.ID)
+			if _, ok := s.digestEntry(t.Context(), notice, ""); ok {
+				t.Fatal("settled wake left a stale pending notice")
+			}
+			if latestAgentWaitReview(got).AgentWait.WakeSentAt.IsZero() {
+				t.Fatal("receipt did not settle wake")
+			}
+			if outcome == agentWaitOutcomeHit && (got.WaitingKind != "" || got.Supervision.State == reviewPending) {
+				t.Fatal("hit left waiting state")
+			}
+			if outcome == agentWaitOutcomeTimeout {
+				if _, ok := parkedDueSignal(got, time.Now()); !ok {
+					t.Fatal("timeout lost parked_due")
+				}
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			for _, call := range f.calls {
+				if call.Method != DeviceSessionSend {
+					continue
+				}
+				var p map[string]any
+				if json.Unmarshal(call.Params, &p) != nil || p["client_msg_id"] != original || p["session_id"] != "s1" {
+					t.Fatalf("retry identity: %s", call.Params)
+				}
+			}
+		})
 	}
 }
 
@@ -308,6 +381,121 @@ func TestSweepAgentWaitsReleasesWakeMutexOnStoreError(t *testing.T) {
 	}
 }
 
+func TestWaitUntilAfterTimeoutRegistersANewRound(t *testing.T) {
+	s, _, task := newWaitUntilFixture(t)
+	ctx := context.Background()
+	first := todoNow(s, task.ID).Supervision.parking()
+	expireWaitUntil(t, s, task.ID)
+	s.sweepAgentWaits(ctx, time.Now())
+	s.sweepAgentWaits(ctx, time.Now())
+	if got := todoNow(s, task.ID).Supervision.parking(); got.AgentWait.WakeSentAt.IsZero() {
+		t.Fatalf("timeout wake was not committed: %+v", got.AgentWait)
+	}
+	if res := s.agentTool(ctx, "box", "s1", "wait_until", waitUntilTestArgs("2h")); res.IsError {
+		t.Fatalf("new wait after timeout: %s", resultText(res))
+	}
+	second := todoNow(s, task.ID).Supervision.parking()
+	if second.At.Equal(first.At) || second.AgentWait.ID == first.AgentWait.ID || second.AgentWait.Outcome != "" {
+		t.Fatalf("new wait did not start a fresh round: first=%+v second=%+v", first.AgentWait, second.AgentWait)
+	}
+}
+
+func TestWaitUntilSupersedingDecidedWaitFencesOldWake(t *testing.T) {
+	s, f, task := newWaitUntilFixture(t)
+	ctx := context.Background()
+	expireWaitUntil(t, s, task.ID)
+	s.sweepAgentWaits(ctx, time.Now()) // outcome=timeout, wake not committed yet
+	if got := todoNow(s, task.ID).Supervision.parking(); got.AgentWait.Outcome != agentWaitOutcomeTimeout || !got.AgentWait.WakeSentAt.IsZero() {
+		t.Fatalf("test setup did not stop between outcome and wake: %+v", got.AgentWait)
+	}
+	if res := s.agentTool(ctx, "box", "s1", "wait_until", waitUntilTestArgs("2h")); res.IsError {
+		t.Fatalf("replacement wait: %s", resultText(res))
+	}
+	s.sweepAgentWaits(ctx, time.Now())
+	s.sweepAgentWaits(ctx, time.Now())
+	if wakes := sentWakes(f, "ended (timeout)"); len(wakes) != 0 {
+		t.Fatalf("superseded timeout still woke the worker: %d", len(wakes))
+	}
+	cur := todoNow(s, task.ID)
+	if p := cur.Supervision.parking(); p.AgentWait.Outcome != "" || !p.AgentWait.WakeSentAt.IsZero() {
+		t.Fatalf("new round was fenced instead of old round: %+v", p.AgentWait)
+	}
+}
+
+func TestWaitUntilWorkerAdoptsSupervisorPark(t *testing.T) {
+	s, _, task := newSupervisedService(t)
+	enableWaitUntilForTest(t, s)
+	ctx := context.Background()
+	supervisorAt := time.Now().UTC().Add(-time.Minute)
+	mustUpdateSup(t, s, task.ID, func(v *Supervision) bool {
+		v.State = reviewParked
+		v.Reviews = []TaskReview{{At: supervisorAt, Verdict: reviewParked, Until: time.Now().Add(-time.Minute), Reason: "deployment"}}
+		return true
+	})
+	if res := s.agentTool(ctx, "box", "s2", "wait_until", waitUntilTestArgs("1h")); !res.IsError {
+		t.Fatalf("unbound worker adopted supervisor park: %s", resultText(res))
+	}
+	if res := s.agentTool(ctx, "box", "s1", "wait_until", waitUntilTestArgs("1h")); res.IsError {
+		t.Fatalf("bound worker could not adopt supervisor park: %s", resultText(res))
+	}
+	cur := todoNow(s, task.ID)
+	var old *TaskReview
+	for i := range cur.Supervision.Reviews {
+		if cur.Supervision.Reviews[i].At.Equal(supervisorAt) {
+			old = &cur.Supervision.Reviews[i]
+		}
+	}
+	if old == nil || old.ParkEndedAt.IsZero() {
+		t.Fatalf("supervisor park was not closed: %+v", old)
+	}
+	p := cur.Supervision.parking()
+	if p == nil || p.AgentWait == nil || p.AgentWait.Session != "s1" || !p.AgentWait.NotifySupervisor {
+		t.Fatalf("adopted wait = %+v", p)
+	}
+}
+
+func TestLinkedAgentWaitNotifiesSupervisorOnce(t *testing.T) {
+	s, f, task := newWaitUntilFixture(t)
+	mustUpdateSup(t, s, task.ID, func(v *Supervision) bool {
+		p := v.parking()
+		p.AgentWait.NotifySupervisor = true
+		p.ExternalPR = &externalPRObservation{URL: p.Evidence.URL, State: "merged", CheckedAt: time.Now()}
+		return true
+	})
+	ctx := context.Background()
+	s.sweepAgentWaits(ctx, time.Now())
+	s.sweepAgentWaits(ctx, time.Now())
+	s.sweepAgentWaits(ctx, time.Now())
+	countLinked := func(svc *Service) int {
+		svc.supervise.mu.Lock()
+		defer svc.supervise.mu.Unlock()
+		n := 0
+		for _, g := range svc.supervise.pending {
+			if g.Kind == sigReport && strings.HasPrefix(g.Key, "agent-wait-linked@") {
+				n++
+			}
+		}
+		return n
+	}
+	if notices := countLinked(s); notices != 1 {
+		t.Fatalf("linked supervisor notices = %d, want 1", notices)
+	}
+
+	// An ordinary worker-owned wait keeps the existing silent-on-hit behavior.
+	s2, _, task2 := newWaitUntilFixture(t)
+	mustUpdateSup(t, s2, task2.ID, func(v *Supervision) bool {
+		p := v.parking()
+		p.ExternalPR = &externalPRObservation{URL: p.Evidence.URL, State: "merged", CheckedAt: time.Now()}
+		return true
+	})
+	s2.sweepAgentWaits(ctx, time.Now())
+	s2.sweepAgentWaits(ctx, time.Now())
+	if notices := countLinked(s2); notices != 0 {
+		t.Fatalf("ordinary Agent wait copied the supervisor: %d", notices)
+	}
+	_ = f
+}
+
 func TestWaitUntilCanonicalMachineAndConcurrentSupervisorGuard(t *testing.T) {
 	s, _, task := newWaitUntilFixture(t)
 	ctx := context.Background()
@@ -338,7 +526,7 @@ func TestWaitUntilCanonicalMachineAndConcurrentSupervisorGuard(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			mustUpdateSup(t, s, task.ID, func(v *Supervision) bool { v.State, v.Reviews = next.State, next.Reviews; return true })
-			if err := s.admitAgentWait(ctx, todoNow(s, task.ID), p, &agentWaitState{ID: "w-" + name, Machine: "box", Session: "s1"}, time.Now().UTC()); err == nil {
+			if err := s.admitAgentWait(ctx, todoNow(s, task.ID), p, &agentWaitState{ID: "w-" + name, Machine: "box", Session: "s1"}, time.Now().UTC(), time.Time{}); err == nil {
 				t.Fatalf("admitAgentWait clobbered %s", name)
 			}
 		})

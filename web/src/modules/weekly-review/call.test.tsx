@@ -10,7 +10,11 @@ import type { Item } from "../../lib/types";
 import type { WeeklyReview } from "../../lib/weekly-review-wire";
 
 const hub = vi.hoisted(() => ({ posts: [] as { path: string; body: unknown }[], nav: [] as string[] }));
-const voice = vi.hoisted(() => ({ said: [] as string[], closed: 0 }));
+const voice = vi.hoisted(() => ({
+  said: [] as string[],
+  closed: 0,
+  onSay: null as ((text: string) => Promise<void> | void) | null,
+}));
 vi.mock("../../lib/api", async (orig) => ({
   ...(await orig<typeof import("../../lib/api")>()),
   api: vi.fn(async (path: string, init: { json?: unknown } = {}) => {
@@ -30,13 +34,30 @@ vi.mock("../../lib/store", async (orig) => ({
 }));
 vi.mock("./call-voice", async (orig) => ({
   ...(await orig<typeof import("./call-voice")>()),
-  browserVoice: () => ({
-    say: async (text: string) => void voice.said.push(text),
-    hear: () => new Promise<string | null>(() => {}), // the owner is quiet and the walk waits
-    ask: async () => null,
-    cut: () => {},
-    close: () => void voice.closed++,
-  }),
+  browserVoice: () => {
+    let cancelHear: (() => void) | null = null;
+    return {
+      say: async (text: string) => {
+        voice.said.push(text);
+        if (voice.onSay) await voice.onSay(text);
+      },
+      hear: () =>
+        new Promise<string | null>((resolve) => {
+          cancelHear = () => {
+            cancelHear = null;
+            resolve(null);
+          };
+        }),
+      ask: async () => null,
+      cut: () => {
+        cancelHear?.();
+      },
+      close: () => {
+        voice.closed++;
+        cancelHear?.();
+      },
+    };
+  },
 }));
 
 import { t } from "../../i18n";
@@ -62,6 +83,7 @@ beforeEach(() => {
   hub.nav = [];
   voice.said = [];
   voice.closed = 0;
+  voice.onSay = null;
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -113,6 +135,30 @@ describe("a review meeting call answered here", () => {
     await flush();
     expect(hub.posts.find((p) => p.path === "/assistant/calls/call_9/state")?.body).toMatchObject({ state: "ended", seconds: 30 });
     expect(voice.closed).toBe(1);
+    expect(hub.nav.at(-1)).toBe("/reviews/2026-W49");
+  });
+
+  it("finishes speaking the time-up announcement before closing voice and navigating back", async () => {
+    let finishTimeUp!: () => void;
+    const timeUpPromise = new Promise<void>((resolve) => {
+      finishTimeUp = resolve;
+    });
+    voice.onSay = (text) => (text === t("weekly-review.call_time_up") ? timeUpPromise : undefined);
+
+    const call = { id: "call_9", review: "2026-W49", machineId: "m1", conversationId: "c1", maxSeconds: 60, answeredAt: Date.now() - 65_000 };
+    act(() => root.render(<ReviewCall review={review} call={call} />));
+    await flush();
+
+    // Must wait for call_time_up to finish speaking before closing voice, posting ended, or navigating.
+    expect(voice.said).toContain(t("weekly-review.call_time_up"));
+    expect(voice.closed).toBe(0);
+    expect(hub.posts.some((p) => p.path === "/assistant/calls/call_9/state")).toBe(false);
+    expect(hub.nav).toEqual([]);
+
+    finishTimeUp();
+    await flush();
+    expect(voice.closed).toBe(1);
+    expect(hub.posts.find((p) => p.path === "/assistant/calls/call_9/state")?.body).toMatchObject({ state: "ended" });
     expect(hub.nav.at(-1)).toBe("/reviews/2026-W49");
   });
 });

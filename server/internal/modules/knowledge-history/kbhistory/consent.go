@@ -156,8 +156,8 @@ func chatOf(p *Plan, id string) *planChat {
 
 // chatFacts are the selection's facts for a plan chat. Every chat the history driver lists or finds comes from a
 // connector's chat-history capability, so it is a chat-domain fact: an empty or source-made-up kind is normalized
-// to group by kb.ChatFacts.EffectiveKind — the same single rule daily ingestion uses for chat-domain sources
-// (G2). The plan's synthetic Unlisted kind goes through the same normalization.
+// to group by kb.ChatFacts.EffectiveKind — the same single rule daily ingestion uses for chat-domain sources.
+// The plan's synthetic Unlisted kind goes through the same normalization.
 func chatFacts(connector string, c planChat) kb.ChatFacts {
 	source := c.FiledAs
 	if source == "" {
@@ -311,21 +311,32 @@ func historyMode(need kb.ReadPlan) string {
 	return kb.HistoryAnchor
 }
 
-// addUnlistedChats appends the anchor-found chats the plan does not list, as unlisted chats filed under their anchor
-// source. It returns the added chat ids; the caller saves the record and runs the gate so the new widening ends the
-// run until the owner approves again.
-func addUnlistedChats(p *Plan, anchors []connectorwire.HistoryAnchor) ([]string, error) {
+// unlistedChats also runs during completion checks. Index the plan once
+// instead of rebuilding its chat views for each cached search hit.
+func unlistedChats(p *Plan, anchors []connectorwire.HistoryAnchor) []connectorwire.HistoryChat {
+	listed := make(map[string]bool, len(p.Chats))
+	for _, c := range p.Chats {
+		listed[c.ID] = true
+	}
 	added := make([]connectorwire.HistoryChat, 0)
 	for _, a := range anchors {
 		filed := a.Source
 		if filed == p.Source {
 			filed = ""
 		}
-		if chatOf(p, a.Chat) != nil {
+		if a.Chat == "" || listed[a.Chat] {
 			continue
 		}
 		added = append(added, connectorwire.HistoryChat{ID: a.Chat, Kind: Unlisted, Source: filed})
 	}
+	return added
+}
+
+// addUnlistedChats appends the anchor-found chats the plan does not list, as unlisted chats filed under their anchor
+// source. It returns the added chat ids; the caller saves the record and runs the gate so the new widening ends the
+// run until the owner approves again.
+func addUnlistedChats(p *Plan, anchors []connectorwire.HistoryAnchor) ([]string, error) {
+	added := unlistedChats(p, anchors)
 	if len(added) == 0 {
 		return nil, nil
 	}

@@ -72,7 +72,7 @@ func launchHostedProcess(parent context.Context, dataDir, conv, runtime string, 
 	if err := runnerSlots.acquireRunnerSlot(parent, conv, r); err != nil {
 		return nil, err
 	}
-	release := func() { runnerSlots.release(conv, r) }
+	release := func() { runnerSlots.release(r) }
 	r.cleanup = release
 	if _, err := noderunner.Reclaim(parent, dataDir, conv); err != nil {
 		r.cleanup()
@@ -320,7 +320,7 @@ func adoptRunner(e sessionhost.Hosted, s *runnerHostStream) (*runnerProcess, err
 	if err := runnerSlots.acquireRunnerSlot(context.Background(), conv, r); err != nil {
 		return nil, err
 	}
-	r.cleanup = func() { runnerSlots.release(conv, r) }
+	r.cleanup = func() { runnerSlots.release(r) }
 	r.attach(s.client, s.meta, e.OutSeq)
 	return r, nil
 }

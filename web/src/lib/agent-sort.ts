@@ -8,6 +8,7 @@
 // is over the list or focus is in it (`useActivityDates`), so the order only moves once the person has looked away.
 import { useMemo, useRef } from "react";
 import type { Space } from "./agent-groups";
+import type { AgentPhase } from "./agent-view-wire";
 import type { RepoMachine, RepoWorktree } from "./agent-repos-core";
 import { stateOf, viewOf } from "./format";
 import type { HerdrMachine, HerdrSpace } from "./herdr-tree";
@@ -51,6 +52,24 @@ export function useActivityRanks(sessions: readonly Session[], frozen: boolean):
   if (!frozen) held.current = live;
   const ranks = frozen ? held.current : live;
   return useMemo(() => (s: Session) => ranks.get(keyOf(s)) ?? rankOf(s), [ranks]);
+}
+
+/** An agent's section in By status: its state as of the last render the list was not held still, as `useActivityDates`
+ *  keeps the times, so a row that changes state keeps its section (its dot shows the new one) until the person looks
+ *  away (the user, 2026-12-11). One held in Idle, which is drawn folded, that comes to need the user or fails goes up at
+ *  once: what needs the user is never hidden. */
+export type ActivityPhase = (s: Session) => AgentPhase;
+
+export function useActivityPhases(sessions: readonly Session[], frozen: boolean): ActivityPhase {
+  const live = useMemo(() => new Map(sessions.map((s): [string, AgentPhase] => [keyOf(s), stateOf(s)])), [sessions]);
+  const held = useRef(live);
+  if (!frozen) held.current = live;
+  const phases = frozen ? held.current : live;
+  return useMemo(() => (s: Session) => {
+    const now = stateOf(s);
+    const was = phases.get(keyOf(s));
+    return was === undefined || (was === "idle" && (now === "needs_you" || now === "error")) ? now : was;
+  }, [phases]);
 }
 
 /** The priority order (the iPhone's By Status): by rank, then the most recently updated, then by id. */

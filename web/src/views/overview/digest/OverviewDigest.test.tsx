@@ -9,9 +9,18 @@ import { OverviewDigest } from "./OverviewDigest";
 import type { OverviewDigest as DigestData } from "./digest-types";
 
 const fetchMock = vi.hoisted(() => vi.fn());
+const hubListeners = vi.hoisted(() => new Map<string, Set<() => void>>());
 
 vi.mock("./digest-client", () => ({
   fetchOverviewDigest: (...args: unknown[]) => fetchMock(...args),
+}));
+
+vi.mock("../../../lib/store", () => ({
+  onHubEvent: (type: string, listener: () => void) => {
+    if (!hubListeners.has(type)) hubListeners.set(type, new Set());
+    hubListeners.get(type)!.add(listener);
+    return () => hubListeners.get(type)?.delete(listener);
+  },
 }));
 
 vi.mock("./DigestCharts", () => ({
@@ -99,6 +108,103 @@ describe("OverviewDigest", () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
     expect(fetchMock).toHaveBeenLastCalledWith("direction", 10);
+  });
+
+  it("refetches after todo hub events settle and unsubscribes on unmount", async () => {
+    act(() => root.render(<OverviewDigest />));
+    await flush();
+    const before = fetchMock.mock.calls.length;
+    const listeners = hubListeners.get("todos");
+    expect(listeners?.size).toBe(1);
+    await act(async () => {
+      listeners?.forEach((listener) => listener());
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
+    expect(fetchMock.mock.calls.length).toBe(before + 1);
+    act(() => root.unmount());
+    expect(hubListeners.get("todos")?.size).toBe(0);
+  });
+
+  it("keeps the last good digest when a background refresh fails and clears the stale mark on the next success", async () => {
+    act(() => root.render(<OverviewDigest />));
+    await flush();
+    expect(host.textContent).toContain("Approve the digest rollout");
+    fetchMock.mockRejectedValue(new Error("network"));
+    await act(async () => {
+      hubListeners.get("todos")?.forEach((listener) => listener());
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
+    // Content stays; only a non-blocking stale line appears.
+    expect(host.textContent).toContain("Approve the digest rollout");
+    expect(host.querySelector("[data-overview-digest-stale]")).not.toBeNull();
+    expect(host.querySelector('[aria-busy="true"]')).toBeNull();
+    fetchMock.mockResolvedValue(fixture);
+    await act(async () => {
+      hubListeners.get("todos")?.forEach((listener) => listener());
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
+    expect(host.querySelector("[data-overview-digest-stale]")).toBeNull();
+    expect(host.textContent).toContain("Approve the digest rollout");
+  });
+
+  it("still fails loudly when switching to an axis that has never loaded", async () => {
+    act(() => root.render(<OverviewDigest />));
+    await flush();
+    fetchMock.mockRejectedValue(new Error("network"));
+    const directionButton = [...host.querySelectorAll("button")].find((b) => b.textContent?.includes("方向"));
+    await act(async () => {
+      directionButton!.click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(host.textContent).toContain("总览摘要加载失败");
+    expect(host.textContent).not.toContain("Approve the digest rollout");
+  });
+
+  it("caps a continuous event stream with a max wait instead of starving the refresh", async () => {
+    vi.useFakeTimers();
+    try {
+      act(() => root.render(<OverviewDigest />));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      const before = fetchMock.mock.calls.length;
+      // An event every 100 ms for 2.5 s never leaves a 250 ms quiet gap.
+      for (let i = 0; i < 25; i++) {
+        await act(async () => {
+          hubListeners.get("todos")?.forEach((listener) => listener());
+          await vi.advanceTimersByTimeAsync(100);
+        });
+      }
+      expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(before + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not poll or refetch while the tab is hidden and catches up once when shown", async () => {
+    vi.useFakeTimers();
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    try {
+      act(() => root.render(<OverviewDigest />));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      const before = fetchMock.mock.calls.length;
+      await act(async () => {
+        hubListeners.get("todos")?.forEach((listener) => listener());
+        await vi.advanceTimersByTimeAsync(3 * 60_000);
+      });
+      expect(fetchMock.mock.calls.length).toBe(before);
+      visibility.mockReturnValue("visible");
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        await vi.advanceTimersByTimeAsync(300);
+      });
+      expect(fetchMock.mock.calls.length).toBe(before + 1);
+    } finally {
+      visibility.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it("hides zero-open project history until explicitly requested", async () => {

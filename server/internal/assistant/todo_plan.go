@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/lifecycle"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/todo/topology"
 	"github.com/nwverse/persona/server/internal/assistant/tododir"
@@ -230,18 +231,7 @@ func utcPtr(t *time.Time) *time.Time {
 	return &u
 }
 
-// todoPriority is priority as it is stored: "" for normal (or none given), high, low.
-func todoPriority(p string) (string, error) {
-	switch strings.ToLower(strings.TrimSpace(p)) {
-	case "", "normal":
-		return "", nil
-	case db.PriorityHigh:
-		return db.PriorityHigh, nil
-	case db.PriorityLow:
-		return db.PriorityLow, nil
-	}
-	return "", fmt.Errorf("priority must be high, normal or low, not %q", p)
-}
+func todoPriority(p string) (string, error) { return tododir.Priority(p) }
 
 // todoAudience validates an optional to-do audience: "", "human", or "autonomous" (#14619).
 func todoAudience(a string) (string, error) {
@@ -289,11 +279,7 @@ func (s *Service) createTodoFromWithImages(ctx context.Context, title, notes, in
 }
 
 func newPlannedTodo(title, notes string, plan db.TodoEdit) db.TodoRow {
-	now := time.Now().UTC()
-	row := db.TodoRow{ID: "todo_" + randomHex(8), Title: title, Notes: notes, CreatedAt: now, UpdatedAt: now}
-	plan.Title, plan.Notes, plan.Done = nil, nil, nil
-	plan.Apply(&row, now)
-	return row
+	return lifecycle.PlannedTodo("todo_"+randomHex(8), title, notes, plan, time.Now().UTC())
 }
 
 // createDirectionTodo makes a piece of leader's direction (#5846): a todo with plan's due date, reminder, priority and
@@ -515,6 +501,7 @@ func (s *Service) editTodoChecked(ctx context.Context, id string, e db.TodoEdit,
 		if cur.failedStart() && !out.failedStart() {
 			s.republishTodoPlan(ctx, cur)
 			if row.DoneAt != nil {
+				s.evaluateTodoAfterDependents(ctx, id)
 				s.evaluateParentCloseoutForChild(ctx, id)
 			}
 		}
@@ -538,9 +525,7 @@ func (s *Service) editTodoChecked(ctx context.Context, id string, e db.TodoEdit,
 		s.askTodoClosed(context.WithoutCancel(ctx), id, row.Title) // a question's to-do closed unanswered (ask_todo.go)
 		maySatisfyAfter := row.StartError == "" && row.DoneBy != db.DoneByCancelled
 		s.onTodoWorkspaceReleased(ctx, cur, maySatisfyAfter)
-		if maySatisfyAfter {
-			s.evaluateTodoAfterDependents(ctx, id)
-		}
+		s.evaluateTodoAfterDependents(ctx, id)
 		s.evaluateParentCloseoutForChild(ctx, id)
 	}
 	if reopening && row.DoneAt == nil && (cur.DoneAt != nil || e.RestartWorkAt != nil ||

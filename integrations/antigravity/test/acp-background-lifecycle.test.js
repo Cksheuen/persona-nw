@@ -499,19 +499,18 @@ test('50 stale pre-restart tasks do not crowd out a 51st post-restart live task 
   await until('sharedAcp retires cleanly once only the 50 stale tasks remain', () => !isAlive(secondPid), SLOW)
 })
 
-test('prompt inactivity watchdog aligns with acpRunningBackground 2s skew floor and ignores pre-restart stale tasks', { timeout: 20_000 }, async (t) => {
-  const logs = []
+test('background ownership tolerates export skew without holding the foreground interval', { timeout: 20_000 }, async (t) => {
+  let elapsed = 0
   const { home, agyDir, rowOf, start, call, request } = await createFixture(t, {
     sharedAcpIdleMs: 5_000,
-    promptInactivityMs: 400,
-    log: (line) => logs.push(line),
+    workClock: () => elapsed,
   })
 
   const session = await start()
   const rawId = toAgyId(session)
 
   // Seed one stale task well outside the 2s floor plus one live task 1.5s behind loadedAt
-  // (outside whole-second rounding but inside the unified 2s acpRunningBackground floor).
+  // (outside whole-second rounding but inside the worker ownership floor).
   const staleAt = new Date(Date.now() - 60_000).toISOString()
   const skewedLiveAt = new Date(Date.now() - 1_500).toISOString()
   writeTranscriptSteps(agyDir, rawId, runningTaskSteps(rawId, [
@@ -523,18 +522,18 @@ test('prompt inactivity watchdog aligns with acpRunningBackground 2s skew floor 
   await call('send', session, { text: 'hold while skewed background task runs' })
   await until('held prompt dispatched', () => request('session/prompt', session), SLOW)
 
-  const holds = () => logs.filter((line) => line.includes('keeping the wait')).length
-  await until('watchdog keeps prompt alive for task inside 2s floor', () => holds() >= 1 || rowOf(session)?.turn_error, SLOW)
-  assert.equal(rowOf(session)?.turn_error, undefined, 'watchdog must agree with acpRunningBackground 2s floor')
+  elapsed = 16 * 60_000
+  await until('foreground releases while only the skewed task belongs to this worker', () =>
+    rowOf(session)?.status === 'idle' && rowOf(session)?.turn_error, SLOW)
   assert.deepEqual(rowOf(session)?.background?.map((task) => task.id), [`${rawId}/task-2`])
 
-  // Complete the skewed live task (leaving only the stale pre-floor task unclosed); the watchdog must now fire.
   const endedAt = new Date(Date.now() + 1_000).toISOString()
   writeTranscriptSteps(agyDir, rawId, [
     { step_index: 3, type: 'SYSTEM_MESSAGE', created_at: endedAt, content: `Task id "${rawId}/task-2" finished with result: ok` },
   ], { append: true })
   upsertSummary(agyDir, rawId, home, { status: 'CASCADE_RUN_STATUS_IDLE', stepCount: 4 })
 
-  await until('watchdog expires stalled prompt once only stale task remains', () =>
-    rowOf(session)?.turn_error?.includes('prompt inactive'), SLOW)
+  await call('rename', session, { title: 'Background task ended' })
+  await until('the remaining stale task stays outside the display', () =>
+    rowOf(session)?.title === 'Background task ended' && !rowOf(session)?.background?.length, SLOW)
 })

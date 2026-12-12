@@ -20,12 +20,13 @@
 #
 # What stays in the root, and why: search_reindex.go, `personad assistant search-reindex` and the built-in manager's
 # database (BuiltinDatabaseURL), which read hub.json through the root's readHubConfig and which managercli and manager
-# call by their exported names; finishDeletedConversation (conversation_delete.go), what a deletion takes along besides
-# the index (the origin device, tags, direction filing, the owner's queued lines); searchKey, which durable history's
-# dirty mark (supervise_owner_result.go, #19908) and the root's test fakes key their books by; searchTitleOf, which
-# investigation_findings.go (#19908) reads; and the integration tests, which run the index through the whole Service
-# (search_index_test.go, search_deleted_test.go, background_pool_test.go, owner_agent_words_test.go,
-# logical_renumber_test.go).
+# call by their exported names (dbleaf.map later moved the parts that read no hub.json into internal/assistant/owndb;
+# the command, BuiltinDatabaseURL and the forwarder SearchReindex stay in owndb_wire.go); finishDeletedConversation
+# (conversation_delete.go), what a deletion takes along besides the index (the origin device, tags, direction filing,
+# the owner's queued lines); searchKey, which durable history's dirty mark (supervise_owner_result.go, #19908) and the
+# root's test fakes key their books by; searchTitleOf, which investigation_findings.go (#19908) reads; and the
+# integration tests, which run the index through the whole Service (search_index_test.go, search_deleted_test.go,
+# background_pool_test.go, owner_agent_words_test.go, logical_renumber_test.go).
 
 # The Service members the component reaches through its Host, under the names it gives them.
 host searchConversationList Conversations

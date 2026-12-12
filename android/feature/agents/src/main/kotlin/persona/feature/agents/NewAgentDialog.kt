@@ -797,11 +797,22 @@ internal val permissionModes = listOf("" to R.string.agents_mode_follow, "defaul
     "bypassPermissions" to R.string.agents_mode_bypass)
 internal val effortLevels = listOf("" to R.string.agents_mode_follow, "low" to R.string.agents_effort_low, "medium" to R.string.agents_effort_medium,
     "high" to R.string.agents_effort_high, "xhigh" to R.string.agents_effort_xhigh, "max" to R.string.agents_effort_max)
+internal val effortLabelRes: Map<String, Int> = mapOf(
+    "" to R.string.agents_mode_follow,
+    "minimal" to persona.feature.chat.R.string.chat_modes_effort_minimal,
+    "low" to R.string.agents_effort_low,
+    "medium" to R.string.agents_effort_medium,
+    "high" to R.string.agents_effort_high,
+    "xhigh" to R.string.agents_effort_xhigh,
+    "max" to R.string.agents_effort_max,
+    "ultra" to persona.feature.chat.R.string.chat_modes_effort_ultra,
+)
 
 @Composable
 private fun ChoiceMenu(title: String, value: String, options: List<Pair<String, Int>>, enabled: Boolean, onSelect: (String) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
-    JRow(title, value = options.firstOrNull { it.first == value }?.second?.let { stringResource(it) } ?: value, enabled = enabled, onClick = { expanded = true })
-    if (expanded) JActionSheet(options.map { (id, label) -> JAction(stringResource(label), checked = id == value, onClick = { onSelect(id) }) },
+    val display = options.firstOrNull { it.first == value }?.let { (id, resId) -> if (resId != 0) stringResource(resId) else id } ?: value
+    JRow(title, value = display, enabled = enabled, onClick = { expanded = true })
+    if (expanded) JActionSheet(options.map { (id, label) -> JAction(if (label != 0) stringResource(label) else id, checked = id == value, onClick = { onSelect(id) }) },
         { expanded = false }, title = title)
 }

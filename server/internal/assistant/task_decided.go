@@ -86,6 +86,10 @@ func (s *Service) toolTaskDecided(ctx context.Context, machine, self string, arg
 	if t.DoneAt == nil && t.Supervision.state(t) == reviewUserCheck {
 		return s.toolTaskDecidedUserCheck(ctx, machine, self, t.ID, a.Option, a.Said)
 	}
+	if ok && asked.Check == "" && terminationWords(a.Option) && terminationWords(a.Said) &&
+		slices.ContainsFunc(asked.Options, func(option DecisionOption) bool { return option.Label == a.Option }) {
+		return s.cancelFromChatDecision(ctx, t, asked, machine, self, a.Option, a.Said)
+	}
 	var result acceptResult
 	var err error
 	if a.ToldAgent {
@@ -186,6 +190,11 @@ func (s *Service) decisionToldLocked(ctx context.Context, id, label, machine, se
 	label = strings.TrimSpace(label)
 	if !slices.ContainsFunc(a.Options, func(o DecisionOption) bool { return o.Label == label }) {
 		return false, errDecisionOption
+	}
+	if a.Check == "" {
+		if err := s.requireUnrecordedDecision(ctx, id, a.AskedAt); err != nil {
+			return false, err
+		}
 	}
 	t, _ := s.todoNow(id)
 	completeDismissal, err := s.prepareDismissalForAnswer(ctx, t)

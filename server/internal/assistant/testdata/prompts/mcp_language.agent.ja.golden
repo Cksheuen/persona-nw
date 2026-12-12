@@ -161,7 +161,7 @@
   },
   {
     "name": "report_to_supervisor",
-    "description": "Report to the Persona assistant that handed you this task and reviews it (your supervisor), not to the user: a decision you need from it (question), that you are stuck (blocked), that you finished with the evidence for each acceptance criterion (done), or where you are in a long task (progress). It reads it within minutes, and answers or redirects you by message. Only for a task Persona supervises; elsewhere nobody receives it and it says so. Don't use it for every small step, and keep asking the user what only the user can decide the usual way. A question that does not hold you up (you can go on with other work, and a late answer costs nothing: which name to prefer, a style choice) can be sent with `urgent: false`: nobody is woken for it, and the owner sees it in their next morning or evening briefing, under \"Can wait\", and answers you in your chat. If no briefing is switched on it goes as an urgent question, and the answer says so. Ask what blocks you without it. `urgent` is for kind `question` only.\n\nOmitted criteria keep their state. Pending resets a criterion. Updates persist immediately and reach the supervisor for review.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。\n\nFor a to-do handoff, copy handoff_receipt from the request and report the head you checked. Use done with the result and evidence, or blocked for a failed check. The report goes to the originating to-do’s supervisor.\n\nUse phase waiting and wait_state for unmet criteria awaiting an actor, PR, issue, CI, deployment or a time window. Unobserved progress or blocked waits need an until recheck or an approved blocked watch. If only suggested manual checks or an unobserved page remain, use kind done and phase done. Omit wait_state and put follow-ups in text or evidence. A non-waiting phase clears the wait. Use delivery_pr for the actual delivery PR. Verify merge and deployment independently.",
+    "description": "Report to the Persona assistant that handed you this task and reviews it (your supervisor), not to the user: a decision you need from it (question), that you are stuck (blocked), that you finished with the evidence for each acceptance criterion (done), or where you are in a long task (progress). It reads it within minutes, and answers or redirects you by message. Only for a task Persona supervises; elsewhere nobody receives it and it says so. Don't use it for every small step, and keep asking the user what only the user can decide the usual way. A question that does not hold you up (you can go on with other work, and a late answer costs nothing: which name to prefer, a style choice) can be sent with `urgent: false`: nobody is woken for it, and the owner sees it in their next morning or evening briefing, under \"Can wait\", and answers you in your chat. If no briefing is switched on it goes as an urgent question, and the answer says so. Ask what blocks you without it. `urgent` is for kind `question` only.\n\nOmitted criteria keep their state. Pending resets a criterion. Updates persist immediately and reach the supervisor for review.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。\n\nFor a to-do handoff, copy handoff_receipt from the request and report the head you checked. Use done with the result and evidence, or blocked for a failed check. The report goes to the originating to-do’s supervisor.\n\nUse phase waiting and wait_state for unmet criteria awaiting an actor, PR, issue, CI, deployment or a time window. Unobserved external waits default to a 2h recheck; prefer an approved blocked watch. If only suggested manual checks or an unobserved page remain, use kind done and phase done. Omit wait_state and put follow-ups in text or evidence. A non-waiting phase clears the wait. Use delivery_pr for the actual delivery PR. Verify merge and deployment independently.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -241,7 +241,9 @@
                   "enum": [
                     "exit_code",
                     "changed",
-                    "match"
+                    "match",
+                    "match_any",
+                    "match_regex"
                   ]
                 },
                 "exit_code": {
@@ -253,7 +255,25 @@
                 },
                 "match": {
                   "type": "string",
-                  "maxLength": 2048
+                  "maxLength": 2048,
+                  "description": "リテラル部分文字列。複数候補は match_any / match_regex。"
+                },
+                "match_any": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 32,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2048
+                  },
+                  "description": "Any literal substring"
+                },
+                "match_regex": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048,
+                  "description": "Go RE2; output \u003c= 1 MiB"
                 }
               }
             },
@@ -541,7 +561,7 @@
   },
   {
     "name": "todo_visual",
-    "description": "Refresh your assigned todo's adaptive UI v14 canvas at meaningful progress, blocker, or verification points, not every turn. Before composing the view, call `todo_decisions` and read the current todo fields (including notes, completion and relationships), decisions, blockers, external observations and its exact `material_revision`; pass that token as `expected_hash`. Do not draft from older facts and fetch only a last-second token: if the material or external observations changed, recompose from a fresh read. The server rejects a stale token and you must read again. The server derives the todo, provenance, and source revision; todo_id is only an optional matching assertion. View \u003c=32 KiB, declarative UI v14 only: no html, pages, secrets, image refs, or row/tile controls. summary is mandatory for text_only/legacy; in text_only do not generate, keeping summary/timeline. Returns {todo_id, stale, updated_at} or the real error.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "description": "Refresh your assigned todo's UI v14 canvas only at meaningful progress, blockers or verification. First call `todo_decisions`; compose from its current todo fields, decisions, blockers, observations and exact `material_revision` as `expected_hash`. Never pair older facts with a last-second token: after any change, recompose from a fresh read; the server rejects stale tokens. It derives todo/provenance/source revision. summary is mandatory for text_only/legacy; in text_only do not generate. Returns {todo_id, stale, updated_at} or the real error.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "input_schema": {
       "type": "object",
       "additionalProperties": false,
@@ -558,16 +578,54 @@
         "expected_hash": {
           "type": "string",
           "minLength": 1,
-          "description": "The exact material_revision from the todo_decisions snapshot used to compose this view; rejects a rendering based on stale material."
+          "description": "The exact material_revision of the todo_decisions read behind this view; a stale one is rejected."
         },
         "view": {
           "type": "object",
-          "description": "A single-canvas declarative UI v14 View, \u003c=32 KiB. No html, pages, secret fields, image refs, or row/tile controls."
+          "description": "UI v14 View \u003c=32 KiB: sections contain items of typed components; no canvas wrapper. rows only in a table. type=text requires text (string or $expr object). Minimal: {\"sections\":[{\"items\":[{\"type\":\"text\",\"text\":\"Done\"}]}]}. No html/pages/secrets/image refs/controls.",
+          "required": [
+            "sections"
+          ],
+          "properties": {
+            "sections": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "items"
+                ],
+                "properties": {
+                  "items": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "type"
+                      ],
+                      "properties": {
+                        "type": {
+                          "type": "string"
+                        },
+                        "text": {
+                          "type": [
+                            "string",
+                            "object"
+                          ],
+                          "description": "Required for type=text: non-empty text or a BindableString $expr object."
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
         },
         "summary": {
           "type": "string",
           "minLength": 1,
-          "description": "Current plain-text conclusion and next step, always available in text_only mode."
+          "description": "Current plain-text conclusion and next step; text_only shows it."
         }
       }
     }

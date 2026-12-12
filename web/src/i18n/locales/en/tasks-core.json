@@ -273,5 +273,14 @@
   "gate_search_loading": "Loading tasks…",
   "gate_pr_waits": "Starts once it merges",
   "gate_manual_waits": "You mark it done",
-  "gate_add_submit": "Add"
+  "gate_add_submit": "Add",
+  "session_pane_show": "Show conversation",
+  "session_pane_hide": "Hide conversation",
+  "detail_pane_show": "Show task details",
+  "detail_pane_hide": "Hide task details",
+  "session_pane_label": "Conversation",
+  "session_pane_subtasks": "Subtasks",
+  "session_pane_empty": "No Agent is working on this task yet",
+  "agent_show_here": "Show here",
+  "session_resize_label": "Resize details and conversation"
 }

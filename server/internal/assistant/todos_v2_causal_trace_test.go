@@ -244,11 +244,11 @@ func TestTodosV2CausalTrace_EndToEndChronologicalSynthesis(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK, got %d: %s", w.Code, w.Body.String())
 	}
-	var resp todoCausalTraceResponse
+	var resp assistantwire.TodoCausalTraceResponse
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("unmarshal response: %v", err)
 	}
-	if resp.TodoID != todo.ID || resp.Title != todo.Title {
+	if string(resp.TodoID) != todo.ID || resp.Title != todo.Title {
 		t.Fatalf("unexpected header fields: %+v", resp)
 	}
 	if resp.Count != len(resp.Events) {

@@ -35,6 +35,9 @@ vi.mock("../../lib/store", () => ({
   },
   getState: () => hub,
   useStore: <S,>(select: (state: typeof hub) => S) => select(hub),
+  // since #29317 the list's imports load ui-placements-client, which subscribes to these when it loads; no test sends one
+  onUIPlacementMessage: () => () => {},
+  onAppSocket: () => () => {},
 }));
 // jsdom lays nothing out, so the flat list's virtualizer would draw no row: draw every item, in order.
 vi.mock("@tanstack/react-virtual", () => ({

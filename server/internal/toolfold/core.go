@@ -16,10 +16,9 @@ const (
 	SettingsToolName = "persona_settings"
 )
 
-// LegacyCoreTools are the tools assistant conversations call often (#7317): those called at least 5 times in 30
-// days of one install's assistant conversations, less the ones whose every call failed for want of setup. The Lark
-// tools are listed under both of their names: the Lark extension's and the lark-cli connector's. New tools are
-// deferred by default. The Task Kernel experiment adjusts the eager task tools in Decide.
+// LegacyCoreTools are the tools assistant conversations call often (#7317), less the ones whose every call failed
+// for want of setup. The Lark tools are listed under both of their names: the Lark extension's and the lark-cli
+// connector's. New tools are deferred by default. The Task Kernel experiment adjusts the eager task tools in Decide.
 //
 // Moved verbatim from server/internal/assistant/tool_loading.go; the assistant root keeps a package alias so its
 // existing call sites and pinned tests reference this single table.
@@ -42,7 +41,7 @@ var WorkGuideTools = []string{
 	"machines_list", "agents_list", "agent_read", "agent_send", "agent_start", "agent_interrupt", "agent_modes",
 	"agent_switch", "agents_switch", "agent_archive", "agent_unarchive", "agent_autoname", "agent_autoname_receipt",
 	"agent_supervise", "agent_transfer", "task_plan", "task_plan_withdraw", "task_scope", "task_retry",
-	"task_start_screen", "task_start_keys", "task_review", "task_decided", "leader_progress", "direction_name",
+	"task_start_screen", "task_start_keys", "task_review", "task_decided", "task_create", "task_update", "task_list", "task_get", "leader_progress", "direction_name",
 	"todo_list", "todo_get", "todo_create", "todo_update", "todo_complete", "todo_reopen", "todo_delete", "concern_report",
 	"personal_todo_list", "personal_todo_create", "personal_todo_update", "personal_todo_complete", "personal_todo_delegate",
 	"conversations_list", "conversations_switch", "conversation_read", "conversation_rename", "conversation_tags_set", "conversation_new",
@@ -150,7 +149,7 @@ func NewInput(scene Scene, names []string, opts ...Option) Input {
 	return in
 }
 
-// WithFolding selects the ST1 scene-core folding policy instead of the legacy rule.
+// WithFolding selects the scene-core folding policy instead of the legacy rule.
 func WithFolding(on bool) Option { return func(in *Input) { in.folding = on } }
 
 // WithLoadAll sets assistant.load_all_tools.
@@ -177,7 +176,7 @@ func WithDeferring(on bool) Option { return func(in *Input) { in.deferring = on 
 // WithSizes supplies per-tool compact definition byte sizes for the folding budget gate.
 func WithSizes(sizes map[string]int) Option { return func(in *Input) { in.sizes = sizes } }
 
-// WithSensitivity supplies the extension manifest sensitivity declaration callback (ST4 wiring; nil in ST1).
+// WithSensitivity supplies the extension manifest sensitivity declaration callback (nil means built-in classes only).
 func WithSensitivity(f func(string) Sensitivity) Option {
 	return func(in *Input) { in.sensitivity = f }
 }
@@ -208,7 +207,7 @@ type Plan struct {
 	pinAt     []bool
 }
 
-// Fold reports whether the ST1 folding policy is engaged for this reply. False means the output follows the legacy
+// Fold reports whether the folding policy is engaged for this reply. False means the output follows the legacy
 // rule (switch off, load_all, or a scene without a new core), or the entire permitted list fits and stays direct.
 func (p Plan) Fold() bool { return p.fold }
 
@@ -231,8 +230,8 @@ func (p Plan) WorkGuideAt(i int) bool { return i >= 0 && i < len(p.guideAt) && p
 func (p Plan) PinnedAt(i int) bool { return i >= 0 && i < len(p.pinAt) && p.pinAt[i] }
 
 // Decide computes the loading marks for one reply. With Folding unset it uses the legacy loading policy;
-// with Folding set it applies the scene core sets and the budget/load_all gates (ST1 manager annotation; the protocol
-// meta-tools are ST2).
+// with Folding set it applies the scene core sets and the budget/load_all gates (the manager supplies the scene; the protocol
+// layer exposes the meta-tools).
 func Decide(in Input) Plan {
 	n := len(in.names)
 	p := Plan{deferAt: make([]bool, n), guideAt: make([]bool, n)}

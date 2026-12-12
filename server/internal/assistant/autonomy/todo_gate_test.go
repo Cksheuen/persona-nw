@@ -40,7 +40,7 @@ func TestEvaluateTodoManageMatrix(t *testing.T) {
 	}
 
 	// 1. guided and model_led: every to-do card stays on the phone, even from the main conversation.
-	for _, policy := range []string{settings.OrchestrationGuided, settings.OrchestrationModelLed, ""} {
+	for _, policy := range []string{settings.OrchestrationGuided, settings.LegacyOrchestrationModelLed, ""} {
 		caller := EvaluateCaller(NewCallerContext(policy, "srv", "main-1").WithRoles(true, false, false, false).WithOwnerConversation(true))
 		for _, tool := range []string{"todo_delete", "todo_reopen", "todo_complete"} {
 			if g := EvaluateTodoManage(caller, todoCard(tool, `{"id":"t1"}`), "t1", noBoundary, plain); g.Allowed() || g.Reason() != "policy_not_autonomous" {

@@ -150,12 +150,12 @@ describe("the switch row", () => {
   });
 
   it("an old node's refusal says the hub's words under the row, and the switch is not left gray", async () => {
-    answer = (url) => (url.endsWith("/modes") ? json({ code: "node_outdated", error: "这台机器上的 personad 太旧，还不支持 ultracode，需要更新 node" }, 409) : json({ accounts: [] }));
+    answer = (url) => (url.endsWith("/modes") ? json({ code: "node_outdated", error: "这台电脑上的 Persona 太旧，还不支持 ultracode，需要更新" }, 409) : json({ accounts: [] }));
     upsertSession(base);
     render(<UltracodeSwitchRow session={base} />);
     await act(async () => theSwitch()!.click());
     await flush();
-    expect(host.querySelector('[role="alert"]')!.textContent).toBe("切换 ultracode 失败：这台机器上的 personad 太旧，还不支持 ultracode，需要更新 node");
+    expect(host.querySelector('[role="alert"]')!.textContent).toBe("切换 ultracode 失败：这台电脑上的 Persona 太旧，还不支持 ultracode，需要更新");
     expect(theSwitch()!.getAttribute("aria-checked")).toBe("false");
     // the node updated meanwhile: the next click goes to the hub
     expect(theSwitch()!.disabled).toBe(false);

@@ -28,6 +28,34 @@ class PhoneToolSettings(context: Context, scope: HubScope, coroutineScope: Corou
     suspend fun setEnabled(source: PhoneSource, enabled: Boolean) {
         store.edit { it[booleanPreferencesKey(source.name)] = enabled }
     }
+
+    /** Remote screen control (`phone_control`): off by default, per pairing. */
+    val remoteControlEnabled: StateFlow<Boolean> = store.data.map { it[KEY_REMOTE_CONTROL] == true }
+        .stateIn(coroutineScope, SharingStarted.Eagerly, false)
+    /** Remote screen control may read verification codes from notifications to log in (on by default). */
+    val allowNotificationOtpAutoLogin: StateFlow<Boolean> = store.data.map { it[KEY_ALLOW_OTP] ?: true }
+        .stateIn(coroutineScope, SharingStarted.Eagerly, true)
+    /** Remote screen control hands payment and transfer confirmations to the person on the phone (on by default). */
+    val blockRealPayment: StateFlow<Boolean> = store.data.map { it[KEY_BLOCK_PAYMENT] ?: true }
+        .stateIn(coroutineScope, SharingStarted.Eagerly, true)
+
+    suspend fun setRemoteControlEnabled(enabled: Boolean) {
+        store.edit { it[KEY_REMOTE_CONTROL] = enabled }
+    }
+
+    suspend fun setAllowNotificationOtpAutoLogin(allowed: Boolean) {
+        store.edit { it[KEY_ALLOW_OTP] = allowed }
+    }
+
+    suspend fun setBlockRealPayment(blocked: Boolean) {
+        store.edit { it[KEY_BLOCK_PAYMENT] = blocked }
+    }
+
+    private companion object {
+        val KEY_REMOTE_CONTROL = booleanPreferencesKey("remote_control_enabled")
+        val KEY_ALLOW_OTP = booleanPreferencesKey("remote_control_allow_otp_auto_login")
+        val KEY_BLOCK_PAYMENT = booleanPreferencesKey("remote_control_block_real_payment")
+    }
 }
 
 class PhonePermissions(private val context: Context) {

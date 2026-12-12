@@ -387,7 +387,7 @@ func newRoomFixtureWithOpts(t *testing.T, opts Options) *roomFixture {
 		var a map[string]any
 		_ = json.Unmarshal(params, &a)
 		r.prepared = append(r.prepared, a)
-		return map[string]any{"cwd": "/home/me/.persona/guest-meeting/" + path.Base(a["dir"].(string)), "kind": "meeting", "start_ids": true}, nil
+		return map[string]any{"cwd": "/home/me/.persona/guest-meeting/" + path.Base(a["dir"].(string)), "kind": "meeting", "start_ids": true, "max_tools": 24}, nil
 	}}
 	m.f.sessions["server"] = []proto.Session{{SessionID: "c-main", Assistant: true, Status: proto.StatusIdle, State: proto.StateIdle}}
 	m.f.known["c-main"] = true

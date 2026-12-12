@@ -102,7 +102,9 @@ describe("ConversationRowMenu main-chat parity & ABA/scope races", () => {
     getState().assistant = { machine_id: "hub", main: "main-1", conversations: [s] } as NonNullable<ReturnType<typeof getState>["assistant"]>;
 
     act(() => root.render(<ConversationRowMenu s={s} main anchor={anchor} onClose={vi.fn()} />));
-    const labelsWithFeatures = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((el) => el.textContent?.trim() ?? "");
+    const opened = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((el) => el.textContent?.trim() ?? "");
+    expect(opened[0]).toBe(t("conversation-menu.open_in_new_tab"));
+    const labelsWithFeatures = opened.slice(1);
     expect(labelsWithFeatures).toHaveLength(5);
     expect(labelsWithFeatures.slice(0, 3)).toEqual([
       t("assistant-assistantchat.compact"),
@@ -117,7 +119,7 @@ describe("ConversationRowMenu main-chat parity & ABA/scope races", () => {
       getState().features = [];
       root.render(<ConversationRowMenu s={s} main anchor={anchor} onClose={vi.fn()} />);
     });
-    const labelsDegraded = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((el) => el.textContent?.trim() ?? "");
+    const labelsDegraded = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((el) => el.textContent?.trim() ?? "").slice(1);
     expect(labelsDegraded).toHaveLength(2);
     expect(labelsDegraded[0]).toContain(t("conversation-menu.copy_id"));
     expect(labelsDegraded[1]).toContain(t("conversation-menu.end"));
@@ -166,7 +168,7 @@ describe("ConversationRowMenu main-chat parity & ABA/scope races", () => {
       );
 
     act(() => renderMenu());
-    expect(captured!.items.map((i) => i.key)).toEqual(["compact", "clear", "newmain", "copy", "end"]);
+    expect(captured!.items.map((i) => i.key)).toEqual(["open-tab", "compact", "clear", "newmain", "copy", "end"]);
 
     // Downgrade canNewMain before commit: stale onSelect fails closed.
     const staleNewMain = captured!.items.find((i) => i.key === "newmain")!;

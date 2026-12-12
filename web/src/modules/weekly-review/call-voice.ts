@@ -38,8 +38,6 @@ export function replyText(items: Item[]): string {
     .join("\n");
 }
 
-const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
 export interface BrowserVoice extends CallVoice {
   /** Stops speaking and hearing for good. */
   close(): void;
@@ -52,6 +50,21 @@ export function browserVoice(o: { machineId?: string; conversationId?: string; l
   let cutCount = 0;
   let speaking: (() => void) | null = null;
   let hearing: (() => void) | null = null;
+  let asking: (() => void) | null = null;
+
+  const waitPoll = (ms: number) =>
+    new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (asking === done) asking = null;
+        resolve();
+      };
+      const timer = setTimeout(done, ms);
+      asking = done;
+    });
 
   const speakOne = (text: string) =>
     new Promise<void>((resolve) => {
@@ -167,6 +180,7 @@ export function browserVoice(o: { machineId?: string; conversationId?: string; l
       const mid = o.machineId;
       const sid = o.conversationId;
       if (!mid || !sid || closed) return null;
+      const cut = cutCount;
       const path = `${sessionPath(mid, sid)}/items`;
       let since = 0;
       try {
@@ -175,21 +189,25 @@ export function browserVoice(o: { machineId?: string; conversationId?: string; l
       } catch {
         return null;
       }
+      if (closed || cut !== cutCount) return null;
       const { sent } = queueToSession(mid, sid, { text: question });
-      if (!(await sent.catch(() => false))) return null;
+      if (!(await sent.catch(() => false)) || closed || cut !== cutCount) return null;
       const deadline = Date.now() + ANSWER_WAIT_MS;
       let last = "";
-      while (Date.now() < deadline && !closed) {
-        await wait(ANSWER_POLL_MS);
+      while (Date.now() < deadline && !closed && cut === cutCount) {
+        await waitPoll(ANSWER_POLL_MS);
+        if (closed || cut !== cutCount) return null;
         let said = "";
         try {
           said = replyText((await api<ItemsPage>(`${path}?after_seq=${since}&lazy_images=1`, { dedupe: false })).items ?? []);
         } catch {
           continue;
         }
+        if (closed || cut !== cutCount) return null;
         if (said && said === last) return said;
         last = said;
       }
+      if (closed || cut !== cutCount) return null;
       return last || null;
     },
 
@@ -198,6 +216,7 @@ export function browserVoice(o: { machineId?: string; conversationId?: string; l
       synth?.cancel();
       speaking?.();
       hearing?.();
+      asking?.();
     },
 
     close() {
@@ -206,6 +225,7 @@ export function browserVoice(o: { machineId?: string; conversationId?: string; l
       synth?.cancel();
       speaking?.();
       hearing?.();
+      asking?.();
     },
   };
 }

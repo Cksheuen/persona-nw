@@ -185,6 +185,17 @@ data class LocalCLIDefault(
     @SerialName("orchestrator") val orchestrator: OrchestratorConfig? = null,
 )
 
+/**
+ * One server-supplied thinking effort choice on an [AgentModel], in display order (weakest first).
+ * When picking this effort maps to a distinct concrete model ID, [model] names that concrete ID;
+ * null means the parent row's own [AgentModel.id] is used directly.
+ */
+@Serializable
+data class ModelEffortOption(
+    val id: String,
+    val model: String? = null,
+)
+
 /** What a launcher's agent lists in its /model menu (`GET …/launchers/{name}/models`). No [models]: it has no list. */
 @Serializable
 data class LauncherModels(
@@ -197,6 +208,8 @@ data class LauncherModels(
     @SerialName("supports_start_model") val supportsStartModel: Boolean = false,
     /** Local CLI config default and warning summary for unmanaged launchers. */
     @SerialName("local_default") val localDefault: LocalCLIDefault? = null,
+    /** Server-declared effort rule ("any", "listed", or "none"). Optional; null falls back to legacy client rules. */
+    @SerialName("effort_rule") val effortRule: String? = null,
 )
 
 @Serializable
@@ -214,6 +227,8 @@ data class AgentModel(
     /** The thinking efforts it takes, weakest first; empty: no effort setting. */
     val efforts: List<String> = emptyList(),
     @SerialName("default_effort") val defaultEffort: String? = null,
+    /** Server-supplied ordered effort options, optionally with the concrete model ID each effort runs as. */
+    @SerialName("effort_options") val effortOptions: List<ModelEffortOption>? = null,
     /** Native speed choices advertised by this model (Codex `service_tiers`); empty on older hubs. */
     @SerialName("service_tiers") val serviceTiers: List<ServiceTier> = emptyList(),
     /** An id the user typed for this launcher before (feature `typed_models`, #1644): listed after its own models. */
@@ -222,6 +237,15 @@ data class AgentModel(
     @SerialName("orchestrator") val orchestrator: OrchestratorSpec? = null,
 ) {
     val label: String get() = modelName(id, name)
+
+    /** Selectable effort IDs: server-supplied [effortOptions] verbatim when present, else [efforts]. */
+    val selectableEfforts: List<String> get() = effortOptions?.map { it.id } ?: efforts
+
+    /** Concrete model ID used when [effort] is selected on this row, falling back to [effortModels] or [id]. */
+    fun modelForEffort(effort: String): String =
+        effortOptions?.firstOrNull { it.id == effort }?.model?.takeIf(String::isNotBlank)
+            ?: effortModels?.get(effort)?.takeIf(String::isNotBlank)
+            ?: id
 }
 
 private val gptModelId = Regex("^gpt-([a-z0-9]+(?:\\.[a-z0-9]+)*(?:-[a-z0-9]+(?:\\.[a-z0-9]+)*)*)$", RegexOption.IGNORE_CASE)

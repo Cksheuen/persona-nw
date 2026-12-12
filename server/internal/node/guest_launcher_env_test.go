@@ -89,6 +89,12 @@ cat >/dev/null
 
 		sendCtx := withNewID(withGuestKind(context.Background(), []string{"meeting_lines", "meeting_earlier"}, guestMeeting), roomID)
 		gotID, err := n.assistantSend(sendCtx, "", roomDir, launcher, "Meeting started", nil, "", "")
+		if setupWrapper {
+			if err == nil || !strings.Contains(err.Error(), "probe did not answer") {
+				t.Fatalf("unobservable wrapper must refuse the start: %v", err)
+			}
+			return
+		}
 		if err != nil {
 			t.Fatalf("meeting room start with launcher %q failed: %v", launcher, err)
 		}
@@ -107,13 +113,16 @@ cat >/dev/null
 		for _, want := range []string{
 			"KEY=" + gwSecret,
 			"BASE=" + gwBaseURL,
-			"[--tools] []",
+			"[--tools] [WebSearch]",
 			"[--strict-mcp-config]",
 			"[--session-id] [" + roomID + "]",
 		} {
 			if !strings.Contains(captured, want) {
 				t.Fatalf("started meeting room missing %q:\n%s", want, captured)
 			}
+		}
+		if strings.Contains(captured, "WebFetch") {
+			t.Fatalf("started meeting room exposed WebFetch without web_read=true:\n%s", captured)
 		}
 
 		n.mu.Lock()

@@ -2,9 +2,11 @@
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import subprocess
 import sys
+from xml.parsers.expat import ExpatError
 
 
 CODESIGN = "/usr/bin/codesign"
@@ -14,6 +16,8 @@ IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,127}$")
 DESIGNATED_RE = re.compile(r"^(?:# )?designated => (.+)$", re.M)
 ANCHOR_OR_CERT_RE = re.compile(r"\b(?:anchor|certificate)\b")
 CDHASH_RE = re.compile(r"\bcdhash\b")
+# What codesign -d says when there is no signature to keep: an unsigned file, or a directory it cannot read as a bundle.
+NOTHING_INSTALLED = ("not signed at all", "bundle format unrecognized")
 
 
 def signing_keychain():
@@ -59,14 +63,29 @@ def validate_identifier(identifier):
     return identifier.strip()
 
 
+def incomplete_bundle(path):
+    """A directory without the Info.plist and main executable a bundle's signature is read from, such as a leftover
+    Contents/Helpers from an interrupted install."""
+    if not path.is_dir():
+        return False
+    try:
+        info = plistlib.loads((path / "Contents/Info.plist").read_bytes())
+    except (OSError, ValueError, ExpatError):  # missing or not a property list: codesign cannot read it either
+        return True
+    executable = info.get("CFBundleExecutable") if isinstance(info, dict) else None
+    return not isinstance(executable, str) or not (path / "Contents/MacOS" / executable).is_file()
+
+
 def installed_signature(path):
-    if not path or not path.exists():
+    """The installed program's identifier and certificate requirement; ("", "") when there is nothing to keep: no
+    program, an incomplete bundle, or no certificate signature."""
+    if not path or not path.exists() or incomplete_bundle(path):
         return "", ""
     display = subprocess.run([CODESIGN, "-d", "-r-", "--verbose=2", str(path)],
                              capture_output=True, text=True, timeout=30)
     info = display.stderr + "\n" + display.stdout
     if display.returncode:
-        if "not signed at all" in info:
+        if any(reason in info for reason in NOTHING_INSTALLED):
             return "", ""
         display.check_returncode()
     prior = parse_designated(info)

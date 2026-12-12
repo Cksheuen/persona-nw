@@ -817,6 +817,8 @@ func (n *Node) fillResume(id string, asked resumed) resumed {
 	if out.launcher == r.launcher {
 		out.execution.ConfigDir = r.execution.ConfigDir
 	}
+	// Plain claude the start did not ask for is resumeLauncher's guess; the sign-in gate says so if it refuses.
+	out.execution.launcherGuessed = asked.launcher == "" && r.execution.launcherGuessed
 	out.cwd = cmp.Or(asked.cwd, r.cwd)
 	out.mode = cmp.Or(asked.mode, r.mode)
 	out.effort = cmp.Or(asked.effort, r.effort)
@@ -937,6 +939,21 @@ var codexResumeWait = 60 * time.Second
 // directory) in a new tab and waits until the engine shows that Codex in it. In a pane it was given (adoptedPane: a
 // switch between engines, engine_switch.go) it runs there once its shell is at rest.
 func (n *Node) resumeCodex(ctx context.Context, launch host.Launcher, id string, st sessionState, argv []string, prompt, ws, tabName string) error {
+	var reportToken string
+	keepReports := false
+	if n.localReadonlyReports(st.Launcher, argv, st.AppMode) {
+		var err error
+		reportToken, err = n.issueReadonlyReports()
+		if err != nil {
+			return err
+		}
+		argv = append(argv, readonlyReportArgs(n.bin)...)
+		defer func() {
+			if !keepReports {
+				n.revokeReadonlyReports(reportToken)
+			}
+		}()
+	}
 	if codexOnRemote(argv) {
 		argv = append(argv, "-C", st.Cwd)
 	}
@@ -954,7 +971,7 @@ func (n *Node) resumeCodex(ctx context.Context, launch host.Launcher, id string,
 	// In an Orca terminal the resumed Codex keeps that terminal's hooks, as a new start there does (codex_start.go).
 	owner, _ := launch.(interface{ Kind() string })
 	isolateHooks := owner != nil && owner.Kind() == host.Orca
-	b, _ := json.Marshal(codexStartFile{Source: sourceSession(st.ModelSource, id), SourceHosts: sourceHostsFor(st.ModelSource), Argv: argv, Prompt: prompt, Agent: herdrAgentFor(launch, "codex"), IsolateHooks: isolateHooks, Dir: st.Cwd})
+	b, _ := json.Marshal(codexStartFile{Source: sourceSession(st.ModelSource, id), SourceHosts: sourceHostsFor(st.ModelSource), Argv: argv, Prompt: prompt, Agent: herdrAgentFor(launch, "codex"), IsolateHooks: isolateHooks, Dir: st.Cwd, ReadonlyReportToken: reportToken})
 	if err := os.WriteFile(file, b, 0o600); err != nil {
 		return err
 	}
@@ -984,6 +1001,7 @@ func (n *Node) resumeCodex(ctx context.Context, launch host.Launcher, id string,
 	}
 	defer typed.done()
 	n.bindPane(pane, id) // the pane runs this thread (kept in its state): no guessing another rollout for it
+	n.bindReadonlyReports(reportToken, pane, id)
 	if src, ok := n.codexSource(id); ok && src.home != "" && n.codices != nil {
 		n.codices.mu.Lock()
 		if n.codices.byPane == nil {
@@ -1000,6 +1018,7 @@ func (n *Node) resumeCodex(ctx context.Context, launch host.Launcher, id string,
 				// Codex may come up behind its own update offer, whose default is Update now: the next Enter (a
 				// message, a /compact) would install it and quit Codex (#11316). Skipped as a new start skips it.
 				n.settleCodexStartup(wait, pane)
+				keepReports = true
 				return nil
 			}
 		}

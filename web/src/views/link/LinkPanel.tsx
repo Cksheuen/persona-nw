@@ -14,8 +14,10 @@ import { ago } from "../../lib/format";
 import { DOC_LABEL, docKind, linkRoute, newContext, type ContextRef } from "../../lib/links";
 import { itemHeaders, LinkManager, useLinkManager } from "../../lib/manager-choice";
 import { useDocCommentsOn, useLarkOn } from "../../lib/store";
-import { Button, copyText, cx, Dialog, EASE, IconButton, Menu, useMenu } from "../../ui/atoms";
+import { usePublicUIPlacements } from "../../lib/ui-placements-client";
+import { Button, copyText, cx, Dialog, EASE, IconButton, Menu, useMenu, type MenuItem } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
+import { NARROW, useMedia } from "../../ui/media-query";
 import { PanelHeader } from "../../ui/PanelHeader";
 import { scrollBehavior } from "../../ui/stream/motion";
 import { DocCommentsView, useDocComments } from "./DocComments";
@@ -23,6 +25,12 @@ import { DocMarkdown, DocTree } from "./DocContent";
 import { docOutline, hubReader, loadDoc, mediaURL, prepareMarkdown, privateDocAttrs, readInfo, readSummary, type DocContent, type DocInfo, type OutlineItem } from "./feishu-doc";
 import { giveContext, giveEdit, handoffLabel } from "./handoff";
 import { QuoteIcon } from "./QuoteIcon";
+import {
+  projectWebPreviewToolbar,
+  WEB_PREVIEW_COPY_LINK,
+  WEB_PREVIEW_OPEN_TAB,
+  type ProjectedWebPreviewToolbar,
+} from "./web-preview-toolbar-placements";
 import { t } from "../../i18n";
 import { tRich } from "../../i18n/rich";
 
@@ -46,30 +54,93 @@ function openTab(url: string) {
   window.open(url, "_blank", "noopener,noreferrer");
 }
 
-/** ⋯ in the header: copy the link, read again. */
-function MoreMenu({ url, onReload }: { url: string; onReload?: () => void }) {
+function useWebPreviewToolbarPlacement(): ProjectedWebPreviewToolbar {
+  const publicPlacements = usePublicUIPlacements();
+  const narrow = useMedia(NARROW);
+  return useMemo(
+    () => projectWebPreviewToolbar(publicPlacements, narrow ? "compact" : "regular"),
+    [publicPlacements, narrow],
+  );
+}
+
+/** ⋯ in the header: projected overflow entries (`copy-link`, `open-tab`) plus optional reload. */
+function MoreMenu({ url, placement, onReload, canOpenTab = true }: {
+  url: string;
+  placement: ProjectedWebPreviewToolbar;
+  onReload?: () => void;
+  canOpenTab?: boolean;
+}) {
   const menu = useMenu();
+  const items: MenuItem[] = [];
+  for (const id of placement.more) {
+    if (id === WEB_PREVIEW_COPY_LINK) {
+      items.push(
+        // ui-placement-ok: overflow row for projected web-preview copy-link action
+        { key: "copy", label: t("link-linkpanel.copy_link"), icon: "link", onSelect: () => void copyText(url) },
+      );
+    } else if (id === WEB_PREVIEW_OPEN_TAB && canOpenTab) {
+      items.push(
+        // ui-placement-ok: overflow row for projected web-preview open-tab action
+        { key: "open-tab", label: t("link-linkpanel.open_tab"), icon: "external", onSelect: () => openTab(url) },
+      );
+    }
+  }
+  if (onReload) {
+    items.push(
+      // ui-placement-ok: reader-local reload action (pending Lark reader placement)
+      { key: "reload", label: t("link-linkpanel.reload"), icon: "retry" as const, onSelect: onReload },
+    );
+  }
+  if (items.length === 0) return null;
   return (
     <>
+      {/* ui-placement-ok: overflow menu trigger for projected link-preview toolbar actions */}
       <IconButton icon="more" label={t("link-linkpanel.more")} onClick={menu.open} active={Boolean(menu.anchor)} />
       {menu.anchor && (
+        /* ui-placement-ok: overflow menu for projected link-preview toolbar actions */
         <Menu
           anchor={menu.anchor}
           onClose={menu.close}
           align="right"
           width={180}
-          items={[
-            { key: "copy", label: t("link-linkpanel.copy_link"), icon: "link", onSelect: () => void copyText(url) },
-            ...(onReload ? [{ key: "reload", label: t("link-linkpanel.reload"), icon: "retry" as const, onSelect: onReload }] : []),
-          ]}
+          items={items}
         />
       )}
     </>
   );
 }
 
+function PinnedLinkActions({ url, placement, includeOpenTab = true }: {
+  url: string;
+  placement: ProjectedWebPreviewToolbar;
+  includeOpenTab?: boolean;
+}) {
+  return (
+    <>
+      {placement.pinned.map((id) => {
+        if (id === WEB_PREVIEW_OPEN_TAB) {
+          if (!includeOpenTab) return null;
+          return (
+            <span key={id} data-ui-placement={id} className="inline-flex">
+              {/* ui-placement-ok: projected web-preview open-tab action */}
+              <IconButton icon="external" label={t("link-linkpanel.open_tab")} onClick={() => openTab(url)} />
+            </span>
+          );
+        }
+        return (
+          <span key={id} data-ui-placement={id} className="inline-flex">
+            {/* ui-placement-ok: projected web-preview copy-link action */}
+            <IconButton icon="link" label={t("link-linkpanel.copy_link")} onClick={() => void copyText(url)} />
+          </span>
+        );
+      })}
+    </>
+  );
+}
+
 function ContextButton({ onClick, label = t("link-linkpanel.context_whole") }: { onClick: () => void; label?: string }) {
   return (
+    /* ui-placement-ok: hands the opened reader document to the active conversation as context */
     <button
       type="button"
       aria-label={label}
@@ -86,6 +157,7 @@ function ContextButton({ onClick, label = t("link-linkpanel.context_whole") }: {
 function CommentsButton({ count, active, onClick }: { count: number; active: boolean; onClick: () => void }) {
   const label = count ? t("link-linkpanel.comments_open", { count }) : t("link-linkpanel.comments");
   return (
+    /* ui-placement-ok: opens Feishu document comments (pending Lark reader placement) */
     <button
       type="button"
       aria-label={label}
@@ -186,6 +258,7 @@ function DocPanel({ url, title, onClose }: { url: string; title?: string; onClos
     el?.scrollIntoView({ block: "start", behavior: scrollBehavior() });
   }, []);
   const hasComments = comments.threads !== null || writes;
+  const toolbarPlacement = useWebPreviewToolbarPlacement();
 
   return (
     <>
@@ -197,12 +270,16 @@ function DocPanel({ url, title, onClose }: { url: string; title?: string; onClos
         actions={
           <>
             {/* the agent reads the document itself: the whole of it can go along even before (or without) it reading here */}
-            {outline.length > 0 && <IconButton icon="list" label={t("link-linkpanel.outline")} active={showOutline} onClick={() => setShowOutline(true)} />}
+            {outline.length > 0 && (
+              /* ui-placement-ok: opens Feishu document outline dialog (pending Lark reader placement) */
+              <IconButton icon="list" label={t("link-linkpanel.outline")} active={showOutline} onClick={() => setShowOutline(true)} />
+            )}
             {content && content.kind !== "unsupported" && hasComments && <CommentsButton count={openCount} active={showComments} onClick={() => (showComments ? setShowComments(false) : openComments())} />}
             {content?.kind !== "unsupported" && <ContextButton onClick={() => pick("", "context")} />}
-            <IconButton icon="external" label={t("link-linkpanel.open_tab")} onClick={() => openTab(url)} />
+            <PinnedLinkActions url={url} placement={toolbarPlacement} />
             <MoreMenu
               url={url}
+              placement={toolbarPlacement}
               onReload={() => {
                 setRound((n) => n + 1);
                 comments.reload();
@@ -236,6 +313,7 @@ function DocPanel({ url, title, onClose }: { url: string; title?: string; onClos
       <Dialog open={showOutline} onClose={() => setShowOutline(false)} title={t("link-linkpanel.outline")} width={380}>
         <nav aria-label={t("link-linkpanel.outline")} className="-mx-2 max-h-[min(60vh,480px)] overflow-y-auto">
           {outline.map((o) => (
+            /* ui-placement-ok: jumps to a heading inside the local outline dialog */
             <button
               key={o.index}
               type="button"
@@ -272,6 +350,7 @@ function SummaryCard({ text }: { text: string }) {
         <Icon name="sparkles" size={13} className="shrink-0 text-accent-ink" />
         <span className="flex-1 text-[12.5px] font-semibold text-ink">{t("link-linkpanel.ai_summary")}</span>
         {long && (
+          /* ui-placement-ok: expands or collapses the cached AI summary card */
           <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="rounded px-1.5 py-0.5 text-[12px] whitespace-nowrap text-accent-ink hover:bg-accent-tint">
             {open ? t("link-linkpanel.collapse") : t("link-linkpanel.expand")}
           </button>
@@ -333,10 +412,12 @@ function DocBody({
       {!content.copy && <p className="mt-4 text-[12px] text-ink-3">{t("link-linkpanel.copy_forbidden")}</p>}
       <div className="mt-10 flex flex-wrap justify-center gap-2 border-t border-line pt-5">
         {comments && (comments.open > 0 || comments.writes) && (
+          /* ui-placement-ok: opens document comments from the reader footer */
           <Button icon="chat" onClick={comments.onOpen}>
             {comments.open > 0 ? t("link-linkpanel.comment_count", { count: comments.open }) : t("link-linkpanel.write_comment")}
           </Button>
         )}
+        {/* ui-placement-ok: opens the original document link from the reader footer */}
         <Button icon="external" onClick={() => openTab(url)}>
           {t("link-linkpanel.open_tab")}
         </Button>
@@ -375,6 +456,7 @@ function Unsupported({ content, url }: { content: Extract<DocContent, { kind: "u
             <Icon name="arrowDown" size={14} stroke={2.1} /> {t("link-linkpanel.download")}
           </a>
         )}
+        {/* ui-placement-ok: fallback open-in-tab action for unsupported document types */}
         <Button tone={fileHref ? "secondary" : "primary"} icon="external" onClick={() => openTab(url)}>
           {t("link-linkpanel.open_tab")}
         </Button>
@@ -394,9 +476,11 @@ function Failed({ message, onRetry, url }: { message: string; onRetry: () => voi
         <div className="mt-1 max-w-[340px] text-[12.5px] text-ink-2">{message}</div>
       </div>
       <div className="mt-1 flex flex-wrap justify-center gap-2">
+        {/* ui-placement-ok: retries failed link reader load */}
         <Button icon="retry" onClick={onRetry}>
           {t("link-linkpanel.retry")}
         </Button>
+        {/* ui-placement-ok: fallback open-in-tab action when reader fails */}
         <Button tone="primary" icon="external" onClick={() => openTab(url)}>
           {t("link-linkpanel.open_tab")}
         </Button>
@@ -470,6 +554,7 @@ function MomentsPanel({ id, url, onClose }: { id: string; url: string; onClose: 
   }, [id, manager, round]);
 
   const name = post?.userName ? t("link-linkpanel.moments_by", { name: post.userName }) : t("link-linkpanel.moments");
+  const toolbarPlacement = useWebPreviewToolbarPlacement();
   const pick = (text: string, k: ContextRef["kind"]) => {
     const ref = newContext(k, name, url, text);
     if (k === "edit") setEditing(ref);
@@ -486,8 +571,8 @@ function MomentsPanel({ id, url, onClose }: { id: string; url: string; onClose: 
         actions={
           <>
             {post && <ContextButton label={t("link-linkpanel.post_as_context")} onClick={() => pick(post.content?.text ?? "", "context")} />}
-            <IconButton icon="external" label={t("link-linkpanel.open_tab")} onClick={() => openTab(url)} />
-            <MoreMenu url={url} onReload={() => setRound((n) => n + 1)} />
+            <PinnedLinkActions url={url} placement={toolbarPlacement} />
+            <MoreMenu url={url} placement={toolbarPlacement} onReload={() => setRound((n) => n + 1)} />
           </>
         }
       />
@@ -546,9 +631,23 @@ function MomentsPanel({ id, url, onClose }: { id: string; url: string; onClose: 
 
 function WebPanel({ url, title, onClose }: { url: string; title?: string; onClose: () => void }) {
   const web = linkRoute(url, false, "").kind === "web";
+  const toolbarPlacement = useWebPreviewToolbarPlacement();
+  const copyVis = toolbarPlacement.visibility[WEB_PREVIEW_COPY_LINK];
+  const openTabVis = toolbarPlacement.visibility[WEB_PREVIEW_OPEN_TAB];
   return (
     <>
-      <PanelHeader icon="web" title={title || host(url)} subtitle={host(url)} onClose={onClose} actions={<MoreMenu url={url} />} />
+      <PanelHeader
+        icon="web"
+        title={title || host(url)}
+        subtitle={host(url)}
+        onClose={onClose}
+        actions={
+          <>
+            <PinnedLinkActions url={url} placement={toolbarPlacement} includeOpenTab={false} />
+            <MoreMenu url={url} placement={toolbarPlacement} canOpenTab={web} />
+          </>
+        }
+      />
       <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 pb-[10vh] text-center">
         <span className="flex size-12 items-center justify-center rounded-[12px] bg-field text-ink-2">
           <Icon name="web" size={22} />
@@ -558,16 +657,26 @@ function WebPanel({ url, title, onClose }: { url: string; title?: string; onClos
           <div className="mt-1 text-[12.5px] text-ink-2">{web ? t("link-linkpanel.web_detail") : t("link-linkpanel.other_detail")}</div>
           <div className="mt-2 text-[12px] break-all text-ink-3">{url}</div>
         </div>
-        <div className="mt-1 flex flex-wrap justify-center gap-2">
-          <Button icon="link" onClick={() => void copyText(url)}>
-            {t("link-linkpanel.copy_link")}
-          </Button>
-          {web && (
-            <Button tone="primary" icon="external" onClick={() => openTab(url)}>
-              {t("link-linkpanel.open_tab")}
-            </Button>
-          )}
-        </div>
+        {(copyVis !== "hidden" || (web && openTabVis === "pinned")) && (
+          <div className="mt-1 flex flex-wrap justify-center gap-2">
+            {copyVis !== "hidden" && (
+              <span data-ui-placement={WEB_PREVIEW_COPY_LINK} className="inline-flex">
+                {/* ui-placement-ok: projected web-preview copy-link action */}
+                <Button icon="link" onClick={() => void copyText(url)}>
+                  {t("link-linkpanel.copy_link")}
+                </Button>
+              </span>
+            )}
+            {web && openTabVis === "pinned" && (
+              <span data-ui-placement={WEB_PREVIEW_OPEN_TAB} className="inline-flex">
+                {/* ui-placement-ok: projected web-preview open-tab action */}
+                <Button tone="primary" icon="external" onClick={() => openTab(url)}>
+                  {t("link-linkpanel.open_tab")}
+                </Button>
+              </span>
+            )}
+          </div>
+        )}
       </div>
     </>
   );
@@ -690,6 +799,7 @@ function Pickable({ enabled, onPick, onComment, snapshot, children }: { enabled:
 
 function PickButton({ onClick, label, title, children }: { onClick: () => void; label: string; title: string; children: React.ReactNode }) {
   return (
+    /* ui-placement-ok: selection-bar handoff action inside the document reader */
     <button
       type="button"
       title={title}
@@ -719,9 +829,11 @@ function EditDialog({ editing, onClose }: { editing: ContextRef | null; onClose:
       footer={
         <>
           <span className="mr-auto truncate text-[11.5px] text-ink-3">{t("link-linkpanel.send_to", { target: handoffLabel() })}</span>
+          {/* ui-placement-ok: cancels the AI-edit prompt dialog */}
           <Button tone="quiet" onClick={onClose}>
             {t("common.cancel")}
           </Button>
+          {/* ui-placement-ok: sends the AI-edit prompt from the dialog */}
           <Button tone="primary" icon="send" onClick={send}>
             {t("link-linkpanel.send")}
           </Button>

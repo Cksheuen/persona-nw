@@ -250,7 +250,7 @@ func TestARoundSendsTheModelItsAnswerSchema(t *testing.T) {
 	host := &ownerwordstest.TriageHost{FakeBase: platformtest.NewBase(t), Database: st, Model: client}
 	host.SetHello(assistantwire.Hello{Locale: string(i18n.En)})
 	host.SetTriageSetting("true")
-	w := &world{st: st, host: host, t: triage.New(host)}
+	w := &world{st: st, host: host, t: triage.New(host, host)}
 	w.st.Tasks = []db.TriageTask{{ID: "todo_login", Title: "Fix the login page", UpdatedAt: time.Now()}}
 	w.run(t)
 	a := w.put(2*time.Minute, "chat-1", "Is the login page fixed yet?", chat)

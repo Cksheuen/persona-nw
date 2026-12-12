@@ -326,7 +326,7 @@ func TestAgyDesktopBridgeEnableAutoCompanionsSwitch(t *testing.T) {
 		}
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		host := testRuntimeHost(t, "test", filepath.Join(t.TempDir(), "runtime.sock"))
+		host := testRuntimeHost(t, "test", filepath.Join(shortTempDir(t), "runtime.sock")) // a unix socket path stays short
 		if enable {
 			host.EnableAutoCompanions()
 		}

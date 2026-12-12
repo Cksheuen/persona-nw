@@ -1,3 +1,7 @@
+import { secondaryAction, secondaryActionKey, secondaryActions, secondaryPlacementLayout } from '../core/SecondaryPlacements';
+import type { SecondaryAction } from '../core/SecondaryPlacements';
+import type { NativePlacementActions, UIPlacementFormFactor } from '../core/UIPlacementProjection';
+import { SecondaryMore } from './SecondaryPlacementActions';
 import { IconActions } from '../design/IconActions';
 import { Symbols } from '../design/Symbols';
 import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
@@ -321,6 +325,8 @@ class BoundInboxSection {
 @ComponentV2
 export struct InboxWorkspacePage {
   @Require @Param model: ClientModel;
+  @Param placementFormFactor: UIPlacementFormFactor = 'compact';
+  @Local private revealedListControls: string[] = [];
   @Param row: ResourceRow | undefined = undefined;
   @Param list: boolean = true;
   @Param phoneList: boolean = false;
@@ -956,6 +962,65 @@ export struct InboxWorkspacePage {
     finally { this.mediaBusy = false; }
   }
 
+  @Computed get inboxListPlacement(): NativePlacementActions {
+    return secondaryPlacementLayout(this.model.publicPlacementRead, this.placementFormFactor, 'inboxList');
+  }
+
+  @Computed get inboxDetailPlacement(): NativePlacementActions {
+    return secondaryPlacementLayout(this.model.publicPlacementRead, this.placementFormFactor, 'inboxDetail');
+  }
+
+  @Monitor('inboxListPlacement')
+  inboxListPlacementChanged(): void {
+    if (this.list && this.inboxListPlacement.visibility.get('core/inbox.search') === 'hidden' && this.workspace.search) {
+      this.setInboxSearchFocused(false);
+      this.workspace.setSearch('');
+    }
+  }
+
+  private inboxListControlShown(id: string): boolean {
+    const position = this.inboxListPlacement.visibility.get(id);
+    return position === 'pinned' || position === 'more' && this.revealedListControls.includes(id);
+  }
+
+  private foldersAvailable(): boolean {
+    return this.workspace.foldersSupported || this.workspace.knownFolderPaths().length > 0;
+  }
+
+  @Computed get moreInboxListControls(): SecondaryAction[] {
+    const items: SecondaryAction[] = [];
+    if (this.activeTab === 'inbox') {
+      items.push(secondaryAction('core/inbox.history', tr('inbox_tab_history')));
+      items.push(secondaryAction('core/inbox.filters', tr('agent_filter_button'), true, '',
+        this.inboxListControlShown('core/inbox.filters')));
+      items.push(secondaryAction('core/inbox.search', tr('search'), true, '', this.inboxListControlShown('core/inbox.search')));
+      if (this.foldersAvailable()) items.push(secondaryAction('core/inbox.folders', tr('inbox_folder_settings_title'),
+        true, '', this.inboxListControlShown('core/inbox.folders')));
+      items.push(secondaryAction('core/inbox.source-scopes', tr('source'), true, '',
+        this.inboxListControlShown('core/inbox.source-scopes')));
+      items.push(secondaryAction('core/inbox.selection-actions', tr(this.workspace.selecting ? 'done' : 'batch_select_toggle')));
+    }
+    return secondaryActions(this.inboxListPlacement, 'more', items);
+  }
+
+  private toggleSelection(): void {
+    Haptics.selection();
+    this.workspace.toggleSelecting();
+    if (!this.workspace.selecting) this.batchAnchorId = '';
+  }
+
+  private runInboxListControl(item: SecondaryAction): void {
+    if (!this.moreInboxListControls.some((current: SecondaryAction) => current.id === item.id)) return;
+    if (item.id === 'core/inbox.history') this.selectWorkspaceTab('history');
+    else if (item.id === 'core/inbox.selection-actions') this.toggleSelection();
+    else {
+      const wasRevealed = this.revealedListControls.includes(item.id);
+      this.revealedListControls = wasRevealed ? this.revealedListControls.filter((id: string) => id !== item.id) :
+        this.revealedListControls.concat([item.id]);
+      if (wasRevealed && item.id === 'core/inbox.search') this.workspace.setSearch('');
+    }
+  }
+
   @Builder inboxSearch(weighted: boolean) {
     Search({ value: this.workspace.search, placeholder: tr('phone_inbox_search') })
       .textFont({ size: Tokens.cappedFontVp('bodyUi', this.environment.fontScale, this.listCompact()) })
@@ -976,24 +1041,25 @@ export struct InboxWorkspacePage {
   }
   @Builder inboxFilters() {
     Menu() {
-      MenuItemGroup({ header: tr('source') }) {
+      if (this.inboxListPlacement.visibility.get('core/inbox.source-scopes') !== 'hidden') MenuItemGroup({ header: tr('source') }) {
         ForEach(this.workspace.sourceOptions, (value: string) => {
           MenuItem({ content: this.sourceLabel(value) }).selected(this.workspace.sourceFilter === value).selectIcon(true)
             .onClick(() => this.applySourceFilter(value))
-        }, (value: string) => value)
+        }, (value: string) => value + ':' + this.sourceLabel(value) + ':' + String(this.workspace.sourceFilter === value))
       }
-      MenuItemGroup({ header: tr('account') }) {
+      if (this.inboxListPlacement.visibility.get('core/inbox.source-scopes') !== 'hidden') MenuItemGroup({ header: tr('account') }) {
         ForEach(this.workspace.accountOptions, (value: string) => {
           MenuItem({ content: value === 'all' ? tr('all') : this.workspace.accountName(value) }).selected(this.workspace.accountFilter === value).selectIcon(true)
             .onClick(() => this.workspace.accountFilter = value)
-        }, (value: string) => value)
+        }, (value: string) => value + ':' + (value === 'all' ? tr('all') : this.workspace.accountName(value)) +
+          ':' + String(this.workspace.accountFilter === value))
       }
-      MenuItem({ content: tr('inbox_select') })
+      if (this.inboxListPlacement.visibility.get('core/inbox.selection-actions') !== 'hidden') MenuItem({ content: tr('inbox_select') })
         .selected(this.workspace.selecting)
         .selectIcon(true)
         .onClick(() => { Haptics.tap(); this.workspace.toggleSelecting(); })
         .id('inbox.menu.select')
-      MenuItem({ content: tr('inbox_bulk_clear_tier') })
+      if (this.inboxListPlacement.visibility.get('core/inbox.selection-actions') !== 'hidden') MenuItem({ content: tr('inbox_bulk_clear_tier') })
         .enabled(this.canClearTierInView() && !this.workspace.actionBusy)
         .onClick(() => { void this.clearTierInView(); })
         .id('inbox.menu.clear_tier')
@@ -1003,7 +1069,7 @@ export struct InboxWorkspacePage {
       MenuItem({ content: tr('inbox_mutes_title') })
         .onClick(() => { Haptics.tap(); this.rulesInitialTab = 'mutes'; this.rulesSeedItem = null; this.rulesOpen = true; })
         .id('inbox.menu.mutes')
-      MenuItem({ content: tr('inbox_folder_settings_title') })
+      if (this.inboxListPlacement.visibility.get('core/inbox.folders') !== 'hidden') MenuItem({ content: tr('inbox_folder_settings_title') })
         .onClick(() => { this.openFolderSettings(); })
         .id('inbox.menu.folder_settings')
       if (!this.toolbarActions) {
@@ -1374,7 +1440,7 @@ export struct InboxWorkspacePage {
         MenuItem({ content: tr('inbox_ai_draft_reply') })
           .onClick(() => { this.openDraftReplyFor(row); })
           .id('inbox.ctx.draft')
-        MenuItem({ content: tr('inbox_add_to_todos') })
+        if (this.inboxDetailPlacement.visibility.get('core/inbox.create-todo') !== 'hidden') MenuItem({ content: tr('inbox_add_to_todos') })
           .onClick(() => { this.openTodoDueFor([this.workspace.itemTargetFor(row)]); })
           .id('inbox.ctx.todo')
         MenuItem({ content: tr('inbox_same_matter') })
@@ -1392,7 +1458,7 @@ export struct InboxWorkspacePage {
         MenuItem({ content: tr(this.workspace.isHandled(row) ? 'inbox_bulk_reopen' : 'inbox_bulk_done') })
           .onClick(() => { void this.runDoneBatchForRow(row); })
           .id('inbox.ctx.done')
-        MenuItem({ content: tr('batch_select_row') })
+        if (this.inboxListPlacement.visibility.get('core/inbox.selection-actions') !== 'hidden') MenuItem({ content: tr('batch_select_row') })
           .onClick(() => {
             Haptics.tap();
             if (!this.workspace.selecting) this.workspace.toggleSelecting();
@@ -1510,7 +1576,8 @@ export struct InboxWorkspacePage {
             .constraintSize({minWidth:PhoneStyle.sidebarMetric(44,this.environment.fontScale)}).padding(0).backgroundColor(Color.Transparent)
             .accessibilityText([tr(inboxTierLabel(choice.key)),choice.count ? String(choice.count) : ''].filter((v:string) => !!v).join(' · '))
             .accessibilitySelected(this.workspace.statusFilter === choice.key).onClick(() => this.pickChoice(choice.key)).id('inbox.choice.'+choice.key)
-        },(choice:InboxQuickFilter) => choice.key + '/' + String(choice.count))
+        },(choice:InboxQuickFilter) => choice.key + '/' + String(choice.count) + '/' +
+          String(this.workspace.statusFilter === choice.key) + '/' + tr(inboxTierLabel(choice.key)))
       }.padding({left:4,right:0})
         .onAreaChange((_old: Area, area: Area) => {
           const w = Number(area.width);
@@ -1729,9 +1796,21 @@ export struct InboxWorkspacePage {
       .responseRegion(this.isSectionTappable(section) ? ButtonStyles.barTouchRegion(36) : {x:0,y:0,width:'100%',height:'100%'})
       .accessibilityGroup(true).onClick(() => this.toggleSection(section)).id('inbox.section.'+section.key)
   }
+  private pinnedInboxFilters(): SecondaryAction[] {
+    const items: SecondaryAction[] = [];
+    if (this.inboxListControlShown('core/inbox.source-scopes')) items.push(secondaryAction('core/inbox.source-scopes', tr('source')));
+    if (this.foldersAvailable() && this.inboxListControlShown('core/inbox.folders')) {
+      items.push(secondaryAction('core/inbox.folders', tr('inbox_folder_settings_title')));
+    }
+    // A revealed filter uses the same native bar it occupies when pinned.
+    const ordered = secondaryActions(this.inboxListPlacement, 'pinned', items);
+    return ordered.concat(secondaryActions(this.inboxListPlacement, 'more', items));
+  }
+
   @Builder inboxViewSwitch() {
     Row() {
-      ForEach(['inbox', 'history'] as InboxWorkspaceTab[], (tab: InboxWorkspaceTab) => {
+      ForEach(this.inboxListPlacement.visibility.get('core/inbox.history') === 'pinned' ?
+        ['inbox', 'history'] as InboxWorkspaceTab[] : ['inbox'] as InboxWorkspaceTab[], (tab: InboxWorkspaceTab) => {
         Button({ type: ButtonType.Capsule }) {
           Text(tr(tab === 'inbox' ? 'inbox_tab_inbox' : 'inbox_tab_history'))
             .fontSize(Tokens.typeSize('caption', this.listCompact()))
@@ -1752,7 +1831,8 @@ export struct InboxWorkspacePage {
         .accessibilitySelected(this.activeTab === tab)
         .onClick(() => { this.selectWorkspaceTab(tab); })
         .id('inbox.tab.' + tab)
-      }, (tab: InboxWorkspaceTab) => tab)
+      }, (tab: InboxWorkspaceTab) => tab + ':' + String(this.activeTab === tab) + ':' +
+        tr(tab === 'inbox' ? 'inbox_tab_inbox' : 'inbox_tab_history'))
     }
     .constraintSize({ minHeight: 31 })
     .padding(2)
@@ -1765,17 +1845,21 @@ export struct InboxWorkspacePage {
   @Builder inboxList() {
     Stack({ alignContent: Alignment.Bottom }) {
     Column({ space: Tokens.gap }) {
-      Row({ space: Tokens.spaceS }) {
-        this.inboxViewSwitch()
+      if (this.activeTab === 'history' || this.inboxListPlacement.visibility.get('core/inbox.history') === 'pinned' ||
+        this.moreInboxListControls.length > 0) {
+        Row({ space: Tokens.spaceS }) {
+          if (this.activeTab === 'history' || this.inboxListPlacement.visibility.get('core/inbox.history') === 'pinned') this.inboxViewSwitch()
+          SecondaryMore({ items: this.moreInboxListControls, run: (item: SecondaryAction) => this.runInboxListControl(item) })
+        }
+        .width('100%')
+        .padding({ left: this.inboxSidePadding(), right: this.inboxSidePadding(), top: Tokens.spaceSm, bottom: 0 })
+        .justifyContent(FlexAlign.Start)
       }
-      .width('100%')
-      .padding({ left: this.inboxSidePadding(), right: this.inboxSidePadding(), top: Tokens.spaceSm, bottom: 0 })
-      .justifyContent(FlexAlign.Start)
 
       if (shouldShowInboxSearchAndActions(this.activeTab)) {
       Row({ space: Tokens.spaceXs }) {
-        Column() { this.choiceBar() }.layoutWeight(1)
-        Button({ type: ButtonType.Capsule }) {
+        Column() { if (this.inboxListControlShown('core/inbox.filters')) this.choiceBar() }.layoutWeight(1)
+        if (this.inboxListPlacement.visibility.get('core/inbox.selection-actions') === 'pinned') Button({ type: ButtonType.Capsule }) {
           Text(tr(this.workspace.selecting ? 'done' : 'batch_select_toggle'))
             .fontSize(Tokens.typeSize('caption', this.listCompact()))
             .minFontScale(Tokens.typeMinScale('caption'))
@@ -1788,19 +1872,15 @@ export struct InboxWorkspacePage {
         .padding({ left: Tokens.spaceM, right: Tokens.spaceM })
         .backgroundColor(this.workspace.selecting ? Colors.action : Colors.control)
         .accessibilityText(tr('batch_select_toggle'))
-        .onClick(() => {
-          Haptics.selection();
-          this.workspace.toggleSelecting();
-          if (!this.workspace.selecting) this.batchAnchorId = '';
-        })
+        .onClick(() => this.toggleSelection())
         .id('inbox.toolbar.select')
-        if (!['done','working'].includes(this.workspace.statusFilter)) this.groupingButton()
-        if (!this.toolbarActions) this.inboxActions()
+        if (this.inboxListControlShown('core/inbox.filters') && !['done','working'].includes(this.workspace.statusFilter)) this.groupingButton()
+        if (this.inboxListControlShown('core/inbox.filters') && !this.toolbarActions) this.inboxActions()
       }.width('100%').padding({left:this.inboxSidePadding(),right:this.inboxSidePadding(),top:8}).alignItems(VerticalAlign.Center)
-      Column() { this.sourceBar() }.width('100%').margin({top:5})
-      if (this.workspace.foldersSupported || this.workspace.knownFolderPaths().length > 0) {
-        this.folderTreeBar()
-      }
+      ForEach(this.pinnedInboxFilters(), (item: SecondaryAction) => {
+        if (item.id === 'core/inbox.folders') this.folderTreeBar()
+        else Column() { this.sourceBar() }.width('100%').margin({top:5})
+      }, (item: SecondaryAction) => secondaryActionKey(item))
       if (this.workspace.triageStatus) {
         InboxTriageBannerCard({
           triage: this.workspace.triageStatus,
@@ -1962,11 +2042,12 @@ export struct InboxWorkspacePage {
         this.refreshing = true;
         this.refreshList().finally(() => { this.refreshing = false; });
       })
-      Row() { this.inboxSearch(true) }.width('100%').padding({left:this.inboxSidePadding(),right:this.inboxSidePadding(),top:3,bottom:8})
+      if (this.inboxListControlShown('core/inbox.search')) Row() { this.inboxSearch(true) }
+        .width('100%').padding({left:this.inboxSidePadding(),right:this.inboxSidePadding(),top:3,bottom:8})
       } else {
         AssistantNotificationsPage({
           model: this.model,
-          embedded: true,
+          embedded: true, placementFormFactor: this.placementFormFactor,
           visible: this.visible && this.activeTab === 'history',
           focusId: this.historyFocusId,
           focusSeq: this.tabRequestSeq,
@@ -2501,7 +2582,21 @@ export struct InboxWorkspacePage {
             .fontFeature(Tokens.tabularNumerals)
         }.constraintSize({ minHeight: Tokens.touch }).onClick(() => this.workspace.openThread(message))
       }
-      if (!this.workspace.isThreadReference() && this.workspace.canReplyToMessage(message)) Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('reply')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('reply', false)]) }.attributeModifier(ButtonStyles.icon).accessibilityText(tr('reply')).bindTips(tr('reply')).onClick(() => this.workspace.setThreadTarget(message.id, false))
+      if (!this.workspace.isThreadReference() && this.workspace.canReplyToMessage(message)) {
+        if (this.inboxDetailPlacement.visibility.get('core/inbox.reply-quote') === 'pinned') Button({ type: ButtonType.Circle }) {
+          SymbolGlyph(IconActions.symbol('reply')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('reply', false)])
+        }.attributeModifier(ButtonStyles.icon).accessibilityText(tr('reply')).bindTips(tr('reply'))
+          .onClick(() => this.workspace.setThreadTarget(message.id, false))
+        if (this.inboxDetailPlacement.visibility.get('core/inbox.reply-quote') === 'more') {
+          SecondaryMore({
+            items: [secondaryAction('core/inbox.reply-quote', tr('reply'), true, this.workspace.selected.key())],
+            run: (item: SecondaryAction) => {
+              if (item.identity === this.workspace.selected.key() && this.inboxDetailPlacement.visibility.get(item.id) === 'more' &&
+                this.workspace.canReplyToMessage(message)) this.workspace.setThreadTarget(message.id, false);
+            }
+          })
+        }
+      }
       if (this.workspace.canReact(message) && this.workspace.quickReactions.length) {
         Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center, alignContent: FlexAlign.Center, space: { main: LengthMetrics.vp(Tokens.fine), cross: LengthMetrics.vp(Tokens.fine) } }) {
           ForEach(this.workspace.quickReactions, (key: string) => {
@@ -2756,6 +2851,58 @@ export struct InboxWorkspacePage {
     }
   }
 
+  private inboxDetailActions(position: 'pinned' | 'more'): SecondaryAction[] {
+    if (this.workspace.isReference()) return [];
+    const identity = this.model.scope() + ':' + String(this.model.connectionGeneration()) + ':' + this.workspace.selected.key();
+    const items: SecondaryAction[] = [
+      secondaryAction('core/inbox.detail-status', tr(this.workspace.isHandled() ? 'reopen' : 'process'),
+        this.workspace.canWrite(), identity, this.workspace.isHandled()),
+      secondaryAction('core/inbox.hand-off', tr('handoff'), this.workspace.canWrite(), identity),
+    ];
+    if (this.workspace.selected.kind === 'inbox') items.push(
+      secondaryAction('core/inbox.create-todo', tr('inbox_add_to_todos'), !this.workspace.actionBusy, identity));
+    return secondaryActions(this.inboxDetailPlacement, position, items);
+  }
+
+  private leadingInboxDetailActions(): SecondaryAction[] {
+    const items = this.inboxDetailActions('pinned');
+    return items[items.length - 1]?.id === 'core/inbox.create-todo' ? items.slice(0, -1) : items;
+  }
+
+  private trailingInboxDetailActions(): SecondaryAction[] {
+    const items = this.inboxDetailActions('pinned');
+    return items[items.length - 1]?.id === 'core/inbox.create-todo' ? items.slice(-1) : [];
+  }
+
+  private runInboxDetailAction(item: SecondaryAction, position: 'pinned' | 'more'): void {
+    if (!this.visible || !this.inboxDetailActions(position).some((current: SecondaryAction) =>
+      current.enabled && secondaryActionKey(current) === secondaryActionKey(item))) return;
+    if (item.id === 'core/inbox.create-todo') this.openTodoDueFor([this.workspace.itemTargetFor(this.workspace.selected)]);
+    else if (item.id === 'core/inbox.hand-off') { Haptics.tap(); this.openHandoff(); }
+    else {
+      Haptics.tap();
+      this.workspace.processInbox().then((changed: boolean) => { if (changed) Haptics.success(); this.acknowledged(changed); });
+    }
+  }
+
+  @Builder inboxDetailButton(item: SecondaryAction) {
+    if (item.id === 'core/inbox.create-todo') {
+      Button(item.label).attributeModifier(ButtonStyles.secondary).enabled(item.enabled)
+        .onClick(() => this.runInboxDetailAction(item, 'pinned')).id('inbox.detail.todo')
+    } else if (item.id === 'core/inbox.hand-off') {
+      Button({ type: ButtonType.Circle }) {
+        SymbolGlyph(IconActions.symbol('handoff')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('handoff', true)])
+      }.attributeModifier(ButtonStyles.iconPrimary).accessibilityText(item.label).bindTips(item.label).enabled(item.enabled)
+        .onClick(() => this.runInboxDetailAction(item, 'pinned'))
+    } else {
+      Button({ type: ButtonType.Circle }) {
+        SymbolGlyph(IconActions.symbol(item.selected ? 'reopen' : 'process')).fontSize(Tokens.symbolFont)
+          .fontColor([IconActions.color(item.selected ? 'reopen' : 'process', false)])
+      }.attributeModifier(ButtonStyles.icon).accessibilityText(item.label).bindTips(item.label).enabled(item.enabled)
+        .onClick(() => this.runInboxDetailAction(item, 'pinned'))
+    }
+  }
+
   @Builder detailContent() {
     Column() {
       this.header()
@@ -2816,22 +2963,22 @@ export struct InboxWorkspacePage {
         alignContent: FlexAlign.Center,
         space: { main: LengthMetrics.vp(Tokens.gap), cross: LengthMetrics.vp(Tokens.spaceXs) }
       }) {
-        Button({ type: ButtonType.Circle }) { if (IconActions.busy(this.workspace.isHandled() ? 'reopen' : 'process')) LoadingProgress().width(Tokens.symbol).height(Tokens.symbol).color(Colors.link); else SymbolGlyph(IconActions.symbol(this.workspace.isHandled() ? 'reopen' : 'process')).fontSize(Tokens.symbolFont).fontColor([IconActions.color(this.workspace.isHandled() ? 'reopen' : 'process', false)]) }.attributeModifier(ButtonStyles.icon).accessibilityText(tr(this.workspace.isHandled() ? 'reopen' : 'process')).bindTips(tr(this.workspace.isHandled() ? 'reopen' : 'process')).enabled(this.workspace.canWrite())
-          .onClick(() => { Haptics.tap(); this.workspace.processInbox().then((changed: boolean) => { if (changed) Haptics.success(); this.acknowledged(changed); }); })
-        Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('handoff')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('handoff', true)]) }.attributeModifier(ButtonStyles.iconPrimary).accessibilityText(tr('handoff')).bindTips(tr('handoff')).enabled(this.workspace.canWrite()).onClick(() => { Haptics.tap(); this.openHandoff(); })
+        ForEach(this.leadingInboxDetailActions(), (item: SecondaryAction) => {
+          this.inboxDetailButton(item)
+        }, (item: SecondaryAction) => secondaryActionKey(item))
         if (this.workspace.selected.kind === 'inbox') {
           Button(tr('inbox_ai_draft_reply')).attributeModifier(ButtonStyles.secondary)
             .enabled(this.workspace.canWrite())
             .onClick(() => { this.openDraftReplyFor(this.workspace.selected); })
             .id('inbox.detail.draft')
-          Button(tr('inbox_add_to_todos')).attributeModifier(ButtonStyles.secondary)
-            .enabled(!this.workspace.actionBusy)
-            .onClick(() => { this.openTodoDueFor([this.workspace.itemTargetFor(this.workspace.selected)]); })
-            .id('inbox.detail.todo')
+          ForEach(this.trailingInboxDetailActions(), (item: SecondaryAction) => {
+            this.inboxDetailButton(item)
+          }, (item: SecondaryAction) => secondaryActionKey(item))
           Button(tr('inbox_rules_title')).attributeModifier(ButtonStyles.quiet)
             .onClick(() => { Haptics.tap(); this.rulesInitialTab = 'rules'; this.rulesSeedItem = this.workspace.detail; this.rulesOpen = true; })
             .id('inbox.detail.rules')
         }
+        SecondaryMore({ items: this.inboxDetailActions('more'), run: (item: SecondaryAction) => this.runInboxDetailAction(item, 'more') })
       }.width('100%').padding({ left: Tokens.page, right: Tokens.page, bottom: Tokens.footer })
       this.replyBox()
     }.width('100%').height('100%')
@@ -3034,7 +3181,8 @@ export struct InboxWorkspacePage {
             .maxFontScale(Tokens.typeMaxScale('caption'))
             .onClick(() => { Haptics.selection(); this.workspace.setFolderFilter(node.path); })
             .id('inbox.folder.filter.' + node.path)
-        }, (node: InboxFolderTreeNode) => node.path + ':' + String(node.totalOpen) + ':' + String(node.totalCount))
+        }, (node: InboxFolderTreeNode) => node.path + ':' + node.name + ':' + String(node.depth) + ':' +
+          String(node.totalOpen) + ':' + String(node.totalCount) + ':' + String(this.workspace.folderFilter === node.path))
 
         Button(tr('inbox_folder_settings_title'), { type: ButtonType.Capsule })
           .constraintSize({ minHeight: Tokens.controlBar })

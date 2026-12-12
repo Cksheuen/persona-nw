@@ -50,14 +50,15 @@ import {
   CAPABILITY_TASKS_CONTRACTS,
   CAPABILITY_TASKS_INBOX,
   CAPABILITY_TASKS_WRITE_ROUTES,
-  CODE_ASSISTANT_OFFLINE,
   CODE_TASK_NOT_FOUND,
-  CODE_TASKS_CONTRACTS_UNAVAILABLE,
   CODE_TASK_SEARCH_UNAVAILABLE,
   TASK_REVISION_HEADER,
 } from "./types";
 
 import type { TaskListApiFilter } from "./cache";
+
+// Kept apart so the first screen can tell these refusals apart without loading this client.
+export { isTaskManagerOfflineError, isTasksContractsUnavailableError } from "./errors";
 
 export interface TasksListReadOptions {
   /** Target a specific manager via X-Persona-Manager; omit to follow the current scope. */
@@ -169,11 +170,6 @@ export function isTaskNotFoundError(err: unknown): boolean {
   return err instanceof ApiError && err.status === 404 && err.code === CODE_TASK_NOT_FOUND;
 }
 
-/** Whether the error indicates Task Kernel / Core Task routes are turned off or unsupported on the target Manager. */
-export function isTasksContractsUnavailableError(err: unknown): boolean {
-  return err instanceof ApiError && err.status === 409 && err.code === CODE_TASKS_CONTRACTS_UNAVAILABLE;
-}
-
 /** Whether the hub refused a search a manager it would ask cannot serve (#25604): search the loaded rows instead. */
 export function isTaskSearchUnavailableError(err: unknown): boolean {
   return err instanceof ApiError && err.status === 409 && err.code === CODE_TASK_SEARCH_UNAVAILABLE;
@@ -193,11 +189,6 @@ export function tasksSearchOnHub({ roster, targetManager }: { roster?: ManagerLi
   }
   const online = roster.managers.filter((m) => m.online);
   return online.length > 0 && online.every((m) => m.tasks_search_v1 === true);
-}
-
-/** Whether the error indicates the owning Manager is currently offline. */
-export function isTaskManagerOfflineError(err: unknown): boolean {
-  return err instanceof ApiError && err.status === 503 && err.code === CODE_ASSISTANT_OFFLINE;
 }
 
 // ── Thin flat list & revision reads (never requests `board`) ─────────────────

@@ -148,6 +148,77 @@ Every state's frames are decoded once, off the main actor, when the call screen 
 - A future idea (a pack-format change through the hub and docs/extensions, not now): an optional `speaking` dot state in
   pack manifests, played under the shared layer when a package has it.
 
+## The avatar's video (#29298)
+
+A call whose voice extension has a talking-head avatar (protocol: `docs/assistant/voice.md` 5.13; the app's side: "6.13
+The avatar on the call screen") shows the avatar's video in the assistant's place. While its pictures show it is large
+(`CallAvatar.stage`, `CallScreen.videoSide`): a square as wide as the page less its margins and as tall as the name, the
+line and the caption leave (the caption then keeps two lines' room, `Theme.Call.captionLinesFilmed`, instead of four),
+at most `Theme.Size.callVideoMax` (never stretched: an iPad, turned or not, and a Pro Max get at most that), the whole
+picture in it (aspect-fit, the face never cut) with `Theme.Radius.panel` continuous corners; the words move down under
+it and the controls never move (the middle's height is the page's). The size change animates (`Theme.Motion.layout`),
+growing from the round head's place and shrinking back into it: the display layer stays mounted for the whole call with
+an avatar and fades there, so a video that goes (Show Avatar off, the avatar off) never passes over the name; its
+corners grow into the round head's circle as it shrinks, the whole picture still in it. The video only shows with motion
+allowed, so Reduce Motion never sees the change. While it shows, VoiceOver says it ("Avatar video", as a picture, or as
+Interrupt Voice's value while the assistant speaks); Show Avatar is a switch to VoiceOver. The assistant speaks (the
+avatar is Interrupt Voice) from an avatar reply's start to its end, its pauses between words included, though the player
+runs dry in them (docs/assistant/voice.md 6.13). Every other time the round head stays, unchanged. The iPad has the same
+call screen for a system call placed by Siri, Shortcuts or Spotlight ("Call Persona"), a redial from Recents or an
+urgent call (its composer's phone icon is the voice chat in the app, which offers no avatar). Only a system call
+(`.call`) offers it: its `start` carries `avatar: {video: ["h264"], audio: ["opus"]}`, and only a `ready` that lists
+`avatar` makes anything new happen (`VoiceAvatar.negotiated`). Against an older hub the call is as before: no Show
+Avatar, no second socket, the binary frames are the extension's PCM.
+
+- **Show Avatar** (`CallAvatarSwitch`, `call-avatar-switch`): a round toggle opposite Minimize, filled in the shell's
+  ink while on and a switch to VoiceOver, shown only on a call with an avatar. On by default and kept on the device for
+  every call (`VoiceAvatarPreference`, read once per call). Off, the assistant's own picture shows and nothing of the
+  video is asked for. Once the app has said `avatar_view{on:false}` the hub speaks the replies as plain voice and ends
+  the avatar's session (`docs/assistant/voice.md` 5.13, "Shown or not"). The app says it right after `ready`, so on a
+  call that starts with Show Avatar off no reply goes through the avatar.
+- **The video comes only while it is seen** (`VoiceAvatar.wanted`): the avatar's place on screen (`VisibleWork`, the
+  page in front, the app active, Call Details closed), Show Avatar on, the extension's avatar not `off`, and neither
+  Reduce Motion nor Low Power Mode. Then `avatar_view{on:true}` goes on the call's socket and the avatar's own socket
+  opens (`/avatar/ws?call=` with `ready.avatar.token`: `call`, as a hub keeps `token` for its own auth, the same route,
+  headers and manager); otherwise `avatar_view{on:false}` and that socket closes. The first goes right after each
+  `ready`, `off` included, as the web's does (#30338; a reconnect is a new conversation at the extension), then one per
+  change, never the same twice. Show Avatar off or the avatar `off` say `off` at once; an `off` that only the screen
+  explains (`seen`) waits up to 1 s (`VoiceAvatar.screenWait`) for the screen, whose visibility comes from its own
+  callback and is `false` until the page appeared (`VisibleWork`), so a shown call says `on` first, never `off` then
+  `on`. A first `off` locks nothing out: the extension tells the app `starting`, never `off`, for an avatar it hides,
+  so Show Avatar turned on mid-call says `on` and opens the socket. A minimised call has no avatar at all.
+  A video socket that drops while seen is opened again after 1, 2, then every 4 s; a 404 (`avatar_not_found`: the token
+  ended) waits for the next `ready`.
+- **Shown by the voice heard** (`VoiceAvatarSchedule`, pure): every access unit is decoded in order on the decoder's
+  own queue by VideoToolbox (`VoiceAvatarDecoder`; the avatar sends keyframes rarely, so even a picture that will not
+  show decodes, and after a reset or an error everything waits for the next keyframe; a new run's keyframe, its SPS and
+  PPS in front, is taken up mid-stream, as after a packet the hub lost). A display link at up to 30 steps a
+  second (`CallAvatarVideo`, only while the video is wanted and its socket open) asks for the picture due: while the
+  avatar's voice is heard, the newest whose time the voice reached (`VoiceAudio.playhead`, the player's render position
+  less the route's output latency, read off the timed buffers: `VoicePlayerClock.playhead`), one more than 100 ms behind
+  dropped, one ahead waiting; between replies the idle pictures as they come (a clock of their own 120 ms behind the
+  newest); a reply whose voice came but is not heard yet (the jitter buffer gathers it) holds its pictures until it is.
+- **The assistant's own picture otherwise** (`VoiceAvatar.showing` false): whenever the avatar is not `live` (starting,
+  or off with its reason in the log, `ready`'s included), while a reply comes as the extension's PCM (`0x01`: one the
+  avatar did not answer in time, also one whose start came and whose avatar audio did not, which goes on as PCM inside
+  that same reply; one begun as PCM before the avatar came up; or after it left) until that reply ended and its voice
+  played out (the player plays in order: the avatar's next reply, sent while that PCM still plays, shows once its voice
+  is heard; without a `reply{end}`, once nothing plays and none came for 3 s), the idle pictures kept current behind
+  it; before the first picture; more than a second without a new one (a packet lost on its way ends the run and nothing
+  comes until the next keyframe: the last picture holds meanwhile; a picture hidden by a cut-off counts as one coming);
+  at a cut-off before any idle picture showed; with Reduce Motion or Low Power Mode; and with Show Avatar off. While the video shows the shared bounce and
+  ripples rest (the video moves its own mouth); the ring still follows the voice.
+- **A cut-off** (`clear{gen}`): the player drops the voice as before, the Opus decoder starts the next reply afresh, and
+  the schedule drops every picture of the cut reply, queued or still on its way on the video socket (its generation is
+  the clear's or older). That tail comes until the avatar answered the clear and 300 ms after (up to 2.3 s, 5.13), so
+  the idle look does not wait for video: at the display's next step the avatar's last idle picture shows again
+  (`VoiceAvatar.restPicture`; the assistant's own picture when none showed yet), and idle pictures (generation 0) take
+  over as they come. A reply the avatar did not answer in time after a clear (no answer in 2 s) comes as PCM in reply
+  frames of its own and plays as any PCM reply, with the assistant's own picture.
+- **The log** (numbers only, design 7.3): `avatar: reply first frame shown at audio position <ms> ms (offset <ms> ms)` once
+  per reply, `avatar: clear → idle in <ms> ms` once per cut-off ("its last idle picture", or "no idle picture yet" when the
+  assistant's own picture had to stand in), the video socket's opening and closing with how many pictures showed and how many came late.
+
 ## One name for the main conversation (#9887)
 
 Everything about a call says what the main conversation's top bar says: `AppModel.assistantShownName` (the current
@@ -534,6 +605,8 @@ All are listed in `scripts/release/debug_switches.txt`; `release.sh` fails a Rel
   ends a call"). `-showCallSampleName <text>`, `-showCallSampleCaption <text>` and `-showCallSampleReason <text>` put
   long texts in the sample's name (the page's and the bar's), latest words and end reason (`CallScreenTests`'
   `testTheLongTexts`, which also opens Call Details from the name).
+- The talking-head avatar (#29298) has no sample: the mock's voice extension has one on demand
+  (`/mock/voice2?avatar=on`, scripts/mock/voice_mock.py), and `CallAvatarVideoTests` takes the real path.
 - `-openOwnerCall YES`: calls Persona once the hub is there, as a redial would (in the Simulator through
   `SimulatedCallSystem`); `-openOwnerCallSeconds <n>` hangs up n seconds after it connected.
 - `-showSystemCallService YES`: the Simulator on the real LiveCommunicationKit (it ends every call, see above).
@@ -602,6 +675,16 @@ All are listed in `scripts/release/debug_switches.txt`; `release.sh` fails a Rel
   MOCK_MANAGERS=1`, one assistant, so the top bar says the look's name) and
   `CallPersonaShortcutTests` (Call Persona and Talk to Persona from Spotlight, over Settings and an Agent's
   conversation, the microphone refused).
+- The avatar's video (#29298): unit `VoiceAvatarTests` (the frames, Annex-B and Opus made in the test, the playout clock,
+  the schedule, when the video comes and goes, a call with and without an avatar, VideoToolbox starting at a keyframe);
+  UI `CallAvatarVideoTests` against the mock with `/mock/voice2?avatar=on` (the idle and speaking faces read off the
+  screen's pixels under Minimize, Interrupt Voice tapped once in a 4 s pause between the avatar's words
+  (`avatar_pause`), the avatar's last idle face 600 ms after it while the mock still sends the cut reply's pictures
+  until 300 ms after its answer to the clear, the large video while pictures show and the round head back in its size
+  when they stop (`testTheVideoIsLargeWhileItShows`, also run on a small and a large iPhone and an iPad), an iPad
+  window narrowed during a call (`testTheVideoInANarrowWindow`: the video inside the window's margins), the
+  assistant's own picture with Show Avatar off, `avatar_view` off while minimised, and an older hub unchanged), its
+  screenshots and `avatar-flow.json` beside them.
 - The mock's `GET /mock/voice2` keeps each start's `surface` (`"call"` for a system call) and the app's `hold` frames
   (`holds`, oldest first); its voice extension lists `hold` and answers a hold as the extension does.
 - The microphone on a fresh install: `xcrun simctl privacy <udid> grant microphone <bundle id>` before a run that should

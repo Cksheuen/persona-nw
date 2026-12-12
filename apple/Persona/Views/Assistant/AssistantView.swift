@@ -1,4 +1,8 @@
 import BeautifulUI
+#if os(iOS)
+import PersonaModuleAPI
+import PersonaWire
+#endif
 import PhotosUI
 import SwiftUI
 
@@ -1008,7 +1012,7 @@ struct AssistantView: View {
             } else if let route = value.base as? SidebarRoute {
                 sidebarPage(route)
             } else {
-                SidebarAgentsRootPage(value: value)
+                SidebarAgentsRootPage(value: value, path: navPath)
             }
         }
         .id(value)
@@ -1786,7 +1790,7 @@ struct TypingIndicator: View {
     @State private var phase = 0.0
 
     var body: some View {
-        if compact { pill } else if AppStyle.current.usesBeautifulUI { shimmer } else { dots }
+        if compact { compactStatus } else if AppStyle.current.usesBeautifulUI { shimmer } else { dots }
     }
 
     /// The BeautifulUI style: its thinking header while it works, the sparkle and the words with the shimmer across them.
@@ -1812,21 +1816,19 @@ struct TypingIndicator: View {
         }
     }
 
-    private var pill: some View {
-        Group {
-            if reduceMotion {
-                dotRow(phase: nil, ink: .secondary)
-            } else {
-                VisibleTimelineView(interval: Theme.Motion.personaFrameInterval) { now in
-                    dotRow(phase: now.timeIntervalSinceReferenceDate * .pi, ink: .secondary)
-                }
+    private var compactStatus: some View {
+        HStack(spacing: Theme.Space.sm) {
+            if !reduceMotion {
+                ProgressView()
+                    .controlSize(.mini)
+                    .tint(.secondary)
+                    .accessibilityHidden(true)
             }
+            Text(text).lineLimit(1)
         }
-        .padding(.horizontal, Theme.Space.m)
-        .padding(.vertical, Theme.Space.s)
-        .background(Theme.Fill.well, in: Capsule())
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(text)
+        .font(Theme.Font.caption)
+        .foregroundStyle(.secondary)
+        .accessibilityElement(children: .combine)
     }
 
     private func dotRow(phase: Double?, ink: Color) -> some View {
@@ -1890,7 +1892,10 @@ struct StarterComposer: View {
     #if os(iOS)
     /// The iPhone's 「+」 panel (`AttachSheet`), as in a conversation.
     @State private var attachPanel = AttachPanel()
+    @State private var mentionFilter: MentionSource.Filter?
     #endif
+    /// The @ list's hardware keys, and the @word it was put away for (Escape, a swipe down; `MentionMenuKeys`).
+    @State private var mentionKeys = MentionMenuKeys()
     @State private var selection: TextSelection?
     @FocusState private var focused: Bool
     @Environment(\.scenePhase) private var phase
@@ -1913,7 +1918,18 @@ struct StarterComposer: View {
         get { draft.quotes }
         nonmutating set { draft.quotes = newValue }
     }
-    private var textBinding: Binding<String> { Binding(get: { text }, set: { text = $0 }) }
+    /// The draft as the field edits it; a hardware Return or Tab typed right after the open @ list's word picks its row
+    /// (`MentionMenuKeys.takesTypedPick`).
+    private var textBinding: Binding<String> {
+        Binding(get: { text }, set: { new in
+            if mentionKeys.takesTypedPick(from: text, to: new, hardware: MentionMenuKeys.hardwareKeyboard,
+                                          composing: TypedText.composingFocused, keyHeld: MentionMenuKeys.lineBreakKeyHeld) {
+                MentionTypedPick.restoreField(text, over: new)
+                return
+            }
+            text = new
+        })
+    }
     private var imagesBinding: Binding<[(UIImage, ImagePayload)]> { Binding(get: { images }, set: { images = $0 }) }
     private var quotesBinding: Binding<[ContextRef]> { Binding(get: { quotes }, set: { quotes = $0 }) }
     private var files: FileAttachments { draft.held.files }
@@ -1970,11 +1986,15 @@ struct StarterComposer: View {
     }
 
     #if os(iOS)
+    private var composerPlacement: UIPlacementProjection? {
+        model.link(machine.group)?.uiPlacementProjection(in: ComposerActionPlacement.region.id)
+    }
+
     /// The attachment menu on iPhone (touch and hold) and on iPad (tap).
     private var attachMenuSections: [AttachMenuSection] {
         var sections = AttachMenuSection.common(camera: CameraPicker.isAvailable ? { showCamera = true } : nil,
                                                 scan: DocumentScanner.isAvailable ? { showScan = true } : nil,
-                                                modules: Modules.registry.composerActions, open: { moduleSheet = $0 }, mention: { typeMention() },
+                                                modules: Modules.registry.composerActions, open: { moduleSheet = $0 }, placement: composerPlacement, mention: reference,
                                                 context: { contextPick = $0 })
         if let prompts = AttachMenuSection.prompts(declarations.prompts, fill: { prompt in
             text = ExtensionTextContributions.filling(prompt)
@@ -2004,11 +2024,11 @@ struct StarterComposer: View {
                         videoRoom: max(0, VideoAttachments.most - videos.items.count),
                         camera: CameraPicker.isAvailable ? { showCamera = true } : nil,
                         scan: DocumentScanner.isAvailable ? { showScan = true } : nil,
-                        files: { showFiles = true }, allPhotos: { showPhotos = true },
+                        files: { showFiles = true }, placement: composerPlacement, allPhotos: { showPhotos = true },
                         reference: { action in
                             switch action {
-                            case .mention: typeMention()
                             case .pick(let kind): contextPick = kind
+                            default: reference(action)
                             }
                         }) { outcome in
             switch outcome {
@@ -2034,10 +2054,28 @@ struct StarterComposer: View {
         return MentionToken.at(text, selection: selection)
     }
 
+    /// The @word whose list is up, unless Escape or a swipe down put it away (`MentionMenuKeys`).
+    private var mentionShown: MentionToken? {
+        mentionToken.flatMap { mentionKeys.shows($0) ? $0 : nil }
+    }
+
+    /// The field's ↑ ↓ Return and Escape while the @ list is up.
+    private var mentionListKeys: ComposerListKeys? {
+        mentionShown.map { ComposerListKeys(keys: mentionKeys, token: $0) }
+    }
+
     /// A new conversation has no files or folder yet: Persona's workspaces, the other sessions, and what a typed
     /// absolute or ~ path lists on the assistant's machine. Health and the frozen Mac/visionOS starters keep theirs.
     private var mentionSource: MentionSource {
-        MentionSource(machine: machine, workspaces: offersWorkspaceMentions, roles: offersRoleMentions, rolesOnly: shell == nil)
+        #if os(iOS)
+        let filter = mentionFilter
+        #else
+        let filter: MentionSource.Filter? = nil
+        #endif
+        return MentionSource(machine: machine, workspaces: filter == nil && offersWorkspaceMentions,
+                             roles: filter == nil && offersRoleMentions, rolesOnly: shell == nil,
+                             directions: filter == nil && shell != nil && offersWorkspaceMentions ? .init(manager: starterManager) : nil,
+                             filter: filter)
     }
 
     private var offersRoleMentions: Bool {
@@ -2052,7 +2090,17 @@ struct StarterComposer: View {
         #endif
     }
 
+    #if os(iOS)
+    private func reference(_ action: AttachContextAction) {
+        typeMention()
+        mentionFilter = action.filter
+    }
+    #endif
+
     private func typeMention() {
+        #if os(iOS)
+        mentionFilter = nil
+        #endif
         let caret = focused ? PathInsert.range(selection, in: text)?.lowerBound : nil // an unfocused field's is stale
         let r = MentionToken.typing(in: text, caret: caret ?? text.utf16.count)
         text = r.text
@@ -2089,8 +2137,8 @@ struct StarterComposer: View {
             if !files.items.isEmpty { FileAttachmentsBar(files: files) }
             if !videos.items.isEmpty { VideoAttachmentsBar(videos: videos) }
             if !images.isEmpty { ComposerImages.editable(draft.held) } // a tap marks it up, as in a conversation
-            if let token = mentionToken {
-                ComposerMentionMenu(token: token, text: textBinding, selection: $selection, source: mentionSource) { ref in
+            if let token = mentionShown {
+                ComposerMentionMenu(token: token, text: textBinding, selection: $selection, source: mentionSource, keys: mentionKeys) { ref in
                     if let updated = ContextRef.addingMention(ref, to: quotes) { quotes = updated }
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -2112,10 +2160,16 @@ struct StarterComposer: View {
                                  pasteImage: { add($0) }, send: submit) {
                     #if os(iOS)
                     // As a conversation's + (#3225): the iPhone's touch and hold, the iPad's tap with Photos and Files first.
-                    if attachOpener == nil {
+                    let filesPlacement = composerPlacement?.deviceVisibility(of: ComposerActionPlacement.attachLocal.id)
+                    if attachOpener == nil || filesPlacement == .more {
                         Section {
-                            Button { showPhotos = true } label: { Label("Photos", systemImage: Theme.Icon.photos) }
-                            Button { showFiles = true } label: { Label("Files", systemImage: Theme.Icon.file) }
+                            if attachOpener == nil {
+                                Button { showPhotos = true } label: { Label("Photos", systemImage: Theme.Icon.photos) }
+                            }
+                            if filesPlacement == nil || filesPlacement == .more {
+                                Button { showFiles = true } label: { Label("Files", systemImage: Theme.Icon.file) }
+                                    .accessibilityIdentifier("composer-menu-files")
+                            }
                         }
                     }
                     AttachMenuItems(sections: attachMenuSections)
@@ -2123,10 +2177,19 @@ struct StarterComposer: View {
                     attachments
                     #endif
                 } modes: {
-                    StarterModesMenu(modes: shell, starter: starterModels, efforts: starterModels.options(for: effortSource)) {
+                    StarterModesMenu(modes: shell, starter: starterModels, efforts: starterModels.options(for: effortSource),
+                                     listsSource: effortSource) {
                         Task { await starterModels.loadLists(machine, manager: starterManager, revision: model.assistantLauncherRequestRevision) }
                     }
+                } top: {
+                    #if os(iOS)
+                    ComposerAttachmentShortcuts(placement: composerPlacement, files: { showFiles = true }, mention: reference)
+                    #endif
                 }
+                #if os(iOS)
+                .environment(\.composerPlacement, composerPlacement)
+                #endif
+                .environment(\.composerListKeys, mentionListKeys)
                 .task(id: effortSource) {
                     if await starterModels.load(machine, launcher: shell.launcher, model: shell.launcherModel, fallback: model.launcherSetting(shell),
                                                 manager: starterManager, revision: model.assistantLauncherRequestRevision) {
@@ -2149,6 +2212,9 @@ struct StarterComposer: View {
         }
         #if os(iOS)
         .modifier(attachHost)
+        .onChange(of: mentionToken != nil) { _, open in
+            if !open { mentionFilter = nil }
+        }
         .starterComposerKeyboard(model, request: uploadDest == nil && space == nil ? model.starterComposerFocus : nil, focused: $focused)
         // The Photos library warmed off the main thread, as a conversation's composer does (#4250).
         .task { if attachOpener != nil { AttachLibrary.prewarm() } }
@@ -2174,8 +2240,11 @@ struct StarterComposer: View {
                 picks = []
             }
         }
-        .animation(Theme.Motion.standard, value: mentionToken == nil)
-        .preference(key: MentionMenuOpen.self, value: mentionToken != nil)
+        .animation(Theme.Motion.standard, value: mentionShown == nil)
+        .onChange(of: mentionToken?.start) { _, start in
+            if !TypedText.composingFocused { mentionKeys.follow(start) } // marked text keeps a list put away, away
+        }
+        .preference(key: MentionMenuOpen.self, value: mentionShown != nil)
         #if DEBUG
         .task { // `-openMentionMenu YES`: "@" with the keyboard up and its list open (#2319, screenshots)
             guard shell != nil, let draft = UserDefaults.standard.string(forKey: "openMentionMenu") else { return }
@@ -2436,6 +2505,7 @@ struct AssistantToolsRow: View {
                     switch step {
                     case .call(let c): ToolCallRow(call: c, autoExpand: false)
                     case .folded(let f): FoldedWorkRow(fold: f)
+                    case .planResult: EmptyView()
                     case .thought: EmptyView()
                     }
                 }
@@ -2566,13 +2636,35 @@ private extension AppModel {
 /// starts with (#11472, the running chat's model sheet and the web's model panel: launchers first, each one's models a
 /// level down), the effort and, a level down, the permission mode ("" keeps the launcher's own). With nothing picked the
 /// conversation follows Main chat's default and the start names neither launcher nor model.
-struct StarterModesMenu: View {
+struct StarterModesMenu: View, Equatable {
     @Environment(AppModel.self) private var model
     var modes: StarterComposer.ShellModes
     var starter: AssistantStarterModels
     var efforts: [SessionModes.Option]
     /// Reads the launchers' model lists that failed again.
     var retryLists: () -> Void = {}
+    /// Whose lists `retryLists` reads (`AssistantStarterModels.source`: the computer, manager and settings revision):
+    /// an open menu keeps the closure it was made with, so other lists make another menu.
+    var listsSource = ""
+    /// The picks as they were when this menu was made, for `==`: `modes` reads them through bindings, which always say
+    /// what they are now, so an open menu compared through them would never be replaced by one with a new pick. The
+    /// composer draws the menu apart and replaces it only when it differs (`ComposerModesMenu`, #29052); what it reads
+    /// from the app and `starter` it follows itself.
+    private let picks: [String?]
+
+    init(modes: StarterComposer.ShellModes, starter: AssistantStarterModels, efforts: [SessionModes.Option],
+         listsSource: String = "", retryLists: @escaping () -> Void = {}) {
+        self.modes = modes
+        self.starter = starter
+        self.efforts = efforts
+        self.listsSource = listsSource
+        self.retryLists = retryLists
+        picks = [modes.launcher, modes.launcherModel, modes.mode, modes.effort, modes.health ? "health" : nil]
+    }
+
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.starter === b.starter && a.efforts == b.efforts && a.picks == b.picks && a.listsSource == b.listsSource
+    }
 
     /// The button's title: the model the new conversation starts on (Main chat's default with nothing picked, #11472;
     /// the launcher's name when it names none) and the effort picked. While the launcher is not known (#4200) the title

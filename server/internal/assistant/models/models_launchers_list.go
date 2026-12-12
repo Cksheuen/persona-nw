@@ -124,7 +124,8 @@ func (c *Component) LauncherViews(ctx context.Context) []LauncherView {
 
 func (c *Component) launcherViewsOf(ctx context.Context, zshrc []ZshrcLaunchers) []LauncherView {
 	_, draft := ctx.Value(ManagedSnapshotKey{}).([]StoredLauncher)
-	return c.launcherViewsFrom(ctx, zshrc, c.StoredLaunchers(ctx), !draft)
+	_, snapshot := inheritanceSnapshotFrom(ctx)
+	return c.launcherViewsFrom(ctx, zshrc, c.StoredLaunchers(ctx), !draft && !snapshot)
 }
 
 func (c *Component) LauncherViewsFrom(ctx context.Context, zshrc []ZshrcLaunchers, stored []StoredLauncher) []LauncherView {
@@ -249,8 +250,10 @@ func (c *Component) launcherViewsFrom(ctx context.Context, zshrc []ZshrcLauncher
 				v.builtinCompanion = true
 			}
 			agent := viewAgent(LauncherView{Name: l.Name, Agent: l.Agent})
-			// agy on remote agents runs only in a terminal pane; the node refuses model requests through it.
-			if modelRunSourceSupported(l.Source, agent, l.BuiltinCompanion) && !l.RemoteAgent && !slices.Contains(v.ModelRunMachines, m.MachineID) {
+			// agy on remote agents runs only in a terminal pane; the node refuses model requests through it. ModelRun: the
+			// node answers model.run for this runtime launcher with its own CLI, an external agy companion on its own agy
+			// sign-in too (#28936).
+			if modelRunSourceSupported(l.Source, agent, l.BuiltinCompanion || l.ModelRun) && !l.RemoteAgent && !slices.Contains(v.ModelRunMachines, m.MachineID) {
 				v.ModelRunMachines = append(v.ModelRunMachines, m.MachineID)
 			}
 			if l.Assistant && !slices.Contains(v.assistantMachines, m.MachineID) {
@@ -271,8 +274,16 @@ func (c *Component) launcherViewsFrom(ctx context.Context, zshrc []ZshrcLauncher
 		}
 	}
 	sort.Strings(names)
+	cursorMode := ""
 	for _, n := range names {
-		out = append(out, *byName[n])
+		v := *byName[n]
+		if v.Agent == "cursor" {
+			if cursorMode == "" {
+				cursorMode = c.CursorDefaultPermissionMode(ctx)
+			}
+			v.DefaultPermissionMode = cursorMode
+		}
+		out = append(out, v)
 	}
 	return out
 }
@@ -464,6 +475,10 @@ func (c *Component) PickerLaunchersKnown(ctx context.Context, machine, host stri
 }
 
 func (c *Component) readPickerLaunchers(ctx context.Context, machine, host string) ([]assistantwire.ConfiguredLauncher, bool, error) {
+	if snapshot, ok := inheritanceSnapshotFrom(ctx); ok {
+		seen := snapshot.on(machine)
+		return c.pickerLaunchersSeen(ctx, machine, seen, false), seen != nil, nil
+	}
 	ls, _, known, err := c.MachineLaunchersOn(ctx, machine, host)
 	if err != nil {
 		return nil, false, err
@@ -473,7 +488,18 @@ func (c *Component) readPickerLaunchers(ctx context.Context, machine, host strin
 
 func (c *Component) pickerLaunchersFrom(ctx context.Context, machine string, ls []proto.Launcher) []assistantwire.ConfiguredLauncher {
 	discovered := make([]assistantwire.ConfiguredLauncher, 0, len(ls))
+	var counts map[string]int
+	if slices.ContainsFunc(ls, func(launcher proto.Launcher) bool { return launcher.ProfileID != "" }) {
+		counts = make(map[string]int)
+		active, _ := c.host.NodeSessionsWhere(machine, proto.ActiveAgySession)
+		for _, session := range active {
+			counts[session.Launcher]++
+		}
+	}
 	for _, l := range ls {
+		if proto.IsAgyAccountLauncher(l.Name) {
+			l.ActiveSessions = counts[l.Name]
+		}
 		discovered = append(discovered, assistantwire.ConfiguredLauncher{Launcher: l})
 	}
 	return SessionLaunchers(discovered, c.host.Hello(ctx).Models.Launchers[machine])
@@ -794,6 +820,9 @@ func (s *Component) AskLauncherModels(ctx context.Context, machine, name string,
 		return res, err
 	}
 	l, managed := s.ManagedNamed(ctx, name)
+	if res.Agent == "" && managed && l.AgentType() == "agy" {
+		res.Agent = "agy"
+	}
 	if managed && canSyncGatewayModels(l) && (res.Agent == "" || res.Agent == l.AgentType()) {
 		l, _ = s.gatewayModelSnapshot(ctx, l, false, false)
 		if l.GatewayCatalog != nil {
@@ -811,7 +840,11 @@ func (s *Component) AskLauncherModels(ctx context.Context, machine, name string,
 	} else {
 		l.GatewayCatalog = nil
 	}
-	res = s.oneRowPerModel(ctx, name, s.presetModels(ctx, machine, name, res, l, managed))
+	// Antigravity accepts only its own concrete IDs. Channel aliases also carry
+	// gateway recommendations, which cannot add to or rename the runtime rows.
+	if res.Agent != "agy" {
+		res = s.oneRowPerModel(ctx, name, s.presetModels(ctx, machine, name, res, l, managed))
+	}
 	res = s.ApplyChannelModelEdges(ctx, name, res)
 	claude := res.Agent == "" || res.Agent == "claude"
 	var saved map[string]proto.ProviderModel
@@ -832,6 +865,22 @@ func (s *Component) AskLauncherModels(ctx context.Context, machine, name string,
 		}
 	}
 	res.ModelPolicy = s.launcherModelPolicy(ctx, name, l, managed, res)
+	// Older nodes may omit effort_rule / effort_options on Cursor catalogs; backfill them here so clients do not need
+	// per-agent rules while rolling upgrades are in flight.
+	if res.Agent == "cursor" {
+		if res.EffortRule == "" {
+			res.EffortRule = proto.EffortRuleListed
+		}
+		for i, m := range res.Models {
+			if !m.Custom && len(m.EffortOptions) == 0 && len(m.Efforts) > 0 {
+				opts := make([]proto.ModelEffortOption, 0, len(m.Efforts))
+				for _, level := range m.Efforts {
+					opts = append(opts, proto.ModelEffortOption{ID: proto.EffortID(level), Model: m.EffortModels[level]})
+				}
+				res.Models[i].EffortOptions = opts
+			}
+		}
+	}
 	s.cacheLauncherModelRows(ctx, machine, name, res.Models, started)
 	s.cacheLauncherLocalDefault(ctx, machine, name, res.Agent, res.LocalDefault)
 	return res, nil
@@ -878,6 +927,7 @@ func (s *Component) cacheLauncherModelRows(ctx context.Context, machine, launche
 			continue
 		}
 		m.Efforts = slices.Clone(m.Efforts)
+		m.EffortOptions = slices.Clone(m.EffortOptions)
 		copied = append(copied, m)
 	}
 	if len(copied) == 0 {

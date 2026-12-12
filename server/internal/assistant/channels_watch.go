@@ -5,6 +5,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/turnread"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -86,8 +87,6 @@ func (s *Service) sessionNow(ctx context.Context, machine, session string) (prot
 	return res.Session, res.OK, nil
 }
 
-func working(c proto.Session) bool { return c.Status == proto.StatusWorking || c.Starting }
-
 // channelProgressTick shows a run's progress when it is due: the progress message after a few seconds and then every
 // few, "typing" again every few seconds.
 func (s *Service) channelProgressTick(id string) {
@@ -109,7 +108,7 @@ func (s *Service) channelProgressTick(id string) {
 			return
 		}
 		if held {
-			if sess, _, err := s.sessionNow(ctx, r.MachineID, r.SessionID); err != nil || !working(sess) {
+			if sess, _, err := s.sessionNow(ctx, r.MachineID, r.SessionID); err != nil || !channel.Working(sess) {
 				return
 			}
 		}
@@ -140,7 +139,7 @@ func (s *Service) channelProgressTick(id string) {
 	// a held run only once its background work starts a turn.
 	if card == "" && held {
 		sess, _, err := s.sessionNow(ctx, r.MachineID, r.SessionID)
-		if err != nil || !working(sess) {
+		if err != nil || !channel.Working(sess) {
 			return // nothing going on to show (a held run waiting on its background work)
 		}
 	}
@@ -221,11 +220,11 @@ func noteRunItems(l i18n.Lang, r *channel.Run, lp *chanLive, items []proto.Item,
 	for _, it := range items {
 		lp.upTo = it.Seq
 		lp.liveNote(l, it, now)
-		if st := botStep(l, it); st != "" {
+		if st := turnread.BotStep(l, it); st != "" {
 			lp.steps = append(lp.steps, st)
 			lp.dirty = true
 		}
-		if cotItem(it) && len(lp.items) < cotItemsMost {
+		if turnread.CotItem(it) && len(lp.items) < cotItemsMost {
 			lp.items = append(lp.items, it)
 			lp.dirty = true
 		}

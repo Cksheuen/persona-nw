@@ -7,7 +7,6 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -40,22 +39,5 @@ func TestTaskOnSlowListUsesLastSeenAgent(t *testing.T) {
 				}
 			})
 		})
-	}
-}
-
-// Nothing is guessed when the snapshot does not name the launcher either.
-func TestLastSeenAgentUnknownLauncher(t *testing.T) {
-	s, _ := readonlyTaskService(t)
-	s.models().ModelsConfigState().ZshrcMu.Lock()
-	s.models().ModelsConfigState().Zshrc = map[string][]proto.Launcher{"box": {{Name: "relay"}}}
-	s.models().ModelsConfigState().ZshrcMu.Unlock()
-	if got := s.models().LastSeenAgent(context.Background(), "box", "other"); got != (models.StartAgent{}) {
-		t.Fatalf("lastSeenAgent(other) = %+v, want nothing", got)
-	}
-	if got := s.models().LastSeenAgent(context.Background(), "elsewhere", "relay"); got != (models.StartAgent{}) {
-		t.Fatalf("lastSeenAgent on another machine = %+v, want nothing", got)
-	}
-	if got := s.models().LastSeenAgent(context.Background(), "box", "relay"); got != (models.StartAgent{Agent: "claude"}) {
-		t.Fatalf("lastSeenAgent(relay) = %+v, want claude", got)
 	}
 }

@@ -134,6 +134,12 @@ func ParseManagedLauncher(raw json.RawMessage) (LauncherModels, error) {
 
 // ModelProfileCardChange formats one changed field of a model profile for approval cards and audit summaries.
 func ModelProfileCardChange(l i18n.Lang, id, field string, before, after ModelProfile) string {
+	beforeText, afterText := ModelProfileCardValues(l, field, before, after)
+	return i18n.T(l, "assistant-settings_tool.change_model_binding", i18n.Args{"profile": id, "field": field, "before": beforeText, "after": afterText})
+}
+
+// ModelProfileCardValues represents absent and launcher-default values consistently in both approval layouts.
+func ModelProfileCardValues(l i18n.Lang, field string, before, after ModelProfile) (string, string) {
 	beforeText, afterText := "(unknown)", "(unknown)"
 	switch {
 	case strings.HasPrefix(field, "purposes."):
@@ -157,7 +163,7 @@ func ModelProfileCardChange(l i18n.Lang, id, field string, before, after ModelPr
 	case field == "description":
 		beforeText, afterText = before.Description, after.Description
 	}
-	return i18n.T(l, "assistant-settings_tool.change_model_binding", i18n.Args{"profile": id, "field": field, "before": beforeText, "after": afterText})
+	return beforeText, afterText
 }
 
 func mapTierPtr(t ModelTier, ok bool) *ModelTier {
@@ -208,6 +214,24 @@ func ModelGroupProviderValue(v json.RawMessage) (string, error) {
 	return provider, nil
 }
 
+// ModelGroupSetting is the purpose and its compatible providers as shown by persona_settings.
+func (c *Component) ModelGroupSetting(ctx context.Context, id string) (string, error) {
+	providers := c.ModelProviders(ctx)
+	p, err := c.ModelPurpose(ctx, id, providers)
+	if err != nil {
+		return "", err
+	}
+	compatible := make([]ModelProvider, 0, len(p.ProviderIDs))
+	for _, provider := range providers {
+		if slices.Contains(p.ProviderIDs, provider.ID) {
+			compatible = append(compatible, provider)
+		}
+	}
+	p = p.Localized(c.RequestCtxLang(ctx))
+	raw, err := json.Marshal(map[string]any{"key": ModelKey(id), "purpose": p, "providers": compatible})
+	return string(raw), err
+}
+
 // ModelGroupProviderChoice validates that provider id is configured and compatible with purpose p.
 func ModelGroupProviderChoice(p ModelPurpose, providers []ModelProvider, id string) (ModelProvider, error) {
 	for _, provider := range providers {
@@ -238,21 +262,26 @@ func ModelGroupCardBinding(l i18n.Lang, b assistantwire.ModelBinding) string {
 	return text
 }
 
-// ModelGroupCardText formats the approval/audit summary for changing a background model group provider.
-func ModelGroupCardText(l i18n.Lang, purposeID string, beforeB, afterB assistantwire.ModelBinding, inheritedBefore bool, apiWarning string) string {
-	before := ModelGroupCardBinding(l, beforeB)
-	after := ModelGroupCardBinding(l, afterB)
-	if inheritedBefore {
-		before += " (" + i18n.T(l, "assistant-settings_tool.model_group_inherited") + ")"
-	} else {
-		before += " (" + i18n.T(l, "assistant-settings_tool.model_group_explicit") + ")"
+// ModelGroupCardText formats the approval summary for changing or clearing a model group override.
+func ModelGroupCardText(l i18n.Lang, purposeID string, beforeB, afterB assistantwire.ModelBinding, inheritedBefore, inheritedAfter bool, apiWarning string) string {
+	describe := func(b assistantwire.ModelBinding, inherited bool) string {
+		binding := ModelGroupCardBinding(l, b)
+		if inherited {
+			return binding + " (" + i18n.T(l, "assistant-settings_tool.model_group_inherited") + ")"
+		}
+		return binding + " (" + i18n.T(l, "assistant-settings_tool.model_group_explicit") + ")"
 	}
-	after += " (" + i18n.T(l, "assistant-settings_tool.model_group_explicit") + ")"
-	text := i18n.T(l, "assistant-settings_tool.change_model_group_provider", i18n.Args{
+	args := i18n.Args{
 		"purpose": PurposeName(l, purposeID) + " (" + ModelKey(purposeID) + ")",
-		"before":  before,
-		"after":   after,
-	})
+		"before":  describe(beforeB, inheritedBefore),
+		"after":   describe(afterB, inheritedAfter),
+	}
+	var text string
+	if inheritedAfter {
+		text = i18n.T(l, "assistant-settings_tool.restore_model_group_default", args)
+	} else {
+		text = i18n.T(l, "assistant-settings_tool.change_model_group_provider", args)
+	}
 	if apiWarning != "" {
 		text += "\n\n" + i18n.T(l, "assistant-models.claude_api_warning")
 	}

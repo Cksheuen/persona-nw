@@ -156,6 +156,24 @@ function useSlotSnapshot(manager?: string): SlotSnapshot {
   return on === false ? UNSUPPORTED : snapshot;
 }
 
+const subscribePassive = (listener: () => void) => {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+};
+
+/** Side-effect-free read of already-loaded/cached extension places without starting network refreshes. */
+export function useLoadedExtensionSlot(placement: SlotName, manager?: string): UIPlace[] {
+  const defaultId = useKnownDefault();
+  const on = useStore((s) => (safeUiPage ? false : s.features.length ? hasSlots(s.features) : null));
+  const target = on === false ? undefined : manager ?? defaultId;
+  const snapshot = useSyncExternalStore(
+    subscribePassive,
+    () => (target ? bucketFor(target).snapshot : EMPTY),
+    () => EMPTY,
+  );
+  return useMemo(() => (on === false ? [] : placesOf(snapshot.places, placement)), [on, snapshot.places, placement]);
+}
+
 /** The places of one slot, in the hub's order, for the named manager or the resolved default. */
 export function useExtensionSlot(placement: SlotName, manager?: string): UIPlace[] {
   const { places } = useSlotSnapshot(manager);

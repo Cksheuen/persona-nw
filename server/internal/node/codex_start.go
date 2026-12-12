@@ -107,6 +107,9 @@ func (n *Node) codexFunctionLauncher(ctx context.Context, launcher string, probe
 	if launcher == "claude" {
 		return nil
 	}
+	if _, managed := n.managedLauncher(launcher); managed {
+		return nil
+	}
 	if _, ok := n.codexArgv(launcher); ok {
 		return nil
 	}
@@ -119,6 +122,9 @@ func (n *Node) codexFunctionLauncher(ctx context.Context, launcher string, probe
 			d = probeCache.got[launcher]
 		}
 		probeCache.Unlock()
+	}
+	if d.Error != "" {
+		return fmt.Errorf("launcher %q probe did not answer; refusing to start a session: %s", launcher, d.Error)
 	}
 	if d.Agent == "codex" {
 		return refusal("codex_launcher", "启动器「"+launcher+"」是个跑 Codex 的 shell 函数：从手机新建 Codex 会话只支持 codex 本身和直接跑 codex 的 alias，换一个启动器再试。", nil)
@@ -327,6 +333,7 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 			return nil, refusal(proto.CodeCodexEffortTerminal, i18n.T(i18n.From(ctx), "assistant-tasks.codex_effort_terminal"), nil)
 		}
 	}
+	localReports := prepared == nil && n.localReadonlyReports(launcher, argv, mode)
 	if runtime.GOOS == "windows" {
 		prompt = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(inertControls(prompt))
 	}
@@ -356,7 +363,13 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 		argv = append(argv, "resume", prepared.raw)
 		filePrompt = ""
 	} else {
+		if localReports {
+			runs.Effort = execution.Effort
+		}
 		argv = codexExecutionArgs(argv, runs)
+		if localReports {
+			argv = insertBeforeDashDash(argv, readonlyReportArgs(n.bin))
+		}
 		if n.codexOnSharedDaemon(argv) {
 			home, _ := n.codexConfigHomeForArgv(argv)
 			if err := n.healCodexDaemonSocket(ctx, firstNonEmpty(home, n.codexHome())); err != nil {
@@ -368,6 +381,19 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 			argv = append(argv, "-C", cwd)
 		}
 	}
+	var reportToken string
+	if localReports {
+		var err error
+		reportToken, err = n.issueReadonlyReports()
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			if !keep {
+				n.revokeReadonlyReports(reportToken)
+			}
+		}()
+	}
 	dir, err := os.MkdirTemp(n.dir, "codex-start-")
 	if err != nil {
 		return nil, err
@@ -376,7 +402,7 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 	file := filepath.Join(dir, "start.json")
 	owner, _ := launch.(interface{ Kind() string })
 	isolateHooks := owner != nil && owner.Kind() == host.Orca
-	b, _ := json.Marshal(codexStartFile{Source: execution.Source, SourceHosts: sourceHostsFor(execution.Source), Argv: argv, Prompt: filePrompt, Agent: herdrAgentFor(launch, "codex"), IsolateHooks: isolateHooks, Dir: cwd})
+	b, _ := json.Marshal(codexStartFile{Source: execution.Source, SourceHosts: sourceHostsFor(execution.Source), Argv: argv, Prompt: filePrompt, Agent: herdrAgentFor(launch, "codex"), IsolateHooks: isolateHooks, Dir: cwd, ReadonlyReportToken: reportToken})
 	if err := os.WriteFile(file, b, 0o600); err != nil {
 		return nil, err
 	}
@@ -517,7 +543,9 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 		return nil, fmt.Errorf("%w\n%s", err, lastLines(shown, 12))
 	}
 	if waiting && prepared == nil {
-		return n.openCodexWait(ctx, pane, cwd, launcher, mode, execution, began), nil
+		s := n.openCodexWait(ctx, pane, cwd, launcher, mode, execution, began, reportToken)
+		keep = true
+		return s, nil
 	}
 	if prepared != nil {
 		id = prepared.public
@@ -542,6 +570,10 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 		st.EngineHistory = legs
 	}
 	n.putAgentState(ctx, launch, id, st)
+	n.bindReadonlyReports(reportToken, pane, id)
+	if reportToken != "" {
+		keep = true
+	}
 	_ = n.refreshHosts(ctx)
 	n.joinCodexPanes(ctx)
 	if prepared != nil {
@@ -830,7 +862,8 @@ type codexStartFile struct {
 	// which is elsewhere (a switch from Claude Code, engine_switch.go) runs Codex there, which records it as the
 	// thread's directory, and a resume finds its thread's files from there. No cd is typed: nothing but codex-start
 	// and its file goes to the shell.
-	Dir string `json:"dir,omitempty"`
+	Dir                 string `json:"dir,omitempty"`
+	ReadonlyReportToken string `json:"readonly_report_token,omitempty"`
 }
 
 const codexStartMarker = "PERSONA_CODEX_START=1"
@@ -916,6 +949,12 @@ func runStartFile(f codexStartFile, codex bool) error {
 		// Set it before rc files choose a launcher, even if the pane or alias supplied a stale value.
 		env = append(withoutEnv(env, []string{"PERSONA_CODEX_START"}), codexStartMarker)
 		explicit = append(explicit, codexStartMarker)
+		env = withoutEnv(env, []string{nodeclient.ReadonlyReportTokenEnv})
+		if f.ReadonlyReportToken != "" {
+			entry := nodeclient.ReadonlyReportTokenEnv + "=" + f.ReadonlyReportToken
+			env = append(env, entry)
+			explicit = append(explicit, entry)
+		}
 	}
 	if nodeDir := nodeclient.DataDir(); opGuardActive(nodeDir) {
 		env = withOpGuardEnv(env, nodeDir)

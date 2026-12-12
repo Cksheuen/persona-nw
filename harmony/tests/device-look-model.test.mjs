@@ -397,3 +397,57 @@ test('chat appearance options default off, persist apart from the Hub, and resto
   assert.equal(deviceLookBoundary.hapticsEnabled, true);
   assert.deepEqual(deviceLookBoundary.calls, []);
 });
+
+test('sidebar conversation trees default off and are restored from the device across Hub changes', async () => {
+  deviceLookBoundary.reset();
+  const look = await openModel();
+  assert.equal(look.sidebarConversationTreeEnabled, false);
+  assert.equal(await look.setSidebarConversationTreeEnabled(true), true);
+  assert.deepEqual(deviceLookBoundary.calls, []);
+
+  const restored = new DeviceLook();
+  const changes = [];
+  const unsubscribe = restored.subscribeSidebarConversationTree(value => changes.push(value));
+  await restored.initialize({ filesDir: '/private/app' });
+  assert.equal(restored.sidebarConversationTreeEnabled, true);
+  assert.deepEqual(changes, [true]);
+  await restored.bind(makeClient({ profileId: 'profile-2', hubId: 'hub-2' }));
+  await restored.forgetHub('profile-2', 'hub-2');
+  assert.equal(restored.sidebarConversationTreeEnabled, true);
+  assert.deepEqual(changes, [true]);
+
+  unsubscribe();
+  assert.equal(await restored.setSidebarConversationTreeEnabled(false), true);
+  assert.equal((await openModel()).sidebarConversationTreeEnabled, false);
+  assert.deepEqual(changes, [true]);
+});
+
+test('sidebar conversation trees switch immediately during saves and restore the last saved choice on failure', async () => {
+  deviceLookBoundary.reset();
+  const look = await openModel();
+  const changes = [];
+  look.subscribeSidebarConversationTree(value => changes.push(value));
+  const firstSave = Promise.withResolvers();
+  const firstStarted = Promise.withResolvers();
+  deviceLookBoundary.putGate = async (_key, value) => {
+    if (value === 'false') throw new Error('disk unavailable');
+    firstStarted.resolve();
+    await firstSave.promise;
+  };
+
+  const enabling = look.setSidebarConversationTreeEnabled(true);
+  assert.equal(look.sidebarConversationTreeEnabled, true);
+  await firstStarted.promise;
+  const disabling = look.setSidebarConversationTreeEnabled(false);
+  assert.equal(look.sidebarConversationTreeEnabled, false);
+  assert.deepEqual(changes, [true, false]);
+  firstSave.resolve();
+
+  assert.deepEqual(await Promise.all([enabling, disabling]), [true, false]);
+  assert.equal(look.sidebarConversationTreeEnabled, true);
+  assert.equal(look.error, 'device_look_storage_failed');
+  assert.deepEqual(changes, [true, false, true]);
+  deviceLookBoundary.putGate = undefined;
+  assert.equal(await look.setSidebarConversationTreeEnabled(false), true);
+  assert.equal((await openModel()).sidebarConversationTreeEnabled, false);
+});

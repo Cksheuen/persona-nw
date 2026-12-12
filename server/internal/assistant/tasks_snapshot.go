@@ -1,13 +1,13 @@
 package assistant
 
 import (
-	"cmp"
 	"context"
 	"sort"
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistant/livesnapshot"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -76,7 +76,7 @@ func snapshotFailedStartsWithConfig(failed []Todo, all []listedTodo, now time.Ti
 	facts := make([]projection.Facts, len(all))
 	for i := range all {
 		facts[i] = projectionFacts(all[i], nil, loc)
-		applyTodosV2FactsConfig(&facts[i], cfg)
+		applyTodoProjectionSettings(&facts[i], cfg)
 	}
 	views := projection.Views(facts, now)
 	viewByID := make(map[string]assistantwire.TodoSummary, len(all))
@@ -88,7 +88,7 @@ func snapshotFailedStartsWithConfig(failed []Todo, all []listedTodo, now time.Ti
 		v, ok := viewByID[t.ID]
 		if !ok {
 			f := projectionFacts(listedTodo{Todo: t}, nil, loc)
-			applyTodosV2FactsConfig(&f, cfg)
+			applyTodoProjectionSettings(&f, cfg)
 			v = projection.View(f, now)
 		}
 		if projectionViewCountsAsOpen(v) {
@@ -122,7 +122,15 @@ func (s *Service) snapshotTasksIncludingRecent(ctx context.Context, web string, 
 	}
 	asked := s.askedInSnapshot(ctx)
 	s.todos.mu.RLock()
+	children := map[string]taskapp.SnapshotChildren{}
 	for _, row := range s.todos.todos {
+		if parentID := snapshotPartOf(*row); parentID != "" {
+			var outcome string
+			if row.DoneAt != nil || row.Cancelled() || row.StartError != "" {
+				outcome, _ = parentCloseoutChildOutcome(*row)
+			}
+			children[parentID] = children[parentID].Count(outcome)
+		}
 		t := copyTodoLocked(row)
 		if asked[t.ID] {
 			continue // questions have their own line in the snapshot
@@ -151,6 +159,7 @@ func (s *Service) snapshotTasksIncludingRecent(ctx context.Context, web string, 
 	loc := zoneOf(cfg.Timezone)
 	asks := s.todoAsksInZone(ctx, loc, nil)
 	var blockersByTodo map[string][]assistantwire.TodoActiveBlocker
+	hasPrerequisites := make(map[string]bool)
 	if len(list) > 0 {
 		tmp := make([]listedTodo, len(list))
 		for i := range list {
@@ -159,6 +168,9 @@ func (s *Service) snapshotTasksIncludingRecent(ctx context.Context, web string, 
 		s.populateTodoActiveBlockers(ctx, tmp)
 		blockersByTodo = make(map[string][]assistantwire.TodoActiveBlocker)
 		for i := range tmp {
+			if len(tmp[i].Prerequisites) > 0 {
+				hasPrerequisites[tmp[i].ID] = true
+			}
 			if len(tmp[i].ActiveBlockers) > 0 {
 				blockersByTodo[tmp[i].ID] = tmp[i].ActiveBlockers
 			}
@@ -237,6 +249,8 @@ func (s *Service) snapshotTasksIncludingRecent(ctx context.Context, web string, 
 				switch {
 				case review == reviewParked:
 					st = "parked"
+				case undispatchedExternalWait(t):
+					st = "waiting"
 				case reconnectStartPending(t, queued[t.ID]):
 					st = "waiting"
 				case t.Kind == db.KindConcern:
@@ -246,31 +260,16 @@ func (s *Service) snapshotTasksIncludingRecent(ctx context.Context, web string, 
 		}
 		rows = append(rows, snapshotRow{todo: t, agents: agents, st: st})
 	}
-	// Roll up active part_of subtasks onto an open parent that has no direct agents of its own so the snapshot does
-	// not describe an active parent goal as "not_started" while its subtasks are running or waiting.
-	childStateByParent := map[string]string{}
+	// Keep the running/waiting rollup alongside the completion count.
 	for _, row := range rows {
-		parentID := strings.TrimSpace(row.todo.PartOf)
-		if row.todo.DoneAt != nil || parentID == "" || parentID == row.todo.ID || strings.HasPrefix(row.todo.ID, "todo_od_") {
-			continue
-		}
-		var rolled string
-		switch {
-		case row.st == "working" || row.st == "awaiting_review" || row.st == "unread":
-			rolled = "working"
-		case row.st == "waiting" || row.st == "parked" || row.st == "usage_limit" || strings.HasPrefix(row.st, "pr_"):
-			rolled = "waiting"
-		}
-		if rolled == "working" || (rolled == "waiting" && childStateByParent[parentID] == "") {
-			childStateByParent[parentID] = rolled
+		if parentID := snapshotPartOf(row.todo); row.todo.DoneAt == nil && parentID != "" {
+			children[parentID] = children[parentID].RollState(row.st)
 		}
 	}
 	for _, row := range rows {
 		t, agents, st := row.todo, row.agents, row.st
-		if t.DoneAt == nil && st == "not_started" {
-			if rolled := childStateByParent[t.ID]; rolled != "" {
-				st = rolled
-			}
+		if t.DoneAt == nil {
+			st = children[t.ID].ParentState(st)
 		}
 		if t.DoneAt != nil && st == "followup" && time.Since(t.UpdatedAt) > 24*time.Hour {
 			continue
@@ -280,6 +279,18 @@ func (s *Service) snapshotTasksIncludingRecent(ctx context.Context, web string, 
 		}
 		task := snapshotTask(t, st, agents, now)
 		if t.DoneAt == nil {
+			if task.Session == "" && !todoHasActiveAgent(t) {
+				children[t.ID].SetSnapshotProgress(&task)
+				if hasPrerequisites[t.ID] {
+					plan, err := s.readinessPlan(ctx, t)
+					if err == nil {
+						readiness, err := s.readTodoReadiness(ctx, t, plan, false)
+						if err == nil && len(readiness.prerequisiteIDs) > 0 {
+							task.After = taskapp.SnapshotAfter(s.todoAfterOutcomes(readiness), readiness.ready())
+						}
+					}
+				}
+			}
 			if pending := queued[t.ID]; reconnectStartPending(t, pending) {
 				task.PlacementWait = pending.Queue.Reason
 			} else {
@@ -330,6 +341,20 @@ func (s *Service) snapshotTasksIncludingRecent(ctx context.Context, web string, 
 		}
 		if st == taskStateCanWait {
 			task.Health, rank = "", 6 // the state already describes the deferred wait
+		}
+		if undispatchedExternalWait(t) {
+			task.Unstarted = false
+			if p := t.Supervision.parking(); p != nil {
+				task.Health = clip(task.Health, 160)
+				if !now.Before(p.Until) {
+					rank = 0
+				}
+			} else {
+				task.Last = clip(oneLine(t.WaitingOn), 80)
+				if _, ready := s.todoAfterReadyState(ctx, t); ready {
+					rank = 0
+				}
+			}
 		}
 		if o, ok := s.orphanOf(t.ID); ok && t.DoneAt == nil {
 			task.Orphan = o.Reason   // nobody works on it any more (tasks_orphan.go)
@@ -387,44 +412,35 @@ func (s *Service) snapshotTasksIncludingRecent(ctx context.Context, web string, 
 	return out
 }
 
+func snapshotPartOf(t Todo) string {
+	id := strings.TrimSpace(t.PartOf)
+	if id == t.ID || isAskTodo(t.ID) || isOutsideDecisionTodo(t.ID) {
+		return ""
+	}
+	return id
+}
+
 // todoOwner is whose task t is in the snapshot: the conversation that handed it out and the one that supervises it.
 func todoOwner(t Todo) prompts.SnapshotOwner {
 	o := prompts.SnapshotOwner{Origin: t.Origin}
+	if o.Origin == "" && undispatchedExternalWait(t) {
+		o.Origin = t.ConversationID
+	}
 	if t.Supervision != nil {
 		o.Supervisor = t.Supervision.Supervisor
 	}
 	return o
 }
 
-// snapshotTask is one task in the snapshot, in state st: its lead agent's (taskLead) last words, the step it is on
-// while it works (or has said nothing yet: an agent that only runs tools, #1583) and its running subagents, as the
-// task cards show them (docs/assistant/unified-entry.md "Task cards").
+// snapshotTask renders the selected Agent's last words and live activity alongside its to-do.
 func snapshotTask(t Todo, st string, agents []proto.Session, now time.Time) prompts.SnapshotTask {
 	task := prompts.SnapshotTask{ID: t.ID, Title: clip(oneLine(t.Title), 60), State: taskStateLabel(st), Owner: todoOwner(t),
 		Unstarted: st == "not_started"}
 	last := taskLead(st, agents)
-	if last.SessionID == "" {
-		return task
-	}
 	if st == "interrupted" && last.TurnErrorKind == proto.TurnErrorStopped {
-		task.State = taskStateLabel("stopped") // Persona's Stop, not the model service (silent_turns.go, #10187)
+		task.State = taskStateLabel("stopped")
 	}
-	task.Machine, task.Session = last.MachineID, short(last.SessionID)
-	task.Last = clip(oneLine(last.LastText), 80)
-	working := last.State == proto.StateWorking
-	if doing := strings.TrimSpace(last.Activity); doing != "" && (working || task.Last == "") {
-		task.Doing = clip(oneLine(doing), 80)
-		if working && last.ActivityAt != nil && now.Sub(*last.ActivityAt) >= time.Minute {
-			task.DoingFor = schedule.HumanDuration(now.Sub(*last.ActivityAt))
-		}
-	}
-	for _, sa := range last.Subagents {
-		if sa.Running && len(task.Subagents) < 3 {
-			task.Subagents = append(task.Subagents, clip(oneLine(cmp.Or(sa.Description, sa.Type, "子任务")), 40))
-		}
-	}
-	task.Workflows = runningWorkflows(last, now)
-	task.Plan = snapshotPlan(last)
+	taskapp.SetSnapshotAgent(&task, last, now)
 	return task
 }
 
@@ -436,49 +452,6 @@ func reported(task *prompts.SnapshotTask, p *TaskProgress, lead proto.Session, l
 	if lead.Plan != nil && p.At.After(lead.Plan.At) {
 		task.Plan = nil
 	}
-}
-
-// snapshotPlan is c's own task list as the snapshot tells it, nil when it keeps none (docs/integrations/agent-goal.md "Plan").
-func snapshotPlan(c proto.Session) *prompts.SnapshotAgentPlan {
-	p := c.Plan
-	if p == nil || p.Total == 0 {
-		return nil
-	}
-	return &prompts.SnapshotAgentPlan{Done: p.Done, Total: p.Total, Current: clip(oneLine(p.Current), 60)}
-}
-
-// taskLead is the agent a task in state st is shown with: the latest of those that put it in that state (the one
-// waiting for the user, cut off, finished unseen, working), so its session id and words are the ones the state is
-// about (#4192); the latest of all when none does (a task that stopped, or is done).
-func taskLead(st string, agents []proto.Session) proto.Session {
-	var lead, latest proto.Session
-	for _, c := range agents {
-		if latest.SessionID == "" || c.UpdatedAt.After(latest.UpdatedAt) {
-			latest = c
-		}
-		var makes bool
-		switch st {
-		case "needs_you":
-			makes = c.State == proto.StateNeedsYou || c.PendingInteractions > 0
-		case "interrupted":
-			makes = c.TurnError != "" && !usageLimitWaiting(c, time.Now())
-		case "usage_limit":
-			makes = usageLimitWaiting(c, time.Now())
-		case "unread":
-			makes = c.State == proto.StateUnread
-		case "working":
-			makes = c.State == proto.StateWorking && !agentWaits(c)
-		case "waiting":
-			makes = agentWaits(c)
-		}
-		if makes && (lead.SessionID == "" || c.UpdatedAt.After(lead.UpdatedAt)) {
-			lead = c
-		}
-	}
-	if lead.SessionID != "" {
-		return lead
-	}
-	return latest
 }
 
 // taskState follows docs/assistant/todos.md "State calculation rules"(clients compute the same). One more for the
@@ -502,39 +475,7 @@ func taskState(t Todo, agents []proto.Session) string {
 	if t.Supervision.state(t) == reviewTimedOut {
 		return reviewTimedOut
 	}
-	has := map[string]bool{}
-	interrupted, limited, working, waiting := false, false, false, false
-	now := time.Now()
-	for _, c := range agents {
-		has[c.State] = true
-		if agentWaits(c) {
-			waiting = true
-		} else if c.State == proto.StateWorking {
-			working = true
-		}
-		if usageLimitWaiting(c, now) {
-			limited = true
-		} else {
-			interrupted = interrupted || c.TurnError != ""
-		}
-	}
-	switch {
-	case has[proto.StateNeedsYou]:
-		return "needs_you"
-	case interrupted: // stopped on a model API error: not done, waiting for "Continue" (#1516)
-		return "interrupted"
-	case limited:
-		return "usage_limit"
-	case has[proto.StateUnread]:
-		return "unread"
-	case working:
-		return "working"
-	case waiting:
-		return "waiting"
-	case len(agents) > 0:
-		return "followup"
-	}
-	return "not_started"
+	return livesnapshot.AgentState(agents, time.Now())
 }
 
 // snapshotDoneRule reuses the clients' triage decision table for owner decisions and the two open-at-rest Done
@@ -560,7 +501,7 @@ func snapshotDoneRuleWithConfig(t Todo, agents []proto.Session, ask *todoAsk, de
 		sessions[[2]string{c.MachineID, c.SessionID}] = c
 	}
 	f := projectionFacts(lt, sessions, loc)
-	applyTodosV2FactsConfig(&f, cfg)
+	applyTodoProjectionSettings(&f, cfg)
 	view := projection.View(f, now)
 	return todoTriageFromProjectionView(lt, view, lookup).Rule, view.CanWait
 }
@@ -579,19 +520,6 @@ func deliveryAwaitsReview(t Todo, agents []proto.Session) bool {
 	return false
 }
 
-// agentWaits: c's turn ended and the hub or its own background work brings it back, so its task waits rather than
-// stopped (#3274): only background commands, subagents, Monitors or workflows still run and will report back
-// (BackgroundWorking), or the hub waits out another agent, a deploy / CI / a time, or a moment's model failure for it
-// and wakes it (Work blocked on anything but the user).
-func agentWaits(c proto.Session) bool {
-	if c.State == proto.StateWorking {
-		return c.BackgroundWorking
-	}
-	w := c.Work
-	return c.State != proto.StateNeedsYou && c.State != proto.StateUnread && w != nil && w.Phase == proto.WorkBlocked &&
-		(w.On == proto.WaitAgent || w.On == proto.WaitExternal || w.On == proto.WaitTransient)
-}
-
 // taskStateCanWait is the snapshot state of a deferred owner wait: the list section's own name.
 const taskStateCanWait = string(assistantwire.TodoListSectionCanWait)
 
@@ -599,17 +527,9 @@ const taskStateCanWait = string(assistantwire.TodoListSectionCanWait)
 // Check and close, #19378): open work, not done.
 const taskStateSeenOpen = "seen_open"
 
-func taskStateLabel(st string) string {
-	return map[string]string{"done": "已完成", "auto_done": "已完成（hub 判断做完了，自动关的）", "failed": "没开起来", "needs_you": "等用户",
-		"owner_wait": "等你处理", "awaiting_review": "已交付·待看", taskStateCanWait: "可稍后处理", // i18n-ignore: the model reads these snapshot labels
-		"interrupted": "模型服务出错，中断了（没做完，等用户让它继续）", "unread": "已交付·待看", "working": "在做",
-		"followup": "停着", "not_started": "还没开始", "timed_out": "Timed out; Continue resumes the retained session",
-		// "cancelled" shares the ignored final line: every label here is model-read prompt text, and this keeps the
-		// hardcoded-Chinese baseline count unchanged instead of raising it.
-		// i18n-ignore: the model reads it; "stopped" is "interrupted" when Persona's Stop did it (snapshotTask)
-		"stopped":      "随对话一起被停下了（没做完：用户停了交出它的对话，它还没有任何输出；等用户让它继续）",
-		"pr_conflicts": "PR 有冲突", "pr_changes_requested": "PR 待修改", "pr_checks_failed": "PR 检查失败", // i18n-ignore: the model reads these snapshot labels
-		"pr_in_review": "PR 评审中", "pr_checks_pending": "PR 检查中", "pr_waiting_merge": "等合入", // i18n-ignore: the model reads these snapshot labels
-		"parked": "已搁置", "tracking": "跟进中", taskStateSeenOpen: "做完一轮，用户看过了，还没关（等用户确认完成后勾掉）", // i18n-ignore: the model reads these snapshot labels
-		"cancelled": "已取消", "waiting": "在等（后台命令、子 Agent 或外部条件，hub 会叫醒它，不用管）", "usage_limit": "订阅的用量额度用完了，等额度重置（没做完；重置前发「继续」也会被拒）"}[st] // i18n-ignore: the model reads it
-}
+var (
+	snapshotPlan   = livesnapshot.Plan
+	taskLead       = livesnapshot.Lead
+	agentWaits     = livesnapshot.AgentWaits
+	taskStateLabel = livesnapshot.TaskStateLabel
+)

@@ -1,12 +1,19 @@
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { t } from "../i18n";
 import { navigate } from "../lib/router";
-import { Button, Dialog, Switch } from "../ui/atoms";
+import { Button, Dialog, Pill, Spinner, Switch, writeClipboard, type PillTone } from "../ui/atoms";
+import { askConfirm } from "../ui/confirm";
+import { DisclosureSection } from "../ui/DisclosureSection";
+import { Empty } from "../ui/Empty";
+import { Icon } from "../ui/icons";
+import { ListLoading } from "../ui/ListError";
+import { MarkdownOnDemand } from "../ui/MarkdownOnDemand";
 import { ShareSize } from "../ui/share-tokens";
 import "../ui/share-tokens.css";
+import { TabPanel, Tabs } from "../ui/Tabs";
+import { Field, inputClass } from "../views/assistant/parts";
 import { defaultReviewTitle, resolveLocalReviewAssets, type ResolvedReviewAsset } from "./review-assets";
 import {
-  buildSignedInviteURL,
   createReviewInvite,
   createReviewShare,
   getReviewShare,
@@ -24,6 +31,14 @@ import {
   type ReviewSnapshotSummary,
 } from "./review-client";
 import { refreshReviewsUnread, setReviewsUnreadCount, sumUnreadReviewComments } from "./review-unread";
+import { absoluteReviewURL, REVIEW_EXPIRY_HOURS, ReviewInvites, reviewExpiryLabel, reviewTime, type NewReviewInvite } from "./ReviewInvites";
+import { ShareChoice } from "./ShareChoice";
+import "./review-share.css";
+
+// The review snapshot dialog (#25936, restyled in #29513 on the Share dialog's pattern, DESIGN_SYSTEM 4.9): publish a
+// frozen copy of a Markdown document for outside review (a title, the rendered opening of the document, its link
+// settings folded, one solid Publish), the new link as a row that is copied as it is made, and the published snapshots
+// as rows.
 
 export interface ReviewDraftInput {
   markdown: string;
@@ -37,22 +52,28 @@ export interface ReviewDraftInput {
 
 const label = (key: string, params?: Record<string, string | number>) => t(`review-sharing.${key}`, params);
 
-function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+const EXPIRY_HOURS = REVIEW_EXPIRY_HOURS;
+const expiryLabel = reviewExpiryLabel;
+const formatTime = reviewTime;
+const absoluteURL = absoluteReviewURL;
+
+/** The opening of the document for the preview card: whole blocks up to about 1,200 characters, never a cut line. */
+export function reviewExcerpt(markdown: string, limit = 1200): string {
+  if (markdown.length <= limit) return markdown;
+  const blocks = markdown.split(/\n{2,}/);
+  let out = "";
+  for (const b of blocks) {
+    if (out && out.length + b.length + 2 > limit) break;
+    out = out ? `${out}\n\n${b}` : b;
+  }
+  return out.length > limit * 2 ? out.slice(0, limit) : out;
 }
 
-function formatTime(iso: string | null): string {
-  if (!iso) return label("expiry_never");
-  const d = new Date(iso);
-  return Number.isFinite(d.getTime()) ? d.toLocaleString() : iso;
-}
-
-function absoluteURL(raw: string): string {
-  if (/^https?:\/\//i.test(raw)) return raw;
-  if (typeof window !== "undefined" && raw.startsWith("/")) return `${window.location.origin}${raw}`;
-  return raw;
+export function snapshotTone(status: ReviewSnapshotSummary["status"]): PillTone | undefined {
+  if (status === "active") return "green";
+  if (status === "locked") return "orange";
+  if (status === "revoked") return "red";
+  return undefined;
 }
 
 type Stage = "publish" | "created" | "list" | "detail";
@@ -66,20 +87,6 @@ export default function ReviewShareDialog({
   initialReviewId?: string;
   onClose: () => void;
 }) {
-  return <ReviewSharePanel draft={draft} initialReviewId={initialReviewId} onClose={onClose} />;
-}
-
-export function ReviewSharePanel({
-  draft,
-  initialReviewId,
-  onClose,
-  inline = false,
-}: {
-  draft?: ReviewDraftInput;
-  initialReviewId?: string;
-  onClose?: () => void;
-  inline?: boolean;
-}) {
   const [stage, setStage] = useState<Stage>(draft ? "publish" : "list");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -90,15 +97,17 @@ export function ReviewSharePanel({
   const [expiryHours, setExpiryHours] = useState<number>(168);
   const [assets, setAssets] = useState<ResolvedReviewAsset[]>([]);
   const [assetsLoading, setAssetsLoading] = useState(false);
-  const [confirmed, setConfirmed] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
   const [createdURL, setCreatedURL] = useState("");
   const [createdReviewID, setCreatedReviewID] = useState<string | null>(null);
   const [createdURLsById, setCreatedURLsById] = useState<Record<string, string>>({});
-  const [copied, setCopied] = useState(false);
-  const [copyFailed, setCopyFailed] = useState(false);
+  const [copyState, setCopyState] = useState<"copied" | "failed" | null>(null);
 
-  // Manage state
+  // Published snapshots
   const [reviews, setReviews] = useState<ReviewSnapshotSummary[]>([]);
+  const [listLoaded, setListLoaded] = useState(false);
+  const [listBusy, setListBusy] = useState(false);
+  const [listError, setListError] = useState("");
   const [selected, setSelected] = useState<{
     review: ReviewSnapshotDetail;
     assets: ReviewAssetInfo[];
@@ -106,15 +115,9 @@ export function ReviewSharePanel({
     invites: ReviewInviteSummary[];
     sectionTitles: Record<string, string>;
   } | null>(null);
-  const [confirmRevoke, setConfirmRevoke] = useState(false);
 
   // Invite & digest state
   const [baseURLInputs, setBaseURLInputs] = useState<Record<string, string>>({});
-  const [inviteLabel, setInviteLabel] = useState("");
-  const [inviteBypassPasscode, setInviteBypassPasscode] = useState(false);
-  const [inviteExpiryHours, setInviteExpiryHours] = useState<number>(168);
-  const [inviteBusy, setInviteBusy] = useState(false);
-  const [copiedInviteState, setCopiedInviteState] = useState<{ id: string; ok: boolean } | null>(null);
   const [digestBusy, setDigestBusy] = useState(false);
   const [digestResult, setDigestResult] = useState<{
     digested_count: number;
@@ -123,13 +126,9 @@ export function ReviewSharePanel({
     notified: boolean;
   } | null>(null);
 
-  const titleID = useId();
+  const tabsID = useId();
   const passID = useId();
-  const expiryID = useId();
-  const ackID = useId();
-  const inviteBaseURLID = useId();
-  const inviteLabelID = useId();
-  const inviteExpiryID = useId();
+  const lockID = useId();
 
   useEffect(() => {
     if (!draft) return;
@@ -146,8 +145,8 @@ export function ReviewSharePanel({
   }, [draft]);
 
   const loadList = useCallback(async () => {
-    setBusy(true);
-    setError("");
+    setListBusy(true);
+    setListError("");
     try {
       const res = await listReviewShares(
         draft?.mid && draft?.sid ? { source_machine: draft.mid, source_session: draft.sid } : undefined,
@@ -158,9 +157,10 @@ export function ReviewSharePanel({
         setReviewsUnreadCount(sumUnreadReviewComments(list));
       }
     } catch {
-      setError(label("error"));
+      setListError(label("error"));
     } finally {
-      setBusy(false);
+      setListBusy(false);
+      setListLoaded(true);
     }
   }, [draft?.mid, draft?.sid]);
 
@@ -168,9 +168,6 @@ export function ReviewSharePanel({
     setBusy(true);
     setError("");
     setDigestResult(null);
-    setCopiedInviteState(null);
-    setInviteLabel("");
-    setInviteBypassPasscode(false);
     try {
       const res = await getReviewShare(id);
       const invites = Array.isArray(res.invites)
@@ -211,23 +208,31 @@ export function ReviewSharePanel({
   }, [initialReviewId, openDetail]);
 
   useEffect(() => {
-    if (stage === "list") {
-      void loadList();
-    }
+    if (stage === "list") void loadList();
   }, [stage, loadList]);
+  // With a document to publish, the published list is read as the dialog opens too, so its tab can say how many.
+  useEffect(() => {
+    if (draft) void loadList();
+  }, [draft, loadList]);
 
   const readyAssets = useMemo(() => assets.filter((a) => a.status === "ready"), [assets]);
-  const canPublish = Boolean(
-    draft && !busy && !assetsLoading && confirmed && title.trim().length > 0 && (passcode === "" || passcode.length >= 4),
-  );
+  const missingAssets = useMemo(() => assets.filter((a) => a.status !== "ready"), [assets]);
+  const passcodeShort = passcode !== "" && passcode.length < 4;
+  /** Why Publish can't be pressed yet, said beside it (DESIGN_SYSTEM 4.9: a disabled main button always says why). */
+  const blocker = !draft ? null : title.trim().length === 0 ? "blocker_title" : passcodeShort ? "passcode_too_short" : assetsLoading ? "assets_loading" : null;
+  const canPublish = Boolean(draft && !busy && !blocker);
+
+  const close = () => {
+    if (!busy) onClose();
+  };
 
   const handlePublish = async () => {
     if (!draft || !canPublish) return;
     setBusy(true);
     setError("");
-    setCopied(false);
-    setCopyFailed(false);
+    setCopyState(null);
     try {
+      // Pressing Publish is the go-ahead (DESIGN_SYSTEM 4.9: an optional preview, no checkboxes).
       const res = await createReviewShare({
         title: title.trim(),
         markdown: draft.markdown,
@@ -249,7 +254,10 @@ export function ReviewSharePanel({
       setCreatedURL(fullURL);
       setCreatedReviewID(res.review.id);
       setCreatedURLsById((prev) => ({ ...prev, [res.review.id]: fullURL }));
+      setPreviewOpen(false);
       setStage("created");
+      // The link is shown only once: it is copied as it is made, the click that made it being the one that asked for it.
+      setCopyState((await writeClipboard(fullURL)) ? "copied" : "failed");
     } catch {
       setError(label("error"));
     } finally {
@@ -257,50 +265,24 @@ export function ReviewSharePanel({
     }
   };
 
-  const copyToClipboard = async (value: string): Promise<boolean> => {
+  const handleCopy = async () => {
+    if (!createdURL) return;
+    setCopyState((await writeClipboard(createdURL)) ? "copied" : "failed");
+  };
+
+  const handleCreateInvite = async (reviewId: string, input: NewReviewInvite): Promise<boolean> => {
+    setError("");
     try {
-      await navigator.clipboard.writeText(value);
+      const res = await createReviewInvite(reviewId, input);
+      setSelected((cur) => (cur ? { ...cur, invites: [res.invite, ...cur.invites] } : cur));
       return true;
     } catch {
+      setError(label("error"));
       return false;
     }
   };
 
-  const handleCopy = async () => {
-    if (!createdURL) return;
-    const ok = await copyToClipboard(createdURL);
-    setCopied(ok);
-    setCopyFailed(!ok);
-  };
-
-  const handleCopyInvite = async (inviteId: string, value: string) => {
-    const ok = await copyToClipboard(value);
-    setCopiedInviteState({ id: inviteId, ok });
-  };
-
-  const handleCreateInvite = async (reviewId: string) => {
-    const trimmed = inviteLabel.trim();
-    if (!trimmed || inviteBusy || busy) return;
-    setInviteBusy(true);
-    setError("");
-    try {
-      const res = await createReviewInvite(reviewId, {
-        reviewer_label: trimmed,
-        bypass_passcode: inviteBypassPasscode,
-        expires_in_hours: inviteExpiryHours || null,
-      });
-      setSelected((cur) => (cur ? { ...cur, invites: [res.invite, ...cur.invites] } : cur));
-      setInviteLabel("");
-      setInviteBypassPasscode(false);
-    } catch {
-      setError(label("error"));
-    } finally {
-      setInviteBusy(false);
-    }
-  };
-
   const handleRevokeInvite = async (reviewId: string, inviteId: string) => {
-    setInviteBusy(true);
     setError("");
     try {
       const res = await revokeReviewInvite(reviewId, inviteId);
@@ -314,8 +296,6 @@ export function ReviewSharePanel({
       );
     } catch {
       setError(label("error"));
-    } finally {
-      setInviteBusy(false);
     }
   };
 
@@ -347,9 +327,10 @@ export function ReviewSharePanel({
   };
 
   const handleRevoke = async (id: string) => {
+    const ok = await askConfirm({ title: label("confirm_revoke"), message: label("revoke_help"), confirmLabel: label("revoke"), destructive: true });
+    if (!ok) return;
     setBusy(true);
     setError("");
-    setConfirmRevoke(false);
     try {
       const res = await revokeReviewShare(id);
       setSelected((cur) => (cur ? { ...cur, review: { ...cur.review, ...res.review } } : cur));
@@ -360,535 +341,381 @@ export function ReviewSharePanel({
     }
   };
 
-  const statusText = (s: ReviewSnapshotSummary["status"] | ReviewInviteSummary["status"]) => label(`status_${s}`);
+  const backToList = () => {
+    setSelected(null);
+    setDigestResult(null);
+    setStage("list");
+  };
 
   const knownCreatedURL = selected ? createdURLsById[selected.review.id] ?? "" : "";
   const pastedBaseURL = selected ? baseURLInputs[selected.review.id] ?? "" : "";
-  const rawBaseURL = knownCreatedURL || pastedBaseURL.trim();
-  const effectiveBaseURL = rawBaseURL ? absoluteURL(rawBaseURL) : "";
 
-  const bodyContent = (
-    <div className="share-stack">
-      {inline && stage === "detail" && (
-        <div className="share-buttons">
-          <Button
-            onClick={() => {
-              setSelected(null);
-              setDigestResult(null);
-              setStage("list");
-            }}
+  const activeReviews = reviews.filter((r) => r.status === "active" || r.status === "locked");
+  const pastReviews = reviews.filter((r) => r.status !== "active" && r.status !== "locked");
+  const showTabs = Boolean(draft) && (stage === "publish" || stage === "list");
+  const tab = stage === "list" ? "list" : "publish";
+
+  const notice = (text: string, retry?: () => void) => text ? (
+    <div role="alert" className="share-alert">
+      <Icon name="alertCircle" size={16} />
+      <p className="share-text">{text}</p>
+      {retry && <Button size="sm" disabled={busy || listBusy} onClick={retry}>{label("retry")}</Button>}
+    </div>
+  ) : null;
+  const errorNotice = notice(error);
+
+  const publishPanel = draft && (
+    <div className="share-stack" data-review-publish-form>
+      {errorNotice}
+      <Field label={label("doc_title")}>
+        <input
+          className={inputClass}
+          value={title}
+          maxLength={200}
+          disabled={busy}
+          placeholder={label("doc_title_placeholder")}
+          onChange={(e) => setTitle(e.target.value)}
+          data-review-title-input
+        />
+      </Field>
+
+      <section className="share-summary-card" aria-label={label("markdown_preview")} data-review-preview>
+        <div className="review-share-excerpt share-markdown">
+          <MarkdownOnDemand text={reviewExcerpt(draft.markdown)} small mid={draft.mid} cwd={draft.cwd} readOnly />
+        </div>
+        {assetsLoading ? (
+          <p role="status" className="share-label share-checking"><Spinner />{label("assets_loading")}</p>
+        ) : assets.length > 0 ? (
+          <div className="share-summary-meta">
+            <span className="inline-flex items-center gap-1"><Icon name="image" size={13} />{label("stat_images", { count: readyAssets.length })}</span>
+          </div>
+        ) : null}
+        {missingAssets.length > 0 && (
+          <ul className="review-share-issues" data-review-missing-assets>
+            <li className="share-label">{label("assets_missing", { count: missingAssets.length })}</li>
+            {missingAssets.map((a) => (
+              <li key={a.originalRef} className="review-share-issue" title={a.originalRef}>
+                <Icon name="alertCircle" size={13} />
+                <span className="review-share-issue-name">{a.filename || a.originalRef}</span>
+                <span className="share-label">{label(`asset_${a.status}`)}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <DisclosureSection
+        className="share-settings"
+        headerClassName="share-fold-header"
+        bodyClassName="share-stack share-settings-body"
+        headerTestId="review-link-settings"
+        defaultOpen={false}
+        header={
+          <span className="share-fold-title">
+            <strong>{label("link_settings")}</strong>
+            <span className="share-label">
+              {[expiryHours ? label("summary_expiry", { value: expiryLabel(expiryHours) }) : label("expiry_never"), passcode ? label("passcode_on") : label("summary_no_passcode")].join(" · ")}
+            </span>
+          </span>
+        }
+      >
+        <div className="share-stack share-setting" data-review-expiry>
+          <strong>{label("expiry_label")}</strong>
+          <ShareChoice label={label("expiry_label")} value={String(expiryHours)} disabled={busy}
+            options={EXPIRY_HOURS.map((h) => ({ v: String(h), label: expiryLabel(h) }))}
+            onChange={(v) => setExpiryHours(Number(v))} />
+        </div>
+        <div className="share-stack share-setting">
+          <strong><label htmlFor={passID}>{label("passcode_label")}</label></strong>
+          <input
+            id={passID}
+            type="password"
+            className={inputClass}
+            value={passcode}
+            maxLength={128}
             disabled={busy}
-          >
-            {label("back")}
-          </Button>
-          <Button onClick={() => selected && void openDetail(selected.review.id)} disabled={busy}>
-            {label("refresh")}
-          </Button>
+            autoComplete="new-password"
+            placeholder={label("passcode_placeholder")}
+            aria-invalid={passcodeShort || undefined}
+            onChange={(e) => setPasscode(e.target.value)}
+          />
+          {passcodeShort && <p className="share-error share-label">{label("passcode_too_short")}</p>}
         </div>
-      )}
-      {inline && stage === "list" && (
-        <div className="share-buttons">
-          <Button onClick={() => void loadList()} disabled={busy}>
-            {label("refresh")}
-          </Button>
-        </div>
-      )}
-      {draft && stage !== "detail" && stage !== "created" && (
-        <div className="share-buttons">
-          <Button tone={stage === "publish" ? "primary" : "quiet"} onClick={() => setStage("publish")} disabled={busy}>
-            {label("publish_tab")}
-          </Button>
-          <Button tone={stage === "list" ? "primary" : "quiet"} onClick={() => setStage("list")} disabled={busy}>
-            {label("manage_tab")}
-          </Button>
-        </div>
-      )}
-
-          {error && (
-            <div role="alert" className="share-error share-text">
-              {error}{" "}
-              {stage === "list" && (
-                <Button onClick={() => void loadList()} disabled={busy}>
-                  {label("refresh")}
-                </Button>
-              )}
-            </div>
-          )}
-
-          {stage === "publish" && draft && (
-            <div className="share-stack">
-              <label className="share-stack" htmlFor={titleID}>
-                <strong>{label("doc_title")}</strong>
-                <input
-                  id={titleID}
-                  className="share-field"
-                  value={title}
-                  maxLength={200}
-                  disabled={busy}
-                  placeholder={label("doc_title_placeholder")}
-                  onChange={(e) => setTitle(e.target.value)}
-                />
-              </label>
-
-              <div className="share-row">
-                <label className="share-stack flex-1" htmlFor={passID}>
-                  <strong>{label("passcode_label")}</strong>
-                  <input
-                    id={passID}
-                    type="password"
-                    className="share-field"
-                    value={passcode}
-                    maxLength={128}
-                    disabled={busy}
-                    placeholder={label("passcode_placeholder")}
-                    onChange={(e) => setPasscode(e.target.value)}
-                  />
-                </label>
-
-                <label className="share-stack flex-1" htmlFor={expiryID}>
-                  <strong>{label("expiry_label")}</strong>
-                  <select
-                    id={expiryID}
-                    className="share-field"
-                    value={expiryHours}
-                    disabled={busy}
-                    onChange={(e) => setExpiryHours(Number(e.target.value))}
-                  >
-                    <option value={0}>{label("expiry_never")}</option>
-                    <option value={24}>{label("expiry_24h")}</option>
-                    <option value={72}>{label("expiry_3d")}</option>
-                    <option value={168}>{label("expiry_7d")}</option>
-                    <option value={720}>{label("expiry_30d")}</option>
-                  </select>
-                </label>
-              </div>
-
-              <section className="share-stack share-box">
-                <h3>{label("assets_heading", { count: assets.length })}</h3>
-                {assetsLoading && <p className="share-label">{label("assets_loading")}</p>}
-                {!assetsLoading && assets.length === 0 && <p className="share-label">{label("assets_empty")}</p>}
-                {assets.map((a) => (
-                  <div key={a.originalRef} className="share-row">
-                    <span className="min-w-0 flex-1 truncate font-mono text-xs">{a.originalRef}</span>
-                    <span className={a.status === "ready" ? "share-label" : "share-error share-label"}>
-                      {a.status === "ready"
-                        ? label("asset_ready", { size: formatSize(a.sizeBytes) })
-                        : label(`asset_${a.status}`)}
-                    </span>
-                  </div>
-                ))}
-              </section>
-
-              <section className="share-stack share-box">
-                <h3>{label("markdown_preview")}</h3>
-                <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap text-xs text-ink-2">
-                  {draft.markdown.slice(0, 1500)}
-                </pre>
-              </section>
-
-              <label htmlFor={ackID} className="share-selection">
-                <input
-                  id={ackID}
-                  type="checkbox"
-                  checked={confirmed}
-                  disabled={busy || assetsLoading}
-                  onChange={(e) => setConfirmed(e.target.checked)}
-                />
-                <span>{label("confirm_ack")}</span>
-              </label>
-            </div>
-          )}
-
-          {stage === "created" && (
-            <div className="share-stack share-box">
-              <h3>{label("created_title")}</h3>
-              <p className="share-label">{label("created_once")}</p>
-              <div className="share-link" data-review-share-link>
-                {createdURL}
-              </div>
-              <div className="share-buttons">
-                <Button tone="primary" onClick={() => void handleCopy()}>
-                  {label("copy")}
-                </Button>
-                <Button onClick={() => window.open(createdURL, "_blank", "noopener,noreferrer")}>
-                  {label("open_link")}
-                </Button>
-                {createdReviewID && (
-                  <Button onClick={() => void openDetail(createdReviewID)} disabled={busy}>
-                    {label("manage_invites")}
-                  </Button>
-                )}
-                <Button onClick={() => setStage("list")}>{label("manage_tab")}</Button>
-              </div>
-              {(copied || copyFailed) && (
-                <p role="status" className="share-label">
-                  {label(copyFailed ? "copy_failed" : "copied")}
-                </p>
-              )}
-            </div>
-          )}
-
-          {stage === "list" && (
-            <section className="share-stack">
-              {reviews.length === 0 && !busy && <p className="share-label">{label("empty_list")}</p>}
-              {reviews.map((rev) => {
-                const unread = Math.max(0, Number(rev.unread_comment_count) || 0);
-                return (
-                <div key={rev.id} className="share-box share-row">
-                  <div className="min-w-0 flex-1">
-                    <div className="share-row">
-                      <strong className="truncate">{rev.title}</strong>
-                      {unread > 0 && (
-                        <span
-                          className="rounded-full bg-status-needs/15 px-2 py-0.5 text-submeta font-semibold text-status-needs tabular-nums"
-                          data-review-unread-badge
-                        >
-                          {label("unread_comments", { count: unread })}
-                        </span>
-                      )}
-                      <span className="share-label">{statusText(rev.status)}</span>
-                    </div>
-                    <div className="share-label">
-                      {label("meta_summary", { comments: rev.comment_count, assets: rev.asset_count })} ·{" "}
-                      {formatTime(rev.expires_at)}
-                      {rev.has_passcode ? ` · ${label("passcode_on")}` : ""}
-                    </div>
-                  </div>
-                  <Button onClick={() => void openDetail(rev.id)} disabled={busy}>
-                    {label("view")}
-                  </Button>
-                </div>
-                );
-              })}
-            </section>
-          )}
-
-          {stage === "detail" && selected && (
-            <div className="share-stack">
-              <div className="share-box share-stack">
-                <div className="share-row">
-                  <strong className="min-w-0 flex-1 truncate">{selected.review.title}</strong>
-                  <span className="share-label">{statusText(selected.review.status)}</span>
-                </div>
-                <div className="share-label">
-                  {label("meta_summary", {
-                    comments: selected.comments.length,
-                    assets: selected.assets.length,
-                  })}{" "}
-                  · {formatTime(selected.review.expires_at)}
-                </div>
-                {selected.review.status !== "revoked" && selected.review.status !== "expired" && (
-                  <>
-                    <div className="share-toggle">
-                      <div>
-                        <strong>{label("lock_toggle")}</strong>
-                        <p className="share-label">{label("lock_help")}</p>
-                      </div>
-                      <Switch
-                        label={label("lock_toggle")}
-                        on={selected.review.locked}
-                        disabled={busy}
-                        onChange={(next) => void handleToggleLock(selected.review, next)}
-                      />
-                    </div>
-                    <div className="share-buttons">
-                      {!inline && (
-                        <Button
-                          tone="secondary"
-                          onClick={() => {
-                            const id = selected.review.id;
-                            onClose?.();
-                            navigate({ name: "review-center", id });
-                          }}
-                          disabled={busy}
-                        >
-                          {label("center_open")}
-                        </Button>
-                      )}
-                      <Button tone="danger" onClick={() => setConfirmRevoke(true)} disabled={busy}>
-                        {label("revoke")}
-                      </Button>
-                    </div>
-                  </>
-                )}
-              </div>
-
-              <section className="share-stack share-box" data-review-invites-section>
-                <h3>{label("invites_heading", { count: selected.invites.length })}</h3>
-                <p className="share-label">{label("invites_help")}</p>
-
-                {knownCreatedURL ? (
-                  <div className="share-link text-xs" data-review-known-base-url>
-                    {knownCreatedURL}
-                  </div>
-                ) : (
-                  <label className="share-stack" htmlFor={inviteBaseURLID}>
-                    <span className="share-label">{label("invite_base_url_label")}</span>
-                    <input
-                      id={inviteBaseURLID}
-                      className="share-field"
-                      value={pastedBaseURL}
-                      disabled={busy}
-                      placeholder={label("invite_base_url_placeholder")}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        const revID = selected.review.id;
-                        setBaseURLInputs((prev) => ({ ...prev, [revID]: val }));
-                      }}
-                    />
-                  </label>
-                )}
-
-                {selected.review.status !== "revoked" && selected.review.status !== "expired" && (
-                  <div className="share-box share-stack">
-                    <div className="share-row">
-                      <label className="share-stack flex-1" htmlFor={inviteLabelID}>
-                        <strong>{label("invite_reviewer_label")}</strong>
-                        <input
-                          id={inviteLabelID}
-                          className="share-field"
-                          value={inviteLabel}
-                          maxLength={40}
-                          disabled={busy || inviteBusy}
-                          placeholder={label("invite_reviewer_placeholder")}
-                          onChange={(e) => setInviteLabel(e.target.value)}
-                        />
-                      </label>
-
-                      <label className="share-stack flex-1" htmlFor={inviteExpiryID}>
-                        <strong>{label("invite_expiry_label")}</strong>
-                        <select
-                          id={inviteExpiryID}
-                          className="share-field"
-                          value={inviteExpiryHours}
-                          disabled={busy || inviteBusy}
-                          onChange={(e) => setInviteExpiryHours(Number(e.target.value))}
-                        >
-                          <option value={0}>{label("expiry_never")}</option>
-                          <option value={24}>{label("expiry_24h")}</option>
-                          <option value={72}>{label("expiry_3d")}</option>
-                          <option value={168}>{label("expiry_7d")}</option>
-                          <option value={720}>{label("expiry_30d")}</option>
-                        </select>
-                      </label>
-                    </div>
-
-                    <div className="share-toggle">
-                      <div>
-                        <strong>{label("invite_bypass_passcode")}</strong>
-                        <p className="share-label">{label("invite_bypass_help")}</p>
-                      </div>
-                      <Switch
-                        label={label("invite_bypass_passcode")}
-                        on={inviteBypassPasscode}
-                        disabled={busy || inviteBusy}
-                        onChange={setInviteBypassPasscode}
-                      />
-                    </div>
-
-                    <div className="share-buttons">
-                      <Button
-                        tone="primary"
-                        onClick={() => void handleCreateInvite(selected.review.id)}
-                        disabled={busy || inviteBusy || inviteLabel.trim().length === 0}
-                      >
-                        {label("invite_create")}
-                      </Button>
-                    </div>
-                  </div>
-                )}
-
-                {selected.invites.length === 0 ? (
-                  <p className="share-label">{label("invites_empty")}</p>
-                ) : (
-                  selected.invites.map((inv) => {
-                    const queryParam = `?inv=${encodeURIComponent(inv.signed_token)}`;
-                    const fullInviteURL = effectiveBaseURL ? buildSignedInviteURL(effectiveBaseURL, inv.signed_token) : "";
-                    const displayURL = fullInviteURL || queryParam;
-                    return (
-                      <div key={inv.id} className="share-box share-stack" data-review-invite-id={inv.id}>
-                        <div className="share-row">
-                          <strong>{inv.reviewer_label}</strong>
-                          <span className="share-label">{statusText(inv.status)}</span>
-                          {inv.bypass_passcode && (
-                            <span className="rounded-full bg-field px-2 py-0.5 text-submeta font-medium text-ink-2">
-                              {label("invite_bypass_badge")}
-                            </span>
-                          )}
-                        </div>
-                        <div className="share-label">
-                          {formatTime(inv.expires_at)}
-                          {inv.last_used_at ? ` · ${label("invite_last_used", { time: formatTime(inv.last_used_at) })}` : ""}
-                        </div>
-                        <div className="share-link text-xs" data-review-invite-url>
-                          {displayURL}
-                        </div>
-                        <div className="share-buttons">
-                          {fullInviteURL && (
-                            <Button
-                              onClick={() => void handleCopyInvite(inv.id, fullInviteURL)}
-                              disabled={busy}
-                            >
-                              {label("invite_copy_url")}
-                            </Button>
-                          )}
-                          <Button
-                            onClick={() => void handleCopyInvite(inv.id, queryParam)}
-                            disabled={busy}
-                          >
-                            {label("invite_copy_param")}
-                          </Button>
-                          {inv.status === "active" && (
-                            <Button
-                              tone="danger"
-                              onClick={() => void handleRevokeInvite(selected.review.id, inv.id)}
-                              disabled={busy || inviteBusy}
-                            >
-                              {label("invite_revoke")}
-                            </Button>
-                          )}
-                        </div>
-                        {copiedInviteState?.id === inv.id && (
-                          <p role="status" className="share-label">
-                            {label(copiedInviteState.ok ? "copied" : "copy_failed")}
-                          </p>
-                        )}
-                      </div>
-                    );
-                  })
-                )}
-              </section>
-
-              <section className="share-stack share-box">
-                <div className="share-row">
-                  <h3 className="min-w-0 flex-1">{label("comments_heading", { count: selected.comments.length })}</h3>
-                  <Button
-                    onClick={() => void handleSendDigest(selected.review.id)}
-                    disabled={busy || digestBusy}
-                  >
-                    {label(digestBusy ? "digest_sending" : "send_digest")}
-                  </Button>
-                </div>
-                {digestResult && (
-                  <div role="status" className="share-box share-stack" data-review-digest-result>
-                    <span className="share-label">
-                      {label(digestResult.notified ? "digest_sent" : "digest_prepared", {
-                        digested: digestResult.digested_count,
-                        total: digestResult.total_comments,
-                      })}
-                    </span>
-                    {digestResult.summary && (
-                      <pre className="whitespace-pre-wrap text-xs text-ink-2">{digestResult.summary}</pre>
-                    )}
-                  </div>
-                )}
-                <p role="note" className="share-warning share-label">
-                  {label("untrusted_warning")}
-                </p>
-                {selected.comments.length === 0 ? (
-                  <p className="share-label">{label("comments_empty")}</p>
-                ) : (
-                  selected.comments.map((c) => {
-                    const secTitle = c.section_label?.trim() || selected.sectionTitles[c.section_key];
-                    return (
-                    <div key={c.id} className="share-box share-stack">
-                      <div className="share-row">
-                        <strong>{c.author_name}</strong>
-                        {c.author_role === "owner" && (
-                          <span className="rounded-full bg-accent-tint px-2 py-0.5 text-submeta font-medium text-accent-ink">
-                            {label("owner_badge")}
-                          </span>
-                        )}
-                        {c.invite_label && (
-                          <span
-                            className="rounded-full bg-field px-2 py-0.5 text-submeta font-medium text-ink-2"
-                            data-review-invite-badge
-                          >
-                            {label("comment_via_invite", { label: c.invite_label })}
-                          </span>
-                        )}
-                        <span className="share-label" title={secTitle ? c.section_key : undefined}>
-                          {secTitle ? label("section_label", { section: secTitle }) : c.section_key}
-                        </span>
-                        <span className="share-label">{formatTime(c.created_at)}</span>
-                      </div>
-                      {c.quote_text && (
-                        <blockquote
-                          className="border-l-2 border-line-strong pl-3 text-xs text-ink-2 share-text"
-                          data-review-comment-quote
-                        >
-                          {c.quote_text}
-                        </blockquote>
-                      )}
-                      <div className="share-text">{c.body}</div>
-                    </div>
-                    );
-                  })
-                )}
-              </section>
-            </div>
-          )}
+      </DisclosureSection>
     </div>
   );
 
-  return (
-    <>
-      {inline ? (
-        bodyContent
-      ) : (
-        <Dialog
-          open
-          onClose={() => { if (!busy && onClose) onClose(); }}
-          title={label("title")}
-          width={ShareSize.sheet}
-          footer={
-            <div className="share-buttons">
-              {stage === "detail" && (
+  const createdPanel = (
+    <div className="share-stack" data-review-created>
+      <div className="share-link-card">
+        <div className="share-link-row" data-sharing-created>
+          <p className="share-created" role="status">
+            <Icon name="check" size={14} />
+            {label(copyState === "copied" ? "created_copied" : "created_title")}
+          </p>
+          <div className="share-link-bar">
+            <span className="share-link share-link-box" title={createdURL}>
+              <Icon name="link" size={14} className="share-link-icon" />
+              <span className="share-link-text" data-review-share-link>{createdURL}</span>
+            </span>
+            <div className="share-link-actions">
+              <Button icon={copyState === "copied" ? "check" : "copy"} onClick={() => void handleCopy()}>
+                {label(copyState === "copied" ? "copied_short" : "copy")}
+              </Button>
+              <Button tone="quiet" icon="external" href={createdURL}>{label("open_link")}</Button>
+            </div>
+          </div>
+          {copyState === "failed" && <p role="status" className="share-error share-label">{label("copy_failed")}</p>}
+          <p className="share-warning share-label" role="note">{label("created_once")}</p>
+        </div>
+      </div>
+    </div>
+  );
+
+  const listPanel = (
+    <div className="share-stack share-links" data-review-list>
+      {errorNotice}
+      {notice(listError, () => void loadList())}
+      {listBusy && reviews.length === 0 && <ListLoading />}
+      {listLoaded && !listBusy && !listError && reviews.length === 0 && (
+        <div className="share-box review-share-empty">
+          <Empty icon="share" title={label("empty_list")} detail={label("empty_detail")} />
+        </div>
+      )}
+      {activeReviews.map((rev) => <SnapshotRow key={rev.id} review={rev} disabled={busy} onOpen={() => void openDetail(rev.id)} />)}
+      {pastReviews.length > 0 && (
+        <DisclosureSection header={<span className="share-label">{label("past_snapshots", { count: pastReviews.length })}</span>} className="share-past"
+          headerClassName="share-fold-header" bodyClassName="share-stack share-links" lazy>
+          {pastReviews.map((rev) => <SnapshotRow key={rev.id} review={rev} disabled={busy} onOpen={() => void openDetail(rev.id)} />)}
+        </DisclosureSection>
+      )}
+    </div>
+  );
+
+  const detailPanel = stage === "detail" && selected && (
+    <div className="share-stack" data-review-detail>
+      {errorNotice}
+      <div className="share-link-card">
+        <div className="share-link-row">
+          <div className="review-share-row-head">
+            <strong className="review-share-row-title">{selected.review.title}</strong>
+            {selected.review.status !== "active" && <Pill tone={snapshotTone(selected.review.status)}>{label(`status_${selected.review.status}`)}</Pill>}
+          </div>
+          <span className="share-label">
+            {label("meta_summary", { comments: selected.comments.length, assets: selected.assets.length })}
+            {" · "}
+            {selected.review.expires_at ? label("expires_on", { date: formatTime(selected.review.expires_at) }) : label("expiry_never")}
+          </span>
+          {selected.review.status !== "revoked" && selected.review.status !== "expired" && (
+            <>
+              <div className="share-toggle review-share-toggle">
+                <div id={lockID}>
+                  <strong>{label("lock_toggle")}</strong>
+                  <p className="share-label">{label("lock_help")}</p>
+                </div>
+                <Switch
+                  label={label("lock_toggle")}
+                  describedBy={lockID}
+                  on={selected.review.locked}
+                  disabled={busy}
+                  onChange={(next) => void handleToggleLock(selected.review, next)}
+                />
+              </div>
+              <div className="share-link-meta">
                 <Button
+                  size="sm"
+                  icon="arrowUpRight"
                   onClick={() => {
-                    setSelected(null);
-                    setDigestResult(null);
-                    setStage("list");
+                    const id = selected.review.id;
+                    onClose();
+                    navigate({ name: "review-center", id });
                   }}
                   disabled={busy}
                 >
-                  {label("back")}
+                  {label("center_open")}
                 </Button>
-              )}
-              {stage === "publish" && (
-                <Button tone="primary" onClick={() => void handlePublish()} disabled={!canPublish}>
-                  {label("publish")}
+                <Button size="sm" tone="quiet" className="share-stop" onClick={() => void handleRevoke(selected.review.id)} disabled={busy}>
+                  {label("revoke")}
                 </Button>
-              )}
-              <Button onClick={onClose} disabled={busy}>
-                {label("done")}
-              </Button>
-            </div>
-          }
-        >
-          {bodyContent}
-        </Dialog>
-      )}
+              </div>
+            </>
+          )}
+        </div>
+      </div>
 
-      {confirmRevoke && selected && (
+      <section className="share-stack">
+        <h3>{label("invites_heading", { count: selected.invites.length })}</h3>
+        <ReviewInvites
+          status={selected.review.status}
+          invites={selected.invites}
+          knownBaseURL={knownCreatedURL || undefined}
+          pastedBaseURL={pastedBaseURL}
+          onPasteBaseURL={(val) => {
+            const revID = selected.review.id;
+            setBaseURLInputs((prev) => ({ ...prev, [revID]: val }));
+          }}
+          disabled={busy}
+          onCreate={(input) => handleCreateInvite(selected.review.id, input)}
+          onRevoke={(inviteId) => handleRevokeInvite(selected.review.id, inviteId)}
+        />
+      </section>
+
+      <section className="share-stack">
+        <div className="share-section-head">
+          <h3>{label("comments_heading", { count: selected.comments.length })}</h3>
+          <Button size="sm" tone="quiet" busy={digestBusy} onClick={() => void handleSendDigest(selected.review.id)} disabled={busy}>
+            {label(digestBusy ? "digest_sending" : "send_digest")}
+          </Button>
+        </div>
+        {digestResult && (
+          <div role="status" className="share-box share-stack" data-review-digest-result>
+            <span className="share-label">
+              {label(digestResult.notified ? "digest_sent" : "digest_prepared", {
+                digested: digestResult.digested_count,
+                total: digestResult.total_comments,
+              })}
+            </span>
+            {digestResult.summary && <p className="share-text share-label">{digestResult.summary}</p>}
+          </div>
+        )}
+        <p role="note" className="review-share-untrusted share-label">
+          <Icon name="shield" size={13} />
+          <span>{label("untrusted_warning")}</span>
+        </p>
+        {selected.comments.length === 0 ? (
+          <p className="share-label">{label("comments_empty")}</p>
+        ) : (
+          selected.comments.map((c) => {
+            const secTitle = c.section_label?.trim() || selected.sectionTitles[c.section_key];
+            return (
+              <div key={c.id} className="share-link-card">
+                <div className="share-link-row">
+                  <div className="review-share-row-head">
+                    <strong>{c.author_name}</strong>
+                    {c.author_role === "owner" && <Pill tone="accent">{label("owner_badge")}</Pill>}
+                    {c.invite_label && (
+                      <Pill tone="outline" data-review-invite-badge="">
+                        {label("comment_via_invite", { label: c.invite_label })}
+                      </Pill>
+                    )}
+                    <span className="share-label review-share-row-end">{formatTime(c.created_at)}</span>
+                  </div>
+                  <span className="share-label" title={secTitle ? c.section_key : undefined}>
+                    {secTitle ? label("section_label", { section: secTitle }) : c.section_key}
+                  </span>
+                  {c.quote_text && (
+                    <blockquote className="review-share-quote share-text" data-review-comment-quote>
+                      {c.quote_text}
+                    </blockquote>
+                  )}
+                  <div className="share-text">{c.body}</div>
+                </div>
+              </div>
+            );
+          })
+        )}
+      </section>
+    </div>
+  );
+
+  const footer =
+    stage === "publish" ? (
+      <div className="share-footer">
+        {blocker
+          ? <p className="share-label share-footer-note" role="status" data-review-blocker={blocker}>{label(blocker)}</p>
+          : <p className="share-label share-footer-note" role="note">{label("publish_scope")}</p>}
+        <div className="share-buttons">
+          <Button onClick={() => setPreviewOpen(true)} disabled={!draft}>{label("preview")}</Button>
+          <Button tone="primary" busy={busy} disabled={!canPublish} onClick={() => void handlePublish()} testId="review-publish">
+            {label("publish")}
+          </Button>
+        </div>
+      </div>
+    ) : stage === "created" ? (
+      <div className="share-footer"><div className="share-buttons">
+        {createdReviewID && (
+          <Button tone="quiet" onClick={() => void openDetail(createdReviewID)} disabled={busy}>
+            {label("manage_invites")}
+          </Button>
+        )}
+        <Button onClick={close} disabled={busy}>{label("done")}</Button>
+      </div></div>
+    ) : stage === "detail" ? (
+      <div className="share-footer"><div className="share-buttons">
+        <Button icon="chevronLeft" onClick={backToList} disabled={busy}>{label("back")}</Button>
+        <Button onClick={close} disabled={busy}>{label("done")}</Button>
+      </div></div>
+    ) : (
+      <div className="share-footer"><div className="share-buttons">
+        <Button onClick={close} disabled={busy}>{label("done")}</Button>
+      </div></div>
+    );
+
+  return (
+    <>
+      <Dialog open onClose={close} title={label("title")} width={ShareSize.dialog} footer={footer}>
+        <div className="share-stack" data-review-share-dialog>
+          {showTabs && (
+            <Tabs
+              idBase={tabsID}
+              label={label("title")}
+              value={tab}
+              onChange={(id) => setStage(id)}
+              items={[
+                { id: "publish", label: label("publish_tab") },
+                { id: "list", label: label("manage_tab"), count: listLoaded ? reviews.length : undefined, disabled: busy },
+              ]}
+            />
+          )}
+          {showTabs ? (
+            <TabPanel idBase={tabsID} id={tab}>{tab === "publish" ? publishPanel : listPanel}</TabPanel>
+          ) : stage === "publish" ? publishPanel : stage === "created" ? createdPanel : stage === "list" ? listPanel : detailPanel}
+        </div>
+      </Dialog>
+      {previewOpen && draft && (
         <Dialog
           open
-          title={label("confirm_revoke")}
-          onClose={() => setConfirmRevoke(false)}
+          onClose={() => setPreviewOpen(false)}
+          title={title.trim() || label("preview_title")}
+          width={ShareSize.sheet}
           footer={
-            <div className="share-buttons">
-              <Button onClick={() => setConfirmRevoke(false)} disabled={busy}>
-                {label("cancel")}
-              </Button>
-              <Button tone="danger" onClick={() => void handleRevoke(selected.review.id)} disabled={busy}>
-                {label("revoke")}
-              </Button>
-            </div>
+            <div className="share-footer"><div className="share-buttons">
+              <Button onClick={() => setPreviewOpen(false)} disabled={busy}>{label("back")}</Button>
+              <Button tone="primary" busy={busy} disabled={!canPublish} onClick={() => void handlePublish()}>{label("publish")}</Button>
+            </div></div>
           }
         >
-          <p>{label("revoke_help")}</p>
+          <div className="share-stack" data-review-full-preview>
+            <p className="share-label">{label("preview_note")}</p>
+            <div className="review-share-preview share-markdown">
+              <MarkdownOnDemand text={draft.markdown} mid={draft.mid} cwd={draft.cwd} readOnly />
+            </div>
+          </div>
         </Dialog>
       )}
     </>
+  );
+}
+
+/** One published snapshot: its title and state, what it holds, and when it ends; the row opens it. */
+function SnapshotRow({ review: rev, disabled, onOpen }: { review: ReviewSnapshotSummary; disabled: boolean; onOpen: () => void }) {
+  const unread = Math.max(0, Number(rev.unread_comment_count) || 0);
+  const meta = [
+    label("meta_summary", { comments: rev.comment_count, assets: rev.asset_count }),
+    rev.expires_at ? label("expires_on", { date: formatTime(rev.expires_at) }) : label("expiry_never"),
+    rev.has_passcode ? label("passcode_on") : "",
+  ].filter(Boolean).join(" · ");
+  return (
+    <button type="button" className="share-link-card review-share-snapshot" onClick={onOpen} disabled={disabled} data-review-snapshot={rev.id}>
+      <span className="share-link-row">
+        <span className="review-share-row-head">
+          <strong className="review-share-row-title">{rev.title}</strong>
+          {unread > 0 && <Pill tone="orange" data-review-unread-badge="">{label("unread_comments", { count: unread })}</Pill>}
+          {rev.status !== "active" && <Pill tone={snapshotTone(rev.status)}>{label(`status_${rev.status}`)}</Pill>}
+          <Icon name="chevronRight" size={14} className="review-share-row-chevron" />
+        </span>
+        <span className="share-label">{meta}</span>
+      </span>
+    </button>
   );
 }

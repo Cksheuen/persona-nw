@@ -1,5 +1,5 @@
-"""The calls going on now on the owner's devices (#21320; server/internal/assistant/live_calls.go), a domain of
-scripts/mock/mock_domains.py.
+"""The calls going on now on the owner's devices (#21320; server/internal/assistant/livecalls/live_calls.go), a
+domain of scripts/mock/mock_domains.py.
 
 GET /api/v1/assistant/live-calls answers {"calls": [...]}, as the manager lists them for a device that is not on any of
 them (here false). MOCK_LIVE_CALLS=1 puts the owner's iPhone on a call in the main conversation, started three minutes

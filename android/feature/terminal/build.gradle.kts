@@ -30,6 +30,7 @@ dependencies {
     implementation(project(":core:terminal-vt-android"))
     implementation(project(":core:designsystem"))
     implementation(project(":core:navigation"))
+    implementation(project(":core:moduleapi"))
     implementation(libs.compose.ui)
     implementation(libs.compose.material3)
     implementation(libs.androidx.lifecycle.compose)

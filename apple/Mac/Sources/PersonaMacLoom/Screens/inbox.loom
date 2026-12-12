@@ -11,6 +11,8 @@ func qv(t) = replace(replace(replace(seg(t), "&", "%26"), "=", "%3D"), "+", "%2B
 
 state items = []
 state error = ""
+state layout = ["history": "pinned"]
+state showMore = false
 
 func pending() = filter(items, i => i.done_at == nil && i.done != true)
 
@@ -38,7 +40,19 @@ exclusive on done(id) {
 }
 
 Page(title: l10n("Nav.Inbox"), subtitle: l10n("Inbox.Pending", count(pending()))) {
-    slot actions { Button(l10n("Inbox.History")) { app.openWeb("/inbox?view=history") }.id("history") }
+    slot actions {
+        if layout.history == "pinned" {
+            Button(l10n("Inbox.History")) { app.openWeb("/inbox?view=history") }.id("history")
+        } else if layout.history == "more" {
+            Button(l10n("Settings.More")) { showMore = !showMore }.id("inbox-more")
+        }
+    }
+    if showMore && layout.history == "more" {
+        HStack {
+            Spacer()
+            Button(l10n("Inbox.History")) { app.openWeb("/inbox?view=history") }.id("history")
+        }.padding(h: 16, v: 8)
+    }
     if error != "" { ErrorBanner(text: l10n("Error.\(error)")).id("error") }
     if count(pending()) == 0 && error == "" {
         EmptyState(text: l10n("Inbox.Empty")).id("empty")

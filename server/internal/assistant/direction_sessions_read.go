@@ -3,7 +3,6 @@ package assistant
 import (
 	"cmp"
 	"context"
-	"errors"
 	"maps"
 	"net/http"
 	"slices"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/sidebar"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -20,19 +20,11 @@ const (
 	directionEndedTasksMaxPage = 100
 )
 
-// Where a placed session stands when its own state cannot be shown (directionLook.standing). A session's own states
-// are the session rows' (proto.StateWorking …, "offline" among them: a stopped session on a connected computer).
 const (
-	// standingComputerOffline: its computer is not connected now; the session is shown as filed, its state unknown.
-	standingComputerOffline = "computer_offline"
-	// standingNotListed: its computer is connected and does not list the session: archived, quiet enough to have left
-	// the list, or no longer on that computer.
-	standingNotListed = "not_listed"
-	// standingComputerRemoved: its computer is no longer one of this manager's computers.
-	standingComputerRemoved = "computer_removed"
-	// standingListUnknown: its computer is connected and has not given its list on this connection (yet, or giving it
-	// failed): whether it lists the session is not known.
-	standingListUnknown = "list_unknown"
+	standingComputerOffline = sidebar.ComputerOffline
+	standingNotListed       = sidebar.NotListed
+	standingComputerRemoved = sidebar.ComputerRemoved
+	standingListUnknown     = sidebar.ListUnknown
 )
 
 // How a session got into a direction: the owner filed it, or the direction's leader conversation opened it.
@@ -47,6 +39,8 @@ type directionSession struct {
 	MachineID string     `json:"machine_id"`
 	SessionID string     `json:"session_id"`
 	Title     string     `json:"title"`
+	Agent     string     `json:"agent,omitempty"`
+	Assistant bool       `json:"assistant,omitempty"`
 	Source    string     `json:"source"`
 	At        *time.Time `json:"at"`
 	State     string     `json:"state"`
@@ -163,7 +157,7 @@ func (s *Service) directionReadSessions(ctx context.Context, cfg Settings, id st
 		return nil, err
 	}
 	look := newDirectionLook(s, nil)
-	look.probeInfo = true
+	look.EnableDetailReads()
 	placed, err := s.directionPlacements(ctx, rules, records, func(d string) bool { return d == id }, look)
 	if err != nil {
 		return nil, err
@@ -175,7 +169,7 @@ func (s *Service) directionReadSessions(ctx context.Context, cfg Settings, id st
 	visible := rows[:0]
 	for _, row := range rows {
 		var live *proto.Session
-		if c, ok := look.liveOf(row.MachineID, row.SessionID); ok {
+		if c, ok := look.Live(row.MachineID, row.SessionID); ok {
 			live = &c
 		}
 		if s.directionSessionHiddenFromExtension(ctx, row.MachineID, row.SessionID, live) {
@@ -186,31 +180,75 @@ func (s *Service) directionReadSessions(ctx context.Context, cfg Settings, id st
 	return visible, nil
 }
 
-// directionSessionGroups are the current directions' sessions, placed as the read places them, on the computers this
-// build listed and on the others, asked once; and when one of those computers stops being shown as before (wake).
-func (tb *treeBuild) directionSessionGroups(ctx context.Context, cfg Settings) (map[string][]directionSession, time.Time, error) {
-	s := tb.s
-	rules, err := s.directionRulesNow(ctx, cfg)
+// directionSessionGroups keeps owner filings and implicit placements under current directions and also lets the
+// owner tree show sessions opened by main and ordinary conversations.
+func (tb *treeBuild) directionSessionGroups(ctx context.Context, rules directionRules, origins map[string]convOrigin,
+	conversations map[string]string, ownerTree bool, look *directionLook) (map[string][]directionSession, error) {
+	records, err := tb.s.directionSessionRecords(ctx)
 	if err != nil {
-		return nil, time.Time{}, err
+		return nil, err
 	}
-	records, err := s.directionSessionRecords(ctx)
+	pinned := func(id string) bool { return slices.Contains(tb.leads, id) }
+	opened := func(id string) bool {
+		_, active := conversations[id]
+		return rules.known[id] && pinned(id) || active || ownerTree && id != "" && id == tb.main
+	}
+	placed, err := look.place(ctx, rules, records, origins, pinned, opened)
 	if err != nil {
-		return nil, time.Time{}, err
+		return nil, err
 	}
-	look := newDirectionLook(s, tb)
-	placed, err := s.directionPlacements(ctx, rules, records, func(d string) bool { return slices.Contains(tb.leads, d) }, look)
-	if err != nil {
-		return nil, time.Time{}, err
-	}
-	groups := look.sessionRows(ctx, placed)
-	tb.result.computers = look.computer
-	for _, err := range look.failed {
-		if !errors.Is(err, ErrNoDevice) {
-			tb.result.partial = true
+	return look.sessionRows(ctx, placed), nil
+}
+
+// treeConversationNames finds the live assistant conversations that could own tasks or directly opened sessions.
+// A recorded origin alone is not enough: the user needs a conversation row where its work can appear.
+func (tb *treeBuild) treeConversationNames(ctx context.Context, cfg Settings, origins map[string]convOrigin, look *directionLook) map[string]string {
+	wanted := map[string]bool{}
+	add := func(id string) {
+		if id != "" && id != tb.main && id != cfg.BackgroundSupervisor && !slices.Contains(tb.leads, id) {
+			wanted[id] = true
 		}
 	}
-	return groups, look.wake(tb.now), nil
+	for _, id := range tb.open {
+		t := tb.todos[id].Todo
+		if _, nested := tb.workerAt[id]; !nested && tb.directionOf(t) == "" {
+			add(cmp.Or(t.ConversationID, t.Origin))
+		}
+	}
+	for _, origin := range origins {
+		if origin.Origin == OriginSpawned {
+			add(origin.Ref)
+		}
+	}
+	if len(wanted) == 0 {
+		return nil
+	}
+	archived, err := tb.s.archiveSnapshot(ctx)
+	if err != nil {
+		tb.result.partial = true
+		return nil
+	}
+	for id := range wanted {
+		if archived[id] != nil {
+			delete(wanted, id)
+		}
+	}
+	titles, _ := tb.s.conversationTitles()
+	machines := []string{cfg.MachineID, cfg.MainMachineID}
+	for _, id := range slices.Sorted(maps.Keys(wanted)) {
+		machines = append(machines, origins[id].MachineID, titles[id].machine)
+	}
+	for _, id := range tb.leads {
+		if d := tb.s.directionOf(id); d != nil && d.Outside == nil {
+			machines = append(machines, d.MachineID)
+		}
+	}
+	machines = append(machines, look.ListedMachines()...)
+	for _, m := range tb.s.fleetMachines() {
+		machines = append(machines, m.ID)
+	}
+	return look.ConversationNames(ctx, wanted, machines, tb.s.canonical,
+		func(machine string) { look.computerState(machine) }, func(id string) string { return titles[id].title })
 }
 
 // directionRules is what places sessions besides the book and the recorded openers, read once per answer: the
@@ -244,6 +282,12 @@ func (s *Service) directionPlacements(ctx context.Context, rules directionRules,
 	if err != nil {
 		return nil, err
 	}
+	return look.place(ctx, rules, records, origins, keep, func(id string) bool { return rules.known[id] && keep(id) })
+}
+
+func (look *directionLook) place(ctx context.Context, rules directionRules, records map[string]directionFiling,
+	origins map[string]convOrigin, keep, opened func(string) bool) ([]directionCandidate, error) {
+	s := look.s
 	entries := s.directionEntries(records)
 	var candidates []directionCandidate
 	for _, k := range slices.SortedFunc(maps.Keys(entries), directionKeyOrder) {
@@ -256,7 +300,7 @@ func (s *Service) directionPlacements(ctx context.Context, rules directionRules,
 	}
 	for _, sid := range slices.Sorted(maps.Keys(origins)) {
 		origin := origins[sid]
-		if origin.Origin != OriginSpawned || !rules.known[origin.Ref] || !keep(origin.Ref) {
+		if origin.Origin != OriginSpawned || !opened(origin.Ref) {
 			continue
 		}
 		k := [2]string{s.canonical(cmp.Or(origin.MachineID, rules.cfg.MachineID)), sid}
@@ -279,19 +323,14 @@ func (s *Service) directionPlacements(ctx context.Context, rules directionRules,
 		if deleted[k] {
 			continue
 		}
-		look.list(ctx, c.machine)
-		row, listed := look.rowOf(c.machine, c.session)
-		follows := false
-		for _, cid := range directionSessionIDsOf(c.session, listed, row) {
-			if rules.followers.follows([2]string{c.machine, cid}, look.parentOf(c)) {
-				follows = true
-				break
-			}
+		look.List(ctx, c.machine)
+		row, listed := look.Row(c.machine, c.session)
+		parent := look.Parent(c.machine, c.session, c.parent)
+		if !slices.ContainsFunc(directionSessionIDsOf(c.session, listed, row), func(id string) bool {
+			return rules.followers.follows([2]string{c.machine, id}, parent)
+		}) {
+			placed = append(placed, c)
 		}
-		if follows {
-			continue
-		}
-		placed = append(placed, c)
 	}
 	return placed, nil
 }
@@ -335,24 +374,11 @@ func (s *Service) directionHeld(ctx context.Context, rules directionRules, recor
 	return n, nil
 }
 
-// directionLook is what placing and standing ask of the computers, each computer once: its sessions as listed now
-// (shared with a tree build's), and how it stands (directionComputer).
 type directionLook struct {
-	s          *Service
-	rows       map[[2]string]proto.Session
-	aliases    map[[2]string][2]string
-	aliasBuilt map[string]bool
-	listed     map[string]bool
-	failed     map[string]error
-	computer   map[string]directionComputer
-	// probeInfo allows an on-demand single-direction read to verify unlisted sessions on a connected computer through
-	// session.info (never while frozen, and never during background tree broadcasts).
-	probeInfo bool
-	info      map[[2]string]proto.Session
-	infoTried map[[2]string]bool
-	// frozen: asks no computer (a write holds the book's lock); one not asked yet is noted in missing instead.
-	frozen  bool
-	missing map[string]bool
+	*sidebar.DirectionLookup
+	s        *Service
+	computer map[string]directionComputer
+	treeRows bool
 }
 
 // directionComputer is how a computer stands for the sessions on it. state is "" when it is one of this manager's
@@ -365,105 +391,17 @@ type directionComputer struct {
 }
 
 func newDirectionLook(s *Service, tb *treeBuild) *directionLook {
-	l := &directionLook{s: s, rows: map[[2]string]proto.Session{}, listed: map[string]bool{}, failed: map[string]error{},
-		computer: map[string]directionComputer{}}
+	var rows map[[2]string]proto.Session
+	var listed map[string]bool
 	if tb != nil {
-		l.rows, l.listed = tb.sessions, tb.listed
+		rows, listed = tb.sessions, tb.listed
 	}
-	return l
-}
-
-// list reads machine's sessions, once.
-func (l *directionLook) list(ctx context.Context, machine string) {
-	if l.listed[machine] || l.failed[machine] != nil {
-		return
+	archived := func(ctx context.Context, machine, id string) bool {
+		row, ok, _ := s.archivedRow(ctx, machine, id)
+		return ok && row.Archived || s.isArchived(id)
 	}
-	if l.frozen {
-		if l.missing == nil {
-			l.missing = map[string]bool{}
-		}
-		l.missing[machine] = true
-		return
-	}
-	rows, err := l.s.sessions(ctx, machine)
-	if err != nil {
-		l.failed[machine] = err
-		return
-	}
-	l.listed[machine] = true
-	for _, row := range rows {
-		l.rows[[2]string{machine, row.SessionID}] = row
-	}
-	delete(l.aliasBuilt, machine)
-}
-
-func (l *directionLook) ensureAliases(machine string) {
-	if l.aliasBuilt[machine] {
-		return
-	}
-	if l.aliasBuilt == nil {
-		l.aliasBuilt = map[string]bool{}
-	}
-	if l.aliases == nil {
-		l.aliases = map[[2]string][2]string{}
-	}
-	for k, row := range l.rows {
-		if k[0] != machine {
-			continue
-		}
-		for _, alias := range row.Aliases() {
-			if alias == "" {
-				continue
-			}
-			ak := [2]string{machine, alias}
-			if _, exists := l.aliases[ak]; !exists {
-				l.aliases[ak] = k
-			}
-		}
-	}
-	l.aliasBuilt[machine] = true
-}
-
-// rowOf looks up a listed session on machine by exact SessionID first, then by alias (proto.Session.Aliases).
-func (l *directionLook) rowOf(machine, sid string) (proto.Session, bool) {
-	if row, ok := l.rows[[2]string{machine, sid}]; ok {
-		return row, true
-	}
-	l.ensureAliases(machine)
-	if canonical, ok := l.aliases[[2]string{machine, sid}]; ok {
-		row, ok := l.rows[canonical]
-		return row, ok
-	}
-	return proto.Session{}, false
-}
-
-func (l *directionLook) infoOf(ctx context.Context, machine, sid string) (proto.Session, bool) {
-	k := [2]string{machine, sid}
-	if l.infoTried[k] {
-		row, ok := l.info[k]
-		return row, ok
-	}
-	if l.infoTried == nil {
-		l.infoTried = map[[2]string]bool{}
-	}
-	l.infoTried[k] = true
-	row, _, ok := l.s.directionSessionInfo(ctx, machine, sid)
-	if !ok {
-		return proto.Session{}, false
-	}
-	if l.info == nil {
-		l.info = map[[2]string]proto.Session{}
-	}
-	l.info[k] = row
-	return row, true
-}
-
-func (l *directionLook) liveOf(machine, sid string) (proto.Session, bool) {
-	if row, ok := l.rowOf(machine, sid); ok {
-		return row, true
-	}
-	row, ok := l.info[[2]string{machine, sid}]
-	return row, ok
+	lookup := sidebar.NewDirectionLookup(rows, listed, s.sessions, s.directionSessionInfo, archived, ErrNoDevice)
+	return &directionLook{DirectionLookup: lookup, s: s, computer: map[string]directionComputer{}, treeRows: tb != nil}
 }
 
 // wake is the earliest time after now a computer asked stops being shown as before (zero: none will): what places
@@ -476,17 +414,6 @@ func (l *directionLook) wake(now time.Time) time.Time {
 		}
 	}
 	return at
-}
-
-// parentOf is placement rule 1's parent of a session on c's computer: its row's, else for c itself the parent its
-// filing kept.
-func (l *directionLook) parentOf(c directionCandidate) func(sid string) string {
-	return func(sid string) string {
-		if row, ok := l.rowOf(c.machine, sid); ok {
-			return row.ParentSessionID
-		}
-		return cond(sid == c.session, c.parent, "")
-	}
 }
 
 func (l *directionLook) computerState(machine string) directionComputer {
@@ -521,51 +448,27 @@ func (s *Service) computerState(machine string) directionComputer {
 	return c
 }
 
-// standing is where placed session c stands (directionSession.State), its row when its computer listed one (for its
-// title), and whether its computer shows it deleted since, which leaves it out.
-func (l *directionLook) standing(ctx context.Context, c directionCandidate) (state string, row proto.Session, found, deleted bool) {
-	l.list(ctx, c.machine)
-	row, found = l.rowOf(c.machine, c.session)
-	if found && row.IsDeleted() {
-		return "", row, found, true
-	}
-	computer := l.computerState(c.machine)
-	if computer.state != "" {
-		return computer.state, row, found, false
-	}
-	switch err := l.failed[c.machine]; {
-	case errors.Is(err, ErrNoDevice):
-		return standingComputerRemoved, row, found, false
-	case err != nil:
-		return standingComputerOffline, row, found, false
-	case !found && !computer.listed:
-		return standingListUnknown, row, found, false
-	}
-	if !found && l.probeInfo && !l.frozen {
-		if arch, ok, _ := l.s.archivedRow(ctx, c.machine, c.session); (ok && arch.Archived) || l.s.isArchived(c.session) {
-			return standingNotListed, row, false, false
-		}
-		if infoRow, ok := l.infoOf(ctx, c.machine, c.session); ok {
-			row, found = infoRow, true
-		}
-	}
-	if !found || row.Archived {
-		return standingNotListed, row, found, false
-	}
-	return triageStateOf(row), row, found, false
-}
-
 // sessionRows are the placed sessions' rows by direction, in computer and session order.
 func (l *directionLook) sessionRows(ctx context.Context, placed []directionCandidate) map[string][]directionSession {
 	titles, _ := l.s.conversationTitles()
 	groups := map[string][]directionSession{}
 	for _, c := range placed {
-		state, live, found, deleted := l.standing(ctx, c)
+		state, live, found, deleted := l.Standing(ctx, c.machine, c.session, func(machine string) (string, bool) {
+			computer := l.computerState(machine)
+			return computer.state, computer.listed
+		})
 		if deleted {
 			continue
 		}
+		if state == "" {
+			state = triageStateOf(live)
+		}
 		at := c.at.UTC()
 		row := directionSession{MachineID: c.machine, SessionID: c.session, Title: c.title, Source: c.source, At: &at, State: state}
+		if l.treeRows {
+			row.Agent = live.Agent
+			row.Assistant = c.source == directionSourceLeader && live.Assistant
+		}
 		if found && (row.Title == "" || c.source == directionSourceLeader) {
 			row.Title = live.Title
 		}
@@ -637,18 +540,14 @@ func (tb *treeBuild) directionTreeSessionRows(groups map[string][]directionSessi
 			mark(a.Children)
 		}
 	}
-	for _, d := range tree.Directions {
+	for _, d := range slices.Concat(tree.Directions, tree.Conversations) {
 		for _, t := range d.Tasks {
 			mark(t.Agents)
 		}
 	}
 	for direction, sessions := range groups {
-		active := sessions[:0]
-		for _, session := range sessions {
-			if !onTask[[2]string{session.MachineID, session.SessionID}] && (session.State == proto.StateWorking || session.State == proto.StateNeedsYou) {
-				active = append(active, session)
-			}
-		}
-		groups[direction] = active
+		groups[direction] = slices.DeleteFunc(sessions, func(session directionSession) bool {
+			return onTask[[2]string{session.MachineID, session.SessionID}] || session.State != proto.StateWorking && session.State != proto.StateNeedsYou
+		})
 	}
 }

@@ -1,9 +1,26 @@
 import SwiftUI
+#if os(iOS)
+import PersonaModuleAPI
+#endif
+import PersonaWire
 
 /// The phone's places in the Tab Bar layout (#24480, `NavigationLayout.tabs`): Assistant, Agents, Messages when it is
 /// on, the pinned pages, then More. The system draws them (`ShellSystemTabs`, #26754): one list here, because the
 /// drawer shows the same places over its chats and the two must not drift.
 enum ShellTabBar {
+    static func messagesPlacement(on model: AppModel) -> UIPlacementVisibility? {
+        #if os(iOS)
+        guard HubLink.placementScope == .iPhone else { return nil }
+        return model.hub?.uiPlacementProjection(in: PhoneTabPlacement.region.id)?.deviceVisibility(of: PhoneTabPlacement.messages)
+        #else
+        return nil
+        #endif
+    }
+
+    static func showsMessages(on model: AppModel) -> Bool {
+        messagesPlacement(on: model).map { $0 == .pinned } ?? MessagesPreference.shared.shows
+    }
+
     enum Item: Hashable, CaseIterable {
         case agents, assistant, messages, more
 
@@ -73,6 +90,7 @@ enum ShellTabChoice: Hashable {
 /// alone at the foot.
 struct ShellSystemTabs: View {
     let shell: ShellState
+    let showsMessages: Bool
     @Environment(AppModel.self) private var model
 
     var body: some View {
@@ -87,7 +105,7 @@ struct ShellSystemTabs: View {
                 ChatsView()
             }
             .badge(model.agentsWaiting ?? 0)
-            if MessagesPreference.shared.shows {
+            if showsMessages {
                 Tab(ShellTabBar.title(.messages), systemImage: ShellTabBar.symbol(.messages), value: ShellTabChoice.page(2)) {
                     MessagesView()
                 }

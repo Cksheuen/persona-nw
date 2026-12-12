@@ -117,5 +117,9 @@
   "device_phone": "your phone",
   "device_web": "another browser",
   "device_watch": "your watch",
-  "device_other": "another device"
+  "device_other": "another device",
+  "avatar_toggle": "Show avatar",
+  "avatar_label": "Avatar",
+  "avatar_collapse": "Collapse avatar",
+  "avatar_expand": "Expand avatar"
 }

@@ -1,10 +1,10 @@
 /**
- * Assistant-scoped `todos_v2` Labs setting, SLA attention preferences,
+ * Assistant-scoped Labs settings, task attention preferences,
  * optimistic-lock conflict detection, explicit `X-Persona-Manager` headers,
  * and `labs_seen` state helpers aligned with:
  * - `server/internal/assistant/profile.go`
  * - `server/internal/assistant/profile_write.go`
- * - `web/src/lib/labs-todos-v2.ts`
+ * - `web/src/lib/settings/task-attention.ts`
  * - `web/src/lib/labs-seen.ts`
  *
  * Pure TypeScript with zero ArkUI imports so host tests can import directly.
@@ -13,7 +13,6 @@
 export type TodosV2AutoSeen = 'off' | 'subtasks' | 'all_autonomous';
 export type VisualAnswersDensity = 'auto' | 'compact' | 'text_only';
 
-export const LAB_ID_TODOS_V2: string = 'todos_v2';
 export const LAB_ID_TIMELINE_HIGHLIGHTS: string = 'timeline_highlights';
 export const LAB_ID_TASKS_KERNEL: string = 'tasks_kernel';
 export const LAB_ID_INTELLIGENT_UI_V1: string = 'intelligent_ui_v1';
@@ -82,22 +81,6 @@ export function parseTodosV2QuietHours(raw: string): TodosV2QuietHoursRange | nu
   return { start: `${match[1]}:${match[2]}`, end: `${match[3]}:${match[4]}` };
 }
 
-export function isTodosV2Supported(raw: Record<string, Object> | undefined): boolean {
-  if (!raw) return false;
-  return typeof raw['todos_v2'] === 'boolean';
-}
-
-/**
- * When the hub omits `todos_v2` (older hub or unset preference), Persona defaults
- * to the unified hub/todos_v2 workflow (`true`). An explicit `false` opts out.
- */
-export function resolveTodosV2Enabled(raw: Record<string, Object> | undefined, fallback: boolean = true): boolean {
-  if (!raw) return fallback;
-  const flag = raw['todos_v2'];
-  if (typeof flag === 'boolean') return flag;
-  return fallback;
-}
-
 export function resolveTodosV2AttentionPrefs(
   raw: Record<string, Object> | undefined,
   previous?: ResolvedTodosV2AttentionPrefs
@@ -145,13 +128,6 @@ export function resolveTodosV2AttentionPrefs(
     todos_v2_quiet_hours: quietHours,
     todos_v2_digest_window_minutes: digestWindow
   };
-}
-
-export function buildTodosV2TogglePayload(value: boolean, expected: boolean): Record<string, Object> {
-  const payload: Record<string, Object> = {};
-  payload['todos_v2'] = value;
-  payload['expected_todos_v2'] = expected;
-  return payload;
 }
 
 export function isTimelineHighlightsSupported(raw: Record<string, Object> | undefined): boolean {
@@ -423,32 +399,46 @@ export function visualAnswersDensityLabelKey(density: VisualAnswersDensity): str
   return 'labs_visual_answers_density_' + density;
 }
 
-// ── Orchestration Policy (#25505), Model-led Bundle (#25097), Manual Read (#7517), Repos & Skills (#25481/#25512) ──
+// ── Orchestration Policy (#25505, two tiers since #29028), Manual Read (#7517), Repos & Skills (#25481/#25512) ──
 
-export type OrchestrationPolicyTier = 'guided' | 'model_led' | 'autonomous';
-export const ORCHESTRATION_POLICY_TIERS: readonly OrchestrationPolicyTier[] = ['guided', 'model_led', 'autonomous'];
+/** The two tiers a client offers: Conservative (`guided`, the default) and Autonomous (`autonomous`). */
+export type OrchestrationPolicyTier = 'guided' | 'autonomous';
+export const ORCHESTRATION_POLICY_TIERS: readonly OrchestrationPolicyTier[] = ['guided', 'autonomous'];
+/** Retired by #29028. An older hub may still report it; it is parsed and shown as Conservative, never offered or written. */
+export const LEGACY_ORCHESTRATION_MODEL_LED = 'model_led';
+/** `orchestration_policy_notice` when the hub moved a stored or written `model_led` to `guided` (#29028). */
+export const MODEL_LED_RETIRED_NOTICE = 'model_led_retired';
 
 export function isKnownOrchestrationPolicy(raw: string | undefined | null): boolean {
   const clean = typeof raw === 'string' ? raw.trim() : '';
-  return (ORCHESTRATION_POLICY_TIERS as readonly string[]).includes(clean);
+  return clean === LEGACY_ORCHESTRATION_MODEL_LED || (ORCHESTRATION_POLICY_TIERS as readonly string[]).includes(clean);
+}
+
+/** The tier to show for a reported policy: `autonomous` stays Autonomous; `guided` and the retired `model_led` are Conservative. */
+export function displayedOrchestrationPolicy(raw: string | undefined | null): OrchestrationPolicyTier {
+  const clean = typeof raw === 'string' ? raw.trim() : '';
+  return clean === 'autonomous' ? 'autonomous' : 'guided';
 }
 
 export function orchestrationPolicyTitleKey(tier: string): string {
-  const clean = (tier || '').trim();
-  if (clean === 'model_led') return 'orchestration_policy_model_led';
-  if (clean === 'autonomous') return 'orchestration_policy_autonomous';
-  return 'orchestration_policy_guided';
+  return (tier || '').trim() === 'autonomous' ? 'orchestration_policy_autonomous' : 'orchestration_policy_guided';
 }
 
 export function orchestrationPolicyDescKey(tier: string): string {
-  const clean = (tier || '').trim();
-  if (clean === 'model_led') return 'orchestration_policy_desc_model_led';
-  if (clean === 'autonomous') return 'orchestration_policy_desc_autonomous';
-  return 'orchestration_policy_desc_guided';
+  return (tier || '').trim() === 'autonomous' ? 'orchestration_policy_desc_autonomous' : 'orchestration_policy_desc_guided';
 }
 
 export function requiresAutonomousConfirmation(targetTier: string): boolean {
   return (targetTier || '').trim() === 'autonomous';
+}
+
+/**
+ * Whether tapping `target` writes anything. The selected tier does nothing, except that an older hub still on the
+ * retired `model_led` (shown as Conservative) can be moved to `guided` by tapping Conservative.
+ */
+export function orchestrationTierChangeNeeded(reported: string | undefined | null, target: OrchestrationPolicyTier): boolean {
+  const clean = typeof reported === 'string' ? reported.trim() : '';
+  return clean !== target;
 }
 
 export function buildOrchestrationPolicyPayload(
@@ -463,34 +453,56 @@ export function buildOrchestrationPolicyPayload(
   return payload;
 }
 
+/** True when the hub's reply says a stored or written `model_led` became `guided`, so the page tells the owner once. */
+export function hasModelLedRetiredNotice(raw: Record<string, Object> | null | undefined): boolean {
+  return !!raw && typeof raw['orchestration_policy_notice'] === 'string' &&
+    (raw['orchestration_policy_notice'] as string).trim() === MODEL_LED_RETIRED_NOTICE;
+}
+
+/**
+ * The three prompt-slimming switches the hub keeps as their own settings (#29028). The hub reports each one's
+ * effective value: under Autonomous it is on (the tier turns them on without rewriting what was saved), otherwise
+ * what was saved. An older hub leaves them out, and the rows stay hidden.
+ */
+export const PROMPT_SLIM_FIELDS: readonly string[] = ['prompt_runtime_slim', 'prompt_context_dedup', 'prompt_worker_slim'];
+
+export interface PromptSlimRow {
+  readonly field: string;
+  readonly on: boolean;
+  /** Under Autonomous a switch the hub reports on is read-only. A hub from before #29028 may let a saved `false`
+   *  win under Autonomous: that switch stays editable, because there what is saved is what applies. */
+  readonly locked: boolean;
+}
+
+export function promptSlimRows(raw: Record<string, Object> | null | undefined): PromptSlimRow[] {
+  if (!raw) return [];
+  const autonomous = displayedOrchestrationPolicy(typeof raw['orchestration_policy'] === 'string'
+    ? raw['orchestration_policy'] as string : '') === 'autonomous';
+  const rows: PromptSlimRow[] = [];
+  for (const field of PROMPT_SLIM_FIELDS) {
+    const value = raw[field];
+    if (typeof value !== 'boolean') continue;
+    rows.push({ field, on: value, locked: autonomous && value });
+  }
+  return rows;
+}
+
+export function promptSlimLabelKey(field: string): string {
+  return 'orchestration_' + field;
+}
+
+export function promptSlimHintKey(field: string): string {
+  return 'orchestration_' + field + '_hint';
+}
+
+export function buildPromptSlimPayload(field: string, on: boolean): Record<string, Object> {
+  const payload: Record<string, Object> = {};
+  payload[field] = on === true;
+  return payload;
+}
+
 export function isAutonomousConfirmationRequiredError(status: number, code: string = ''): boolean {
   return status === 400 && (code || '').trim() === 'autonomous_confirmation_required';
-}
-
-export interface ModelLedBundleSettingItem {
-  readonly key: string;
-  readonly current: string;
-  readonly recommended: string;
-  readonly already_met: boolean;
-  readonly pinned: boolean;
-}
-
-export interface ModelLedBundleDirectoryItem {
-  readonly key: string;
-  readonly machine_id: string;
-  readonly machine_name: string;
-  readonly directory: string;
-  readonly already_trusted: boolean;
-  readonly default_checked: boolean;
-}
-
-export interface ModelLedBundlePreview {
-  readonly manager: string;
-  readonly current_policy: string;
-  readonly settings: ModelLedBundleSettingItem[];
-  readonly directories: ModelLedBundleDirectoryItem[];
-  readonly already_trusted_count: number;
-  readonly skipped_offline_count: number;
 }
 
 function asRec(raw: Object | null | undefined): Record<string, Object> | null {
@@ -523,157 +535,6 @@ function recStrArray(rec: Record<string, Object> | null, key: string): string[] 
     if (typeof item === 'string' && item.trim()) out.push(item.trim());
   }
   return out;
-}
-
-export function parseModelLedBundlePreview(raw: Record<string, Object> | null | undefined): ModelLedBundlePreview | undefined {
-  const obj = asRec(raw);
-  if (!obj) return undefined;
-  const settingsRaw = Array.isArray(obj['settings']) ? (obj['settings'] as Object[]) : [];
-  const settings: ModelLedBundleSettingItem[] = [];
-  for (const item of settingsRaw) {
-    const s = asRec(item);
-    const key = recStr(s, 'key');
-    if (!s || !key) continue;
-    settings.push({
-      key,
-      current: recStr(s, 'current'),
-      recommended: recStr(s, 'recommended'),
-      already_met: recBool(s, 'already_met'),
-      pinned: recBool(s, 'pinned')
-    });
-  }
-  const dirsRaw = Array.isArray(obj['directories']) ? (obj['directories'] as Object[]) : [];
-  const directories: ModelLedBundleDirectoryItem[] = [];
-  for (const item of dirsRaw) {
-    const d = asRec(item);
-    const machineId = recStr(d, 'machine') || recStr(d, 'machine_id');
-    const key = recStr(d, 'key') || (machineId + ':' + recStr(d, 'directory'));
-    const dir = recStr(d, 'directory');
-    if (!d || !dir) continue;
-    const alreadyTrusted = recBool(d, 'already_trusted');
-    const defaultChecked = d['default_checked'] !== undefined ? recBool(d, 'default_checked') : !alreadyTrusted;
-    directories.push({
-      key,
-      machine_id: machineId,
-      machine_name: recStr(d, 'machine_name'),
-      directory: dir,
-      already_trusted: alreadyTrusted,
-      default_checked: defaultChecked
-    });
-  }
-  return {
-    manager: recStr(obj, 'manager'),
-    current_policy: recStr(obj, 'current_policy') || recStr(obj, 'orchestration_policy'),
-    settings,
-    directories,
-    already_trusted_count: recInt(obj, 'already_trusted_count'),
-    skipped_offline_count: recInt(obj, 'skipped_offline_count')
-  };
-}
-
-export function hasPendingModelLedBundleItems(preview: ModelLedBundlePreview): boolean {
-  return preview.settings.some((s: ModelLedBundleSettingItem) => !s.already_met && !s.pinned) ||
-    preview.directories.some((d: ModelLedBundleDirectoryItem) => !d.already_trusted);
-}
-
-export function defaultSelectedModelLedSettings(preview: ModelLedBundlePreview): string[] {
-  return preview.settings
-    .filter((s: ModelLedBundleSettingItem) => !s.already_met && !s.pinned)
-    .map((s: ModelLedBundleSettingItem) => s.key);
-}
-
-export function defaultSelectedModelLedDirectories(preview: ModelLedBundlePreview): string[] {
-  return preview.directories
-    .filter((d: ModelLedBundleDirectoryItem) => !d.already_trusted && d.default_checked)
-    .map((d: ModelLedBundleDirectoryItem) => d.key);
-}
-
-export function buildModelLedBundleApplyPayload(
-  settingKeys: readonly string[],
-  directoryKeys: readonly string[]
-): Record<string, Object> {
-  const payload: Record<string, Object> = {};
-  payload['setting_keys'] = settingKeys.slice();
-  payload['directory_keys'] = directoryKeys.slice();
-  return payload;
-}
-
-export function modelLedBundleSettingLabelKey(key: string): string {
-  switch ((key || '').trim()) {
-    case 'agent_card_supervision':
-      return 'model_led_setting_agent_card_supervision';
-    case 'task_lessons':
-      return 'model_led_setting_task_lessons';
-    case 'auto_supervision_mode':
-      return 'model_led_setting_auto_supervision_mode';
-    case 'autopull_idle_directions':
-      return 'model_led_setting_autopull_idle_directions';
-    case 'supervision_batch_minutes':
-      return 'model_led_setting_supervision_batch_minutes';
-    default:
-      return key;
-  }
-}
-
-export function countUnmetModelLedCompanions(raw: Record<string, Object> | undefined): number {
-  if (!raw) return 0;
-  let unmet = 0;
-  const cardScope = raw['agent_card_supervision'] !== undefined
-    ? raw['agent_card_supervision']
-    : raw['agent_card_supervision_scope'];
-  if (cardScope !== undefined && cardScope !== 'supervised') {
-    unmet++;
-  }
-  if (raw['task_lessons'] === false) unmet++;
-  if (raw['auto_supervision_mode'] !== undefined && raw['auto_supervision_mode'] !== 'all') {
-    unmet++;
-  }
-  if (raw['autopull_idle_directions'] === false) unmet++;
-  if (typeof raw['supervision_batch_minutes'] === 'number') {
-    const minutes = raw['supervision_batch_minutes'] as number;
-    if (minutes !== 15) unmet++;
-  }
-  return unmet;
-}
-
-const MODEL_LED_APPLY_ASSISTANT_FIELDS: readonly string[] = [
-  'orchestration_policy',
-  'agent_card_supervision',
-  'task_lessons',
-  'auto_supervision_mode',
-  'autopull_idle_directions',
-  'supervision_batch_minutes'
-];
-
-/**
- * Merges `POST /api/v1/assistant/settings/model-led-bundle` top-level `ModelLedBundleApplyResult`
- * (or legacy `res['assistant']`) onto the active assistant record.
- */
-export function mergeModelLedBundleApplyIntoAssistant(
-  prev: Record<string, Object> | null | undefined,
-  applyRes: Record<string, Object> | null | undefined
-): Record<string, Object> | undefined {
-  const resObj = asRec(applyRes);
-  if (!resObj) return undefined;
-  const nestedAssistant = asRec(resObj['assistant']);
-  if (nestedAssistant && Object.keys(nestedAssistant).length > 0) {
-    return nestedAssistant;
-  }
-  let sawBundleField = false;
-  const next: Record<string, Object> = {};
-  const prevObj = asRec(prev);
-  if (prevObj) {
-    for (const k of Object.keys(prevObj)) {
-      next[k] = prevObj[k];
-    }
-  }
-  for (const field of MODEL_LED_APPLY_ASSISTANT_FIELDS) {
-    if (resObj[field] !== undefined) {
-      next[field] = resObj[field];
-      sawBundleField = true;
-    }
-  }
-  return sawBundleField ? next : undefined;
 }
 
 export interface ReadSettingsState {

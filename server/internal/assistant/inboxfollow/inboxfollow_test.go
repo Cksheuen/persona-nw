@@ -473,12 +473,17 @@ func TestDecideTaskProgressSignalMatrix(t *testing.T) {
 		budget inboxfollow.FollowBudget,
 		syncNeed inboxfollow.ExternalSyncNeed,
 		twin inboxfollow.TwinState,
+		cooldown inboxfollow.ProgressWakeCooldown,
 	) inboxfollow.ProgressDecision {
 		t.Helper()
+		var zeroCooldown inboxfollow.ProgressWakeCooldown
+		if cooldown == zeroCooldown {
+			cooldown = inboxfollow.ProgressWakeCooldownReady()
+		}
 		ctxVal, fail := outcome.Unpack(
 			inboxfollow.NewProgressContextBuilder(kind, elig, settle).
 				Follow(link, budget, syncNeed).
-				Twin(twin).
+				Twin(twin, cooldown).
 				Build(),
 		)
 		if fail != nil {
@@ -496,6 +501,7 @@ func TestDecideTaskProgressSignalMatrix(t *testing.T) {
 		budget   inboxfollow.FollowBudget
 		syncNeed inboxfollow.ExternalSyncNeed
 		twin     inboxfollow.TwinState
+		cooldown inboxfollow.ProgressWakeCooldown
 		want     inboxfollow.ProgressDecision
 	}{
 		{
@@ -552,6 +558,30 @@ func TestDecideTaskProgressSignalMatrix(t *testing.T) {
 			syncNeed: inboxfollow.ExternalSyncNeedNone(),
 			twin:     inboxfollow.TwinStateReady(),
 			want:     inboxfollow.ProgressDecisionWakeTwinOnce(),
+		},
+		{
+			name:     "blocked during wake cooldown records chain only without waking twin",
+			kind:     inboxfollow.TaskProgressKindBlocked(),
+			elig:     inboxfollow.ItemEligibilityEligible(),
+			settle:   inboxfollow.SettlementStateFresh(),
+			link:     inboxfollow.TaskWaitLinkExplicit(),
+			budget:   inboxfollow.FollowBudgetAvailable(),
+			syncNeed: inboxfollow.ExternalSyncNeedWanted(),
+			twin:     inboxfollow.TwinStateReady(),
+			cooldown: inboxfollow.ProgressWakeCooldownCoolingDown(),
+			want:     inboxfollow.ProgressDecisionRecordChainOnly(),
+		},
+		{
+			name:     "blocked with exhausted checks still surfaces follow_up_ask even during cooldown",
+			kind:     inboxfollow.TaskProgressKindBlocked(),
+			elig:     inboxfollow.ItemEligibilityEligible(),
+			settle:   inboxfollow.SettlementStateFresh(),
+			link:     inboxfollow.TaskWaitLinkExplicit(),
+			budget:   inboxfollow.FollowBudgetExhausted(),
+			syncNeed: inboxfollow.ExternalSyncNeedWanted(),
+			twin:     inboxfollow.TwinStateReady(),
+			cooldown: inboxfollow.ProgressWakeCooldownCoolingDown(),
+			want:     inboxfollow.ProgressDecisionSurfaceFollowUpAsk(),
 		},
 		{
 			name:     "blocked with pending twin policy defers",
@@ -620,6 +650,18 @@ func TestDecideTaskProgressSignalMatrix(t *testing.T) {
 			want:     inboxfollow.ProgressDecisionWakeTwinOnce(),
 		},
 		{
+			name:     "needs_owner during wake cooldown records chain only without waking twin",
+			kind:     inboxfollow.TaskProgressKindNeedsOwner(),
+			elig:     inboxfollow.ItemEligibilityEligible(),
+			settle:   inboxfollow.SettlementStateFresh(),
+			link:     inboxfollow.TaskWaitLinkExplicit(),
+			budget:   inboxfollow.FollowBudgetAvailable(),
+			syncNeed: inboxfollow.ExternalSyncNeedWanted(),
+			twin:     inboxfollow.TwinStateReady(),
+			cooldown: inboxfollow.ProgressWakeCooldownCoolingDown(),
+			want:     inboxfollow.ProgressDecisionRecordChainOnly(),
+		},
+		{
 			name:     "needs_owner with external sync and pending twin defers",
 			kind:     inboxfollow.TaskProgressKindNeedsOwner(),
 			elig:     inboxfollow.ItemEligibilityEligible(),
@@ -656,7 +698,131 @@ func TestDecideTaskProgressSignalMatrix(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := decide(t, tc.kind, tc.elig, tc.settle, tc.link, tc.budget, tc.syncNeed, tc.twin)
+			got := decide(t, tc.kind, tc.elig, tc.settle, tc.link, tc.budget, tc.syncNeed, tc.twin, tc.cooldown)
+			if got != tc.want {
+				t.Fatalf("decision = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDecideTaskRecoveryMatrix(t *testing.T) {
+	decide := func(
+		t *testing.T,
+		elig inboxfollow.ItemEligibility,
+		waitLink inboxfollow.TaskWaitLink,
+		budget inboxfollow.FollowBudget,
+		link inboxfollow.RecoveryLinkState,
+		health inboxfollow.RecoveryTaskHealth,
+		proof inboxfollow.RecoveryProgressProof,
+	) inboxfollow.RecoveryDecision {
+		t.Helper()
+		ctxVal, fail := outcome.Unpack(
+			inboxfollow.NewRecoveryContextBuilder(elig, waitLink, budget).
+				Recovery(link, health, proof).
+				Build(),
+		)
+		if fail != nil {
+			t.Fatalf("Build failed: %v", fail)
+		}
+		return inboxfollow.DecideTaskRecovery(ctxVal)
+	}
+
+	cases := []struct {
+		name     string
+		elig     inboxfollow.ItemEligibility
+		waitLink inboxfollow.TaskWaitLink
+		budget   inboxfollow.FollowBudget
+		link     inboxfollow.RecoveryLinkState
+		health   inboxfollow.RecoveryTaskHealth
+		proof    inboxfollow.RecoveryProgressProof
+		want     inboxfollow.RecoveryDecision
+	}{
+		{
+			name:     "all guards satisfied self-heals to waiting",
+			elig:     inboxfollow.ItemEligibilityEligible(),
+			waitLink: inboxfollow.TaskWaitLinkExplicit(),
+			budget:   inboxfollow.FollowBudgetExhausted(),
+			link:     inboxfollow.RecoveryLinkStateConfirmed(),
+			health:   inboxfollow.RecoveryTaskHealthHealthy(),
+			proof:    inboxfollow.RecoveryProgressProofProven(),
+			want:     inboxfollow.RecoveryDecisionSelfHealToWaiting(),
+		},
+		{
+			name:     "blocked item eligibility is noop",
+			elig:     inboxfollow.ItemEligibilityBlocked(),
+			waitLink: inboxfollow.TaskWaitLinkExplicit(),
+			budget:   inboxfollow.FollowBudgetExhausted(),
+			link:     inboxfollow.RecoveryLinkStateConfirmed(),
+			health:   inboxfollow.RecoveryTaskHealthHealthy(),
+			proof:    inboxfollow.RecoveryProgressProofProven(),
+			want:     inboxfollow.RecoveryDecisionNoop(),
+		},
+		{
+			name:     "in-flight item eligibility is noop",
+			elig:     inboxfollow.ItemEligibilityInFlight(),
+			waitLink: inboxfollow.TaskWaitLinkExplicit(),
+			budget:   inboxfollow.FollowBudgetExhausted(),
+			link:     inboxfollow.RecoveryLinkStateConfirmed(),
+			health:   inboxfollow.RecoveryTaskHealthHealthy(),
+			proof:    inboxfollow.RecoveryProgressProofProven(),
+			want:     inboxfollow.RecoveryDecisionNoop(),
+		},
+		{
+			name:     "implicit wait link is noop",
+			elig:     inboxfollow.ItemEligibilityEligible(),
+			waitLink: inboxfollow.TaskWaitLinkImplicit(),
+			budget:   inboxfollow.FollowBudgetExhausted(),
+			link:     inboxfollow.RecoveryLinkStateConfirmed(),
+			health:   inboxfollow.RecoveryTaskHealthHealthy(),
+			proof:    inboxfollow.RecoveryProgressProofProven(),
+			want:     inboxfollow.RecoveryDecisionNoop(),
+		},
+		{
+			name:     "non-exhausted budget is noop",
+			elig:     inboxfollow.ItemEligibilityEligible(),
+			waitLink: inboxfollow.TaskWaitLinkExplicit(),
+			budget:   inboxfollow.FollowBudgetAvailable(),
+			link:     inboxfollow.RecoveryLinkStateConfirmed(),
+			health:   inboxfollow.RecoveryTaskHealthHealthy(),
+			proof:    inboxfollow.RecoveryProgressProofProven(),
+			want:     inboxfollow.RecoveryDecisionNoop(),
+		},
+		{
+			name:     "unconfirmed or rejected task link is noop",
+			elig:     inboxfollow.ItemEligibilityEligible(),
+			waitLink: inboxfollow.TaskWaitLinkExplicit(),
+			budget:   inboxfollow.FollowBudgetExhausted(),
+			link:     inboxfollow.RecoveryLinkStateUnconfirmed(),
+			health:   inboxfollow.RecoveryTaskHealthHealthy(),
+			proof:    inboxfollow.RecoveryProgressProofProven(),
+			want:     inboxfollow.RecoveryDecisionNoop(),
+		},
+		{
+			name:     "unhealthy task is noop",
+			elig:     inboxfollow.ItemEligibilityEligible(),
+			waitLink: inboxfollow.TaskWaitLinkExplicit(),
+			budget:   inboxfollow.FollowBudgetExhausted(),
+			link:     inboxfollow.RecoveryLinkStateConfirmed(),
+			health:   inboxfollow.RecoveryTaskHealthUnhealthy(),
+			proof:    inboxfollow.RecoveryProgressProofProven(),
+			want:     inboxfollow.RecoveryDecisionNoop(),
+		},
+		{
+			name:     "unproven progress is noop",
+			elig:     inboxfollow.ItemEligibilityEligible(),
+			waitLink: inboxfollow.TaskWaitLinkExplicit(),
+			budget:   inboxfollow.FollowBudgetExhausted(),
+			link:     inboxfollow.RecoveryLinkStateConfirmed(),
+			health:   inboxfollow.RecoveryTaskHealthHealthy(),
+			proof:    inboxfollow.RecoveryProgressProofUnproven(),
+			want:     inboxfollow.RecoveryDecisionNoop(),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := decide(t, tc.elig, tc.waitLink, tc.budget, tc.link, tc.health, tc.proof)
 			if got != tc.want {
 				t.Fatalf("decision = %+v, want %+v", got, tc.want)
 			}

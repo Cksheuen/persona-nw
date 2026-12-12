@@ -195,13 +195,13 @@ func (s *server) init(init Init) (Manifest, error) {
 		go r.Run(s.ctx)
 	}
 	if e, ok := c.(connector.Events); ok {
-		go s.watch(e)
+		go s.watch(e, c.Manifest())
 	}
 	return ManifestOf(c), nil
 }
 
 // watch passes the connector's changes on to the hub, starting a Watch that fails again after a backoff.
-func (s *server) watch(e connector.Events) {
+func (s *server) watch(e connector.Events, manifest connector.Manifest) {
 	wait := watchFirst
 	for s.ctx.Err() == nil {
 		start := time.Now()
@@ -218,6 +218,7 @@ func (s *server) watch(e connector.Events) {
 			return
 		case <-time.After(wait):
 		}
+		connector.NotifyWatchGap(s.ctx, manifest, s.notifyChanged)
 		wait = min(wait*2, watchLast)
 	}
 }

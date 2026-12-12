@@ -39,6 +39,19 @@ describe("localSubscriptionQuota", () => {
     expect(localSubscriptionQuota([{ ...sample, stale: true }], "codex", "MacBook")).toBeUndefined();
   });
 
+  it("uses the selected model pool and preserves weekly figures for both families", () => {
+    const account: UsageAccount = { ...sample, provider: "agy", windows: [
+      { label: "7d", window_minutes: 10080, model: "Claude and GPT models", used_percent: 20 },
+      { label: "7d", window_minutes: 10080, model: "Gemini Models", used_percent: 97 },
+      { label: "5h", window_minutes: 300, model: "Gemini Models", used_percent: 10 },
+    ] };
+    const quota = (model: string) => localSubscriptionQuota([account], "agy", "MacBook", { model });
+    expect(weeklyQuota(quota("gemini-4-neon-high"))?.remaining).toBe(3);
+    expect(weeklyQuota(quota("claude-sonnet"))?.remaining).toBe(80);
+    expect(weeklyQuota(quota("unknown"))?.remaining).toBe(80);
+    expect(quota("gemini-4-neon-high")?.quota?.pool_summaries?.map((p) => p.remaining)).toEqual([80, 3]);
+  });
+
   it("matches Antigravity accounts across agy/antigravity aliases and selects the healthiest per-model pool", () => {
     const agyGroupsOnly: UsageAccount = {
       ...sample,
@@ -116,6 +129,15 @@ describe("localSubscriptionQuota", () => {
     expect(localSubscriptionQuota(all, "agy", "MacBook", { machineId: "box2", launcherName: "agy-acct-a" })).toBeUndefined();
     const dup: UsageAccount = { ...acctB, id: "agy-dup", machine_launchers: { box1: ["agy-acct-a"] } };
     expect(localSubscriptionQuota([acctA, dup], "agy", "MacBook", { machineId: "box1", launcherName: "agy-acct-a" })).toBeUndefined();
+  });
+
+  it("never borrows another native account's quota if the matching row is missing", () => {
+    const account = { ...sample, provider: "antigravity", machine_launchers: { box1: ["agy@work"] } };
+    const options = { machineId: "box1" };
+    expect(localSubscriptionQuota([account], "agy", "MacBook", { ...options, launcherName: "agy@work" })).toBeDefined();
+    expect(localSubscriptionQuota([account], "agy", "MacBook", { ...options, launcherName: "agy@personal" })).toBeUndefined();
+    expect(localSubscriptionQuota([account], "agy", "MacBook", { ...options, launcherName: "agy" })).toBeUndefined();
+    expect(localLauncherProvider("agy@work")).toBe("agy");
   });
 });
 

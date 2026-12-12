@@ -245,9 +245,6 @@ func TestOutboundPrivacyUsesIndependentTimeoutBudget(t *testing.T) {
 	if outboundPrivacyTimeout != 30*time.Second {
 		t.Fatalf("outboundPrivacyTimeout = %s, want 30s for the synchronous send gate", outboundPrivacyTimeout)
 	}
-	if infoTagTurnTimeout != time.Minute {
-		t.Fatalf("infoTagTurnTimeout = %s, want 1m for asynchronous turn tagging", infoTagTurnTimeout)
-	}
 	ctx := t.Context()
 	st := &memStore{}
 	f := newFakeHub().withMachine()

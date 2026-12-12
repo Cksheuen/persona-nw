@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-// The small call window (#20700): who, what the voice does and for how long, Mute (pressed while muted) and End.
+// The small call window (#20700): who, what the voice does and for how long, Mute (pressed while muted) and End,
+// plus responsive avatar/audio layouts when the avatar turns on or off after PiP opened.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,12 +8,36 @@ import { PipCall } from "./PipCall";
 
 const snap = vi.hoisted(() => ({ value: null as unknown }));
 vi.mock("../calls", () => ({ useVoiceSnapshot: () => snap.value }));
-vi.mock("./VoiceBar", () => ({ VoiceOrb: ({ phase }: { phase: string }) => <span data-testid="voice-orb" data-orb={phase} /> }));
+vi.mock("./VoiceBar", () => ({
+  avatarFallbackBackdrop: (dim: boolean) => (dim ? "dim-backdrop" : "live-backdrop"),
+  VoiceOrb: ({ phase, variant }: { phase: string; variant?: string }) => (
+    <span data-testid="voice-orb" data-orb={phase} data-variant={variant ?? "bar"} />
+  ),
+}));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let host: HTMLDivElement;
 let root: Root;
+
+function makePipWindow(innerHeight: number) {
+  const listeners = new Set<() => void>();
+  return {
+    innerHeight,
+    document: { visibilityState: "visible", addEventListener: vi.fn(), removeEventListener: vi.fn() },
+    addEventListener(type: string, fn: () => void) {
+      if (type === "resize") listeners.add(fn);
+    },
+    removeEventListener(type: string, fn: () => void) {
+      if (type === "resize") listeners.delete(fn);
+    },
+    resizeTo(h: number) {
+      this.innerHeight = h;
+      listeners.forEach((fn) => fn());
+    },
+  };
+}
+
 beforeEach(() => {
   host = document.createElement("div");
   document.body.append(host);
@@ -32,8 +57,10 @@ describe("the small call window", () => {
     snap.value = live(false);
     const call = { setMuted: vi.fn(), interruptSpeech: vi.fn() };
     const end = vi.fn();
-    act(() => root.render(<PipCall o={{ call: call as never, label: "Persona", since: Date.now() - 65_000, end }} />));
+    const win = makePipWindow(96);
+    act(() => root.render(<PipCall o={{ call: call as never, label: "Persona", since: Date.now() - 65_000, end }} win={win as never} />));
     const box = host.querySelector('[data-testid="voice-pip"]')!;
+    expect(box.getAttribute("data-pip-layout")).toBe("strip");
     expect(box.textContent).toContain("Persona");
     expect(box.textContent).toMatch(/01:0\d/);
     expect(host.querySelector('[data-testid="voice-orb"]')!.getAttribute("data-orb")).toBe("listening");
@@ -45,7 +72,86 @@ describe("the small call window", () => {
 
   it("shows Mute pressed while muted", () => {
     snap.value = live(true);
-    act(() => root.render(<PipCall o={{ call: { setMuted: vi.fn() } as never, label: "Persona", since: Date.now(), end: () => {} }} />));
+    const win = makePipWindow(96);
+    act(() => root.render(<PipCall o={{ call: { setMuted: vi.fn() } as never, label: "Persona", since: Date.now(), end: () => {} }} win={win as never} />));
     expect(host.querySelector('[data-testid="voice-pip-mute"]')!.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("shows the stacked square avatar with role=img canvas in a tall window and keeps orb when avatar goes off", () => {
+    const setAvatarSurface = vi.fn();
+    const call = { setMuted: vi.fn(), interruptSpeech: vi.fn(), setAvatarSurface, refreshAvatarVisibility: vi.fn() };
+    const win = makePipWindow(356);
+    snap.value = { ...live(false), avatarNegotiated: true, avatarState: "live", avatarShowing: false, avatarEnabled: true };
+    act(() => root.render(<PipCall o={{ call: call as never, label: "Persona", since: Date.now(), end: () => {} }} win={win as never} />));
+    expect(host.querySelector('[data-testid="voice-pip"]')?.getAttribute("data-pip-layout")).toBe("stacked");
+    expect(host.querySelector('[data-testid="voice-pip"]')?.getAttribute("data-pip-avatar")).toBe("true");
+    expect(host.querySelector('[data-testid="voice-pip-avatar-fallback"]')?.className).toContain("opacity-100");
+    const canvas = host.querySelector('[data-testid="voice-pip-avatar-canvas"]')!;
+    expect(canvas.getAttribute("role")).toBe("img");
+    expect(canvas.className).toContain("opacity-0");
+    expect(setAvatarSurface).toHaveBeenLastCalledWith("pip", true, expect.any(HTMLCanvasElement), win);
+
+    snap.value = { ...live(false), avatarNegotiated: true, avatarState: "live", avatarShowing: true, avatarEnabled: true };
+    act(() => root.render(<PipCall o={{ call: call as never, label: "Persona", since: Date.now(), end: () => {} }} win={win as never} />));
+    expect(host.querySelector('[data-testid="voice-pip-avatar-canvas"]')?.className).toContain("opacity-100");
+    expect(host.querySelector('[data-testid="voice-pip-avatar-canvas"]')?.getAttribute("aria-hidden")).toBeNull();
+    expect(host.querySelector('[data-testid="voice-pip-avatar-fallback"]')?.className).toContain("opacity-0");
+    expect(host.querySelector('[data-testid="voice-pip-mute"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="voice-pip-end"]')).not.toBeNull();
+
+    // Avatar state goes off mid-call: keeps the stacked frame with the orb inside.
+    snap.value = { ...live(false), avatarNegotiated: true, avatarState: "off", avatarShowing: false, avatarEnabled: true };
+    act(() => root.render(<PipCall o={{ call: call as never, label: "Persona", since: Date.now(), end: () => {} }} win={win as never} />));
+    expect(host.querySelector('[data-testid="voice-pip"]')?.getAttribute("data-pip-layout")).toBe("stacked");
+    expect(host.querySelector('[data-testid="voice-pip-avatar-fallback"]')?.className).toContain("opacity-100");
+  });
+
+  it("shows the avatar's poster in place of the orb in both avatar layouts", () => {
+    const call = { setMuted: vi.fn(), interruptSpeech: vi.fn(), setAvatarSurface: vi.fn(), refreshAvatarVisibility: vi.fn() };
+    const posterSnap = {
+      ...live(false), avatarNegotiated: true, avatarState: "starting", avatarShowing: false, avatarEnabled: true,
+      avatarPosterState: "ready", avatarPoster: "blob:p1", avatarBackdrop: "rgb(0, 160, 170)",
+    };
+    for (const height of [356, 96]) {
+      const win = makePipWindow(height);
+      snap.value = posterSnap;
+      act(() => root.render(<PipCall o={{ call: call as never, label: "Persona", since: Date.now(), end: () => {} }} win={win as never} />));
+      expect(host.querySelector('[data-testid="voice-pip"]')?.getAttribute("data-pip-layout")).toBe(height > 200 ? "stacked" : "avatar-strip");
+      expect(host.querySelector('[data-testid="voice-pip-avatar-poster"]')?.getAttribute("src")).toBe("blob:p1");
+      expect(host.querySelector('[data-testid="voice-pip-avatar-fallback"]')?.className).toContain("opacity-0");
+      const frame = host.querySelector('[data-testid="voice-pip-avatar-poster"]')!.parentElement as HTMLElement;
+      expect(frame.style.backgroundColor).toBe("rgb(0, 160, 170)");
+      expect(frame.className).toContain("rounded-stage");
+      expect(frame.className).toContain("avatar-tile-fade");
+    }
+  });
+
+  it("adapts cleanly when avatar turns on in a short strip or turns off in a tall window, and re-attaches canvas on resize", () => {
+    const setAvatarSurface = vi.fn();
+    const call = { setMuted: vi.fn(), interruptSpeech: vi.fn(), setAvatarSurface, refreshAvatarVisibility: vi.fn() };
+    const win = makePipWindow(96);
+
+    // Opened as 340x96 strip before avatar negotiated -> avatar turns on without window resize -> horizontal avatar-strip (not squished stacked).
+    snap.value = { ...live(false), avatarNegotiated: true, avatarState: "live", avatarShowing: true, avatarEnabled: true };
+    act(() => root.render(<PipCall o={{ call: call as never, label: "Persona", since: Date.now(), end: () => {} }} win={win as never} />));
+    expect(host.querySelector('[data-testid="voice-pip"]')?.getAttribute("data-pip-layout")).toBe("avatar-strip");
+    expect(host.querySelector('[data-testid="voice-orb"]')?.getAttribute("data-variant")).toBe("stage");
+    const stripCanvas = host.querySelector('[data-testid="voice-pip-avatar-canvas"]')!;
+    expect(stripCanvas.getAttribute("role")).toBe("img");
+    expect(setAvatarSurface).toHaveBeenLastCalledWith("pip", true, stripCanvas, win);
+
+    // Window grows to 356 -> switches to stacked and re-attaches the new canvas node!
+    act(() => win.resizeTo(356));
+    expect(host.querySelector('[data-testid="voice-pip"]')?.getAttribute("data-pip-layout")).toBe("stacked");
+    const stackedCanvas = host.querySelector('[data-testid="voice-pip-avatar-canvas"]')!;
+    expect(setAvatarSurface).toHaveBeenLastCalledWith("pip", true, stackedCanvas, win);
+
+    // Avatar toggled off while window stays 356 tall -> balanced tall-audio card (not a lone row floating in a tall window).
+    snap.value = { ...live(false), avatarNegotiated: true, avatarState: "live", avatarShowing: false, avatarEnabled: false };
+    act(() => root.render(<PipCall o={{ call: call as never, label: "Persona", since: Date.now(), end: () => {} }} win={win as never} />));
+    expect(host.querySelector('[data-testid="voice-pip"]')?.getAttribute("data-pip-layout")).toBe("tall-audio");
+    expect(host.querySelector('[data-testid="voice-pip-mute"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="voice-pip-end"]')).not.toBeNull();
+    expect(setAvatarSurface).toHaveBeenLastCalledWith("pip", false, null, null);
   });
 });

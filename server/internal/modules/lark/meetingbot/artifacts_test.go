@@ -542,3 +542,268 @@ func TestPersistMaterialsConcurrentAudioAnchor(t *testing.T) {
 		}
 	}
 }
+
+func TestReadDocForRoomOwnerTokenFallbackGate(t *testing.T) {
+	var userTokenCalls atomic.Int32
+	var srvURL string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		auth := r.Header.Get("Authorization")
+		switch r.URL.Path {
+		case "/open-apis/auth/v3/tenant_access_token/internal":
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "tenant_access_token": "tok", "expire": 7200})
+		case "/open-apis/docx/v1/documents/doxcnOwnerOnly":
+			if auth == "Bearer "+testUserToken {
+				userTokenCalls.Add(1)
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"document": map[string]any{"title": "Shared Q4 Roadmap"}}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 1770032, "msg": "no permission"})
+		case "/open-apis/docx/v1/documents/doxcnOwnerOnly/raw_content":
+			if auth == "Bearer "+testUserToken {
+				userTokenCalls.Add(1)
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"content": "Owner-visible roadmap body."}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 1770032, "msg": "no permission"})
+		case "/open-apis/docx/v1/documents/doxcnBotReadable":
+			if auth == "Bearer "+testUserToken {
+				userTokenCalls.Add(1)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"document": map[string]any{"title": "Public Spec"}}})
+		case "/open-apis/docx/v1/documents/doxcnBotReadable/raw_content":
+			if auth == "Bearer "+testUserToken {
+				userTokenCalls.Add(1)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"content": "Bot-readable spec body."}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	srvURL = srv.URL
+
+	ctx := context.Background()
+	grant := &fakeGrant{token: testUserToken}
+	host := &ownerHost{
+		fakeHost: &fakeHost{
+			t:           t,
+			runCtx:      ctx,
+			client:      feishubot.New("cli_test", "secret", srvURL),
+			ownerOpenID: "ou_owner",
+			botOpenID:   "ou_bot",
+			enabled:     true,
+		},
+		g: grant,
+	}
+	svc := NewService(host)
+
+	// 1. Arbitrary URL (allowOwnerFallback=false) that the bot cannot read must NOT use the owner token.
+	doc, handled, err := svc.readDocForRoom(ctx, srvURL+"/docx/doxcnOwnerOnly", false)
+	if err != nil || !handled || doc.Content != "" || doc.UsedOwnerToken || doc.UnreadableReason == "" {
+		t.Fatalf("arbitrary denied doc: doc=%+v handled=%v err=%v", doc, handled, err)
+	}
+	if got := userTokenCalls.Load(); got != 0 {
+		t.Fatalf("arbitrary denied doc used owner token %d times, want 0", got)
+	}
+
+	// 2. Arbitrary URL (allowOwnerFallback=false) that the bot CAN read succeeds without the owner token.
+	doc, handled, err = svc.readDocForRoom(ctx, srvURL+"/docx/doxcnBotReadable", false)
+	if err != nil || !handled || doc.Title != "Public Spec" || !strings.Contains(doc.Content, "Bot-readable spec body.") || doc.UsedOwnerToken {
+		t.Fatalf("bot-readable doc: doc=%+v handled=%v err=%v", doc, handled, err)
+	}
+	if got := userTokenCalls.Load(); got != 0 {
+		t.Fatalf("bot-readable doc used owner token %d times, want 0", got)
+	}
+
+	// 3. Meeting-captured URL (allowOwnerFallback=true) falls back to the owner token and flags UsedOwnerToken.
+	doc, handled, err = svc.readDocForRoom(ctx, srvURL+"/docx/doxcnOwnerOnly", true)
+	if err != nil || !handled || doc.Title != "Shared Q4 Roadmap" || !strings.Contains(doc.Content, "Owner-visible roadmap body.") || !doc.UsedOwnerToken {
+		t.Fatalf("captured doc with owner fallback: doc=%+v handled=%v err=%v", doc, handled, err)
+	}
+	if got := userTokenCalls.Load(); got == 0 {
+		t.Fatal("expected owner token fallback to be invoked for captured doc")
+	}
+
+	// 4. Non-Feishu URL is not handled.
+	userTokenCalls.Store(0)
+	_, handled, err = svc.readDocForRoom(ctx, "https://example.com/external-page", true)
+	if err != nil || handled || userTokenCalls.Load() != 0 {
+		t.Fatalf("external url: handled=%v err=%v ownerCalls=%d", handled, err, userTokenCalls.Load())
+	}
+}
+
+func TestPersistChatMaterialOwnerTokenFallbackRestrictedToOwnerSender(t *testing.T) {
+	var userTokenCalls atomic.Int32
+	var srvURL string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		auth := r.Header.Get("Authorization")
+		switch r.URL.Path {
+		case "/open-apis/auth/v3/tenant_access_token/internal":
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "tenant_access_token": "tok", "expire": 7200})
+		case "/open-apis/docx/v1/documents/doxcnGuestPosted", "/open-apis/docx/v1/documents/doxcnOwnerPosted", "/open-apis/docx/v1/documents/doxcnMagicShared":
+			if auth == "Bearer "+testUserToken {
+				userTokenCalls.Add(1)
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"document": map[string]any{"title": "Owner Doc"}}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 1770032, "msg": "no permission"})
+		case "/open-apis/docx/v1/documents/doxcnGuestPosted/raw_content", "/open-apis/docx/v1/documents/doxcnOwnerPosted/raw_content", "/open-apis/docx/v1/documents/doxcnMagicShared/raw_content":
+			if auth == "Bearer "+testUserToken {
+				userTokenCalls.Add(1)
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"content": "Owner-only confidential content."}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 1770032, "msg": "no permission"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	srvURL = srv.URL
+
+	ctx := context.Background()
+	capPort := newFakeCapturePort(false)
+	host := &ownerHost{
+		fakeHost: &fakeHost{
+			t:           t,
+			runCtx:      ctx,
+			client:      feishubot.New("cli_test", "secret", srvURL),
+			ownerOpenID: "ou_owner",
+			botOpenID:   "ou_bot",
+			enabled:     true,
+			cap:         capPort,
+		},
+		g: &fakeGrant{token: testUserToken},
+	}
+	svc := NewService(host)
+	baseTime := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	sess := &session{
+		svc:         svc,
+		client:      host.client,
+		capture:     capPort,
+		recordingID: "rec_chat_owner_gate",
+		meetingID:   "7000999",
+		startedAt:   baseTime,
+		clock:       newCaptionClock(baseTime),
+	}
+
+	// 1. Non-owner participant posts a link to an owner-only doc: must NOT call owner token and must NOT store content.
+	sess.persistChatMaterial(ctx, sess.recordingID, larkmeetingwire.ChatItem{
+		Sender:       "External Guest",
+		SenderOpenID: "ou_guest",
+		MessageID:    "om_guest_1",
+		Links:        []string{srvURL + "/docx/doxcnGuestPosted"},
+		TimeMs:       baseTime.Add(10 * time.Second).UnixMilli(),
+	}, baseTime.Add(10*time.Second))
+	if got := userTokenCalls.Load(); got != 0 {
+		t.Fatalf("non-owner chat link triggered %d owner-token calls, want 0", got)
+	}
+	arts, err := capPort.Artifacts(ctx, sess.recordingID)
+	if err != nil || len(arts) != 1 {
+		t.Fatalf("after non-owner chat link: arts=%+v err=%v", arts, err)
+	}
+	if arts[0].Content != "" || arts[0].UnreadableReason == "" || arts[0].OwnerShared {
+		t.Fatalf("non-owner chat link artifact must keep content empty with UnreadableReason and OwnerShared=false: %+v", arts[0])
+	}
+
+	// 2. Owner posts a link to an owner-only doc: owner-token fallback succeeds and marks OwnerShared=true.
+	sess.persistChatMaterial(ctx, sess.recordingID, larkmeetingwire.ChatItem{
+		Sender:       "Owner",
+		SenderOpenID: "ou_owner",
+		MessageID:    "om_owner_1",
+		Links:        []string{srvURL + "/docx/doxcnOwnerPosted"},
+		TimeMs:       baseTime.Add(20 * time.Second).UnixMilli(),
+	}, baseTime.Add(20*time.Second))
+	if got := userTokenCalls.Load(); got == 0 {
+		t.Fatal("owner-posted chat link should invoke owner-token fallback")
+	}
+	arts, err = capPort.Artifacts(ctx, sess.recordingID)
+	if err != nil || len(arts) != 2 {
+		t.Fatalf("after owner chat link: arts=%+v err=%v", arts, err)
+	}
+	if !strings.Contains(arts[1].Content, "Owner-only confidential content.") || !arts[1].OwnerShared {
+		t.Fatalf("owner chat link artifact = %+v, want content and OwnerShared=true", arts[1])
+	}
+
+	// 3. Magic share by a non-owner participant keeps owner-token fallback (already shown on screen).
+	userTokenCalls.Store(0)
+	sess.persistShareMaterial(ctx, sess.recordingID, larkmeetingwire.ShareItem{
+		Action:         larkmeetingwire.ShareStarted,
+		ShareID:        "sh_guest_1",
+		URL:            srvURL + "/docx/doxcnMagicShared",
+		ObjType:        "docx",
+		FileToken:      "doxcnMagicShared",
+		SharedBy:       "External Guest",
+		SharedByOpenID: "ou_guest",
+		TimeMs:         baseTime.Add(30 * time.Second).UnixMilli(),
+	}, baseTime.Add(30*time.Second))
+	if got := userTokenCalls.Load(); got == 0 {
+		t.Fatal("magic share should still invoke owner-token fallback")
+	}
+	arts, err = capPort.Artifacts(ctx, sess.recordingID)
+	if err != nil || len(arts) != 3 || !strings.Contains(arts[2].Content, "Owner-only confidential content.") {
+		t.Fatalf("magic share artifact = %+v err=%v", arts, err)
+	}
+
+	// 4. Guest named "Owner" with non-owner or empty open_id gets 0 owner-token calls.
+	userTokenCalls.Store(0)
+	sess.persistChatMaterial(ctx, sess.recordingID, larkmeetingwire.ChatItem{
+		Sender:       "Owner",
+		SenderOpenID: "ou_guest_spoof",
+		MessageID:    "om_spoof_1",
+		Links:        []string{srvURL + "/docx/doxcnGuestPosted?v=spoof1"},
+		TimeMs:       baseTime.Add(35 * time.Second).UnixMilli(),
+	}, baseTime.Add(35*time.Second))
+	sess.persistChatMaterial(ctx, sess.recordingID, larkmeetingwire.ChatItem{
+		Sender:       "Owner",
+		SenderOpenID: "",
+		MessageID:    "om_spoof_2",
+		Links:        []string{srvURL + "/docx/doxcnGuestPosted?v=spoof2"},
+		TimeMs:       baseTime.Add(36 * time.Second).UnixMilli(),
+	}, baseTime.Add(36*time.Second))
+	if got := userTokenCalls.Load(); got != 0 {
+		t.Fatalf("spoofed display name / empty open_id triggered %d owner-token calls, want 0", got)
+	}
+
+	// 5. Owner re-posts the link that a guest originally posted (previously unreadable under bot identity):
+	// must refetch with owner identity, populate content, clear UnreadableReason, and set OwnerShared=true.
+	userTokenCalls.Store(0)
+	sess.persistChatMaterial(ctx, sess.recordingID, larkmeetingwire.ChatItem{
+		Sender:       "Owner",
+		SenderOpenID: "ou_owner",
+		MessageID:    "om_owner_repost",
+		Links:        []string{srvURL + "/docx/doxcnGuestPosted"},
+		TimeMs:       baseTime.Add(40 * time.Second).UnixMilli(),
+	}, baseTime.Add(40*time.Second))
+	if got := userTokenCalls.Load(); got == 0 {
+		t.Fatal("owner re-post of guest-posted unreadable link did not refetch with owner token")
+	}
+	arts, err = capPort.Artifacts(ctx, sess.recordingID)
+	if err != nil {
+		t.Fatalf("Artifacts after owner re-post: %v", err)
+	}
+	var reposted *recordingwire.Artifact
+	for i := range arts {
+		if arts[i].URL == srvURL+"/docx/doxcnGuestPosted" {
+			reposted = &arts[i]
+			break
+		}
+	}
+	if reposted == nil || !strings.Contains(reposted.Content, "Owner-only confidential content.") || reposted.UnreadableReason != "" || !reposted.OwnerShared {
+		t.Fatalf("reposted artifact = %+v, want content populated, empty UnreadableReason, OwnerShared=true", reposted)
+	}
+	// A duplicate owner post of the now-readable link does not refetch again.
+	callsBeforeDup := userTokenCalls.Load()
+	sess.persistChatMaterial(ctx, sess.recordingID, larkmeetingwire.ChatItem{
+		Sender:       "Owner",
+		SenderOpenID: "ou_owner",
+		MessageID:    "om_owner_repost_dup",
+		Links:        []string{srvURL + "/docx/doxcnGuestPosted"},
+		TimeMs:       baseTime.Add(45 * time.Second).UnixMilli(),
+	}, baseTime.Add(45*time.Second))
+	if got := userTokenCalls.Load(); got != callsBeforeDup {
+		t.Fatalf("duplicate owner post refetched (%d -> %d)", callsBeforeDup, got)
+	}
+}

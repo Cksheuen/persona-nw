@@ -423,8 +423,9 @@ test('8. Harmony UI wiring, Conversation.ets line budget <7050, Design System & 
   assert.match(convSrc, /BackgroundTasksBlockerBanner/);
   assert.match(convSrc, /PromptCacheExpiryBanner/);
   assert.match(convSrc, /chat_reply_files_count/);
-  assert.match(convSrc, /padding\(\{\s*top:\s*Tokens\.spaceM\s*\}\)/);
-  assert.match(convSrc, /responseRegion\(ButtonStyles\.barTouchRegion\(Tokens\.controlBar\)\)/);
+  const footerSrc = readEts('components/ConversationMessageFooter.ets');
+  assert.match(footerSrc, /padding\(\{\s*top:\s*Tokens\.spaceM\s*\}\)/);
+  assert.match(footerSrc, /responseRegion\(ButtonStyles\.barTouchRegion\(Tokens\.controlBar\)\)/);
   assert.match(convSrc, /cardReplyAttachedKey/);
   assert.match(convSrc, /cardReplyReceiptKey/);
   assert.match(convSrc, /this\.atEnd\s*=\s*false/);

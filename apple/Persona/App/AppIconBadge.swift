@@ -47,13 +47,7 @@ nonisolated enum AppIconBadge {
 
     func start(_ model: AppModel) {
         start {
-            model.appIconCount {
-                #if os(iOS)
-                model.hiddenNavigationPages.contains(.inbox) ? 0 : InboxStore.shared.unreadCount
-                #else
-                InboxStore.shared.unreadCount
-                #endif
-            }
+            model.appIconCount { InboxStore.shared.unreadCount }
         }
     }
 

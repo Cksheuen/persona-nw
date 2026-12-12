@@ -87,6 +87,14 @@ type store struct {
 	*ownerwordstest.Store
 }
 
+// Setting is the database's Settings when they hold the key, else the host's.
+func (s store) Setting(ctx context.Context, key string, out any) (bool, error) {
+	if ok, err := s.Store.Setting(ctx, key, out); ok || err != nil {
+		return ok, err
+	}
+	return s.MemStore.Setting(ctx, key, out)
+}
+
 // Store is the database beside the host's settings.
 func (h *Host) Store() platform.Store { return store{MemStore: h.settings, Store: h.Database} }
 

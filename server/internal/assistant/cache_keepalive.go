@@ -9,17 +9,7 @@ import (
 )
 
 func cacheKeepaliveOf(v Settings) assistantwire.CacheKeepalive {
-	p := assistantwire.CacheKeepalive{Enabled: v.CacheKeepalive != nil && *v.CacheKeepalive, IntervalMinutes: 55, MaxRequests: 24}
-	if v.CacheKeepaliveMinutes != nil {
-		p.IntervalMinutes = *v.CacheKeepaliveMinutes
-	}
-	if v.CacheKeepaliveMax != nil {
-		p.MaxRequests = *v.CacheKeepaliveMax
-	}
-	if !p.Valid() {
-		p.IntervalMinutes, p.MaxRequests = 55, 24
-	}
-	return p
+	return assistantwire.NewCacheKeepalive(v.CacheKeepalive, v.CacheKeepaliveMinutes, v.CacheKeepaliveMax, v.CacheKeepaliveCloudCode)
 }
 
 // putCacheKeepalive attests the exact registry role, never the broader supervision

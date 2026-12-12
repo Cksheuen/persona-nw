@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -448,11 +447,7 @@ func (n *Node) codexAppLauncherModels(ctx context.Context, refresh bool) (proto.
 	home := n.codexHome()
 	_, model, effort, stamp := codexCatalogConfig(nil, []string{"CODEX_HOME=" + home}, n.home)
 	key := n.home + "\x00" + codexAppLauncher + "\x00codex\x00" + home + "\x00" + stamp
-	launcherModelsCache.Lock()
-	at, ok := launcherModelsCache.at[key]
-	cached := launcherModelsCache.got[key]
-	launcherModelsCache.Unlock()
-	ask := func() (any, error) {
+	res, err := readLauncherModelsCache(key, refresh, nil, func() (proto.LauncherModels, error) {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), launcherModelsTimeout)
 		defer cancel()
 		var models []proto.AgentModel
@@ -465,43 +460,23 @@ func (n *Node) codexAppLauncherModels(ctx context.Context, refresh bool) (proto.
 		if models == nil {
 			models = []proto.AgentModel{}
 		}
-		res := proto.LauncherModels{Agent: "codex", Models: configuredCodexModelDefault(model, effort, models)}
-		launcherModelsCache.Lock()
-		if len(launcherModelsCache.got) > 64 {
-			launcherModelsCache.at, launcherModelsCache.got = map[string]time.Time{}, map[string]proto.LauncherModels{}
-		}
-		launcherModelsCache.at[key], launcherModelsCache.got[key] = time.Now(), res
-		launcherModelsCache.Unlock()
-		return res, nil
-	}
-	finish := func(res proto.LauncherModels) proto.LauncherModels {
-		if home != "" {
-			if model != "" {
-				res.Models = configuredCodexModelDefault(model, effort, res.Models)
-			} else {
-				res.Models = applyCodexConfigDefaults(home, res.Models)
-			}
-			res.LocalDefault = codexLocalDefault(home, res.Models)
-		}
-		if !codexDesktopBusAvailable(home) {
-			res.Locked = codexAppModelLocked
-		}
-		return res
-	}
-	if ok && !refresh {
-		switch age := time.Since(at); {
-		case age < launcherModelsTTL:
-			return finish(cached), nil
-		case age < launcherModelsStale:
-			launcherModelsCache.flight.DoChan(key, ask)
-			return finish(cached), nil
-		}
-	}
-	v, err, _ := launcherModelsCache.flight.Do(key, ask)
+		return proto.LauncherModels{Agent: "codex", Models: configuredCodexModelDefault(model, effort, models)}, nil
+	})
 	if err != nil {
 		return proto.LauncherModels{}, err
 	}
-	return finish(v.(proto.LauncherModels)), nil
+	if home != "" {
+		if model != "" {
+			res.Models = configuredCodexModelDefault(model, effort, res.Models)
+		} else {
+			res.Models = applyCodexConfigDefaults(home, res.Models)
+		}
+		res.LocalDefault = codexLocalDefault(home, res.Models)
+	}
+	if !codexDesktopBusAvailable(home) {
+		res.Locked = codexAppModelLocked
+	}
+	return res, nil
 }
 
 func queryCodexCLIModels(ctx context.Context, cli, home string) ([]proto.AgentModel, error) {

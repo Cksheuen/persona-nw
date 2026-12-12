@@ -19,6 +19,7 @@ import {
   ChatExportCardModel,
   ChatExportMode
 } from '../core/ChatExportCard';
+import { chatTrace } from '../core/ChatDiagnostics';
 import { Colors } from '../design/Colors';
 import { ButtonStyles } from '../design/Controls';
 import { IconActions } from '../design/IconActions';
@@ -50,10 +51,26 @@ export struct ChatExportSheet {
   @Local private sharing: boolean = false;
   @Local private mounted: boolean = true;
   @Local private env: NativeEnvironment = nativeEnvironment;
+  @Local private traceCaptureEnabled: boolean = false;
+  @Local private traceEntryCount: number = 0;
+  @Local private capturedTraceKey: string = '';
+  private traceCurrent: () => boolean = (): boolean => false;
+  private stopTraceObserver: (() => void) | undefined;
   private harmonyShareId: string = 'chat-export:' + util.generateRandomUUID();
 
   aboutToAppear(): void {
     this.mounted = true;
+    const host = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+    const owner = this.model;
+    if (host?.applicationInfo?.debug === true && owner.isChat() && owner.selected.id) {
+      const key = owner.target(), generation = owner.connectionGeneration(), scope = owner.scope();
+      this.capturedTraceKey = key;
+      this.traceCurrent = (): boolean => this.mounted && this.model === owner && owner.owns(generation, scope) && owner.target() === key;
+      this.stopTraceObserver = chatTrace.observe(key, (enabled: boolean, count: number): void => {
+        this.traceCaptureEnabled = enabled;
+        this.traceEntryCount = count;
+      });
+    }
     const winId = nativeHarmonyShare.resolveWindowId(this.getUIContext());
     if (winId > 0) {
       nativeHarmonyShare.register(this.harmonyShareId, winId, async () => {
@@ -77,6 +94,10 @@ export struct ChatExportSheet {
 
   aboutToDisappear(): void {
     this.mounted = false;
+    this.stopTraceObserver?.();
+    this.stopTraceObserver = undefined;
+    this.capturedTraceKey = '';
+    this.traceCurrent = (): boolean => false;
     this.sharing = false;
     nativeHarmonyShare.unregister(this.harmonyShareId);
   }
@@ -256,10 +277,36 @@ export struct ChatExportSheet {
     }
   }
 
+  private copyDiagnostics(): void {
+    if (!this.traceCurrent()) return;
+    const payload = chatTrace.text(this.capturedTraceKey, tr('wave44d_trace_entries'));
+    if (!payload) return;
+    try {
+      pasteboard.getSystemPasteboard().setDataSync(
+        pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, payload)
+      );
+      Haptics.success();
+      toastCenter.success(tr('wave44d_trace_copied'));
+    } catch (_) {
+      Haptics.error();
+      toastCenter.error(tr('failed'));
+    }
+  }
+
+  private toggleTraceCapture(enabled: boolean): void {
+    if (this.traceCurrent()) chatTrace.setEnabled(this.capturedTraceKey, enabled);
+  }
+
   private prepareExportDir(context: common.UIAbilityContext, extension: string): string {
     const dir = context.cacheDir + '/chat-export';
-    if (!fileIo.accessSync(dir)) fileIo.mkdirSync(dir, true);
-    for (const name of fileIo.listFileSync(dir)) {
+    let names: string[];
+    try {
+      if (!fileIo.accessSync(dir)) fileIo.mkdirSync(dir, true);
+      names = fileIo.listFileSync(dir);
+    } catch (_) {
+      throw new Error('cache_unavailable');
+    }
+    for (const name of names) {
       if (!name.endsWith(extension)) continue;
       const oldPath = dir + '/' + name;
       try {
@@ -430,6 +477,7 @@ export struct ChatExportSheet {
         .textOverflow({ overflow: TextOverflow.Ellipsis })
       Toggle({ type: ToggleType.Switch, isOn: checked })
         .selectedColor(Colors.action)
+        .accessibilityText(label)
         .onChange((isOn: boolean) => {
           Haptics.tap();
           onChange(isOn);
@@ -696,6 +744,12 @@ export struct ChatExportSheet {
             this.optionRow(tr('export_include_work_steps'), this.includeWorkSteps, 'export.toggle.work', (v: boolean) => {
               this.includeWorkSteps = v;
             })
+            if (this.capturedTraceKey && this.traceCurrent()) {
+              Divider().strokeWidth(Tokens.divider).color(Colors.divider).margin({ left: Tokens.spaceL })
+              this.optionRow(tr('wave44d_trace_debug_toggle'), this.traceCaptureEnabled, 'export.toggle.trace', (v: boolean) => {
+                this.toggleTraceCapture(v);
+              })
+            }
           }
           .width('100%')
           .backgroundColor(Colors.sheetCard)
@@ -705,6 +759,38 @@ export struct ChatExportSheet {
             color: Colors.hairlineGlass,
             radius: Tokens.radiusCard
           })
+
+          if (this.traceCaptureEnabled && this.traceCurrent()) {
+            Row({ space: Tokens.spaceS }) {
+              Text(tr('wave44d_trace_entries').replace('{count}', String(this.traceEntryCount)))
+                .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .fontFeature(Tokens.tabularNumerals)
+                .fontColor(Colors.secondary)
+                .layoutWeight(1)
+              Button({ type: ButtonType.Capsule }) {
+                Text(tr('wave44d_trace_copy'))
+                  .fontSize(Tokens.typeSize('buttonSecondary', this.env.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('buttonSecondary'))
+                  .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Colors.ink)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+              }
+              .constraintSize({ minHeight: Tokens.controlBar })
+              .padding({ left: Tokens.spaceM, right: Tokens.spaceM })
+              .backgroundColor(Colors.control)
+              .accessibilityText(tr('wave44d_trace_copy'))
+              .enabled(this.traceEntryCount > 0)
+              .onClick(() => this.copyDiagnostics())
+              .id('export.copy.trace')
+            }
+            .width('100%')
+            .padding({ left: Tokens.spaceXs, right: Tokens.spaceXs })
+            .alignItems(VerticalAlign.Center)
+          }
 
           Row({ space: Tokens.spaceS }) {
             Text(tr('export_preview_count').replace('{count}', String(this.exported.messageCount)))

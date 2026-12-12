@@ -96,6 +96,24 @@ func formatMetaJSON(kind string, d *kb.Detail) (meta []byte, folded string) {
 	return meta, folded
 }
 
+// RenderKBGetOutward is RenderKBGetBounded for outward-facing readers (meeting rooms, inbox,
+// external channels): omits local filesystem Path headers and local file-read hints.
+func RenderKBGetOutward(
+	e *kb.Engine,
+	kind string,
+	d *kb.Detail,
+	section string,
+	limit, maxBytes, offset int,
+	loc *time.Location,
+	lang i18n.Lang,
+	reviewText string,
+	minutesActions func(id string, m *kb.Minutes) string,
+	recapActions func(id string, rc *kb.DayRecap) string,
+	recordingsAt func(kind, id string) string,
+) string {
+	return renderKBGetBoundedWithPath(e, kind, d, section, limit, maxBytes, offset, loc, lang, reviewText, minutesActions, recapActions, recordingsAt, true)
+}
+
 // RenderKBGetBounded combines sectioned/compact rendering (#26414) with bounded head+tail output
 // and byte-offset pagination (#26422). When no sub-section or line limit is requested
 // (section is "" or "all" and limit == 0), offset is a byte offset into the full rendered output
@@ -115,15 +133,53 @@ func RenderKBGetBounded(
 	recapActions func(id string, rc *kb.DayRecap) string,
 	recordingsAt func(kind, id string) string,
 ) string {
+	return renderKBGetBoundedWithPath(e, kind, d, section, limit, maxBytes, offset, loc, lang, reviewText, minutesActions, recapActions, recordingsAt, false)
+}
+
+func renderKBGetBoundedWithPath(
+	e *kb.Engine,
+	kind string,
+	d *kb.Detail,
+	section string,
+	limit, maxBytes, offset int,
+	loc *time.Location,
+	lang i18n.Lang,
+	reviewText string,
+	minutesActions func(id string, m *kb.Minutes) string,
+	recapActions func(id string, rc *kb.DayRecap) string,
+	recordingsAt func(kind, id string) string,
+	hideLocalPath bool,
+) string {
+	displayPath := d.Path
+	if hideLocalPath {
+		displayPath = ""
+	}
 	if (section == "" || section == "all") && limit == 0 {
 		raw := renderKBGetFullRaw(e, kind, d, 0, 0, loc, lang, reviewText, minutesActions, recapActions, recordingsAt)
-		return FitKBGetBounded(raw, d.Path, maxBytes, offset)
+		if hideLocalPath {
+			raw = stripKBGetPathHeader(raw, d.Path)
+		}
+		return FitKBGetBounded(raw, displayPath, maxBytes, offset)
 	}
 	out := RenderKBGet(e, kind, d, section, limit, offset, loc, lang, reviewText, minutesActions, recapActions, recordingsAt)
+	if hideLocalPath {
+		out = stripKBGetPathHeader(out, d.Path)
+	}
 	if maxBytes > 0 {
-		return FitKBGetBounded(out, d.Path, maxBytes, 0)
+		return FitKBGetBounded(out, displayPath, maxBytes, 0)
 	}
 	return out
+}
+
+func stripKBGetPathHeader(out, localPath string) string {
+	if localPath == "" {
+		return out
+	}
+	out = strings.ReplaceAll(out, "Path: "+localPath+"\n\n", "")
+	out = strings.ReplaceAll(out, "Path: "+localPath+"\n", "")
+	out = strings.ReplaceAll(out, filepath.Join(localPath, "meta.json"), "meta.json")
+	out = strings.ReplaceAll(out, localPath, "")
+	return strings.TrimLeft(out, "\n")
 }
 
 func renderKBGetFull(

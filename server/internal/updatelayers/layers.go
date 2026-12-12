@@ -1,7 +1,9 @@
 // Package updatelayers merges the hub's own update state, each manager's switch object and each node's deploy state
 // into one status (docs/assistant/manager-handover.md §11, "Status layers schema"). It is pure: the hub gathers the
-// inputs and forwards the result, so the hub package stays a communication center. Its wire view (RedactedLayers) has
-// codes and counts only; titles and refs come from Layers, which only the authorized detail returns.
+// inputs and forwards the result, so the hub package stays a communication center. The shapes it makes are contracts,
+// in assistantwire (update_layers.go); this package keeps the merge and the projections. The wire view
+// (assistantwire.RedactedUpdateLayers, from Redact) has codes and counts only; titles and refs come from
+// assistantwire.UpdateLayers, of which only the authorized detail returns an item (Find).
 //
 //persona:layer library
 package updatelayers
@@ -46,7 +48,7 @@ const blockerOther = "other"
 const maxRefs = 5
 
 // overall ranks the states: the overall state is the most severe item's, so a failure is never hidden by a success.
-var overallRank = map[string]int{
+var overallRank = map[assistantwire.SwitchState]int{
 	StateNotNeeded: 0, StateSwitched: 1, StatePending: 2, StatePreparing: 3, StateWaiting: 4, StateDraining: 5,
 	StateConfirming: 6, StateSwitching: 7, StateBlocked: 8, StateRolledBack: 9, StateFailed: 10,
 }
@@ -68,7 +70,7 @@ var degradationCodes = map[string]bool{
 }
 
 // hubStates maps the hub's update states (hub/selfupdate.go) onto the state closed set.
-var hubStates = map[string]string{
+var hubStates = map[string]assistantwire.SwitchState{
 	"idle": StateNotNeeded, "checking": StatePending, "available": StatePending,
 	"downloading": StatePreparing, "resolving": StatePreparing, "building": StatePreparing,
 	"backing_up": StatePreparing, "applying_backup": StatePreparing, "installing": StatePreparing,
@@ -77,138 +79,63 @@ var hubStates = map[string]string{
 }
 
 // deployStates maps a node's deploy phase (devices/deploy.go, deploy_legacy.go) onto the state closed set.
-var deployStates = map[string]string{
+var deployStates = map[string]assistantwire.SwitchState{
 	"transferring": StatePreparing, "waiting_idle": StateWaiting, "switching": StateSwitching,
 }
 
-// Version is a from, to or target version.
-type Version struct {
-	Version string `json:"version,omitempty"`
-	Build   int64  `json:"build,omitempty"`
-}
-
-// Ref points at one thing that holds a layer back. Its title is for the authorized detail only.
-type Ref struct {
-	Kind  string `json:"kind"`
-	ID    string `json:"id"`
-	Title string `json:"title,omitempty"`
-}
-
-// Blocker is one code that holds a layer back, with how many things hold it there. Refs are examples (at most 5).
-type Blocker struct {
-	Code  string `json:"code"`
-	Count int    `json:"count"`
-	Refs  []Ref  `json:"refs,omitempty"`
-}
-
-// Error says why an item has no usable state. Message is for the authorized detail; the wire keeps the code.
-type Error struct {
-	Code    string `json:"code"`
-	Message string `json:"message,omitempty"`
-}
-
-// Item is one layer's entry: the hub, one manager or one node.
-type Item struct {
-	Layer    string     `json:"layer"`
-	ID       string     `json:"id"`
-	Name     string     `json:"name,omitempty"`
-	State    string     `json:"state"`
-	From     Version    `json:"from"`
-	To       Version    `json:"to"`
-	Since    time.Time  `json:"since"`
-	Deadline *time.Time `json:"deadline,omitempty"`
-	Degraded []string   `json:"degraded,omitempty"`
-	Blockers []Blocker  `json:"blockers,omitempty"`
-	Error    *Error     `json:"error,omitempty"`
-}
-
-// Layers is the merged status: what the hub reports for the whole fleet at one revision.
-type Layers struct {
-	Epoch       string    `json:"epoch"`
-	Revision    int       `json:"revision"`
-	GeneratedAt time.Time `json:"generated_at"`
-	Target      Version   `json:"target"`
-	Overall     string    `json:"overall"`
-	Items       []Item    `json:"items"`
-}
-
-// RedactedBlocker is a blocker with its code and count only.
-type RedactedBlocker struct {
-	Code  string `json:"code"`
-	Count int    `json:"count"`
-}
-
-// RedactedError is an error with its code only.
-type RedactedError struct {
-	Code string `json:"code"`
-}
-
-// RedactedItem is Item without titles, refs or messages: the form the WebSocket event and the list carry.
-type RedactedItem struct {
-	Layer    string            `json:"layer"`
-	ID       string            `json:"id"`
-	Name     string            `json:"name,omitempty"`
-	State    string            `json:"state"`
-	From     Version           `json:"from"`
-	To       Version           `json:"to"`
-	Since    time.Time         `json:"since"`
-	Deadline *time.Time        `json:"deadline,omitempty"`
-	Degraded []string          `json:"degraded,omitempty"`
-	Blockers []RedactedBlocker `json:"blockers,omitempty"`
-	Error    *RedactedError    `json:"error,omitempty"`
-}
-
-// RedactedLayers is Layers in the redacted projection. It has no field a title or ref could travel in.
-type RedactedLayers struct {
-	Epoch       string         `json:"epoch"`
-	Revision    int            `json:"revision"`
-	GeneratedAt time.Time      `json:"generated_at"`
-	Target      Version        `json:"target"`
-	Overall     string         `json:"overall"`
-	Items       []RedactedItem `json:"items"`
-}
-
-// HubInput is the hub's own update: its state, the versions it moves between and the conversations the restart
-// would interrupt (Busy). Degraded names the §9 paths this update took.
+// HubInput is the hub's own update, as NewHubInput makes it.
 type HubInput struct {
-	State    string
-	From     Version
-	To       Version
-	Busy     []Ref
-	Degraded []string
+	state    string
+	from, to assistantwire.SwitchVersion
+	busy     []assistantwire.SwitchRef
+	degraded []string
 }
 
-// ManagerInput is one manager on the roster. Switch is nil when the manager sent no switch object (an older build).
+// NewHubInput is the hub's own update: its state (hub/selfupdate.go's), the versions it moves between, the
+// conversations the restart would interrupt (busy) and the §9 paths this update took (degraded).
+func NewHubInput(state string, from, to assistantwire.SwitchVersion, busy []assistantwire.SwitchRef, degraded []string) HubInput {
+	return HubInput{state: state, from: from, to: to, busy: busy, degraded: degraded}
+}
+
+// ManagerInput is one manager on the roster, as NewManagerInput makes it.
 type ManagerInput struct {
-	ID     string
-	Name   string
-	Online bool
-	Switch *assistantwire.SwitchStatus
+	id, name string
+	online   bool
+	sw       *assistantwire.SwitchStatus
 }
 
-// NodeInput is one computer's deploy state (proto.Machine.DeployPhase, LegacyRunners).
+// NewManagerInput is one manager on the roster. sw is nil when the manager sent no switch object (an older build).
+func NewManagerInput(id, name string, online bool, sw *assistantwire.SwitchStatus) ManagerInput {
+	return ManagerInput{id: id, name: name, online: online, sw: sw}
+}
+
+// NodeInput is one computer's deploy state, as NewNodeInput makes it.
 type NodeInput struct {
-	ID            string
-	Name          string
-	DeployPhase   string
-	LegacyRunners int
+	id, name      string
+	deployPhase   string
+	legacyRunners int
+}
+
+// NewNodeInput is one computer's deploy state (proto.Machine.DeployPhase, LegacyRunners).
+func NewNodeInput(id, name, deployPhase string, legacyRunners int) NodeInput {
+	return NodeInput{id: id, name: name, deployPhase: deployPhase, legacyRunners: legacyRunners}
 }
 
 // Build merges the three layers into one status. epoch and revision are the hub's; the caller keeps them and bumps
 // the revision when Equal says the status changed. Items come in layer order: the hub, managers by id, nodes by id.
-func Build(now time.Time, epoch string, revision int, target Version, hub HubInput, managers []ManagerInput, nodes []NodeInput) Layers {
-	items := []Item{hubItem(hub)}
+func Build(now time.Time, epoch string, revision int, target assistantwire.SwitchVersion, hub HubInput, managers []ManagerInput, nodes []NodeInput) assistantwire.UpdateLayers {
+	items := []assistantwire.UpdateLayer{hubItem(hub)}
 	ms := slices.Clone(managers)
-	slices.SortFunc(ms, func(a, b ManagerInput) int { return compareIDs(a.ID, b.ID) })
+	slices.SortFunc(ms, func(a, b ManagerInput) int { return compareIDs(a.id, b.id) })
 	for _, m := range ms {
 		items = append(items, managerItem(m))
 	}
 	ns := slices.Clone(nodes)
-	slices.SortFunc(ns, func(a, b NodeInput) int { return compareIDs(a.ID, b.ID) })
+	slices.SortFunc(ns, func(a, b NodeInput) int { return compareIDs(a.id, b.id) })
 	for _, n := range ns {
 		items = append(items, nodeItem(n))
 	}
-	return Layers{Epoch: epoch, Revision: revision, GeneratedAt: now, Target: target, Overall: overall(items), Items: items}
+	return assistantwire.UpdateLayers{Epoch: epoch, Revision: revision, GeneratedAt: now, Target: target, Overall: overall(items), Items: items}
 }
 
 func compareIDs(a, b string) int {
@@ -221,67 +148,67 @@ func compareIDs(a, b string) int {
 	return 0
 }
 
-func hubItem(in HubInput) Item {
-	it := Item{Layer: LayerHub, ID: HubID, Name: HubID, State: StateNotNeeded, From: in.From, To: in.To,
-		Degraded: knownDegradations(in.Degraded)}
-	if s, ok := hubStates[in.State]; ok {
+func hubItem(in HubInput) assistantwire.UpdateLayer {
+	it := assistantwire.UpdateLayer{Layer: LayerHub, ID: HubID, Name: HubID, State: StateNotNeeded, From: in.from, To: in.to,
+		Degraded: knownDegradations(in.degraded)}
+	if s, ok := hubStates[in.state]; ok {
 		it.State = s
 	} else {
 		it.State = StateBlocked
-		it.Blockers = append(it.Blockers, Blocker{Code: blockerOther, Count: 1})
+		it.Blockers = append(it.Blockers, assistantwire.SwitchBlock{Code: blockerOther, Count: 1})
 	}
-	if n := len(in.Busy); n > 0 {
-		it.Blockers = append(it.Blockers, Blocker{Code: "conversation_turn", Count: n, Refs: capRefs(in.Busy)})
+	if n := len(in.busy); n > 0 {
+		it.Blockers = append(it.Blockers, assistantwire.SwitchBlock{Code: "conversation_turn", Count: n, Refs: capRefs(in.busy)})
 	}
 	return it
 }
 
-func managerItem(in ManagerInput) Item {
-	it := Item{Layer: LayerManager, ID: in.ID, Name: in.Name}
+func managerItem(in ManagerInput) assistantwire.UpdateLayer {
+	it := assistantwire.UpdateLayer{Layer: LayerManager, ID: assistantwire.UpdateLayerID(in.id), Name: in.name}
 	switch {
-	case !in.Online:
+	case !in.online:
 		it.State = StateBlocked
-		it.Blockers = []Blocker{{Code: blockerOther, Count: 1}}
-		it.Error = &Error{Code: "offline", Message: "the manager is not connected to the hub"}
-	case in.Switch == nil:
+		it.Blockers = []assistantwire.SwitchBlock{{Code: blockerOther, Count: 1}}
+		it.Error = &assistantwire.UpdateLayerError{Code: "offline", Message: "the manager is not connected to the hub"}
+	case in.sw == nil:
 		it.State = StateNotNeeded
-		it.Error = &Error{Code: "no_switch_report", Message: "the manager sent no switch object (an older build)"}
+		it.Error = &assistantwire.UpdateLayerError{Code: "no_switch_report", Message: "the manager sent no switch object (an older build)"}
 	default:
-		s := in.Switch
+		s := in.sw
 		it.State = switchState(s.State)
 		it.Since = s.Since
 		it.Deadline = s.Deadline
-		it.To = Version{Version: s.Target.Version, Build: s.Target.Build}
+		it.To = s.Target
 		it.Degraded = knownDegradations(s.Degraded)
 		for _, b := range s.Blockers {
-			it.Blockers = append(it.Blockers, Blocker{Code: blockerCode(b.Code), Count: b.Count, Refs: capRefs(refsOf(b.Refs))})
+			it.Blockers = append(it.Blockers, assistantwire.SwitchBlock{Code: blockerCode(b.Code), Count: b.Count, Refs: capRefs(b.Refs)})
 		}
 		if it.State == StateBlocked && len(it.Blockers) == 0 {
 			// An unknown state is blocked, and says so with an other blocker rather than no reason at all.
-			it.Blockers = []Blocker{{Code: blockerOther, Count: 1}}
+			it.Blockers = []assistantwire.SwitchBlock{{Code: blockerOther, Count: 1}}
 		}
 	}
 	return it
 }
 
-func nodeItem(in NodeInput) Item {
-	it := Item{Layer: LayerNode, ID: in.ID, Name: in.Name, State: StateNotNeeded}
-	if in.DeployPhase != "" {
-		if s, ok := deployStates[in.DeployPhase]; ok {
+func nodeItem(in NodeInput) assistantwire.UpdateLayer {
+	it := assistantwire.UpdateLayer{Layer: LayerNode, ID: assistantwire.UpdateLayerID(in.id), Name: in.name, State: StateNotNeeded}
+	if in.deployPhase != "" {
+		if s, ok := deployStates[in.deployPhase]; ok {
 			it.State = s
 		} else {
 			it.State = StateBlocked
-			it.Blockers = append(it.Blockers, Blocker{Code: blockerOther, Count: 1})
+			it.Blockers = append(it.Blockers, assistantwire.SwitchBlock{Code: blockerOther, Count: 1})
 		}
 	}
-	if in.LegacyRunners > 0 {
-		it.Blockers = append(it.Blockers, Blocker{Code: "legacy_runners", Count: in.LegacyRunners})
+	if in.legacyRunners > 0 {
+		it.Blockers = append(it.Blockers, assistantwire.SwitchBlock{Code: "legacy_runners", Count: in.legacyRunners})
 	}
 	return it
 }
 
 // switchState maps a manager's reported state; one outside the closed set is blocked, not guessed at.
-func switchState(s string) string {
+func switchState(s assistantwire.SwitchState) assistantwire.SwitchState {
 	if overallRank[s] > 0 || s == StateNotNeeded {
 		return s
 	}
@@ -305,22 +232,14 @@ func knownDegradations(codes []string) []string {
 	return out
 }
 
-func refsOf(refs []assistantwire.SwitchRef) []Ref {
-	out := make([]Ref, 0, len(refs))
-	for _, r := range refs {
-		out = append(out, Ref{Kind: r.Kind, ID: r.ID, Title: r.Title})
-	}
-	return out
-}
-
-func capRefs(refs []Ref) []Ref {
+func capRefs(refs []assistantwire.SwitchRef) []assistantwire.SwitchRef {
 	if len(refs) > maxRefs {
 		refs = refs[:maxRefs]
 	}
 	return slices.Clone(refs)
 }
 
-func overall(items []Item) string {
+func overall(items []assistantwire.UpdateLayer) assistantwire.SwitchState {
 	out := StateNotNeeded
 	for _, it := range items {
 		if overallRank[it.State] > overallRank[out] {
@@ -330,18 +249,18 @@ func overall(items []Item) string {
 	return out
 }
 
-// Redacted is the wire projection: codes and counts only, no titles, refs or messages.
-func (l Layers) Redacted() RedactedLayers {
-	out := RedactedLayers{Epoch: l.Epoch, Revision: l.Revision, GeneratedAt: l.GeneratedAt, Target: l.Target,
-		Overall: l.Overall, Items: make([]RedactedItem, 0, len(l.Items))}
+// Redact is the wire projection: codes and counts only, no titles, refs or messages.
+func Redact(l assistantwire.UpdateLayers) assistantwire.RedactedUpdateLayers {
+	out := assistantwire.RedactedUpdateLayers{Epoch: l.Epoch, Revision: l.Revision, GeneratedAt: l.GeneratedAt, Target: l.Target,
+		Overall: l.Overall, Items: make([]assistantwire.RedactedUpdateLayer, 0, len(l.Items))}
 	for _, it := range l.Items {
-		r := RedactedItem{Layer: it.Layer, ID: it.ID, Name: it.Name, State: it.State, From: it.From, To: it.To,
+		r := assistantwire.RedactedUpdateLayer{Layer: it.Layer, ID: it.ID, Name: it.Name, State: it.State, From: it.From, To: it.To,
 			Since: it.Since, Deadline: it.Deadline, Degraded: slices.Clone(it.Degraded)}
 		for _, b := range it.Blockers {
-			r.Blockers = append(r.Blockers, RedactedBlocker{Code: b.Code, Count: b.Count})
+			r.Blockers = append(r.Blockers, assistantwire.RedactedSwitchBlock{Code: b.Code, Count: b.Count})
 		}
 		if it.Error != nil {
-			r.Error = &RedactedError{Code: it.Error.Code}
+			r.Error = &assistantwire.RedactedUpdateLayerError{Code: it.Error.Code}
 		}
 		out.Items = append(out.Items, r)
 	}
@@ -349,19 +268,18 @@ func (l Layers) Redacted() RedactedLayers {
 }
 
 // Find returns the item with id, with its titles and refs: the authorized detail.
-func (l Layers) Find(id string) (Item, bool) {
+func Find(l assistantwire.UpdateLayers, id string) (assistantwire.UpdateLayer, bool) {
 	for _, it := range l.Items {
-		if it.ID == id {
+		if string(it.ID) == id {
 			return it, true
 		}
 	}
-	return Item{}, false
+	return assistantwire.UpdateLayer{}, false
 }
 
 // Equal says whether two snapshots say the same, ignoring when they were generated and their revision. The caller
 // bumps the revision when they differ.
-func (l Layers) Equal(o Layers) bool {
-	a, b := l, o
+func Equal(a, b assistantwire.UpdateLayers) bool {
 	a.GeneratedAt, b.GeneratedAt = time.Time{}, time.Time{}
 	a.Revision, b.Revision = 0, 0
 	return reflect.DeepEqual(a, b)
@@ -374,19 +292,19 @@ type Since struct {
 }
 
 type sinceEntry struct {
-	state string
+	state assistantwire.SwitchState
 	since time.Time
 }
 
 // Stamp sets Since on each item lacking one, keeping the time an item has been in its state.
-func (s *Since) Stamp(items []Item, now time.Time) {
+func (s *Since) Stamp(items []assistantwire.UpdateLayer, now time.Time) {
 	if s.at == nil {
 		s.at = map[string]sinceEntry{}
 	}
 	seen := map[string]bool{}
 	for i := range items {
 		it := &items[i]
-		key := it.Layer + "/" + it.ID
+		key := it.Layer + "/" + string(it.ID)
 		seen[key] = true
 		prev, ok := s.at[key]
 		if !ok || prev.state != it.State {
@@ -404,40 +322,22 @@ func (s *Since) Stamp(items []Item, now time.Time) {
 	}
 }
 
-// RedactedSwitch is a manager's switch object with codes and counts only, as the roster carries it.
-type RedactedSwitch struct {
-	State    string            `json:"state"`
-	Since    time.Time         `json:"since"`
-	Deadline *time.Time        `json:"deadline,omitempty"`
-	Target   Version           `json:"target"`
-	Degraded []string          `json:"degraded,omitempty"`
-	Blockers []RedactedBlocker `json:"blockers,omitempty"`
-}
-
 // RedactSwitch projects a manager's switch object onto the wire: its state, its degradations and its blockers' codes
 // and counts. Titles and refs never leave through it.
-func RedactSwitch(s assistantwire.SwitchStatus) RedactedSwitch {
-	out := RedactedSwitch{State: switchState(s.State), Since: s.Since, Deadline: s.Deadline,
-		Target: Version{Version: s.Target.Version, Build: s.Target.Build}, Degraded: knownDegradations(s.Degraded)}
+func RedactSwitch(s assistantwire.SwitchStatus) assistantwire.RedactedSwitchStatus {
+	out := assistantwire.RedactedSwitchStatus{State: switchState(s.State), Since: s.Since, Deadline: s.Deadline,
+		Target: s.Target, Degraded: knownDegradations(s.Degraded)}
 	for _, b := range s.Blockers {
-		out.Blockers = append(out.Blockers, RedactedBlocker{Code: blockerCode(b.Code), Count: b.Count})
+		out.Blockers = append(out.Blockers, assistantwire.RedactedSwitchBlock{Code: blockerCode(b.Code), Count: b.Count})
 	}
 	return out
 }
 
-// Summary is one layer's result as a history record keeps it: its state and degradations, nothing more.
-type Summary struct {
-	Layer    string   `json:"layer"`
-	ID       string   `json:"id"`
-	State    string   `json:"state"`
-	Degraded []string `json:"degraded,omitempty"`
-}
-
-// Summary lists each item's result.
-func (l Layers) Summary() []Summary {
-	out := make([]Summary, 0, len(l.Items))
+// Summarize lists each item's result, as a history record keeps it.
+func Summarize(l assistantwire.UpdateLayers) []assistantwire.UpdateLayerSummary {
+	out := make([]assistantwire.UpdateLayerSummary, 0, len(l.Items))
 	for _, it := range l.Items {
-		out = append(out, Summary{Layer: it.Layer, ID: it.ID, State: it.State, Degraded: slices.Clone(it.Degraded)})
+		out = append(out, assistantwire.UpdateLayerSummary{Layer: it.Layer, ID: it.ID, State: it.State, Degraded: slices.Clone(it.Degraded)})
 	}
 	return out
 }

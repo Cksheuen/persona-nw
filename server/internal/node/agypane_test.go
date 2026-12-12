@@ -938,8 +938,11 @@ func TestAgyPaneKeepsCursorTerminalBehavior(t *testing.T) {
 		call("agent.prompt", map[string]any{"target": agyTestPane, "text": "check the file"}),
 		sendKeys(agyTestPane, "escape"),
 	})
-	if got := workAgentResume(cursorAgent, "cursor-agent", agyTestID); got != "cursor-agent" {
-		t.Fatalf("Cursor resume: %s", got)
+	if got := workAgentResume(cursorAgent, "cursor-agent", cursorRow); got != "cursor-agent" {
+		t.Fatalf("unlinked Cursor resume: %s", got)
+	}
+	if got := workAgentResume(cursorAgent, "cursor-agent", cursorIDPrefix+agyTestID); got != "cursor-agent --resume "+agyTestID {
+		t.Fatalf("linked Cursor resume: %s", got)
 	}
 }
 

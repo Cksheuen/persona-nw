@@ -32,6 +32,7 @@ PUT /api/v1/admin/managers/{id}/owner # manager-to-owner sharing binding
 DELETE /api/v1/admin/managers/{id}/owner # manager-to-owner sharing unbind
 DELETE /api/v1/admin/shares/{share_id} # audited administrator share revocation and owner notification
 GET /api/v1/admin/machines
+GET /api/v1/admin/managers
 GET /api/v1/admin/mesh
 GET /api/v1/admin/network
 GET /api/v1/admin/overview
@@ -54,6 +55,7 @@ GET /api/v1/fleet
 GET /api/v1/health
 GET /api/v1/health/deep
 GET /api/v1/ready
+GET /healthz # readiness for general-purpose monitors (#28863)
 GET /api/v1/hub/changelog # deployed build history and derived release highlights
 GET /api/v1/hub/changelog/settings # Hub upgrade notification preference
 GET /api/v1/hub/errors/summary # hub process diagnostics

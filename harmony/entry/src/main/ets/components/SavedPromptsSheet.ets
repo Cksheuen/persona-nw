@@ -20,7 +20,7 @@ import {
   validateSavedPromptText
 } from '../core/SavedPrompts';
 import { ClientModel } from '../models/ClientModel';
-import { savedPromptsStore, SavedPromptsStore } from '../models/SavedPromptsStore';
+import { savedPromptsFor, SavedPromptsStore } from '../models/SavedPromptsStore';
 import { toastCenter } from '../models/ToastCenter';
 import { Haptics } from '../platform/Haptics';
 import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
@@ -33,7 +33,7 @@ export struct SavedPromptsSheet {
   @Event onInsertPrompt: (text: string) => void = () => {};
   @Event onClose: () => void = () => {};
 
-  @Local private store: SavedPromptsStore = savedPromptsStore;
+  private get store(): SavedPromptsStore { return savedPromptsFor(this.model); }
   @Local private env: NativeEnvironment = nativeEnvironment;
   @Local private query: string = '';
   @Local private pullRefreshing: boolean = false;
@@ -67,7 +67,7 @@ export struct SavedPromptsSheet {
   }
 
   @Computed get filteredPrompts(): SavedPrompt[] {
-    return filterSavedPrompts(this.store.prompts, this.query);
+    return filterSavedPrompts(this.store.promptsFor(this.model), this.query);
   }
 
   @Computed get filteredTemplates(): SavedPromptTemplate[] {

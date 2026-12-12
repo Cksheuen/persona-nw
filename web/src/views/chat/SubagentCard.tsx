@@ -8,14 +8,19 @@
 // report comes back as a notice.
 import { memo, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { t } from "../../i18n";
-import { bytes } from "../../lib/format";
+import { bytes, stateOf } from "../../lib/format";
+import { collaborationReceipt } from "../../lib/collaboration-roles";
+import { useCollaborationRole } from "../../lib/use-collaboration-role";
+import { taskSessionLookup, useStore } from "../../lib/store";
+import { useChildRow } from "../../lib/use-child-sessions";
 import { replyModelName } from "../../lib/model-change";
 import { agentSummary, isLaunchReceipt, modelChipLabel, subagentCardKey, subagentEnded, subagentFor, subagentTitle, type TaskIndex } from "../../lib/tasks";
 import { openPanel, useReadOnlyFile, type Panel } from "../../lib/panel";
 import { formatTokens } from "../../lib/tokens";
 import { withoutCutMark } from "../../lib/tool-detail";
 import type { Item, Subagent, TaskNote } from "../../lib/types";
-import { collaborationHandle, tsMs, workDuration, type AgentStatus, type ToolStep, type WorkLineStyle } from "../../lib/work-groups";
+import { collaborationCall, tsMs, workDuration, type AgentStatus, type ToolStep, type WorkLineStyle } from "../../lib/work-groups";
+import { stateName } from "../../lib/state-labels";
 import { agentName } from "../../lib/agent-kind";
 import { Collapse, cx, Spinner } from "../../ui/atoms";
 import { DisclosureButton } from "../../ui/Disclosure";
@@ -28,8 +33,8 @@ import { isHandbackText } from "./FoldedReport";
 import { useFullText } from "./FullText";
 import { liveToolLabel } from "../../lib/live-action";
 import { StepTelemetry } from "./StepTelemetry";
-import { ModelChip, RunningFor, TaskCard } from "./TaskCard";
-import { CollaborationHeader } from "./CollaborationHeader";
+import { ModelChip, RunningFor, TaskCard, taskStatusWord } from "./TaskCard";
+import { CollaborationHeader, ROLE_ACTIVITY_SURFACE, roleActivityBinding } from "./CollaborationHeader";
 import { HandoffActions } from "./HandoffActions";
 
 export type SubagentCardPanel = Extract<Panel, { kind: "subagent" }>;
@@ -41,6 +46,8 @@ export interface SubagentCardProps {
   sid?: string;
   scope?: string;
   collaborationRoles?: boolean;
+  manager?: string;
+  quiet?: boolean;
   /** Explicit subagent metadata (`null` for none) skips `subagents` and `ChatContext.subagents` lookup. */
   subagent?: Subagent | null;
   /** Explicit session subagent list skips `ChatContext.subagents` lookup when `subagent` is omitted. */
@@ -184,6 +191,8 @@ interface SubagentCardViewProps extends SubagentCardResolvedContextProps {
 function SubagentCardView({
   step,
   collaborationRoles,
+  manager,
+  quiet,
   status,
   mid,
   sid,
@@ -206,16 +215,29 @@ function SubagentCardView({
   const readOnly = useReadOnlyFile();
   const call = use.tool_use_id ?? use.id;
   const inp = (use.tool_input ?? {}) as Record<string, unknown>;
-  const role = collaborationRoles === true ? collaborationHandle(use) : undefined;
-  const receipt = role !== undefined ? collaborationReceipt(result?.text) : undefined;
+  const collaboration = collaborationRoles ? collaborationCall(use) : undefined;
+  const receipt = collaboration ? collaborationReceipt(result?.text) : undefined;
+  const trace = collaboration && (quiet || collaboration.tool !== "task_spawn");
+  const childId = collaboration?.tool === "task_spawn" && !result?.is_error ? receipt?.session_id : undefined;
+  const childMachine = receipt?.machine_id || mid;
+  const heldChild = useChildRow(childMachine, childId ?? "");
+  const storedChild = useStore((s) => childId && !heldChild ? taskSessionLookup(s)(childMachine, childId) : undefined);
+  const child = heldChild || storedChild;
+  const role = useCollaborationRole(Boolean(collaboration), {
+    handle: receipt?.role.handle || collaboration?.handle || undefined,
+    presetDisplayName: receipt?.role.presetDisplayName,
+    engine: receipt?.role.engine || child?.agent,
+  }, manager);
   const meta = subagent !== undefined ? (subagent ?? undefined) : (
     subagentFor(resolvedSubagents ?? [], use) ??
     (receipt && resolvedSubagents?.find((child) => child.session_id === receipt.session_id))
   );
-  const running = status === "running" || Boolean(receipt && meta?.running);
-  const description = typeof inp.description === "string" ? inp.description : "";
+  const childState = child && stateOf(child);
+  const running = childState ? childState === "working" : status === "running" || Boolean(receipt && meta?.running);
+  const args = collaboration?.args ?? inp;
+  const description = typeof args.description === "string" ? args.description : "";
   const summary = typeof inp.toolSummary === "string" ? inp.toolSummary : description;
-  const prompt = typeof inp.prompt === "string" ? inp.prompt : "";
+  const prompt = typeof args.prompt === "string" ? args.prompt : "";
   const title = running ? liveToolLabel(use) : compactText(summary || (meta ? subagentTitle(meta) : "") || prompt, 96) || t("chat-subagentcard.untitled_task");
   const notes = controlledNotes ?? (use.tool_use_id ? resolvedTasks?.notes.get(use.tool_use_id) : undefined);
   const reportsList = controlledReports ?? (use.tool_use_id ? resolvedTasks?.reports.get(use.tool_use_id) : undefined);
@@ -240,12 +262,12 @@ function SubagentCardView({
   ].filter(Boolean);
   const output = notes?.findLast((n) => n.output_file)?.output_file;
   const fullSid = meta?.session_id || receipt?.session_id || (meta?.id && sid ? `${sid}@${meta.id}` : "");
-  const launch = receipt?.launch;
-  const model = launch?.actual_model || launch?.model || (typeof inp.model === "string" ? inp.model : "");
-  const speed = launch?.speed || (typeof inp.speed === "string" ? inp.speed : "");
+  const model = receipt?.model || (typeof args.model === "string" ? args.model : "");
+  const speed = receipt?.speed || (typeof args.speed === "string" ? args.speed : "");
   const speedLabel = speed === "standard" ? t("lib-agent-settings.speed_standard") : speed === "fast" ? t("chat-sessiondialogs.speed_fast") : speed;
-  const roleMeta = role === undefined ? "" : [m.model || (model ? replyModelName(model) : ""), speedLabel].filter(Boolean).join(" · ");
-  const roleTitle = role !== undefined && typeof inp.title === "string" && inp.title !== prompt && inp.title !== summary ? inp.title : "";
+  const roleMeta = collaboration ? [m.model || (model ? replyModelName(model) : ""), speedLabel].filter(Boolean).join(" · ") : "";
+  const roleTitle = compactText((typeof args.title === "string" ? args.title : "") || child?.title || summary || prompt ||
+    (meta ? subagentTitle(meta) : ""), 96) || t("chat-subagentcard.untitled_task");
   const openFull = () => {
     if (!fullSid || onOpenFull === null) return;
     const target: SubagentCardPanel = { kind: "subagent", mid: receipt?.machine_id || mid, sid: fullSid, parentMid: mid, parentSid: sid, call, from: "card" };
@@ -254,17 +276,16 @@ function SubagentCardView({
   };
   const details = (
       <Collapse open={open} lazy>
-        <div id={role !== undefined ? detailId : undefined} className={cx(
+        <div id={collaboration ? detailId : undefined} className={cx(
           "mt-1 mb-2.5 leading-5 text-ink-2",
-          role === undefined ? "mr-3.5 ml-11 border-l-2 border-tool-rail pl-3 text-[13px]"
+          !collaboration ? "mr-3.5 ml-11 border-l-2 border-tool-rail pl-3 text-[13px]"
             : "ms-2 min-w-0 border-s-2 border-tool-rail ps-3 pe-2 text-meta",
         )} data-subagent-details>
-          {roleTitle && <p className="mb-1 font-medium text-ink [overflow-wrap:anywhere]">{roleTitle}</p>}
-          {roleMeta && <p className="mb-1 text-label text-ink-3 [overflow-wrap:anywhere] sm:hidden">{roleMeta}</p>}
+          {roleMeta && <p className="mb-1 text-label text-ink-3 [overflow-wrap:anywhere]">{roleMeta}</p>}
           <StepTelemetry items={stepItems} durationMs={tookMs} className="mb-1.5" />
           {summary && prompt && summary !== prompt && <p className="mb-1 whitespace-pre-wrap [overflow-wrap:anywhere]">{summary}</p>}
           {(prompt || summary) && <p className="mb-1 whitespace-pre-wrap [overflow-wrap:anywhere]" data-subagent-prompt>{prompt || summary}</p>}
-          {open && role === undefined && <SubagentArguments input={inp} />}
+          {open && !collaboration && <SubagentArguments input={inp} />}
           <SubagentResult
             item={resultItem(receipt ? undefined : result, reports)}
             fallback={running ? "" : reportOf(receipt ? undefined : result, notes) || agentSummary(receipt ? undefined : result, meta)}
@@ -287,23 +308,28 @@ function SubagentCardView({
             </div>
           )}
           {open && receipt?.todo_id && !running && !readOnly && <HandoffActions todo={receipt.todo_id} machine={receipt.machine_id || mid} />}
-          {open && role !== undefined && (
+          {open && collaboration && (
             <DisclosureSection header={t("chat-lines.collaboration_trace")} bodyId={traceId}
               className="mt-2 text-label text-ink-3" headerClassName="flex w-full min-w-0 items-center gap-2 [@media(pointer:coarse)]:min-h-11">
               <SubagentArguments input={inp} />
-              {receipt && <pre className="m-0 whitespace-pre-wrap break-words">{JSON.stringify(receipt, null, 2)}</pre>}
+              {receipt && <pre className="m-0 whitespace-pre-wrap break-words">{JSON.stringify(receipt.raw, null, 2)}</pre>}
             </DisclosureSection>
           )}
         </div>
       </Collapse>
   );
-  if (role !== undefined) {
+  if (collaboration) {
     return (
-      <section className="min-w-0" data-collaboration-role={role} data-tool-use={use.tool_use_id} data-items={stepItems.map((item) => item.id).join(" ")}>
-        <CollaborationHeader kind="role" name={launch?.preset_display_name || launch?.preset || role || t("chat-lines.collaborator")} running={running}
-          failed={status === "failed" || status === "stopped"}
-          status={running ? t("chat-lines.supervision_running") : status === "completed" ? t("chat-lines.supervision_done") : undefined}
-          open={open} controls={open ? detailId : undefined} onToggle={onToggle} meta={roleMeta} />
+      <section className={cx("min-w-0", trace ? "role-activity" : ROLE_ACTIVITY_SURFACE)} data-collaboration-role={role.handle}
+        data-role-activity-card={trace ? undefined : true} data-collaboration-trace={trace ? collaboration.tool : undefined}
+        data-tool-use={use.tool_use_id} data-items={stepItems.map((item) => item.id).join(" ")}>
+        <CollaborationHeader kind="role" name={role.name} title={roleTitle} quiet={Boolean(trace)} roleActivity={!trace} running={running}
+          activityState={childState ?? (status === "stopped" ? "idle" : undefined)}
+          failed={childState === "error" || status === "failed" || status === "stopped"}
+          status={childState ? stateName(childState) : taskStatusWord(running ? "running" : status)}
+          binding={trace ? undefined : roleActivityBinding(role.engine, model)}
+          open={open} controls={open ? detailId : undefined} onToggle={onToggle}
+          meta={!trace && running && start !== undefined ? <RunningFor since={start} /> : took} />
         {details}
       </section>
     );
@@ -322,23 +348,6 @@ function SubagentCardView({
       {details}
     </TaskCard>
   );
-}
-
-interface CollaborationReceipt {
-  session_id: string;
-  machine_id?: string;
-  todo_id?: string;
-  launch?: { preset?: string; preset_display_name?: string; actual_model?: string; model?: string; speed?: string };
-}
-
-function collaborationReceipt(text: string | undefined): CollaborationReceipt | undefined {
-  if (!text?.trimStart().startsWith("{")) return;
-  try {
-    const value = JSON.parse(text) as CollaborationReceipt;
-    if (typeof value?.session_id === "string") return value;
-  } catch {
-    // Older tools may return human-readable receipts.
-  }
 }
 
 function SubagentArguments({ input }: { input: Record<string, unknown> }) {

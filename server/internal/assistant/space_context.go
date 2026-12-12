@@ -24,23 +24,16 @@ const spaceOwnerMax = 40
 // spaceLookupTimeout bounds asking the conversation's computer for its space when the manager never noted it.
 const spaceLookupTimeout = 2 * time.Second
 
-// contextTrack is the track conversation p.SessionID works in when that is one other than the main space, else "".
-// The main conversation, a leader and the background supervisor are the main space's and are not looked up, so their
-// context is what it was. Another is told as the manager noted it (notedSpaces), else as its computer lists it, a
-// directory inside a track counting as the track (runSpace: telling a track's conversation for the main space's would
-// show it the snapshot). Before the first turn's session is noted or listed (including an empty-id Codex start), the
-// node's reported directory p.Cwd resolves the space; for older nodes without Cwd, in-flight starts on the machine
-// resolve an unambiguous space, and suppressMain is true when concurrent starts span different spaces so a space
-// conversation never receives the main snapshot (#17557).
-func (s *Service) contextTrack(ctx context.Context, p ContextParams, background bool) (track string, suppressMain bool) {
-	track, suppressMain, _ = s.contextSpace(ctx, p, background)
-	return track, suppressMain
-}
-
-// contextSpace is contextTrack and whether the space was told: the conversation is the main one, a leader or the
-// supervisor, or its space came from a record (noted, listed, the node's directory, an unambiguous start). known is
-// false when nothing says: the conversation then gets the main snapshot as before, minus what only the main space
-// may see (the recently notified list, notified_snapshot.go).
+// contextSpace is the track conversation p.SessionID works in when that is one other than the main space, else "",
+// and whether the space was told. The main conversation, a leader and the background supervisor are the main space's
+// and are not looked up, so their context is what it was. Another is told as the manager noted it (notedSpaces), else
+// as its computer lists it, a directory inside a track counting as the track (runSpace: telling a track's conversation
+// for the main space's would show it the snapshot). Before the first turn's session is noted or listed (including an
+// empty-id Codex start), the node's reported directory p.Cwd resolves the space; for older nodes without Cwd,
+// in-flight starts on the machine resolve an unambiguous space, and suppressMain is true when concurrent starts span
+// different spaces so a space conversation never receives the main snapshot (#17557). known is false when nothing
+// says: the conversation then gets the main snapshot as before, minus what only the main space may see (the recently
+// notified list, notified_snapshot.go).
 func (s *Service) contextSpace(ctx context.Context, p ContextParams, background bool) (track string, suppressMain, known bool) {
 	id := p.SessionID
 	if background || (id != "" && (s.isMain(ctx, id) || s.isLeader(ctx, id))) {

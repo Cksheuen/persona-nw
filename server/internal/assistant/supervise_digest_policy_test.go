@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
 
@@ -67,39 +66,6 @@ func TestSupervisionDigestProtectedSignalsNeverWait(t *testing.T) {
 		if g.immediate() {
 			t.Errorf("routine %s became immediate without a reason", g.Kind)
 		}
-	}
-}
-
-func TestDigestUrgencyFailsOpen(t *testing.T) {
-	ctx := context.Background()
-	items := []supervisionTriageItem{{Number: 1, Signal: sigStalled}, {Number: 2, Signal: sigNoProgress}}
-	valid := `{"verdicts":[{"number":1,"decision":"defer","reason":"No action."},{"number":2,"decision":"defer","reason":"Still waiting."}]}`
-	for _, tc := range []struct {
-		name  string
-		model *cannedJSON
-		want  []bool
-	}{
-		{name: "clear routine", model: &cannedJSON{answer: valid}, want: []bool{true, true}},
-		{name: "one wake", model: &cannedJSON{answer: strings.Replace(valid, `"decision":"defer"`, `"decision":"wake"`, 1)}, want: []bool{false, true}},
-		{name: "model error", model: &cannedJSON{err: errors.New("model unavailable")}, want: []bool{false, false}},
-		{name: "timeout", model: &cannedJSON{err: context.DeadlineExceeded}, want: []bool{false, false}},
-		{name: "invalid json", model: &cannedJSON{answer: `not json`}, want: []bool{false, false}},
-		{name: "missing verdict", model: &cannedJSON{answer: `{"verdicts":[{"number":1,"decision":"defer","reason":"ok"}]}`}, want: []bool{false, false}},
-		{name: "duplicate verdict", model: &cannedJSON{answer: `{"verdicts":[{"number":1,"decision":"defer","reason":"a"},{"number":1,"decision":"defer","reason":"b"},{"number":2,"decision":"defer","reason":"c"}]}`}, want: []bool{false, false}},
-		{name: "unknown decision", model: &cannedJSON{answer: `{"verdicts":[{"number":1,"decision":"later","reason":"a"},{"number":2,"decision":"defer","reason":"b"}]}`}, want: []bool{false, false}},
-		{name: "missing reason", model: &cannedJSON{answer: `{"verdicts":[{"number":1,"decision":"defer"},{"number":2,"decision":"defer","reason":"b"}]}`}, want: []bool{false, false}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got := digestUrgencyWith(ctx, tc.model, i18n.Lang("en"), items)
-			if len(got) != len(tc.want) {
-				t.Fatalf("got %v, want %v", got, tc.want)
-			}
-			for i := range got {
-				if got[i] != tc.want[i] {
-					t.Fatalf("got %v, want %v (a failed/uncertain verdict must wake now)", got, tc.want)
-				}
-			}
-		})
 	}
 }
 

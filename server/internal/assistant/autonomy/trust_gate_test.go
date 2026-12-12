@@ -16,7 +16,7 @@ import (
 
 func TestEvaluateCallerThreeTierAndTrustMatrix(t *testing.T) {
 	// 1. Non-autonomous tiers always fail closed even for verified main conversation.
-	for _, policy := range []string{"", settings.OrchestrationGuided, settings.OrchestrationModelLed, "unknown_future_tier"} {
+	for _, policy := range []string{"", settings.OrchestrationGuided, settings.LegacyOrchestrationModelLed, "unknown_future_tier"} {
 		dec := EvaluateCaller(NewCallerContext(policy, "srv", "main-1").WithRoles(true, false, false, false))
 		if dec.Allowed() || dec.Reason() != "policy_not_autonomous" {
 			t.Fatalf("policy=%q: got allowed=%v reason=%q, want denied policy_not_autonomous", policy, dec.Allowed(), dec.Reason())
@@ -146,6 +146,39 @@ func TestEvaluatePreparedCardCoreAllowlistAndRedlines(t *testing.T) {
 				ToolInput: json.RawMessage(`{"key":"assistant.orchestration_policy","action":"set","value":"model_led"}`),
 			},
 			wantKind: assistantwire.AutonomousActionPersonaSettings,
+		},
+		// #26041: the retired model_led, in any case or spacing, normalizes to guided, so it is a downgrade and passes.
+		{
+			name: "persona_settings_downgrade_legacy_upper_allowed",
+			ix: proto.Interaction{
+				Kind: proto.IxPermission, ToolName: settings.ToolName,
+				ToolInput: json.RawMessage(`{"key":"assistant.orchestration_policy","action":"set","value":"MODEL_LED"}`),
+			},
+			wantKind: assistantwire.AutonomousActionPersonaSettings,
+		},
+		{
+			name: "persona_settings_downgrade_legacy_spaced_allowed",
+			ix: proto.Interaction{
+				Kind: proto.IxPermission, ToolName: settings.ToolName,
+				ToolInput: json.RawMessage(`{"key":"assistant.orchestration_policy","action":"set","value":" model_led ","after":"guided"}`),
+			},
+			wantKind: assistantwire.AutonomousActionPersonaSettings,
+		},
+		{
+			name: "persona_settings_downgrade_guided_allowed",
+			ix: proto.Interaction{
+				Kind: proto.IxPermission, ToolName: settings.ToolName,
+				ToolInput: json.RawMessage(`{"key":"assistant.orchestration_policy","action":"set","value":"guided"}`),
+			},
+			wantKind: assistantwire.AutonomousActionPersonaSettings,
+		},
+		{
+			name: "persona_settings_batch_legacy_downgrade_allowed",
+			ix: proto.Interaction{
+				Kind: proto.IxPermission, ToolName: settings.ToolName,
+				ToolInput: json.RawMessage(`{"action":"batch","changes":[{"key":"assistant.task_lessons","action":"set","value":true},{"key":"assistant.orchestration_policy","action":"set","value":"Model_Led"}]}`),
+			},
+			wantKind: assistantwire.AutonomousActionPersonaSettingsBatch,
 		},
 		{
 			name: "persona_settings_batch",
@@ -287,6 +320,20 @@ func TestEvaluatePreparedCardCoreAllowlistAndRedlines(t *testing.T) {
 			ix: proto.Interaction{
 				Kind: proto.IxPermission, ToolName: settings.ToolName,
 				ToolInput: json.RawMessage(`{"key":"assistant.orchestration_policy","action":"set","value":"autonomous"}`),
+			},
+		},
+		{
+			name: "self_escalation_upper_spaced",
+			ix: proto.Interaction{
+				Kind: proto.IxPermission, ToolName: settings.ToolName,
+				ToolInput: json.RawMessage(`{"key":"assistant.orchestration_policy","action":"set","value":" AUTONOMOUS "}`),
+			},
+		},
+		{
+			name: "self_escalation_hidden_in_after",
+			ix: proto.Interaction{
+				Kind: proto.IxPermission, ToolName: settings.ToolName,
+				ToolInput: json.RawMessage(`{"key":"assistant.orchestration_policy","action":"set","value":"model_led","after":"Autonomous"}`),
 			},
 		},
 		{
@@ -528,6 +575,9 @@ func TestEvaluateTaskPlanParkWatchAndRoutineCheck(t *testing.T) {
 	}
 	if dec := EvaluateTaskPlan(trustedLeader, false, "outward", false); !dec.Allowed() || dec.Target() != "task_plan:outward" {
 		t.Fatalf("outward owner_step task_plan must be allowed under PR-3 autonomous: %+v", dec)
+	}
+	if dec := EvaluateTaskPlan(trustedLeader, false, "irreversible", false); dec.Allowed() {
+		t.Fatal("an irreversible plan needs the owner's Start even in autonomous mode")
 	}
 	if dec := EvaluateTaskPlan(trustedLeader, true, "outward", false); dec.Allowed() {
 		t.Fatal("privacy-space confirmsOutbound must still block outward owner_step task_plan")
@@ -794,6 +844,81 @@ func TestExternalDataTurnTaintingAndDetectors(t *testing.T) {
 	}
 }
 
+func TestExternalDataTurnMultiMachineIsolationAndWildcards(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	t.Run("distinct machines sharing a session ID keep independent taint marks", func(t *testing.T) {
+		eng := NewEngine().WithClock(func() time.Time { return now })
+		eng.MarkExternalDataTurn("mac-a", "main", "inbox_forward_event", now)
+		eng.MarkExternalDataTurn("mac-b", "main", "extension_event", now.Add(time.Second))
+
+		if !eng.HasExternalDataTurn("mac-a", "main", now.Add(2*time.Second)) {
+			t.Fatal("mac-a taint mark was overwritten by mac-b sharing session ID")
+		}
+		if !eng.HasExternalDataTurn("mac-b", "main", now.Add(2*time.Second)) {
+			t.Fatal("mac-b taint mark missing")
+		}
+		if eng.HasExternalDataTurn("mac-c", "main", now.Add(2*time.Second)) {
+			t.Fatal("unrelated mac-c must not appear tainted")
+		}
+		if !eng.HasExternalDataTurn("", "main", now.Add(2*time.Second)) {
+			t.Fatal("wildcard machine query should match active per-machine taint")
+		}
+
+		// Clearing mac-a must leave mac-b tainted.
+		eng.ClearExternalDataTurn("mac-a", "main")
+		if eng.HasExternalDataTurn("mac-a", "main", now.Add(3*time.Second)) {
+			t.Fatal("mac-a taint should be cleared")
+		}
+		if !eng.HasExternalDataTurn("mac-b", "main", now.Add(3*time.Second)) {
+			t.Fatal("clearing mac-a must not clear mac-b taint")
+		}
+
+		// Wildcard clear removes all remaining marks for that session.
+		eng.ClearExternalDataTurn("", "main")
+		if eng.HasExternalDataTurn("mac-b", "main", now.Add(4*time.Second)) {
+			t.Fatal("wildcard clear should clear mac-b taint")
+		}
+	})
+
+	t.Run("machine-specific mark does not overwrite wildcard mark and bounded cap holds", func(t *testing.T) {
+		eng := NewEngine().WithClock(func() time.Time { return now })
+		eng.MarkExternalDataTurn("", "main", "inbox_notice", now)
+		eng.MarkExternalDataTurn("mac-b", "main", "extension_event", now.Add(time.Second))
+
+		if !eng.HasExternalDataTurn("mac-a", "main", now.Add(2*time.Second)) {
+			t.Fatal("wildcard mark must remain active for mac-a after mac-b mark")
+		}
+		if !eng.HasExternalDataTurn("mac-b", "main", now.Add(2*time.Second)) {
+			t.Fatal("mac-b mark should be active")
+		}
+
+		// Clearing mac-a clears the wildcard mark without clearing mac-b's explicit mark.
+		eng.ClearExternalDataTurn("mac-a", "main")
+		if eng.HasExternalDataTurn("mac-a", "main", now.Add(3*time.Second)) {
+			t.Fatal("mac-a clear should clear wildcard mark")
+		}
+		if !eng.HasExternalDataTurn("mac-b", "main", now.Add(3*time.Second)) {
+			t.Fatal("clearing mac-a must not clear mac-b's explicit mark")
+		}
+
+		// Fill up to capacity across distinct (machine, session) pairs and verify eviction stays bounded.
+		eng2 := NewEngine().WithClock(func() time.Time { return now })
+		for i := range maxExternalDataMarks + 5 {
+			eng2.MarkExternalDataTurn(fmt.Sprintf("mac-%04d", i), "main", "inbox_notice", now.Add(time.Duration(i)*time.Second))
+		}
+		if len(eng2.extDataTurns) > maxExternalDataMarks {
+			t.Fatalf("extDataTurns grew to %d, exceeding cap %d", len(eng2.extDataTurns), maxExternalDataMarks)
+		}
+		if eng2.HasExternalDataTurn("mac-0000", "main", now.Add(time.Hour)) {
+			t.Fatal("oldest (mac-0000, main) mark should have been evicted")
+		}
+		if !eng2.HasExternalDataTurn(fmt.Sprintf("mac-%04d", maxExternalDataMarks+4), "main", now.Add(time.Hour)) {
+			t.Fatal("newest (machine, main) mark should survive eviction")
+		}
+	})
+}
+
 func TestAutonomyGatesFailClosedHardening(t *testing.T) {
 	trustedMain := EvaluateCaller(NewCallerContext(settings.OrchestrationAutonomous, "srv", "main-1").WithRoles(true, false, false, false))
 	riskFn := func(cmd string) string { r, _ := ClassifyParkWatchCommand(cmd); return r }
@@ -1024,5 +1149,26 @@ func unasked(t *testing.T) func() bool {
 		t.Helper()
 		t.Fatal("the gate asked the privacy-space question of a caller it refuses")
 		return true
+	}
+}
+
+// The switch that lets the main conversation read a private space is not a secret (its card shows on or off), but under
+// Autonomous its card is never approved for the owner: alone, in a batch, or with the key's case changed.
+func TestCrossSpaceBorrowSwitchWaitsForTheOwner(t *testing.T) {
+	trustedMain := EvaluateCaller(NewCallerContext(settings.OrchestrationAutonomous, "srv", "main-1").WithRoles(true, false, false, false))
+	riskFn := func(cmd string) string { r, _ := ClassifyParkWatchCommand(cmd); return r }
+	if settings.SensitiveKey(settings.CrossSpaceBorrowKey) {
+		t.Fatalf("%s is classified as sensitive; its card would hide the on or off value", settings.CrossSpaceBorrowKey)
+	}
+	for name, input := range map[string]string{
+		"single_on":  `{"action":"set","key":"assistant.cross_space_borrow_enabled","value":true}`,
+		"single_off": `{"action":"set","key":"assistant.cross_space_borrow_enabled","value":false}`,
+		"batch":      `{"action":"batch","changes":[{"action":"set","key":"assistant.task_lessons","value":true},{"action":"set","key":"assistant.cross_space_borrow_enabled","value":true}]}`,
+		"case":       `{"action":"set","key":"Assistant.Cross_Space_Borrow_Enabled","value":true}`,
+	} {
+		ix := proto.Interaction{Kind: proto.IxPermission, ToolName: settings.ToolName, ToolInput: json.RawMessage(input)}
+		if dec := EvaluatePreparedCard(trustedMain, ix, privacy(false), riskFn); dec.Allowed() || dec.Reason() != "cross_space_borrow_owner_approval_required" {
+			t.Errorf("%s: allowed=%v reason=%q, want denied cross_space_borrow_owner_approval_required", name, dec.Allowed(), dec.Reason())
+		}
 	}
 }

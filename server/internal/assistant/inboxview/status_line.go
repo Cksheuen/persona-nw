@@ -2,6 +2,7 @@ package inboxview
 
 import (
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -16,20 +17,29 @@ const (
 )
 
 // FormatTaskStatusLine renders a concise single-line localized task progress summary.
-// On non-terminal tasks it prefers Task Workspace rolling progress; when unavailable (Pure Core
-// or no rolling progress row) or when the Core Task is terminal, it degrades to Core Task phase,
-// wait, and idle state.
+// On non-terminal tasks it prefers Task Workspace rolling progress unless superseded by newer
+// Core Task progress; when unavailable (Pure Core, no rolling progress row, or stale snapshot)
+// or when the Core Task is terminal, it degrades to Core Task phase, wait, and idle state.
 func FormatTaskStatusLine(
 	lang i18n.Lang,
 	task assistantwire.TaskSummary,
 	ws db.TaskWorkspaceProgressRow,
 	leaderName string,
 ) string {
+	return formatTaskStatusLine(lang, task, EffectiveWorkspaceProgress(task, ws, time.Time{}), leaderName)
+}
+
+func formatTaskStatusLine(
+	lang i18n.Lang,
+	task assistantwire.TaskSummary,
+	effectiveWS db.TaskWorkspaceProgressRow,
+	leaderName string,
+) string {
 	terminal := isTerminalTaskPhase(task.Phase)
 	var status string
 	if !terminal {
-		if state := assistantwire.TaskProgressState(strings.TrimSpace(ws.ProgressState)); state.Valid() {
-			status = formatWorkspaceStatus(lang, state, ws.ProgressSummary, ws.ProgressOn)
+		if state := assistantwire.TaskProgressState(strings.TrimSpace(effectiveWS.ProgressState)); state.Valid() {
+			status = formatWorkspaceStatus(lang, state, effectiveWS.ProgressSummary, effectiveWS.ProgressOn)
 		}
 	}
 	if status == "" {

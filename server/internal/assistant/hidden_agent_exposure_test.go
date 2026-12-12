@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/assistant/fleetlive"
 	"github.com/nwverse/persona/server/internal/assistant/todo/statestore"
 	"github.com/nwverse/persona/server/internal/db"
@@ -76,21 +75,6 @@ func TestHiddenDirectoryStopsAmbientTriageAndReminders(t *testing.T) {
 	c.State, c.AwaitsReply, c.UpdatedAt = proto.StateIdle, true, time.Now().Add(-time.Hour)
 	if s.replyWaits("box", c, time.Now()) {
 		t.Fatal("hidden question may remind")
-	}
-}
-
-func TestHiddenDirectoryFoldDoesNotCountChildren(t *testing.T) {
-	list := []proto.Session{
-		{SessionID: "parent", State: proto.StateIdle},
-		{SessionID: "hidden-child", ParentSessionID: "parent", IsSubagent: true, State: proto.StateNeedsYou, Hierarchy: &proto.SessionHierarchy{HiddenByDirectory: true}},
-		{SessionID: "visible-child", ParentSessionID: "parent", IsSubagent: true, State: proto.StateWorking},
-	}
-	fleetinventory.FoldSessions(list, nil).Apply(list)
-	if got := list[0].Children(); got.Total != 1 || got.Working != 1 || got.NeedsYou != 0 {
-		t.Fatalf("hidden child's state leaked into parent: %+v", got)
-	}
-	if list[1].FoldedUnder() != "" {
-		t.Fatal("hidden child still folded")
 	}
 }
 

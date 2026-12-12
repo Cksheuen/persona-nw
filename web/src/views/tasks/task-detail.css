@@ -919,3 +919,9 @@
   font-size: var(--text-meta);
   color: var(--ink-3);
 }
+
+/* The linked Agent the session pane shows (#30043). */
+.task-detail-agent-row[data-shown="true"] {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface));
+}

@@ -23,7 +23,6 @@ import (
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
-	"github.com/nwverse/persona/server/internal/shellcmd"
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
@@ -60,7 +59,7 @@ func (n *Node) modelRun(ctx context.Context, params json.RawMessage) (any, error
 	if err != nil {
 		return nil, errors.New("model.run: bad params") // the decoder's error is not repeated: it may quote them
 	}
-	if p.Launcher != "claude" && !shellcmd.NameRe.MatchString(p.Launcher) {
+	if p.Launcher != "claude" && !validNodeLauncherName(p.Launcher) {
 		return nil, fmt.Errorf("model.run: invalid launcher %q", p.Launcher)
 	}
 	if err := n.runnableLauncher(ctx, p.Launcher, p.Configured); err != nil {
@@ -98,10 +97,12 @@ func (n *Node) modelRun(ctx context.Context, params json.RawMessage) (any, error
 	rt := n.runtimeOf(p.Launcher)
 	builtinAgyBacked := false
 	// Permit runtime-backed execution only for the verified built-in Antigravity companion (which wraps the local `agy`
-	// CLI directly). Refuse all other non-managed runtimes (external agy runtimes, Paseo, DSH, etc.) so model.run
-	// never silently executes on a different local account or unsupported runtime backend.
+	// CLI directly) and an external one verified to be the node's own local agy sign-in (localAgyAccount, #28936):
+	// either way the run is the node's own agy. Refuse all other non-managed runtimes (external agy runtimes on
+	// another account, Paseo, DSH, etc.) so model.run never silently executes on a different local account or
+	// unsupported runtime backend.
 	if rt != nil && !managed {
-		if agent != agyAgent || !n.isBuiltinAgyRuntime(rt) {
+		if agent != agyAgent || !n.isBuiltinAgyRuntime(rt) && !rt.localAgyRuntime() {
 			return nil, fmt.Errorf("model.run: %s runs on runtime %s, which can't answer these requests: choose a Claude Code, Codex, or Antigravity launcher", p.Launcher, rt.label())
 		}
 		builtinAgyBacked = true
@@ -150,6 +151,17 @@ func (n *Node) isBuiltinAgyRuntime(h *runtimeConn) bool {
 		}
 	}
 	return true
+}
+
+// localAgyRuntime: h is a ready external agy companion verified to be the node's own local agy sign-in when it said
+// hello (RuntimeHost.localAgyAccount).
+func (h *runtimeConn) localAgyRuntime() bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.ready && h.localAgy
 }
 
 func (n *Node) builtinAgyExecutable() string {
@@ -826,7 +838,12 @@ func copyIsolatedFile(src, dst string, mode fs.FileMode) error {
 // modelRunAgy answers an Antigravity model.run request, reusing the Node's on-demand warm `agy acp` worker when all
 // zero-side-effect guardrails hold and transparently falling back to modelRunAgyCold otherwise.
 func (n *Node) modelRunAgy(ctx context.Context, p proto.ModelRunParams, builtinAgyBacked bool, timedOut error) (proto.ModelRunAnswer, error) {
-	if n.launcherRemoteAgent(p.Launcher) {
+	if id, profile := strings.CutPrefix(p.Launcher, agyProfilePrefix); profile {
+		var done func()
+		ctx, done = n.trackAgyProfileCall(ctx, id)
+		defer done()
+	}
+	if !strings.HasPrefix(p.Launcher, agyProfilePrefix) && n.launcherRemoteAgent(p.Launcher) {
 		// Its agy runs on remote agents, in a terminal pane only; a one-shot request has no pane, and `agy -p` and
 		// `agy acp` refuse --remote-agent (proto.Launcher.RemoteAgent).
 		return proto.ModelRunAnswer{}, refusal("agy_remote_agent_pane_only",
@@ -883,10 +900,17 @@ func (n *Node) modelRunAgyCold(ctx context.Context, p proto.ModelRunParams, buil
 	}
 	defer os.RemoveAll(dir)
 
-	// A managed launcher with a Gemini key runs `personad launch`, whose own provider --settings this file replaces.
-	_, managedEnv, provider, managed := n.agyManagedChannel(ctx, p.Launcher)
 	realDataRoot, sourceHome := n.agyDataRoot(), n.home
-	if managed {
+	provider := ""
+	profileID, profile := strings.CutPrefix(p.Launcher, agyProfilePrefix)
+	if profile {
+		env, err := enabledAgyProfileEnv(n.home, profileID)
+		if err != nil {
+			return proto.ModelRunAnswer{}, err
+		}
+		realDataRoot, sourceHome = env["ANTIGRAVITY_CLI_CONFIG_DIR"], ""
+	} else if _, managedEnv, selected, managed := n.agyManagedChannel(ctx, p.Launcher); managed {
+		provider = selected
 		realDataRoot, sourceHome = n.agyDataRootForEnv(managedEnv)
 	}
 	var agyCatalog []proto.AgentModel
@@ -907,6 +931,9 @@ func (n *Node) modelRunAgyCold(ctx context.Context, p proto.ModelRunParams, buil
 	}
 	// Pass the user prompt via NDJSON on stdin (`--input-format stream-json`) so prompt text never appears on argv or
 	// in process listings (`ps`), avoids ARG_MAX limits on large payloads, and guarantees a single turn (1 line + EOF).
+	if profile {
+		return n.modelRunAgyProfileCold(ctx, p, profileID, dir, settingsPath, isoHome, timedOut)
+	}
 	inPath, err := writeTempFile(dir, "input.ndjson", string(agyModelRunInput(p.Prompt)))
 	if err != nil {
 		return proto.ModelRunAnswer{}, err
@@ -967,6 +994,29 @@ func (n *Node) modelRunAgyCold(ctx context.Context, p proto.ModelRunParams, buil
 		ans, _, err = runCold(false)
 	}
 	return ans, err
+}
+
+func (n *Node) modelRunAgyProfileCold(ctx context.Context, p proto.ModelRunParams, id, dir, settingsPath, isoHome string, timedOut error) (proto.ModelRunAnswer, error) {
+	bin := n.builtinAgyExecutable()
+	if bin == "" {
+		return proto.ModelRunAnswer{}, errors.New("model.run: Antigravity CLI executable not found")
+	}
+	run := func() (proto.ModelRunAnswer, bool, error) {
+		runCtx, cancel := context.WithCancelCause(ctx)
+		defer cancel(nil)
+		cmd := exec.CommandContext(runCtx, bin, agyModelRunArgs(p, settingsPath)...)
+		cmd.Dir = dir
+		cmd.Stdin = bytes.NewReader(agyModelRunInput(p.Prompt))
+		cmd.Env = agyProfileRunEnv(cmd.Environ(), isoHome, id)
+		killGroupOnCancel(cmd)
+		return runAgyModelCommandInDetailed(runCtx, cancel, cmd, p, isoHome, timedOut)
+	}
+	answer, unsupported, err := run()
+	if err != nil && unsupported && p.EffortOptional && p.Effort != "" && !proto.IsOrchestratorModelID(p.Model) && ctx.Err() == nil {
+		p.Effort = ""
+		answer, _, err = run()
+	}
+	return answer, err
 }
 
 var errAgyInteractiveAuth = errors.New("agy requested interactive authentication")

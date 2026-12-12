@@ -12,7 +12,8 @@ import { pickExecutionRoute, pickEffort, pickLauncher, pickModel, pickServiceTie
 import { conversationModelBody, conversationModelPath, dropConversationPick } from "../../lib/assistant-pick";
 import { chosenManager, useChosenManager } from "../../lib/manager-choice";
 import type { PanelConfig, PanelOverride } from "../../lib/model-panel";
-import { usePanelQuotas } from "../../lib/panel-quotas";
+import { resolveAgyEffortVariant } from "../../lib/model-variant-groups";
+import { usePanelQuotas, type QuotaTargets } from "../../lib/panel-quotas";
 import { TYPED_MODELS_FEATURE } from "../../lib/model-id";
 import { providerTitle } from "../../lib/provider-names";
 import { executionMachineId } from "../../lib/mesh";
@@ -22,7 +23,8 @@ import { speedStep } from "../../lib/session-panel";
 import { assistantLaunchers, forgetModel, modelList, readModels, useModelLists, type AssistantLaunchers, type ModelList } from "../../lib/session-models";
 import { getSession, hubHas, refreshAssistant, upsertSession, useStore } from "../../lib/store";
 import type { Machine, ModelPick, Session } from "../../lib/types";
-import { Button, Dialog, toast } from "../../ui/atoms";
+import { Button, cx, Dialog, Menu, toast, useMenu, type MenuItem } from "../../ui/atoms";
+import { Icon } from "../../ui/icons";
 import { ModelPanel, type ModelPanelProps } from "../../ui/model-panel/ModelPanel";
 import { ASSISTANT_SEGMENTS_FEATURE, assistantEngineId, assistantSpecSwitchNeeded, conversationSwitchState, prepareConversationSwitch, submitConversationSwitch, type ConversationSwitchRequest, type ConversationSwitchState } from "../../lib/conversation-switch";
 import { setServiceTier } from "./SessionDialogs";
@@ -259,10 +261,95 @@ function DefaultModelCatalogPanel(props: ResolvedCapabilitiesProps) {
 function DefaultQuotasModelPanel({
   mid,
   launchers,
+  active,
   ...panelProps
-}: ModelPanelProps & { mid: string; launchers?: AssistantLaunchers["launchers"] }) {
-  const quotas = usePanelQuotas(mid, panelProps.providers, launchers);
+}: ModelPanelProps & { mid: string; launchers?: AssistantLaunchers["launchers"]; active?: QuotaTargets }) {
+  const quotas = usePanelQuotas(mid, panelProps.providers, launchers, active);
   return <ModelPanel {...panelProps} quotas={quotas} />;
+}
+
+interface ComputerMenuButtonProps {
+  id: string;
+  testId: string;
+  machines: readonly Machine[];
+  value: string;
+  currentId?: string;
+  disabled?: boolean;
+  size?: "sm" | "md";
+  align?: "left" | "right";
+  labelOf: (machine: Machine) => string;
+  onSelect: (machineId: string) => void;
+}
+
+function ComputerMenuButton({
+  id,
+  testId,
+  machines,
+  value,
+  currentId,
+  disabled = false,
+  size = "sm",
+  align = "right",
+  labelOf,
+  onSelect,
+}: ComputerMenuButtonProps) {
+  const menu = useMenu();
+  useEffect(() => {
+    if (disabled && menu.anchor) menu.close();
+  }, [disabled, menu]);
+  const selected = machines.find((m) => m.id === value);
+  const selectedLabel = selected ? labelOf(selected) : value;
+  const keepEnabledId = currentId ?? value;
+  const items: MenuItem[] = machines.map((m) => {
+    const offline = !m.online;
+    const isCurrent = Boolean(currentId && m.id === currentId);
+    const isDisabled = offline && m.id !== keepEnabledId;
+    return {
+      key: m.id,
+      label: m.name || m.id,
+      radio: true,
+      checked: m.id === value,
+      disabled: isDisabled,
+      dim: offline && !isDisabled,
+      lead: <span aria-hidden className={cx("size-2 shrink-0 rounded-full", m.online ? "bg-green" : "bg-ink-3/50")} />,
+      tag: isCurrent ? t("ui-modelpanel.current_launcher") : undefined,
+      hint: offline ? t("chat-modelpanel.computer_offline") : t("chat-modelpanel.computer_online"),
+      onSelect: () => {
+        if (isDisabled) return;
+        onSelect(m.id);
+      },
+    };
+  });
+  return (
+    <>
+      <button
+        id={id}
+        type="button"
+        data-testid={testId}
+        data-value={value}
+        aria-haspopup="menu"
+        aria-expanded={Boolean(menu.anchor)}
+        disabled={disabled}
+        onClick={menu.open}
+        onKeyDown={(e) => {
+          if (disabled || menu.anchor) return;
+          if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+            e.preventDefault();
+            menu.openAt(e.currentTarget);
+          }
+        }}
+        className={cx(
+          "inline-flex min-w-0 items-center rounded-control border border-line bg-surface text-ink transition-colors duration-150 outline-none enabled:hover:bg-hover-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50",
+          size === "sm" ? "max-w-[65%] gap-1.5 px-2 py-0.5 text-xs" : "flex-1 gap-2 px-2.5 py-1.5 text-sm",
+        )}
+      >
+        <span aria-hidden className={cx("size-2 shrink-0 rounded-full", selected?.online ? "bg-green" : "bg-ink-3/50")} />
+        <span className="min-w-0 flex-1 truncate text-left">{selectedLabel}</span>
+        <Icon name="chevron" size={12} className="shrink-0 text-ink-3" />
+      </button>
+      {!disabled && menu.anchor && <Menu anchor={menu.anchor} onClose={menu.close} align={align} width={240} items={items} />}
+    </>
+  );
 }
 
 function AssistantModelPanelView({
@@ -313,7 +400,7 @@ function AssistantModelPanelView({
   const [switchUncertain, setSwitchUncertain] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [lastGood, setLastGood] = useState<LastGoodSpec | null>(null);
-  const [inspected, setInspected] = useState<{ config: PanelConfig | null; view: "models" | "routes" }>({ config: null, view: "routes" });
+  const [inspected, setInspected] = useState<{ config: PanelConfig | null; view: "models" | "routes"; display: PanelConfig | null }>({ config: null, view: "routes", display: null });
   const switchFlight = useRef(false);
   const switchRequest = useRef<ConversationSwitchRequest | null>(null);
   const setup = controlledSetup ?? assistantSetup(chat, info);
@@ -519,7 +606,15 @@ function AssistantModelPanelView({
       }
     }
     if (patch.effort === undefined || effortApplied) return true;
-    const pick = pickForConfig({ ...now, effort: patch.effort }, null);
+    const nowProvider = providers.find((p) => p.id === now.provider);
+    const resolvedVariant =
+      nowProvider?.engine === "agy" ? resolveAgyEffortVariant(now.model, patch.effort) : undefined;
+    const listedVariant = resolvedVariant && nowList?.models.some((m) => m.id.toLowerCase() === resolvedVariant.toLowerCase());
+    const nextConfig: PanelConfig =
+      listedVariant || (resolvedVariant && !nowList?.models.length)
+        ? { ...now, model: resolvedVariant, effort: undefined }
+        : { ...now, effort: patch.effort };
+    const pick = pickForConfig(nextConfig, null);
     return pick ? apply(pick, now.provider) : false;
   };
   const back = () => {
@@ -613,14 +708,18 @@ function AssistantModelPanelView({
   const startMachineSwitch = (nextMachineId: string) => {
     const s = latest();
     if (!s || !nextMachineId || nextMachineId === executionMachineId(s)) return;
+    const rawModel = s.model_pick?.model || (state.current?.model && state.current.model !== "default" ? state.current.model : undefined);
+    const rawEffort = s.model_pick?.effort || state.current?.effort;
+    const isAgyTarget = s.agent === "agy" || s.model_pick?.runtime === "agy" || s.model_pick?.launcher === "agy" || launcher?.agent === "agy";
+    const resolvedModel = isAgyTarget ? resolveAgyEffortVariant(rawModel, rawEffort) : undefined;
+    const switchModel = resolvedModel ?? rawModel;
+    const switchEffort = resolvedModel ? undefined : rawEffort;
     const pick: ModelPick = {
       launcher: s.model_pick?.launcher || launcher?.name || s.launcher || setup.provider || "claude",
       ...(s.model_pick?.runtime ? { runtime: s.model_pick.runtime } : {}),
       ...(s.model_pick?.channel ? { channel: s.model_pick.channel } : {}),
-      ...(s.model_pick?.model || (state.current?.model && state.current.model !== "default")
-        ? { model: s.model_pick?.model || state.current?.model }
-        : {}),
-      ...(s.model_pick?.effort || state.current?.effort ? { effort: s.model_pick?.effort || state.current?.effort } : {}),
+      ...(switchModel ? { model: switchModel } : {}),
+      ...(switchEffort ? { effort: switchEffort } : {}),
     };
     setTargetMachineId(nextMachineId);
     setSwitchPick(pick);
@@ -712,8 +811,22 @@ function AssistantModelPanelView({
     () => recommendedPicks(exec.catalog),
     [exec.catalog],
   );
-  const handleInspect = useCallback((config: PanelConfig | null, view: "models" | "routes") => {
-    setInspected({ config, view });
+  const handleInspect = useCallback((config: PanelConfig | null, view: "models" | "routes", display?: PanelConfig | null) => {
+    const nextDisplay = display === undefined ? (config?.model ? config : null) : display;
+    setInspected((prev) => {
+      const sameConfig =
+        prev.config?.provider === config?.provider &&
+        prev.config?.model === config?.model &&
+        prev.config?.effort === config?.effort &&
+        prev.config?.speed === config?.speed &&
+        prev.config?.runtime === config?.runtime &&
+        prev.config?.channel === config?.channel;
+      const sameDisplay =
+        prev.display?.provider === nextDisplay?.provider &&
+        prev.display?.model === nextDisplay?.model;
+      if (prev.view === view && sameConfig && sameDisplay) return prev;
+      return { config: sameConfig ? prev.config : config, view, display: sameDisplay ? prev.display : nextDisplay };
+    });
   }, []);
   const inspectedProvider = inspected.config?.provider ?? "";
   const inspectedSpec = useMemo(() => {
@@ -756,6 +869,7 @@ function AssistantModelPanelView({
     providers,
     state,
     scope: "assistant",
+    machineId: mid,
     initialView: "routes",
     recommended: picks,
     onPick,
@@ -777,37 +891,32 @@ function AssistantModelPanelView({
         {canChooseMachine && chat.session && (
           <div data-testid="switch-computer-bar" className="flex items-center justify-between gap-2 border-b border-line px-3.5 py-1.5 text-xs text-ink-2">
             <label htmlFor="assistant-panel-computer" className="shrink-0">{t("chat-modelpanel.switch_computer")}</label>
-            <select
+            <ComputerMenuButton
               id="assistant-panel-computer"
-              data-testid="panel-computer-select"
+              testId="panel-computer-select"
+              machines={eligibleMachines}
               value={runningMachineId}
-              onChange={(e) => startMachineSwitch(e.target.value)}
-              className="min-w-0 max-w-[65%] truncate rounded border border-line bg-surface px-2 py-0.5 text-xs text-ink"
-            >
-              {eligibleMachines.map((m) => (
-                <option key={m.id} value={m.id} disabled={!m.online && m.id !== runningMachineId}>
-                  {machineOptionLabel(m)}
-                </option>
-              ))}
-            </select>
+              currentId={runningMachineId}
+              size="sm"
+              align="right"
+              labelOf={machineOptionLabel}
+              onSelect={startMachineSwitch}
+            />
           </div>
         )}
         {canChooseStartMachine && (
           <div data-testid="start-computer-bar" className="flex items-center justify-between gap-2 border-b border-line px-3.5 py-1.5 text-xs text-ink-2">
             <label htmlFor="assistant-start-computer" className="shrink-0">{t("chat-modelpanel.switch_computer")}</label>
-            <select
+            <ComputerMenuButton
               id="assistant-start-computer"
-              data-testid="panel-computer-select"
+              testId="panel-computer-select"
+              machines={eligibleMachines}
               value={mid}
-              onChange={(e) => handlePickStartMachine(e.target.value)}
-              className="min-w-0 max-w-[65%] truncate rounded border border-line bg-surface px-2 py-0.5 text-xs text-ink"
-            >
-              {eligibleMachines.map((m) => (
-                <option key={m.id} value={m.id} disabled={!m.online && m.id !== mid}>
-                  {machineOptionLabel(m)}
-                </option>
-              ))}
-            </select>
+              size="sm"
+              align="right"
+              labelOf={machineOptionLabel}
+              onSelect={handlePickStartMachine}
+            />
           </div>
         )}
       </>
@@ -816,13 +925,14 @@ function AssistantModelPanelView({
     routeNote,
   };
 
+  const activeQuotaTarget: QuotaTargets = [inspected.display, state.current];
   const switchDisplayName = switchLabel || providers.find((p) => p.id === switchPick?.launcher)?.name || switchPick?.launcher || "";
 
   return ( <>
     {controlledQuotas !== undefined ? (
       <ModelPanel {...panelProps} quotas={controlledQuotas} />
     ) : (
-      <DefaultQuotasModelPanel {...panelProps} mid={mid} launchers={info?.launchers} />
+      <DefaultQuotasModelPanel {...panelProps} mid={mid} launchers={info?.launchers} active={activeQuotaTarget} />
     )}
     <Dialog open={Boolean(switchPick)} title={t("chat-modelpanel.switch_title")} onClose={cancelSwitch}
       footer={<><Button disabled={switching} onClick={cancelSwitch}>{t(switchUncertain ? "common.close" : "common.cancel")}</Button><Button disabled={switching} busy={switching} onClick={() => void confirmSwitch()}>{t("chat-modelpanel.switch_confirm")}</Button></>}>
@@ -834,25 +944,23 @@ function AssistantModelPanelView({
       {canChooseMachine && (
         <div className="mt-3 flex items-center justify-between gap-2 text-sm">
           <label htmlFor="assistant-switch-computer" className="shrink-0 text-ink-2">{t("chat-modelpanel.switch_computer")}</label>
-          <select
+          <ComputerMenuButton
             id="assistant-switch-computer"
-            data-testid="switch-computer-select"
-            disabled={switching}
+            testId="switch-computer-select"
+            machines={eligibleMachines}
             value={targetMachineId}
-            onChange={(e) => {
-              setTargetMachineId(e.target.value);
+            currentId={runningMachineId}
+            disabled={switching}
+            size="md"
+            align="left"
+            labelOf={machineOptionLabel}
+            onSelect={(nextId) => {
+              setTargetMachineId(nextId);
               switchRequest.current = null;
               setSwitchError("");
               setSwitchUncertain(false);
             }}
-            className="min-w-0 flex-1 rounded border border-line bg-surface px-2.5 py-1.5 text-sm text-ink"
-          >
-            {eligibleMachines.map((m) => (
-              <option key={m.id} value={m.id} disabled={!m.online && m.id !== runningMachineId}>
-                {machineOptionLabel(m)}
-              </option>
-            ))}
-          </select>
+          />
         </div>
       )}
       {switchError && <p role="alert" className="text-red">{switchError}</p>}

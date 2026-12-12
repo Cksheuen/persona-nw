@@ -66,6 +66,24 @@ func importPathOf(dir, tags string) (string, error) {
 	return strings.TrimSpace(string(out)) + "/" + filepath.Base(dir), nil
 }
 
+// newPackagePath is the import path of the new package at dir (-to), whose parent need not hold a Go package either
+// (internal/assistant/todo above todo/categories): the path of its nearest ancestor that does, plus the rest of dir.
+func newPackagePath(dir, tags string) (string, error) {
+	path, err := importPathOf(dir, tags)
+	if err == nil {
+		return path, nil
+	}
+	parent := filepath.Dir(dir)
+	if parent == "." || parent == dir {
+		return "", err
+	}
+	up, upErr := newPackagePath(parent, tags)
+	if upErr != nil {
+		return "", err
+	}
+	return up + "/" + filepath.Base(dir), nil
+}
+
 // load type-checks the package at dir for this platform (its _test.go files of the same package too, with tests),
 // importing its dependencies from the export data go list builds, so the root package itself is never compiled.
 func load(dir, tags string, tests bool) (*pkg, error) {

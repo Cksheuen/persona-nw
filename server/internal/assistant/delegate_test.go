@@ -5,12 +5,10 @@ package assistant
 import (
 	"context"
 	"encoding/json"
-	"os"
 	"regexp"
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -135,51 +133,6 @@ func TestDelegateLeavesSomeAsTheyAre(t *testing.T) {
 // The assistant's answer to one of the manager's cards reaches the agent saying it is the assistant's, and why.
 func TestDelegatedAnswerToTheAgent(t *testing.T) {
 	golden(t, "agent_answer.delegated", renderDelegatedAnswer([]agentAnswerItem{{"用哪个方案？", "用 D4"}}, "D4 是 Agent 推荐的，和任务不冲突", ""))
-}
-
-// "Answering questions" is a category of its own: by default on the triage's connection with Opus when that connection serves Claude
-// models, the triage's model on another vendor's; a model the user picks for it wins, and the triage does not move.
-func TestDelegateModel(t *testing.T) {
-	for _, tc := range []struct{ triage, want string }{
-		{"claude-haiku-5-5", "claude-opus-5-5"},
-		{"gpt-5-mini", "gpt-5-mini"},
-	} {
-		f := newFakeHub()
-		f.ownModels = true
-		key := t.TempDir() + "/key"
-		if err := os.WriteFile(key, []byte("k"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		f.hello.Models.AI = ai.Config{BaseURL: "http://127.0.0.1:1", APIKeyFile: key, Model: tc.triage}
-		s := newTestService(t, f)
-		ctx := context.Background()
-		b, err := s.models().ResolveModel(ctx, "agent.delegate")
-		if err != nil || b.Model != tc.want || b.Provider != "legacy.triage" {
-			t.Fatalf("%s: agent.delegate %+v %v, want %s", tc.triage, b, err, tc.want)
-		}
-		if b, _ := s.models().ResolveModel(ctx, "agent.triage"); b.Model != tc.triage {
-			t.Fatalf("agent.triage moved: %+v", b)
-		}
-		p, err := s.models().ModelPurpose(ctx, "agent.delegate", s.models().ModelProviders(ctx))
-		if err != nil || p.CategoryID != "agent.delegate" || len(p.Fields) == 0 || p.Effective.Model != tc.want {
-			t.Fatalf("%s: settings show %+v %v", tc.triage, p, err)
-		}
-		// "Inherited From" says what it runs on: the triage's connection, and the model actually on it.
-		if want := "跟「信息筛选」同一个接入（hub 分拣 API），模型 " + tc.want; p.InheritedFrom != want {
-			t.Fatalf("%s: inherited from %q, want %q", tc.triage, p.InheritedFrom, want)
-		}
-		setModel(t, s, "agent.delegate", ModelBinding{Model: "claude-sonnet-5-5"})
-		if b, _ := s.models().ResolveModel(ctx, "agent.delegate"); b.Model != "claude-sonnet-5-5" {
-			t.Fatalf("the user's pick: %+v", b)
-		}
-		if p, _ := s.models().ModelPurpose(ctx, "agent.delegate", s.models().ModelProviders(ctx)); p.InheritedFrom != "跟「信息筛选」同一个接入（hub 分拣 API）" {
-			t.Fatalf("%s: a model of the user's: inherited from %q", tc.triage, p.InheritedFrom)
-		}
-		setModel(t, s, "agent.delegate", ModelBinding{Provider: "launcher.claude", Model: "claude-sonnet-5-5"})
-		if p, _ := s.models().ModelPurpose(ctx, "agent.delegate", s.models().ModelProviders(ctx)); p.InheritedFrom != "" {
-			t.Fatalf("%s: a connection of the user's: inherited from %q", tc.triage, p.InheritedFrom)
-		}
-	}
 }
 
 // styleQuestion asks how to write new tests, the way the agent's card lists it: one option with a description.

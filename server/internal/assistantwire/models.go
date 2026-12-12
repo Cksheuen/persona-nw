@@ -180,10 +180,48 @@ const CodeNoLauncher = "no_launcher"
 // CodeNoGateway: models.launcher_http's launcher has no gateway address of its own (it uses the official API).
 const CodeNoGateway = "no_gateway"
 
+const (
+	ModelOverrideResetPath        = "/api/v1/model-config/overrides/reset"
+	ModelOverrideRestorePath      = "/api/v1/model-config/overrides/restore"
+	RouteModelOverrideReset       = "POST " + ModelOverrideResetPath
+	RouteModelOverrideRestore     = "POST " + ModelOverrideRestorePath
+	ModelOverrideResetBodyMax     = 4096
+	ModelOverrideRestoreBodyMax   = 4 << 20
+	CapabilityModelOverrideWrites = "model_override_writes_v1"
+)
+
+// Switch all models (model-switch-all.schema.json, docs/assistant/model-config.md "Switch all models").
+const (
+	ModelSwitchAllPath          = "/api/v1/model-config/switch-all"
+	ModelSwitchSourcesPath      = "/api/v1/model-config/switch-sources"
+	ModelConversationPicksPath  = "/api/v1/model-config/conversation-picks"
+	RouteModelSwitchAll         = "POST " + ModelSwitchAllPath
+	RouteModelSwitchSources     = "GET " + ModelSwitchSourcesPath
+	RouteModelConversationPicks = "GET " + ModelConversationPicksPath
+	ModelSwitchAllBodyMax       = 4096
+	CapabilityModelSwitchAll    = "model_switch_all_v1"
+)
+
+// Direction pins (models/direction_pins.go): a direction lead's own model, kept out of Switch all models.
+const (
+	ModelDirectionPinsPath       = "/api/v1/model-config/direction-pins"
+	RouteModelDirectionPins      = "GET " + ModelDirectionPinsPath
+	RouteModelDirectionPinPut    = "PUT " + ModelDirectionPinsPath + "/{direction}"
+	RouteModelDirectionPinDelete = "DELETE " + ModelDirectionPinsPath + "/{direction}"
+)
+
 // modelRoutes are the model configuration's routes the assistant answers (models_routes.go,
 // models_launchers_routes.go there).
 var modelRoutes = []string{
 	"GET /api/v1/model-config",
+	RouteModelOverrideReset,
+	RouteModelOverrideRestore,
+	RouteModelSwitchAll,
+	RouteModelSwitchSources,
+	RouteModelConversationPicks,
+	RouteModelDirectionPins,
+	RouteModelDirectionPinPut,
+	RouteModelDirectionPinDelete,
 	"GET /api/v1/model-config/health",
 	"PUT /api/v1/model-config/purpose-fallbacks",
 	"GET /api/v1/model-config/purposes/{id}",
@@ -238,6 +276,7 @@ var modelRoutes = []string{
 	"POST /api/v1/launchers/{name}/restore",
 	"GET /api/v1/launchers/{name}/uses", // what still names it, for the hide confirmation (#4661)
 	"GET /api/v1/launchers/{name}/quota",
+	"GET /api/v1/launchers/quotas", // every gateway's quota at once, merged by gateway and key (#29464)
 	"GET /api/v1/machines/{mid}/launchers",
 	"GET /api/v1/machines/{mid}/launchers/{name}/models",
 	"GET /api/v1/machines/{mid}/launchers/{name}/start-options",

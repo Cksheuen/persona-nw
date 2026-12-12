@@ -42,7 +42,12 @@ nonisolated enum DispatchedTasks {
         /// waits for before its Agent can start, until its to-do says so itself.
         var prerequisites: [TodoPrerequisite]? = nil
         var after: [String]? = nil
+        /// Hub to-do write water mark from the plan task or live task item; nil on an older hub.
+        var todoWriteSeq: UInt64? = nil
     }
+
+    /// How long an older hub's explicit refetch must remain missing before a card may call the task gone.
+    static let todoLegacyGrace: TimeInterval = 2
 
     /// How many prerequisite titles a card names before it says "and N more" (the web's `HANDOFF_PREREQ_INLINE_LIMIT`).
     static let prerequisitesShown = 3
@@ -186,7 +191,8 @@ nonisolated enum DispatchedTasks {
                              role: roleName(preset: preset, displayName: task.resolved?.presetDisplayName),
                              agent: reportedAgent(task.resolved?.agent) ?? reportedAgent(task.resolved?.runtime),
                              launcher: nonBlank(task.resolved?.launcher) ?? nonBlank(task.dispatch?.launcher) ?? nonBlank(task.launcher),
-                             prerequisites: task.prerequisites, after: task.after)
+                             prerequisites: task.prerequisites, after: task.after,
+                             todoWriteSeq: task.todoWriteSeq)
             }
         case .task:
             guard let id = item.ref else { return [] }
@@ -196,7 +202,7 @@ nonisolated enum DispatchedTasks {
             return [Entry(id: "todo:" + id, todoID: id, title: titleOf(id) ?? fallback, wake: item.wake, conversation: item.conversation,
                           role: roleName(preset: item.dispatchPreset, displayName: item.dispatchPresetDisplayName),
                           agent: reportedAgent(item.dispatchAgent) ?? reportedAgent(item.dispatchRuntime),
-                          launcher: nonBlank(item.dispatchLauncher))]
+                          launcher: nonBlank(item.dispatchLauncher), todoWriteSeq: item.todoWriteSeq)]
         default: return nil
         }
     }

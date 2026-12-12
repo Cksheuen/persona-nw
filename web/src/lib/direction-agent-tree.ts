@@ -21,7 +21,7 @@ const TREE_STATE: Record<DirectionTaskState, TreeState> = { needs_you: "needs_yo
  *  its title and the state the hub saw. */
 function standIn(a: DirectionAgent): Session {
   const known: readonly string[] = ["needs_you", "working", "unread", "idle", "offline"];
-  return { machine_id: a.machine_id, session_id: a.session_id, title: a.title, cwd: "", status: "", state: (known.includes(a.state) ? a.state : "offline") as AgentState, ...(a.agent ? { agent: a.agent } : {}) };
+  return { machine_id: a.machine_id, session_id: a.session_id, title: a.title, cwd: "", status: "", state: (known.includes(a.state) ? a.state : "offline") as AgentState, ...(a.agent ? { agent: a.agent } : {}), ...(a.assistant ? { assistant: true } : {}) };
 }
 
 /**

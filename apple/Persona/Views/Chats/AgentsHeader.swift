@@ -272,6 +272,7 @@ struct AgentsHeaderRow<Filters: View>: View {
     let header: AgentsHeader
     @Binding var query: String
     var begin: () -> Void
+    var showsSearch = true
     @ViewBuilder var filters: Filters
     /// A row of its own the filters were at least this tall, centered in it (BeautifulUI's are shorter: 2 pt above and
     /// below); in this row they keep that.
@@ -281,7 +282,7 @@ struct AgentsHeaderRow<Filters: View>: View {
         VStack(spacing: 0) {
             // Always in the row: a row that changes height is laid out again over two passes, the rows under it
             // moving twice. Laid out for searching, the list's top inset hides the band (`compact`).
-            AgentsFoldingField(header: header, query: $query, begin: begin)
+            if showsSearch { AgentsFoldingField(header: header, query: $query, begin: begin) }
             filters
                 .frame(minHeight: rowHeight)
                 .padding(.top, AgentsHeader.filtersMargin)

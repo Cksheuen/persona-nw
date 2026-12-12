@@ -14,16 +14,24 @@ import { ALWAYS_SHOWN_CAP, planRecent, type AlwaysKind, type RecentPlan } from "
 import type { AssistantInfo, ConversationGroup, Session } from "../lib/types";
 import { resolveSidebarDirections, type SidebarDirectionEntry } from "./SidebarDirections";
 import { unreadShown } from "./SidebarRows";
+import {
+  DEFAULT_SIDEBAR_CONVERSATIONS,
+  NAV_CONVERSATION_PINNED_SECTION,
+  NAV_CONVERSATION_RECENT_SECTION,
+  NAV_CONVERSATION_TAG_GROUPS,
+  NAV_CONVERSATION_WAITING_SECTION,
+  type ProjectedSidebarConversations,
+} from "./sidebar-placements";
 
 // Recent's chats that take none of its count's places (#28535), by kind: 等你回复, a question or an approval waiting on
 // you (Needs you) or a reply that asked you something you have not answered (Awaiting your reply), which is what needs a
 // hand and so gets a subgroup of its own above Recent; one at work (its row's arc); one holding a reply nobody has read
 // (its row's Unread dot). Just finished's plain dot stays an ordinary chat. The rows are the store's, which the seen
 // outbox already holds seen (lib/store.ts).
-export const alwaysKind = (c: Session, mutes: AgentMutes): AlwaysKind | undefined => {
+export const alwaysKind = (c: Session, mutes: AgentMutes, treeRunning = false): AlwaysKind | undefined => {
   const st = activityOf(c);
   if (st === "needs_you" || awaitsReply(c, mutes)) return "waiting";
-  if (st === "working") return "running";
+  if (st === "working" || treeRunning) return "running";
   if (unreadShown(c)) return "unread";
 };
 
@@ -48,11 +56,16 @@ export interface PersonaChatOrder {
   /** The chats in no tag group: 等你回复's, Recent's and the ones past its count. */
   ungrouped: Session[];
   plan: RecentPlan<Session>;
-  /** Whether Recent has a heading of its own: something is listed above it (常驻, a tag group, 等你回复). */
-  subgroups: boolean;
   /** The chats the block does not show (past Recent's count, past the cap while it is folded), in the list's order. */
   rest: Session[];
 }
+
+export type PersonaChatSectionVisibility = Pick<
+  ProjectedSidebarConversations,
+  "showPinnedSection" | "showTagGroups" | "showWaitingSection" | "showRecentSection"
+>;
+
+export type PersonaChatSectionPlacement = PersonaChatSectionVisibility & Pick<ProjectedSidebarConversations, "sectionOrder">;
 
 /** The Persona chats block. `conversations`: the sidebar's (SidebarDirections.tsx sidebarConversations); `pendingTags`:
  *  the tags this page just wrote (lib/conversation-groups.ts); `recentCount`: Recent's count with its Show more's;
@@ -65,8 +78,15 @@ export function personaChatOrder(o: {
   mutes: AgentMutes;
   alwaysOpen?: boolean;
   codeProjects?: boolean;
+  treeRunningIds?: ReadonlySet<string>;
+  sections?: PersonaChatSectionVisibility;
+  /** While the sidebar holds the block still (use-held-persona-chats.ts): each chat's time and kind as of the hold. */
+  timeOf?: (c: Session) => string | undefined;
+  kindOf?: (c: Session) => AlwaysKind | undefined;
 }): PersonaChatOrder {
   const a = o.assistant;
+  const showTagGroups = o.sections?.showTagGroups ?? true;
+  const showWaiting = o.sections?.showWaitingSection ?? true;
   const leaders = sidebarLeaders(a);
   const directions = resolveSidebarDirections({
     leaders,
@@ -75,11 +95,12 @@ export function personaChatOrder(o: {
     conversations: o.conversations,
     externalOf: directionExternal,
   });
-  const own = recentConversations(o.conversations, a?.main, leaders, a?.background_supervisor, a?.recent_task_chats === true, a?.conversation_order);
+  const own = recentConversations(o.conversations, a?.main, leaders, a?.background_supervisor, a?.recent_task_chats === true, a?.conversation_order, o.timeOf);
   const chats = withPendingTags(own, o.pendingTags);
   const groupList = conversationGroups(a);
-  const { groups: tagGroups, ungrouped } = groupConversations(chats, groupList);
-  const plan = o.codeProjects ? NO_PLAN : planRecent(ungrouped, o.recentCount, ALWAYS_SHOWN_CAP, (c) => alwaysKind(c, o.mutes), o.alwaysOpen ?? false);
+  const { groups: tagGroups, ungrouped } = showTagGroups ? groupConversations(chats, groupList) : { groups: [], ungrouped: [...chats] };
+  const kindOf = o.kindOf ?? ((c: Session) => alwaysKind(c, o.mutes, o.treeRunningIds?.has(c.session_id)));
+  const plan = o.codeProjects ? NO_PLAN : planRecent(ungrouped, o.recentCount, ALWAYS_SHOWN_CAP, kindOf, o.alwaysOpen ?? false, showWaiting);
   const shown = new Set([...plan.waiting, ...plan.recent]);
   return {
     directions,
@@ -89,22 +110,63 @@ export function personaChatOrder(o: {
     tagGroups,
     ungrouped,
     plan,
-    subgroups: directions.length > 0 || tagGroups.length > 0 || plan.waiting.length > 0,
     rest: ungrouped.filter((c) => !shown.has(c)),
   };
 }
 
 /** Forward to's Persona groups (lib/forward-targets.ts): the block's, top to bottom, under the sidebar's own headings
- *  (Recent's only where the sidebar gives it one); and the chats it does not show. A direction outside Persona is an
- *  Agent's and is listed with the Agents. */
-export function personaTargetGroups(order: PersonaChatOrder): { groups: TargetGroup[]; rest: Session[] } {
+ *  (Recent's only where the sidebar gives it one), honoring `core/navigation.sidebar-conversations` section order and
+ *  visibility; and the chats it does not show. A direction outside Persona is an Agent's and is listed with the Agents. */
+export function personaTargetGroups(
+  order: PersonaChatOrder,
+  placement: PersonaChatSectionPlacement = DEFAULT_SIDEBAR_CONVERSATIONS,
+): { groups: TargetGroup[]; rest: Session[] } {
+  const groups: TargetGroup[] = [];
+  const hiddenChats: Session[] = [];
+  const hasVisibleSubgroups =
+    (placement.showPinnedSection && order.directions.length > 0) ||
+    (placement.showTagGroups && order.tagGroups.length > 0) ||
+    (placement.showWaitingSection && order.plan.waiting.length > 0);
+
+  for (const sectionId of placement.sectionOrder) {
+    if (sectionId === NAV_CONVERSATION_PINNED_SECTION) {
+      const directionSessions = order.directions.flatMap((d) => d.conversation ?? []);
+      if (placement.showPinnedSection) {
+        groups.push({ id: "directions", title: t("sidebar.directions"), sessions: directionSessions });
+      } else {
+        hiddenChats.push(...directionSessions);
+      }
+      continue;
+    }
+    if (sectionId === NAV_CONVERSATION_TAG_GROUPS) {
+      if (placement.showTagGroups) {
+        for (const g of order.tagGroups) {
+          groups.push({ id: `tag:${g.tag}`, title: g.tag, sessions: g.items });
+        }
+      } else {
+        for (const g of order.tagGroups) hiddenChats.push(...g.items);
+      }
+      continue;
+    }
+    if (sectionId === NAV_CONVERSATION_WAITING_SECTION) {
+      if (placement.showWaitingSection) {
+        groups.push({ id: "waiting", title: t("sidebar.waiting_chats"), sessions: order.plan.waiting });
+      } else {
+        hiddenChats.push(...order.plan.waiting);
+      }
+      continue;
+    }
+    if (sectionId === NAV_CONVERSATION_RECENT_SECTION) {
+      if (placement.showRecentSection) {
+        groups.push({ id: "recent", title: hasVisibleSubgroups ? t("sidebar.recent_chats") : "", sessions: order.plan.recent });
+      } else {
+        hiddenChats.push(...order.plan.recent);
+      }
+    }
+  }
+
   return {
-    groups: [
-      { id: "directions", title: t("sidebar.directions"), sessions: order.directions.flatMap((d) => d.conversation ?? []) },
-      ...order.tagGroups.map((g) => ({ id: `tag:${g.tag}`, title: g.tag, sessions: g.items })),
-      { id: "waiting", title: t("sidebar.waiting_chats"), sessions: order.plan.waiting },
-      { id: "recent", title: order.subgroups ? t("sidebar.recent_chats") : "", sessions: order.plan.recent },
-    ],
-    rest: order.rest,
+    groups,
+    rest: hiddenChats.length > 0 ? [...hiddenChats, ...order.rest] : order.rest,
   };
 }

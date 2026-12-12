@@ -5,36 +5,87 @@ import { closeAgentAction } from "../lib/close-agent-menu";
 import type { Session } from "../lib/types";
 import type { ArchiveCloseActions, NoticeTone } from "./AgentMenus";
 import type { MenuItem } from "../ui/menu-model";
+import { CONVERSATION_TASKS } from "./chat/conversation-header-placements";
 
-// DESIGN_SYSTEM §3.4: both Web entry points lay out the actions they actually offer.
-// Keep Web-specific session actions in their original order within their section.
-export function groupAgentMenu(items: MenuItem[], paneItems: MenuItem[] = []): MenuItem[] {
-  const remaining = new Map(items.map((item) => [item.key, item]));
-  const take = (...keys: string[]) => keys.flatMap((key) => {
+// DESIGN_SYSTEM §3.4: an Agent's menu is one inventory in sections (#13396; the user's 2026-12-11 "sectioned, every
+// item listed, in a tidy order"). The frequent actions come first; then this conversation (Share… first, #26515), what
+// it opens, the terminal, organizing it, the developer's copies; the ways out last, Close… at the very end. An item the
+// inventory does not know joins what the conversation opens, so every item offered is drawn once.
+const AGENT_PRIMARY = ["open-tab", "back-to-chat", "stop", "seen", "rename", "pin"];
+const AGENT_SECTIONS: { heading: string; keys: string[] }[] = [
+  { heading: "agentmenus.section_conversation", keys: ["share", "search", "side-chat", "export", "clear", "important-turns", "session-review", "session-review-with", "review-shares"] },
+  { heading: "agentmenus.section_view", keys: ["files", "git", "review", "preview", "background-activity", "sides", "space-agents", "compare", "feishu", "open-split", "open-spatial"] },
+  { heading: "agentmenus.section_terminal", keys: ["terminal", "resume-terminal", "attach", "takeover", "takeover-continue"] },
+  { heading: "agentmenus.section_organize", keys: ["todo-detail", "relink-todo", "link-todo", "unlink-todo", "move-to-direction", "persona", "space", "mute", "mark-read"] },
+  { heading: "agentmenus.developer", keys: ["info", "sid", "cwd", "resume"] },
+];
+const AGENT_END = ["archive", "restore", "delete", "close"];
+
+interface AgentSections {
+  primary: MenuItem[];
+  /** Each section's rows in order, its heading's words beside them. */
+  sections: { heading: string; items: MenuItem[] }[];
+  /** Archive, Restore, Delete chat…, Close…: in this order, Close… last. */
+  end: MenuItem[];
+}
+
+function agentSections(items: MenuItem[], paneItems: MenuItem[]): AgentSections {
+  const remaining = new Map(items.map((item): [string, MenuItem] => [item.key, { ...item, divider: false }]));
+  const take = (keys: readonly string[]) => keys.flatMap((key) => {
     const item = remaining.get(key);
     remaining.delete(key);
     return item ? [item] : [];
   });
-
-  const top = take("back-to-chat", "stop", "seen", "rename", "pin");
-  const last = take(remaining.has("close") ? "close" : "delete");
-  // Share… heads More, as it heads a Persona conversation's menu (#26515); the header's Share button is the first way in.
-  const navigation = take("share", "files", "git", "review", "preview", "sides", "space-agents", "attach", "open-spatial", "takeover", "takeover-continue");
-  const session = take("clear", "mute", "todo-detail", "link-todo", "relink-todo", "unlink-todo", "move-to-direction", "persona");
-  const utilities = take("sid", "cwd", "terminal", "resume", "resume-terminal");
-  const deletion = take("delete");
-
-  // Node actions own their keys. Place their copy commands alongside the chat's equivalents.
+  const primary = take(AGENT_PRIMARY);
+  const end = take(AGENT_END);
+  const [conversation, view, terminal, organize, developer] = AGENT_SECTIONS.map((section) => ({ heading: section.heading, items: take(section.keys) }));
+  view.items.push(...remaining.values());
+  // Node actions own their keys and their groups. Their copies join the chat's; the rest are the terminal pane's.
   const pane = paneItems.map((item) => ({ ...item, key: `pane:${item.key}` }));
-  const nodeCopies = pane.filter((item) => item.key.startsWith("pane:node-copy-"));
+  const nodeCopies = pane.filter((item) => item.key.startsWith("pane:node-copy-")).map((item) => ({ ...item, divider: false }));
   const nodeActions = pane.filter((item) => !item.key.startsWith("pane:node-copy-"));
-  const groups = [navigation, [...session, ...remaining.values()], [...nodeCopies, ...utilities], nodeActions, deletion];
+  terminal.items.push(...nodeActions.map((item, index) => ({ ...item, divider: index === 0 ? terminal.items.length > 0 : item.divider })));
+  developer.items.unshift(...nodeCopies);
+  return { primary, sections: [conversation, view, terminal, organize, developer].filter((section) => section.items.length), end };
+}
 
-  const children = groups.filter((group) => group.length).flatMap((group, section) =>
-    group.map((item, index) => ({ ...item, divider: index === 0 && section > 0 || item.divider })),
-  );
+/** The rows of `sections`, a small heading over each and a hairline above every one but the first. */
+function sectionRows(sections: AgentSections["sections"], leading: boolean): MenuItem[] {
+  return sections.flatMap(({ heading, items }, index) => [
+    { key: `section:${heading}`, label: t(heading), heading: true, divider: leading || index > 0, onSelect: () => {} },
+    ...items,
+  ]);
+}
+
+/** The Agent menu with at most seven top-level rows (#13396): the frequent actions, More with every section, then the
+ *  one way out (Close…, else Delete chat…). Both Web entry points (a sidebar row, the Agent's chat) use it. */
+export function groupAgentMenu(items: MenuItem[], paneItems: MenuItem[] = []): MenuItem[] {
+  const { primary, sections, end } = agentSections(items, paneItems);
+  const last = end.filter((item) => item.key === (end.some((it) => it.key === "close") ? "close" : "delete"));
+  const ways = end.filter((item) => !last.includes(item));
+  const children = [...sectionRows(sections, false), ...ways.map((item, index) => ({ ...item, divider: index === 0 && sections.length > 0 }))];
+  const top = [...primary];
   if (children.length) top.push({ key: "more", label: t("sidebar.more"), icon: "more", children, onSelect: () => {} });
   return [...top, ...last.map((item) => ({ ...item, divider: true }))];
+}
+
+/** The same inventory with every item listed (a task panel's Agent, the user's 2026-12-11 "list them all"): the panel's
+ *  own commands first (Open in new window, the to-do), then the frequent actions, every section under its heading, and
+ *  the ways out last, the panel's Remove task… among them before Close…. */
+export function listAgentMenu(items: MenuItem[], panelItems: MenuItem[] = []): MenuItem[] {
+  const { primary, sections, end } = agentSections(items, []);
+  const panel = panelItems.map((item) => ({ ...item, key: `panel:${item.key}`, divider: false }));
+  const opens = panel.filter((item) => !item.danger);
+  const removes = panel.filter((item) => item.danger);
+  const close = end.filter((item) => item.key === "close");
+  const ways = [...end.filter((item) => item.key !== "close"), ...removes, ...close];
+  const head = [opens, primary].filter((group) => group.length)
+    .flatMap((group, index) => group.map((item, i) => ({ ...item, divider: index > 0 && i === 0 })));
+  return [
+    ...head,
+    ...sectionRows(sections, head.length > 0),
+    ...ways.map((item, index) => ({ ...item, divider: index === 0 && (head.length > 0 || sections.length > 0) })),
+  ];
 }
 
 // A Persona conversation's ⋯ (#26515, after the owner's 2026-12-02 "grouped, the same items in the same order" as the
@@ -58,7 +109,7 @@ export function groupAssistantMenu(items: MenuItem[]): MenuItem[] {
   const back = take("main");
   const places = [
     ...share,
-    ...take("kb", "profile", "background-activity", "search", "important-turns", "conversation-tasks", "sides",
+    ...take("kb", "profile", "background-activity", "search", "important-turns", CONVERSATION_TASKS, "sides",
       "files", "git", "review", "preview", "todo-detail", "relink-todo", "unlink-todo", "link-todo", "move-to-direction", "attach", "feishu"),
     ...remaining.values(),
     ...back,

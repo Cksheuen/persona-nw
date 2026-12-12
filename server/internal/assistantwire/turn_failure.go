@@ -10,7 +10,7 @@ import (
 
 // AuthErrorWords are the words of a model service that refused a request because of sign-in, the key, billing, the
 // certificate or the model picked: an error the user must fix, never worth a "Continue". The hub's agent triage
-// counts them among its user errors (assistant/agents_work_turns.go userErrorWords); a turn whose whole answer is one
+// counts them among its user errors (assistant/models/turn_error.go userErrorWords); a turn whose whole answer is one
 // of them failed (ErrorOnlyText, #4669). Lower case: matched against lower-cased text.
 var AuthErrorWords = []string{"failed to authenticate", "oauth token has expired", "invalid api key", "not logged in", "please run /login",
 	"verification required",

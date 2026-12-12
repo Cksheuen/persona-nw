@@ -169,6 +169,10 @@ func (s *Service) postAsk(ctx context.Context, t Todo, a acceptAsk) bool {
 	default:
 		a.NoCard = true
 	}
+	if a.MessageID == "" && a.VisualEvidence != nil {
+		// Non-card branches skip preparation; classify paths so the view marks rejects unavailable (#28548).
+		s.classifyUnresolvedVisualEvidence(ctx, t, a.VisualEvidence, a.AskedAt)
+	}
 	posted := a.MessageID != "" // read before a is shared: a retry may set its card once the book has it
 	// The ask is kept whether or not the caller still waits: a tool call given up on while the bot's status was read
 	// must not leave it in memory only, gone with the next restart (#3804).

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { currentLanguage, initI18n } from "../i18n";
 
 // router.ts listens to popstate at load (no window in node); links.ts only needs navigate from it.
 vi.mock("./router", async (importOriginal) => {
@@ -16,6 +17,7 @@ import { NARROW } from "./viewport";
 import {
   activeComposer,
   addContext,
+  contextTextLabel,
   contextXML,
   docKind,
   editMessage,
@@ -353,9 +355,17 @@ describe("<persona-context>", () => {
     expect(parseUserText(m).contexts[0].kind).toBe("edit");
   });
 
-  it("names a whole document （整篇）", () => {
+  it("names a whole document （整篇）", async () => {
     expect(newContext("context", "T", "u", "  ").text).toBe(WHOLE);
     expect(newContext("edit", "T", "u", " x ").text).toBe("x");
+    const prev = currentLanguage();
+    try {
+      await initI18n("en");
+      expect(contextTextLabel(WHOLE)).toBe("(Whole document)");
+      expect(contextTextLabel("excerpt")).toBe("excerpt");
+    } finally {
+      await initI18n(prev);
+    }
   });
 });
 

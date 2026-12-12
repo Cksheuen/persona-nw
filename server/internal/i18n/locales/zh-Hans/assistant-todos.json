@@ -18,6 +18,7 @@
   "delete_batch_card": "永久删除 {count} 条待办？\n{preview}",
   "delete_batch_more": "另有 {count} 条",
   "complete_card": "把任务「{title}」标为完成（它的 Agent 停下后会被关闭）",
+  "question_close_card": "关掉问题「{title}」（待办里不记答案）",
   "reopen_card": "重新打开任务「{title}」",
   "supervision_needs_deployment": "已合并，仍需部署并在真实环境验证",
   "someday_closed": "只有未完成的待办才能放到「以后再做」",
@@ -26,11 +27,13 @@
   "round_not_found": "待办对话里的这一段已经不在了",
   "agent_not_listed": "这台电脑还没有列出这个 Agent，请稍后再试；如果一直没有出现，请到这台电脑的会话列表里核对它的会话 ID。",
   "not_told_yet": "暂时无法确认这个待办，请稍后再试。",
-  "machine_not_found": "这台电脑不在 hub 的电脑里。",
+  "machine_not_found": "这台电脑不在 Persona 服务器的电脑里。",
   "machine_offline": "这台电脑现在没有连上，等它回来后再试。",
   "images_forbidden": "此设备无法读取待办图片",
   "topology_changed": "待办有更新。请刷新待办列表后重试。",
   "workspace_parent_required": "请选择父任务。",
   "split_children_changed": "这次拆分生成的部分待办已移动或删除。请刷新待办列表，再尝试拆分。",
-  "outside_decision_pending": "请先处理这条待定事项，再完成或删除。"
+  "outside_decision_pending": "请先处理这条待定事项，再完成或删除。",
+  "inbox_settled_replied": "关联收件箱事项已回复，自动收口备稿待办",
+  "inbox_settled_archived": "关联收件箱事项已归档，自动收口备稿待办"
 }

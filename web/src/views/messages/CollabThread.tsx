@@ -25,8 +25,15 @@ import type { MessagingMention } from "../../lib/extension-wire";
 import { clock } from "../../lib/format";
 import type { MessagingSourceProvider } from "../../lib/messaging-sources";
 import { onHubEvent } from "../../lib/store";
-import { Button, cx, Loading, Pill, toast } from "../../ui/atoms";
+import { usePublicUIPlacements } from "../../lib/ui-placements-client";
+import { Button, cx, IconButton, Loading, Menu, Pill, toast, useMenu } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
+import { NARROW, useMedia } from "../../ui/media-query";
+import {
+  MESSAGES_COLLABORATION_MENTIONS,
+  MESSAGES_COLLABORATION_QUARANTINE,
+  projectMessagesWorkspaceToolbar,
+} from "./messages-workspace-placements";
 
 function newClientId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID().toLowerCase();
@@ -83,6 +90,15 @@ export function CollabThread({ provider, conversationId, account }: CollabThread
   const [busy, setBusy] = useState("");
   const [lateOpen, setLateOpen] = useState(false);
   const [roundtable, setRoundtable] = useState<string | null>(null);
+  const mentionMenu = useMenu();
+  const publicPlacements = usePublicUIPlacements();
+  const narrow = useMedia(NARROW);
+  const toolbarPlacement = useMemo(
+    () => projectMessagesWorkspaceToolbar(publicPlacements, narrow ? "compact" : "regular"),
+    [publicPlacements, narrow],
+  );
+  const mentionsVis = toolbarPlacement.visibility[MESSAGES_COLLABORATION_MENTIONS];
+  const quarantineVis = toolbarPlacement.visibility[MESSAGES_COLLABORATION_QUARANTINE];
   const endRef = useRef<HTMLDivElement>(null);
   const lastRead = useRef(0);
 
@@ -186,19 +202,23 @@ export function CollabThread({ provider, conversationId, account }: CollabThread
         )}
         <div className="ml-auto flex flex-wrap items-center gap-1.5">
           {run?.status === "running" && (
+            /* ui-placement-ok: pauses the active collaboration run */
             <Button tone="secondary" icon="pause" busy={busy === "pause"} onClick={() => void control("pause", () => pauseCollabRun(conversationId, run.id))}>
               {t("messages.collab_pause")}
             </Button>
           )}
           {run && (
+            /* ui-placement-ok: stops the active collaboration run */
             <Button tone="secondary" icon="stop" busy={busy === "stop"} onClick={() => void control("stop", () => stopCollabRun(conversationId, run.id))}>
               {t("messages.collab_end")}
             </Button>
           )}
+          {/* ui-placement-ok: host-protected owner takeover control for collaboration group */}
           <Button tone="secondary" icon="hand" busy={busy === "takeover"} onClick={() => void control("takeover", () => takeOverCollabGroup(conversationId))}>
             {t("messages.collab_take_over")}
           </Button>
           {!run && (
+            /* ui-placement-ok: toggles the local roundtable topic input */
             <Button tone="secondary" icon="users" onClick={() => setRoundtable((v) => (v === null ? "" : null))}>
               {t("messages.collab_roundtable")}
             </Button>
@@ -235,8 +255,9 @@ export function CollabThread({ provider, conversationId, account }: CollabThread
             <CollabRow key={m.id} message={m} member={byId.get(m.sender_id)} members={byId} groupId={conversationId} onChanged={load}
               canRevise={!run || (run.status !== "running" && run.status !== "queued")} />
           ))}
-          {late.length > 0 && (
-            <div data-testid="collab-quarantine-tray" className="rounded-card bg-inset px-3 py-2">
+          {late.length > 0 && quarantineVis !== "hidden" && (
+            <div data-testid="collab-quarantine-tray" data-ui-placement={MESSAGES_COLLABORATION_QUARANTINE} className="rounded-card bg-inset px-3 py-2">
+              {/* ui-placement-ok: projected collaboration-quarantine late-replies tray toggle */}
               <button
                 type="button"
                 className="flex w-full items-center gap-1.5 text-left text-submeta text-ink-3"
@@ -259,9 +280,10 @@ export function CollabThread({ provider, conversationId, account }: CollabThread
 
       <div className="shrink-0 border-t border-line bg-surface px-4 py-3 sm:px-6">
         <div className="mx-auto max-w-[760px]">
-          {mentionable.length > 0 && (
-            <div className="mb-1.5 flex flex-wrap items-center gap-1.5" aria-label={t("messages.collab_mention_hint")}>
+          {mentionable.length > 0 && mentionsVis === "pinned" && (
+            <div className="mb-1.5 flex flex-wrap items-center gap-1.5" aria-label={t("messages.collab_mention_hint")} data-ui-placement={MESSAGES_COLLABORATION_MENTIONS}>
               {mentionable.map((m) => (
+                /* ui-placement-ok: projected collaboration-mentions quick-mention chip */
                 <button
                   key={m.participant_id}
                   type="button"
@@ -272,6 +294,26 @@ export function CollabThread({ provider, conversationId, account }: CollabThread
                   @{m.participant_id}
                 </button>
               ))}
+            </div>
+          )}
+          {mentionable.length > 0 && mentionsVis === "more" && (
+            <div className="mb-1.5 flex items-center" data-ui-placement={MESSAGES_COLLABORATION_MENTIONS}>
+              {/* ui-placement-ok: overflow menu trigger for projected collaboration-mentions action */}
+              <IconButton icon="at" label={t("messages.collab_mention_hint")} active={Boolean(mentionMenu.anchor)} onClick={mentionMenu.open} />
+              {mentionMenu.anchor && (
+                /* ui-placement-ok: overflow menu for projected collaboration-mentions choices */
+                <Menu
+                  anchor={mentionMenu.anchor}
+                  onClose={mentionMenu.close}
+                  align="left"
+                  items={mentionable.map((m) => ({
+                    key: m.participant_id,
+                    label: `@${m.participant_id}`,
+                    detail: m.display_name,
+                    onSelect: () => mention(m.participant_id),
+                  }))}
+                />
+              )}
             </div>
           )}
           <div className="flex items-end gap-2">
@@ -289,6 +331,7 @@ export function CollabThread({ provider, conversationId, account }: CollabThread
               aria-label={t("messages.collab_composer")}
               className="max-h-32 min-h-[38px] flex-1 resize-none rounded-control bg-field px-3 py-2 text-tree-row text-ink outline-none placeholder:text-ink-3"
             />
+            {/* ui-placement-ok: host-protected send control in collaboration thread composer */}
             <Button tone="primary" icon="send" busy={sending} disabled={!draft.trim() || !provider.send} onClick={() => void send()}>
               {t("messages.send")}
             </Button>
@@ -359,8 +402,10 @@ function CollabRow({ message: m, member, members, groupId, onChanged, canRevise 
       )}
       {byAgent && note === null && (
         <div className="flex flex-wrap items-center gap-1.5">
+          {/* ui-placement-ok: opens local annotation form on an agent collaboration message */}
           <Button tone="secondary" icon="pencil" onClick={() => setNote({ kind: "critique", text: "" })}>{t("messages.collab_annotate")}</Button>
           {canRevise && (
+            /* ui-placement-ok: requests a revision on an agent collaboration message */
             <Button
               tone="secondary"
               icon="cornerUpLeft"
@@ -403,6 +448,7 @@ function CollabRow({ message: m, member, members, groupId, onChanged, canRevise 
       )}
       {m.kind === "relay_draft" && !m.returned_after_takeover && (
         relay === null ? (
+          /* ui-placement-ok: opens relay-draft forwarding box on a collaboration message */
           <Button tone="secondary" icon="forward" onClick={() => setRelay("")}>{t("messages.collab_forward")}</Button>
         ) : (
           <form

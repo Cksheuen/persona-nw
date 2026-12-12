@@ -354,6 +354,71 @@ final class LiveUpdateTests: XCTestCase {
         report("Chat, work card open", from: before, to: counts())
     }
 
+    // The composer's model menu of a working agent (its models under the thinking effort, ultracode and the permission
+    // mode), scrolled up from the models toward the effort, stays where it was while the agent's pushes come in. The
+    // composer runs again on each of them, and SwiftUI handed the open menu to UIKit again each time, which put it back
+    // at its first item, next to the button: on the way up to the effort it jumped back to the bottom (#29052).
+    @MainActor func testComposerModelMenuHoldsStillThroughUpdates() {
+        launch(chat: Self.widget)
+        let field = app.descendants(matching: .any)["shell-composer-field"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 15), "the composer:\n\(app.debugDescription)")
+        sleep(2) // the launcher's model list is read once the chat shows (RunningModelLists)
+        field.tap() // the model button is on the open composer's second row
+        let modes = app.buttons["shell-composer-modes"]
+        XCTAssertTrue(modes.waitForExistence(timeout: 10), "the composer's model button")
+        keep("composer-button-closed")
+        // Read before the menu opens: reading the probe while it is open moves the menu itself.
+        let before = counts()
+        modes.tap()
+        let other = NSPredicate(format: "label BEGINSWITH %@", "其他模型") // i18n-ignore: the test runs in zh-Hans
+        XCTAssertTrue(app.buttons.matching(other).firstMatch.waitForExistence(timeout: 5), "the model menu opened:\n\(app.debugDescription)")
+        sleep(1)
+        keep("composer-menu-opened")
+        let list = app.collectionViews.containing(other).firstMatch
+        XCTAssertTrue(list.exists, "the menu's list:\n\(app.debugDescription)")
+        // The rows above the models, from the effort's levels down to the last models (i18n-ignore: zh-Hans).
+        let rows = ["很高", "最高", "高", "中", "低", "自动", "qwen-4-coder", "deepseek-v4", "glm-5.3", "Haiku 5.5", "Sonnet 5.5"]
+            .map { list.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", $0)).firstMatch }
+        func shown() -> XCUIElement? {
+            rows.first { $0.exists && $0.isHittable && !$0.frame.isEmpty && list.frame.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }
+        }
+        let opened = shown().map { ($0.label, $0.frame.minY) }
+        // Up toward the effort: a swipe on the menu's own list (a held drag that starts on an item picks it).
+        list.swipeDown(velocity: .slow)
+        sleep(1)
+        guard let row = shown() else { return XCTFail("no row above the models on screen after scrolling up:\n\(app.debugDescription)") }
+        let label = row.label, y = row.frame.minY
+        if let opened, opened.0 == label {
+            XCTAssertGreaterThan(abs(opened.1 - y), 20, "the menu scrolled (it must be taller than the screen for this test)")
+        }
+        keep("composer-menu-scrolled")
+        churn(steps: 2)
+        // Where the menu is, before anything else is read: a menu put back at its first item shows the models again.
+        let same = list.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch
+        let still = same.exists && same.isHittable
+        let after = still ? same.frame.minY : .infinity
+        keep("composer-menu-after-updates")
+        print("TRUTH composer model menu: \(label) at \(y) before the pushes, \(still ? String(format: "%.1f", after) : "gone") after")
+        XCTAssertTrue(list.exists, "the menu is still open")
+        XCTAssertTrue(still, "「\(label)」, scrolled to, is still on screen:\n\(app.debugDescription)")
+        XCTAssertEqual(after, y, accuracy: 1, "the menu did not scroll or jump back to its first item")
+        // The pushes reached the composer meanwhile, so a menu that held still was not one left alone by a mock that
+        // stopped pushing this conversation: the chat's footer, which holds the composer and hands it its environment,
+        // ran on them (the composer itself need not: what reached the menu was that environment).
+        let pushed = counts()
+        let footerRuns = (pushed.bodies["ChatFooter.body"] ?? 0) - (before.bodies["ChatFooter.body"] ?? 0)
+        print("TRUTH composer model menu: \(pushed.events - before.events) pushes, the chat's footer ran \(footerRuns) times")
+        XCTAssertGreaterThanOrEqual(pushed.events - before.events, Self.rounds, "the app took the churn's pushes")
+        XCTAssertGreaterThanOrEqual(footerRuns, Self.rounds, "the pushes reached the chat's footer around the composer")
+        // Closed by a tap on the chat beside it (the menu is on the leading side), the keyboard and the open composer stay.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.45)).tap()
+        XCTAssertTrue(list.waitForNonExistence(timeout: 5), "the menu closed")
+        // The button the menu hangs from, drawn apart from the composer, is still there with its words.
+        XCTAssertTrue(modes.waitForExistence(timeout: 5) && modes.isHittable, "the model button after the menu closed")
+        XCTAssertFalse(modes.value.map { "\($0)" }?.isEmpty ?? true, "the model button says the model and effort")
+        keep("composer-button")
+    }
+
     // Typing into the search field: the text and the keyboard stay while the list behind it changes. The field
     // starts folded away; a pull shows it.
     @MainActor func testSearchKeepsWhatIsTypedThroughUpdates() {

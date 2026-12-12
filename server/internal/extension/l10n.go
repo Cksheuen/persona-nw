@@ -48,6 +48,14 @@ type Translation struct {
 	// NotificationCategories: the titles of its notification categories, by contribution id
 	// (notification_categories.<id>, #13402).
 	NotificationCategories map[string]string `json:"notification_categories,omitempty"`
+	// Shortcuts: the titles and descriptions of its shortcuts contributions, by shortcut id.
+	Shortcuts map[string]*shortcutText `json:"shortcuts,omitempty"`
+}
+
+// shortcutText is a shortcut contribution's title and description in one language (Translation.Shortcuts).
+type shortcutText struct {
+	Title       string `json:"title,omitempty"`
+	Description string `json:"description,omitempty"`
 }
 
 // FieldText is a configuration property's text: its title, description and confirmation (x-confirm), its choices'
@@ -119,6 +127,16 @@ func ParseTranslation(raw []byte) (*Translation, error) {
 	for _, id := range sortedKeys(t.NotificationCategories) {
 		if n := utf8.RuneCountInString(strings.TrimSpace(t.NotificationCategories[id])); n > NotificationCategoryTitleMost {
 			return nil, fmt.Errorf("notification_categories.%s: at most %d characters", id, NotificationCategoryTitleMost)
+		}
+	}
+	for _, id := range sortedKeys(t.Shortcuts) {
+		if sc := t.Shortcuts[id]; sc != nil {
+			if n := utf8.RuneCountInString(strings.TrimSpace(sc.Title)); n > 40 {
+				return nil, fmt.Errorf("shortcuts.%s.title: at most 40 characters", id)
+			}
+			if n := utf8.RuneCountInString(strings.TrimSpace(sc.Description)); n > 200 {
+				return nil, fmt.Errorf("shortcuts.%s.description: at most 200 characters", id)
+			}
 		}
 	}
 	for _, name := range sortedKeys(t.MCPTools) {
@@ -313,6 +331,18 @@ func (ts Translations) NotificationCategoryTitle(l i18n.Lang, id, own string) st
 		texts = append(texts, t.NotificationCategories[id])
 	}
 	return firstText(own, texts...)
+}
+
+// Shortcut is s with its title and description in l, translated from l10n/<lang>.json shortcuts.<id>.
+func (ts Translations) Shortcut(l i18n.Lang, s ShortcutItem) ShortcutItem {
+	var titles, descriptions []string
+	for _, t := range ts.chain(l) {
+		if st := t.Shortcuts[s.ID]; st != nil {
+			titles, descriptions = append(titles, st.Title), append(descriptions, st.Description)
+		}
+	}
+	s.Title, s.Description = firstText(s.Title, titles...), firstText(s.Description, descriptions...)
+	return s
 }
 
 // GroupTitle is the title of sidebar group id (own) in l.

@@ -10,6 +10,8 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 )
 
+var errInvalidQuestionCancel = errors.New("cancellation requires a supported question and no answer or other action")
+
 // The read marks of a chat's answers (#13021, docs/protocol/protocol.md "Question reads"): the web's question rail draws
 // a question unread until its answer was opened (on screen, or jumped to), and keeps the marks here so every device
 // agrees. GET answers when marks began in the session and the questions marked; POST adds marks. A store without them

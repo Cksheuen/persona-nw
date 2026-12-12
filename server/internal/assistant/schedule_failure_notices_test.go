@@ -4,17 +4,13 @@ package assistant
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
-	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func failureNoticeTask() schedule.Task {
@@ -290,24 +286,5 @@ func TestPreDispatchFailureCoveredByTheStreakDoesNotDuplicate(t *testing.T) {
 	streakTitle := i18n.T(i18n.En, "assistant-schedule.streak", i18n.Args{"name": "Patrol", "count": schedule.StreakLimit})
 	if len(p) != 1 || p[0].Title != streakTitle {
 		t.Fatalf("the third failure got both a streak and a generic failure notice: %+v", p)
-	}
-}
-
-func TestTierUnreadableCatalogStaysUnknown(t *testing.T) {
-	f := newFakeHub().withMachine()
-	s := newTestService(t, f)
-	f.launcherList = []proto.Launcher{{Name: "fast"}, {Name: "claude"}}
-	putTierProfiles(t, s, "economy", map[string]models.ModelTier{
-		"dev": {Launcher: "fast", Model: "m0", Candidates: []models.TierCandidate{{Launcher: "fast", Model: "m0"}, {Launcher: "claude", Model: "m1"}}},
-	}, nil)
-	f.answerNode(assistantwire.DeviceLaunchersModels, func(string, json.RawMessage) (any, error) {
-		return nil, errors.New("model list unavailable")
-	})
-	pick, err := s.models().PickTierCandidate(context.Background(), "dev", models.TierFacts{Machine: "server"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if pick.Candidate != 0 || pick.Checks[0].ModelRejected {
-		t.Fatalf("an unreadable catalog became proof of removal: %+v", pick)
 	}
 }

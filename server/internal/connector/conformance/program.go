@@ -650,7 +650,7 @@ func (p *probe) history() {
 					break
 				}
 			}
-			if page.Unreadable || page.Pace != nil || !page.More || len(page.Messages) == 0 {
+			if !page.Advances(q) && (page.Unreadable || page.Pace != nil || page.Deferred || !page.More) {
 				break
 			}
 			newer, q.Before = &page, page.Older

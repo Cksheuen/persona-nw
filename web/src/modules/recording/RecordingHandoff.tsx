@@ -3,7 +3,7 @@
 // to someone with an Agent that can take it. The hub puts the meeting's name, time and minutes (the transcript too when
 // asked) before the owner's line and sends it to the Agent picked; each try is kept in `detail.meta.handoffs`, the
 // last one shown on the page as a row: where it went (open its conversation), or why it didn't (try again).
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { api, ApiError, enc, errorText } from "../../lib/api";
 import { sessionTitle, stateOf } from "../../lib/format";
@@ -112,6 +112,16 @@ export function RecordingHandoffDialog({
   const [transcript, setTranscript] = useState(hasTranscript && !!again?.transcript);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const activeIdRef = useRef(id);
+  activeIdRef.current = id;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const rows = useMemo(() => agents.map((session) => ({
     session,
     title: sessionTitle(session),
@@ -122,36 +132,46 @@ export function RecordingHandoffDialog({
   const chosen = visible.find((row) => row.session === target);
 
   const send = async () => {
-    if (!chosen || busy) return;
+    if (!chosen || busyRef.current) return;
+    busyRef.current = true;
     const { session, title } = chosen;
+    const targetId = id;
     setBusy(true);
     setError("");
     try {
-      const r = await api<{ handoff?: MeetingHandoff }>(`/recordings/${enc(id)}/handoff`, {
+      const r = await api<{ handoff?: MeetingHandoff }>(`/recordings/${enc(targetId)}/handoff`, {
         method: "POST",
         json: { machine_id: session.machine_id, session_id: session.session_id, title, text: text.trim(), transcript },
         ...auth,
       });
+      if (!mountedRef.current || activeIdRef.current !== targetId) return;
       const h = isHandoff(r.handoff) ? r.handoff : null;
       if (h) onDone(h);
       if (h?.state === "failed") {
         // kept as failed: said here, where another Agent can be picked
         setError(handoffProblem(h.problem));
+        busyRef.current = false;
         setBusy(false);
         return;
       }
       // No toast: the page's row says where it went, with Open.
       onClose();
     } catch (e) {
+      if (!mountedRef.current || activeIdRef.current !== targetId) return;
       setError(callError(e));
+      busyRef.current = false;
       setBusy(false);
     }
+  };
+
+  const close = () => {
+    if (!busy && !busyRef.current) onClose();
   };
 
   return (
     <Dialog
       open
-      onClose={() => !busy && onClose()}
+      onClose={close}
       title={t("recording-handoff.title")}
       width={460}
       footer={
@@ -164,7 +184,7 @@ export function RecordingHandoffDialog({
               {t("recording-handoff.transcript")}
             </label>
           )}
-          <Button tone="quiet" disabled={busy} onClick={onClose}>{t("common.cancel")}</Button>
+          <Button tone="quiet" disabled={busy} onClick={close}>{t("common.cancel")}</Button>
           <Button tone="accent" icon="send" busy={busy} disabled={!chosen} onClick={() => void send()} testId="handoff-send">
             {t("recording-handoff.send")}
           </Button>
@@ -239,11 +259,15 @@ export function RecordingHandoffRow({ handoff, onRetry }: { handoff: MeetingHand
 
 /** The page's hand-off state: the Agents on offer, the latest try (one just made shows before the detail is read
  *  again), and the dialog. */
-export function useRecordingHandoff(meta: Record<string, unknown> | null | undefined, canHand: boolean) {
+export function useRecordingHandoff(meta: Record<string, unknown> | null | undefined, canHand: boolean, id?: string) {
   const { sessions } = useCompleteAgentSessions(canHand);
   const machines = useStore((s) => s.machines);
   const agents = useMemo(() => meetingAgents(sessions, machines), [sessions, machines]);
-  const [made, setMade] = useState<MeetingHandoff | null>(null);
+  const [madeState, setMadeState] = useState<{ id?: string; handoff: MeetingHandoff } | null>(null);
+  const made = madeState && madeState.id === id ? madeState.handoff : null;
+  const setMade = useCallback((handoff: MeetingHandoff | null) => {
+    setMadeState(handoff ? { id, handoff } : null);
+  }, [id]);
   const kept = lastHandoff(meta);
   // the newer of the one made here and the detail's
   const latest = made && (!kept || Date.parse(made.at) >= Date.parse(kept.at)) ? made : kept;

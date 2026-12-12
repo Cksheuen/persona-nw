@@ -240,7 +240,11 @@ func (n *Node) startCacheWarmWith(id, launcher, cwd, settings, configPath string
 		return nil, "", ""
 	}
 	b := n.cacheWarmPool()
-	p, err := cachewarm.NewWithProxy(id, resources.CacheUpstream, cacheWarmProxyFunc(resources.ProxyEnv), n.logf)
+	var adapter cachewarm.ProviderAdapter = cachewarm.AnthropicAdapter{}
+	if h := n.assistantRuntime(launcher); h != nil && h.agent() == agyAgent {
+		adapter = cachewarm.CloudCodeAdapter{}
+	}
+	p, err := cachewarm.NewWithProxy(id, resources.CacheUpstream, cacheWarmProxyFunc(resources.ProxyEnv), n.logf, adapter)
 	if err != nil {
 		return nil, "", ""
 	}
@@ -255,6 +259,9 @@ func (n *Node) startCacheWarmWith(id, launcher, cwd, settings, configPath string
 
 // cacheWarmResources gives local and hosted starts identical scope, breaker checks, and precedence.
 func (n *Node) cacheWarmResources(id, launcher, cwd, settings, configPath string, c assistantCompaction, e modelExecution, excluded bool) (runnerproto.Resources, cacheWarmRoute, string, bool) {
+	if h := n.assistantRuntime(launcher); h != nil && h.agent() == agyAgent {
+		return n.agyCacheWarmResources(h, launcher, c, e, excluded)
+	}
 	if e.CacheKeepalive == nil || !e.CacheKeepalive.Valid() {
 		return runnerproto.Resources{}, cacheWarmRoute{}, "", false
 	}
@@ -603,7 +610,14 @@ func (n *Node) sweepCacheWarm(ctx context.Context, now time.Time) {
 			n.mu.Lock()
 			p := n.procs[id]
 			n.mu.Unlock()
-			idle := true
+			idle := !runtimeSessionID(id)
+			if h, _, ok := n.runtimes.belongs(id); ok && h != nil {
+				status := n.runtimeStatus(h, id)
+				idle = status == proto.StatusIdle || status == proto.StatusDone
+				if n.runtimes.activeCompaction(id) != nil {
+					idle = false
+				}
+			}
 			if p != nil {
 				p.mu.Lock()
 				idle = !p.busy && !p.compacting

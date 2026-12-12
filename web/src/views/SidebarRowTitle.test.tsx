@@ -12,18 +12,30 @@ vi.hoisted(() => {
   g.localStorage = { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v), removeItem: (k: string) => void kept.delete(k) };
 });
 
+// Settings › Appearance › Expand tasks & agents in sidebar (#29760). Static markup reads useSyncExternalStore's server
+// snapshot (always off), so the tests turn the switch through the hook.
+const tree = vi.hoisted(() => ({ on: false }));
+vi.mock("../lib/sidebar-conversation-tree", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../lib/sidebar-conversation-tree")>()),
+  useSidebarConversationTreeEnabled: () => tree.on,
+}));
+
 const { SessionRow } = await import("./Sidebar");
 
 // a herdr pane: its source is "Terminal"
 const s: Session = { machine_id: "mac", session_id: "s1", title: "整理发布说明", cwd: "/code", status: "idle", state: "idle", pane_id: "p1" };
 const props = { s, k: "s:mac/s1", reg: () => () => {}, hover: () => {}, active: false, to: { name: "session", mid: "mac", sid: "s1" } as const, go: () => () => {} };
 const titleOf = (html: string) => html.match(/<span class="([^"]*)">整理发布说明<\/span>/)?.[1] ?? "";
+// the metadata span's class; data attributes may come before it
+const metadataOf = (html: string) => html.match(/<span(?: [a-z-]+="[^"]*")* class="([^"]*)">Antigravity · Needs you 12 · 123 minutes ago<\/span>/)?.[1] ?? "";
+// a touch screen narrower than 64rem (the phone's drawer), as the markup escapes it
+const narrowTouch = "[@media(pointer:coarse)_and_(width&lt;64rem)]:";
 
 describe("a pinned direction row's title beside long metadata", () => {
   it("keeps a nonzero minimum while launcher, counts, and time metadata truncate first", () => {
     const html = renderToStaticMarkup(<SessionRow {...props} hint="Antigravity · Needs you 12 · 123 minutes ago" hintFull showState={false} keepTrailing onMenu={() => {}} />);
     expect(titleOf(html)).toContain("min-w-(--row-title-min)");
-    const metadata = html.match(/<span class="([^"]*)">Antigravity · Needs you 12 · 123 minutes ago<\/span>/)?.[1] ?? "";
+    const metadata = metadataOf(html);
     expect(metadata).toContain("min-w-0");
     expect(metadata).toContain("shrink-[20]");
     expect(metadata).toContain("truncate");
@@ -46,6 +58,36 @@ describe("a pinned direction row's title beside long metadata", () => {
       expect(column).not.toContain("min-w-0");
     } finally {
       localStorage.removeItem("draft:mac/s1");
+    }
+  });
+});
+
+describe("a pinned direction row in a narrow touch drawer", () => {
+  const row = () => renderToStaticMarkup(<SessionRow {...props} hint="Antigravity · Needs you 12 · 123 minutes ago" hintFull showState={false} keepTrailing onMenu={() => {}} />);
+  it("stays classic with the conversation tree off: no narrow-touch variant on the title or the metadata", () => {
+    const html = row();
+    expect(html).not.toContain("data-conversation-hint");
+    expect(titleOf(html)).not.toContain(narrowTouch);
+    expect(metadataOf(html)).not.toContain(narrowTouch);
+  });
+  it("with the conversation tree on, keeps the counts whole up to three fifths and lowers the title's floor there only", () => {
+    tree.on = true;
+    try {
+      const html = row();
+      expect(html).toContain('data-conversation-hint="true"');
+      const title = titleOf(html);
+      expect(title).toContain("min-w-(--row-title-min)");
+      expect(title).toContain(`${narrowTouch}min-w-8`);
+      expect(title).toContain(`${narrowTouch}basis-0`);
+      // elsewhere the metadata still truncates first
+      const metadata = metadataOf(html);
+      expect(metadata).toContain("min-w-0");
+      expect(metadata).toContain("shrink-[20]");
+      expect(metadata).toContain("truncate");
+      expect(metadata).toContain(`${narrowTouch}max-w-3/5`);
+      expect(metadata).toContain(`${narrowTouch}shrink-0`);
+    } finally {
+      tree.on = false;
     }
   });
 });

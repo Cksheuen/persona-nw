@@ -1,6 +1,6 @@
 // Semantic `--p-*` Design Token bridge for HTML cards and MCP Apps (RFC 3.4, Phase 1).
 // Reads the live computed tokens on `document.documentElement` — covering Light/Dark,
-// `graphite`/`dimmed`/`warm`/`midnight` tones, accent presets, and active extension themes
+// all built-in neutral tones (`tone.ts`), accent presets, and active extension themes
 // (`extension-theme.ts`) — and hot-updates running frames without recreating them.
 
 /** All 25 semantic `--p-*` tokens injected into sandboxed HTML documents. */

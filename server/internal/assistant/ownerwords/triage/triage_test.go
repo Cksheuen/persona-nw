@@ -133,7 +133,7 @@ func newWorld(t *testing.T, answer func(prompts.OwnerWordsTriageInput) string) *
 	host := &ownerwordstest.TriageHost{FakeBase: platformtest.NewBase(t), Database: st, Model: client}
 	host.SetHello(assistantwire.Hello{Locale: string(i18n.En)})
 	host.SetTriageSetting("true")
-	return &world{st: st, host: host, model: model, t: triage.New(host)}
+	return &world{st: st, host: host, model: model, t: triage.New(host, host)}
 }
 
 // run starts the triage's loop until the test ends, and returns once the loop has looked at the (empty) queue and
@@ -395,6 +395,32 @@ func TestTriageRequiresOptIn(t *testing.T) {
 	}
 }
 
+// A round waits for the owner's interval (modapi.OwnerWordsTriageEveryKey, #28876): with a line pending it is not due
+// until that long after the last round, 15 minutes while nothing valid is stored; 20 pending lines start one at once
+// whatever it says.
+func TestARoundWaitsForTheOwnersInterval(t *testing.T) {
+	w := newWorld(t, func(prompts.OwnerWordsTriageInput) string { return rows() })
+	w.put(time.Minute, "s", "Ship it.", chat)
+	ctx := t.Context()
+	for saved, every := range map[string]time.Duration{"": 15 * time.Minute, "null": 15 * time.Minute, "5": 5 * time.Minute,
+		"30": 30 * time.Minute, "240": 4 * time.Hour, "4": 15 * time.Minute, `"30"`: 15 * time.Minute, "1.5": 15 * time.Minute} {
+		w.host.SetTriageEvery(saved)
+		if triage.Due(w.t, ctx, time.Now().Add(-every+time.Minute)) {
+			t.Errorf("stored %q: a round is due a minute before %s", saved, every)
+		}
+		if !triage.Due(w.t, ctx, time.Now().Add(-every)) {
+			t.Errorf("stored %q: no round is due %s after the last", saved, every)
+		}
+	}
+	for i := range 19 {
+		w.put(time.Duration(i+2)*time.Minute, "s", fmt.Sprintf("line %d", i), chat)
+	}
+	w.host.SetTriageEvery("240")
+	if !triage.Due(w.t, ctx, time.Now()) {
+		t.Error("20 pending lines do not start a round at once")
+	}
+}
+
 // The loop sorts at once when lines are waiting as it starts, and the round reads the backlog newest first, at most
 // three batches of twenty, and leaves lines older than two days pending.
 func TestTheLoopSortsTheBacklogNewestFirstWithinItsBound(t *testing.T) {
@@ -516,6 +542,125 @@ func TestTheModelReadsTheBatchAsData(t *testing.T) {
 	if len(in.Corrections) != 1 || in.Corrections[0].Text != "Lunch at noon?" || in.Corrections[0].Now != "not_task" ||
 		in.Corrections[0].Was != "pending" {
 		t.Errorf("corrections = %+v", in.Corrections)
+	}
+}
+
+// A terminal line brings the end of the Agent's reply before it (#29254): a short answer typed into an Agent ("merge")
+// is shown with what the Agent had just asked, its end kept when it is long. A terminal line without one, and a
+// Persona conversation's line, are shown as before.
+func TestATerminalLineShowsTheReplyItAnswers(t *testing.T) {
+	w := newWorld(t, func(in prompts.OwnerWordsTriageInput) string {
+		var out []string
+		for _, l := range in.Lines {
+			out = append(out, `{"id":"`+l.ID+`","decision":"not_task","reason":"Answered."}`)
+		}
+		return rows(out...)
+	})
+	w.run(t)
+	terminal := func(ago time.Duration, session, text, reply string) int64 {
+		return w.st.Put(db.OwnerUtteranceRow{At: time.Now().Add(-ago).UTC(), Channel: db.UtteranceChannelTerminal,
+			MachineID: "mac-1", SessionID: session, ItemID: fmt.Sprintf("item-%d", ago), Text: text, Reply: reply,
+			Source: db.UtteranceSourceOwnerTyped, Evidence: []byte(`{"rule":"node_report"}`), Directory: "/work/" + session})
+	}
+	ask := strings.Repeat("The slim version is twice as fast. ", 40) + "Reply \"merge\" and I open the MR."
+	merge := terminal(3*time.Minute, "agent-1", "merge", ask)
+	bare := terminal(2*time.Minute, "agent-2", "status?", "")
+	if _, err := w.t.Now(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	calls := w.model.calls()
+	if len(calls) != 1 {
+		t.Fatalf("%d calls, want 1", len(calls))
+	}
+	byID := map[string]prompts.OwnerWordsTriageLine{}
+	for _, l := range calls[0].in.Lines {
+		byID[l.ID] = l
+	}
+	got := byID[fmt.Sprintf("m%d", merge)]
+	if len(got.Before) != 1 || got.Before[0].Role != "assistant" || !strings.HasSuffix(got.Before[0].Text, `Reply "merge" and I open the MR.`) ||
+		len([]rune(got.Before[0].Text)) > triage.ReplyMax+1 || !strings.HasPrefix(got.Before[0].Text, "…") {
+		t.Errorf("the short answer's before = %+v, want the end of the Agent's reply, at most %d characters", got.Before, triage.ReplyMax)
+	}
+	if l := byID[fmt.Sprintf("m%d", bare)]; len(l.Before) != 0 {
+		t.Errorf("a terminal line without a reply shows %+v", l.Before)
+	}
+}
+
+// A line from a session the owner filed under a direction is shown that direction, and offered the direction's open
+// tasks besides the most recently updated ones (#29256): here one no one touched for a month, behind 80 newer ones.
+// Every task shows the direction it belongs to. A filing taken back, an ended direction and an unfiled session give
+// none, and the other tasks stay offered: the direction narrows nothing.
+func TestALineFromAFiledSessionIsOfferedItsDirectionsTasks(t *testing.T) {
+	w := newWorld(t, func(in prompts.OwnerWordsTriageInput) string {
+		var out []string
+		for _, l := range in.Lines {
+			out = append(out, `{"id":"`+l.ID+`","decision":"unsure","reason":"Test."}`)
+		}
+		return rows(out...)
+	})
+	now := time.Now()
+	for i := range 80 {
+		w.st.Tasks = append(w.st.Tasks, db.TriageTask{ID: fmt.Sprintf("todo_new%02d", i), Title: fmt.Sprintf("Recent work %d", i),
+			UpdatedAt: now.Add(-time.Duration(i) * time.Minute), CreatedAt: now.Add(-48 * time.Hour)})
+	}
+	w.st.Tasks = append(w.st.Tasks,
+		db.TriageTask{ID: "todo_triage", Title: "Turn on the owner's words triage", DirectionID: "dir-org",
+			UpdatedAt: now.Add(-30 * 24 * time.Hour), CreatedAt: now.Add(-40 * 24 * time.Hour)},
+		db.TriageTask{ID: "todo_ended", Title: "An ended direction's task", DirectionID: "dir-ended",
+			UpdatedAt: now.Add(-31 * 24 * time.Hour), CreatedAt: now.Add(-40 * 24 * time.Hour)})
+	w.st.Tasks[3].DirectionID = "dir-org" // one of the recent ones belongs to it too, offered once
+	w.st.Settings = map[string]json.RawMessage{
+		"assistant.directions": json.RawMessage(`{"dir-org": {"by": "user", "at": "2026-11-20T12:45:01Z", "told": {"title": "1120 | review | Organization"}},
+			"dir-ended": {"by": "user", "at": "2026-11-01T00:00:00Z", "name": "Old", "ended_at": "2026-11-30T00:00:00Z"}}`),
+		"assistant.direction_sessions": json.RawMessage(`{"[\"mac-1\",\"agent-1\"]": {"at": "2026-12-11T02:46:27Z", "by": "user", "direction": "dir-org"},
+			"[\"mac-1\",\"agent-2\"]": {"at": "2026-12-01T00:00:00Z", "by": "user", "direction": "dir-org", "removed_at": "2026-12-02T00:00:00Z"},
+			"[\"mac-1\",\"agent-3\"]": {"at": "2026-12-01T00:00:00Z", "by": "user", "direction": "dir-ended"}}`),
+	}
+	w.run(t)
+	terminal := func(ago time.Duration, session, text string) int64 {
+		return w.st.Put(db.OwnerUtteranceRow{At: time.Now().Add(-ago).UTC(), Channel: db.UtteranceChannelTerminal,
+			MachineID: "mac-1", SessionID: session, ItemID: fmt.Sprintf("item-%d", ago), Text: text,
+			Source: db.UtteranceSourceOwnerTyped, Evidence: []byte(`{"rule":"node_report"}`), Directory: "/work/" + session})
+	}
+	filed := terminal(4*time.Minute, "agent-1", "on")
+	removed := terminal(3*time.Minute, "agent-2", "go on")
+	ended := terminal(2*time.Minute, "agent-3", "yes")
+	unfiled := terminal(time.Minute, "agent-4", "merge")
+	if _, err := w.t.Now(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	calls := w.model.calls()
+	if len(calls) != 1 {
+		t.Fatalf("%d calls, want 1", len(calls))
+	}
+	in := calls[0].in
+	byID := map[string]prompts.OwnerWordsTriageLine{}
+	for _, l := range in.Lines {
+		byID[l.ID] = l
+	}
+	if d := byID[fmt.Sprintf("m%d", filed)].Direction; d != "Organization" {
+		t.Errorf("the filed session's line has direction %q, want Organization", d)
+	}
+	for _, id := range []int64{removed, ended, unfiled} {
+		if d := byID[fmt.Sprintf("m%d", id)].Direction; d != "" {
+			t.Errorf("line %d has direction %q, want none", id, d)
+		}
+	}
+	if len(in.Tasks) != 81 {
+		t.Fatalf("%d tasks offered, want the 80 latest and the direction's one more", len(in.Tasks))
+	}
+	byTitle := map[string]prompts.OwnerWordsTriageTask{}
+	for _, task := range in.Tasks {
+		byTitle[task.Title] = task
+	}
+	if task, ok := byTitle["Turn on the owner's words triage"]; !ok || task.Direction != "Organization" {
+		t.Errorf("the direction's old task: offered %v, %+v", ok, task)
+	}
+	if byTitle["Recent work 3"].Direction != "Organization" || byTitle["Recent work 4"].Direction != "" {
+		t.Errorf("the recent tasks' directions: %q and %q", byTitle["Recent work 3"].Direction, byTitle["Recent work 4"].Direction)
+	}
+	if _, ok := byTitle["An ended direction's task"]; ok {
+		t.Error("an ended direction's task was offered besides the latest")
 	}
 }
 

@@ -101,12 +101,13 @@ type TodoLifecycleColumns struct {
 	LifecycleState string
 	ExpiresAt      *time.Time
 	ReviewAt       *time.Time
+	LastReviewedAt *time.Time
 }
 
 // ListOpenTodoLifecycle returns the lifecycle columns of every not-done todo, ordered by id for deterministic
 // wiring. Closed rows are excluded because the digest's cluster age/lifecycle distributions count open items.
 func (d *DB) ListOpenTodoLifecycle(ctx context.Context) ([]TodoLifecycleColumns, error) {
-	rows, err := d.pool.Query(ctx, `SELECT id, COALESCE(lifecycle_state, ''), expires_at, review_at
+	rows, err := d.pool.Query(ctx, `SELECT id, COALESCE(lifecycle_state, ''), expires_at, review_at, last_reviewed_at
 		FROM todos WHERE done_at IS NULL ORDER BY id`)
 	if err != nil {
 		return nil, err
@@ -115,7 +116,7 @@ func (d *DB) ListOpenTodoLifecycle(ctx context.Context) ([]TodoLifecycleColumns,
 	var out []TodoLifecycleColumns
 	for rows.Next() {
 		var r TodoLifecycleColumns
-		if err := rows.Scan(&r.ID, &r.LifecycleState, &r.ExpiresAt, &r.ReviewAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.LifecycleState, &r.ExpiresAt, &r.ReviewAt, &r.LastReviewedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, r)

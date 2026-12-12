@@ -1,6 +1,7 @@
 package relaypriority
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"net/url"
 	"slices"
@@ -28,9 +29,52 @@ const (
 	WakeModelWaitingReason        = "The receiving assistant conversation's model configuration could not be loaded for wake; waiting for it to become live and idle."
 )
 
+// PendingInteraction reports whether a target session waits on a Persona-owned permission or question.
+func PendingInteraction(status, state string, pending int) bool {
+	return status == "blocked" || state == "needs_you" || pending > 0
+}
+
+// AuthStaleKey hashes the turn end and reply observed before an approval wait; empty when neither exists.
+func AuthStaleKey(end, reply string) string {
+	if end == "" && reply == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(end + "\x1f" + reply))
+	return fmt.Sprintf("%x", sum)
+}
+
+// AuthStaleReply reports whether a reply is the same pre-approval answer whose finalization is temporarily held.
+// An explicit input_required or failed marker in the reply always wins.
+func AuthStaleReply(stored, id, end, reply string) bool {
+	if stored == "" || stored != AuthStaleKey(end, reply) {
+		return false
+	}
+	state, _ := FinalReply(id, reply)
+	return state == "completed"
+}
+
 // A2ATerminal reports whether state is a terminal A2A task state.
 func A2ATerminal(state string) bool {
 	return state == "completed" || state == "failed" || state == "canceled"
+}
+
+// NoteUnlistedWait advances the grace clock for a confirmed-unlisted receipt. A zero timestamp starts the wait;
+// only a continuous wait of at least grace expires it. Callers must first confirm absence with the live node.
+func NoteUnlistedWait(since *time.Time, now time.Time, grace time.Duration) (started, expired bool) {
+	if since.IsZero() {
+		*since = now
+		return true, false
+	}
+	return false, now.Sub(*since) >= grace
+}
+
+// ClearUnlistedWait forgets a confirmed-unlisted wait once the destination is listed again.
+func ClearUnlistedWait(since *time.Time) bool {
+	if since.IsZero() {
+		return false
+	}
+	*since = time.Time{}
+	return true
 }
 
 // ValidA2AID validates an A2A identifier (message_id, task_id, context_id, cursor).

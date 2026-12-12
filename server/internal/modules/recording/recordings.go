@@ -29,6 +29,8 @@ type Recordings struct {
 	socketMux         *http.ServeMux
 	minutesHandlersMu sync.RWMutex
 	minutesHandlers   map[recordingwire.CaptureKind]func(context.Context, recordingwire.Recording, recordingwire.Minutes) bool
+	docReadersMu      sync.RWMutex
+	docReaders        map[recordingwire.CaptureKind]recordingwire.CaptureDocReader
 }
 
 // New is the module's state, reaching the core through h.

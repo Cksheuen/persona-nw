@@ -3,6 +3,8 @@
 package assistant
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -96,6 +98,52 @@ func TestDispatchReuseAllowsSeparateWorkAndKeepsReason(t *testing.T) {
 		}
 	}
 	t.Fatalf("separate reason was not retained: %s", got)
+}
+
+// A bare distinct_from reason must not waive the read-only scope gate (#29999). Only the owner Start carrying the
+// explicit override wording may pass a read-only investigation into a writable follow-up.
+func TestDispatchReuseDistinctFromDoesNotBypassReadonlyGate(t *testing.T) {
+	s, _, _ := briefService(t, "")
+	old, err := s.createTodo(t.Context(), "Read-only investigation", "", "conv1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.reports.mu.Lock()
+	s.reports.loaded = true
+	s.reports.stages = map[string]todoStage{old.ID: {Readonly: true}}
+	s.reports.mu.Unlock()
+
+	cur, ok := s.todoNow(old.ID)
+	if !ok {
+		t.Fatal("todo missing")
+	}
+	task := PlanTask{Title: "Implement the fix", Readonly: false,
+		DistinctFrom: []TaskDistinctFrom{{TodoID: old.ID, Reason: "read-only vs code changes"}}}
+
+	// Planning keeps the #18725 contract: a distinct declaration may draw the writable follow-up plan.
+	if err := s.checkMatchedDispatchReuseAt(t.Context(), "conv1", 0, task, cur, false, "", false, false); err != nil {
+		t.Fatalf("planning should allow a distinct_from separation: %v", err)
+	}
+
+	// Execution/Start: the declaration is covered, but the stronger readonly gate still refuses.
+	err = s.checkMatchedDispatchReuseAt(t.Context(), "conv1", 0, task, cur, false, "", false, true)
+	var overlap dispatchOverlap
+	if !errors.As(err, &overlap) || overlap.todoID != old.ID {
+		t.Fatalf("bare distinct_from bypassed the readonly gate at start: %v", err)
+	}
+
+	// The owner Start override wording is the one explicit escape.
+	task.DistinctFrom[0].Reason = ownerOverlapOverrideReason
+	ownerCtx := context.WithValue(t.Context(), ownerStartKey{}, true)
+	if err := s.checkMatchedDispatchReuseAt(ownerCtx, "conv1", 0, task, cur, false, "", false, true); err != nil {
+		t.Fatalf("owner Start override should pass: %v", err)
+	}
+
+	// A writable task that stays read-only does not hit the mismatch gate.
+	task.Readonly = true
+	if err := s.checkMatchedDispatchReuseAt(t.Context(), "conv1", 0, task, cur, false, "", false, true); err != nil {
+		t.Fatalf("same read-only scope should not refuse: %v", err)
+	}
 }
 
 func TestDispatchReuseLeavesWeakMatchesAdvisory(t *testing.T) {

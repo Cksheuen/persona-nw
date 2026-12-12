@@ -3,15 +3,13 @@ package assistant
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"sort"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/ownercard"
 )
 
 // Owner-action approvals are exact, one-shot capabilities for operations the
@@ -28,7 +26,6 @@ const (
 	ownerActionStopped       = "stopped"
 
 	ownerActionMaxItems    = 20
-	ownerActionMaxInput    = 256 << 10
 	ownerActionMaxBatch    = 1 << 20
 	ownerActionMaxActive   = 128
 	ownerActionTerminalFor = 30 * 24 * time.Hour
@@ -146,116 +143,6 @@ func (book *ownerActionBook) read(ctx context.Context) (ownerActionDocument, err
 	return doc, nil
 }
 
-// canonicalOwnerAction produces the bytes shown and approved. Object keys are
-// sorted and insignificant whitespace is removed; strings, numbers, array order
-// and every recipient/body field remain significant. Duplicate keys are
-// rejected rather than silently choosing one of two possible payloads.
-func canonicalOwnerAction(raw json.RawMessage) (json.RawMessage, error) {
-	if len(raw) == 0 || len(raw) > ownerActionMaxInput {
-		return nil, errors.New("owner-action input must contain 1 to 262144 bytes")
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	out, err := canonicalOwnerValue(dec, 0)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return nil, errors.New("owner-action input must contain exactly one JSON value")
-	}
-	return out, nil
-}
-
-type ownerActionField struct {
-	key   string
-	value json.RawMessage
-}
-
-func canonicalOwnerValue(dec *json.Decoder, depth int) (json.RawMessage, error) {
-	if depth > 100 {
-		return nil, errors.New("owner-action input is nested too deeply")
-	}
-	token, err := dec.Token()
-	if err != nil {
-		return nil, err
-	}
-	delim, compound := token.(json.Delim)
-	if !compound {
-		raw, err := json.Marshal(token)
-		return json.RawMessage(raw), err
-	}
-	switch delim {
-	case '{':
-		fields := []ownerActionField{}
-		seen := map[string]bool{}
-		for dec.More() {
-			keyToken, err := dec.Token()
-			if err != nil {
-				return nil, err
-			}
-			key, ok := keyToken.(string)
-			if !ok {
-				return nil, errors.New("owner-action object key is not a string")
-			}
-			if seen[key] {
-				return nil, fmt.Errorf("owner-action object contains duplicate key %q", key)
-			}
-			seen[key] = true
-			value, err := canonicalOwnerValue(dec, depth+1)
-			if err != nil {
-				return nil, err
-			}
-			fields = append(fields, ownerActionField{key: key, value: value})
-		}
-		if end, err := dec.Token(); err != nil || end != json.Delim('}') {
-			return nil, errors.New("owner-action object is not complete")
-		}
-		sort.Slice(fields, func(i, j int) bool { return fields[i].key < fields[j].key })
-		var out bytes.Buffer
-		out.WriteByte('{')
-		for i, field := range fields {
-			if i > 0 {
-				out.WriteByte(',')
-			}
-			key, _ := json.Marshal(field.key)
-			out.Write(key)
-			out.WriteByte(':')
-			out.Write(field.value)
-		}
-		out.WriteByte('}')
-		return out.Bytes(), nil
-	case '[':
-		values := []json.RawMessage{}
-		for dec.More() {
-			value, err := canonicalOwnerValue(dec, depth+1)
-			if err != nil {
-				return nil, err
-			}
-			values = append(values, value)
-		}
-		if end, err := dec.Token(); err != nil || end != json.Delim(']') {
-			return nil, errors.New("owner-action array is not complete")
-		}
-		var out bytes.Buffer
-		out.WriteByte('[')
-		for i, value := range values {
-			if i > 0 {
-				out.WriteByte(',')
-			}
-			out.Write(value)
-		}
-		out.WriteByte(']')
-		return out.Bytes(), nil
-	default:
-		return nil, errors.New("owner-action input has an unexpected delimiter")
-	}
-}
-
-func ownerActionDigest(canonical json.RawMessage) string {
-	sum := sha256.Sum256(canonical)
-	return hex.EncodeToString(sum[:])
-}
-
 func (book *ownerActionBook) create(ctx context.Context, machine, session string, drafts []ownerActionDraft) (ownerActionBatch, error) {
 	return book.createPersistent(ctx, machine, session, drafts, false)
 }
@@ -281,7 +168,7 @@ func (book *ownerActionBook) createPersistent(ctx context.Context, machine, sess
 		if strings.TrimSpace(draft.Tool) == "" {
 			return ownerActionBatch{}, errors.New("owner-action item needs a tool")
 		}
-		canonical, err := canonicalOwnerAction(draft.Input)
+		canonical, err := ownercard.CanonicalAction(draft.Input)
 		if err != nil {
 			return ownerActionBatch{}, err
 		}
@@ -292,7 +179,7 @@ func (book *ownerActionBook) createPersistent(ctx context.Context, machine, sess
 		if total > ownerActionMaxBatch {
 			return ownerActionBatch{}, errors.New("owner-action batch is too large")
 		}
-		fingerprint := ownerActionDigest(canonical)
+		fingerprint := ownercard.ActionDigest(canonical)
 		var revision *int64
 		if draft.Revision != nil {
 			value := *draft.Revision
@@ -595,11 +482,11 @@ func (book *ownerActionBook) cancelPending(ctx context.Context, batchID string) 
 // consume returns Allow only after the durable state change succeeds. SHA-256
 // is an index; equality of the complete canonical bytes is the authority.
 func (book *ownerActionBook) consume(ctx context.Context, machine, session, tool string, input json.RawMessage) (bool, error) {
-	canonical, err := canonicalOwnerAction(input)
+	canonical, err := ownercard.CanonicalAction(input)
 	if err != nil {
 		return false, nil // not a prepared exact operation: use the ordinary card
 	}
-	fingerprint := ownerActionDigest(canonical)
+	fingerprint := ownercard.ActionDigest(canonical)
 	for attempt := 0; attempt < ownerActionCASRetries; attempt++ {
 		doc, err := book.read(ctx)
 		if err != nil {
@@ -654,14 +541,14 @@ type ownerActionExecution struct {
 // approved built-in item cannot overtake an earlier granted or running built-in.
 // A recorded failure blocks every later grant instead of allowing silent progress.
 func (book *ownerActionBook) consumeBuiltin(ctx context.Context, machine, session, tool string, input json.RawMessage) (*ownerActionExecution, error) {
-	canonical, err := canonicalOwnerAction(input)
+	canonical, err := ownercard.CanonicalAction(input)
 	if err != nil {
 		// The built-in decoders historically accepted duplicate object keys. Do
 		// not let a non-canonical spelling select a pending/denied operation or
 		// execute once here and again through an unconsumed exact grant.
 		return nil, fmt.Errorf("built-in owner-action input is not an unambiguous JSON object: %w", err)
 	}
-	fingerprint := ownerActionDigest(canonical)
+	fingerprint := ownercard.ActionDigest(canonical)
 	for attempt := 0; attempt < ownerActionCASRetries; attempt++ {
 		doc, err := book.read(ctx)
 		if err != nil {

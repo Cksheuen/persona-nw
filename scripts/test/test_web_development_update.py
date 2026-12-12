@@ -51,7 +51,8 @@ class DevelopmentFixtures(unittest.TestCase):
         self.git("init", "-b", "main")
         self.git("config", "user.name", "Fixture")
         self.git("config", "user.email", "fixture@example.com")
-        for relative, content in {"server/build-tags.txt":"public", "web/package.json":"{}"}.items():
+        for relative, content in {"server/build-tags.txt":"public", "web/package.json":"{}",
+                                  "server/internal/upgrade/hub-preflight.json": "not a compiled declaration"}.items():
             file = self.repo / relative
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_text(content)
@@ -80,7 +81,14 @@ with open(os.environ['FIXTURE_TRACE'], 'a') as log: log.write(json.dumps([pathli
 if pathlib.Path(sys.argv[0]).name == 'npm' and args == ['run', 'build:development'] and pathlib.Path.cwd().name == 'web':
     pathlib.Path('dist').mkdir(); pathlib.Path('dist/index.html').write_text('fixture web')
 if pathlib.Path(sys.argv[0]).name == 'go' and args[0] == 'build':
-    pathlib.Path(args[args.index('-o')+1]).write_text(subprocess.check_output(['git','rev-parse','HEAD'], text=True))
+    output = pathlib.Path(args[args.index('-o')+1])
+    if output.name == 'personad-linux-amd64':
+        declaration = {"protocol": 3, "min_client_protocol": 2, "min_app_build": 9,
+                       "hub_preflight": {"format": 1, "client": {"min_client_protocol": 2, "min_app_build": 9}}}
+        output.write_text('#!/bin/sh\\n[ "$*" = "hub preflight --export" ] || exit 2\\necho ' + repr(json.dumps(declaration)) + '\\n')
+        output.chmod(0o700)
+    else:
+        output.write_text(subprocess.check_output(['git','rev-parse','HEAD'], text=True))
 if args == ['tool', 'dist', 'list']:
     print('linux/amd64', 'linux/riscv64', 'darwin/arm64', 'windows/amd64', sep=chr(10))
 '''
@@ -101,7 +109,7 @@ if args == ['tool', 'dist', 'list']:
         self.assertNotIn(str(self.root), json.dumps(events))
         self.assertEqual(built["ancestors"], [selected["commit"]])
         self.assertEqual(subprocess.check_output(["git", "-C", str(work/"source"), "rev-list", "--count", "HEAD"], text=True).strip(), "1")
-        self.assertEqual((work / "personad-linux-amd64").read_text().strip(), selected["commit"])
+        self.assertEqual((work / "persona-hub-linux-amd64").read_text().strip(), selected["commit"])
         self.assertNotEqual(selected["commit"], self.git("rev-parse", "HEAD"))
         self.assertEqual({p.name for p in Path(built["artifacts"]).glob("*.gz")}, {
             "personad-linux-amd64.gz", "personad-darwin-arm64.gz", "personad-windows-amd64.exe.gz",
@@ -111,6 +119,8 @@ if args == ['tool', 'dist', 'list']:
             "persona-hub-linux-amd64.gz"})
         artifacts = Path(built["artifacts"])
         manifest = json.loads((artifacts / "manifest.json").read_text())
+        self.assertEqual((manifest["protocol"], manifest["min_client_protocol"], manifest["min_app_build"]), (3, 2, 9))
+        self.assertEqual(manifest["hub_preflight"], {"format": 1, "client": {"min_client_protocol": 2, "min_app_build": 9}})
         self.assertEqual((manifest["commit"], manifest["version"], manifest["build"]),
                          (selected["commit"], "web-dev-fixture", 202611130001))
         for files in (manifest["files"], *manifest["nodes"].values(), *manifest["programs"].values()):
@@ -467,7 +477,7 @@ pathlib.Path({str(resumed)!r}).touch()
             "task-workspaces/stores/repo.git/objects/pack/pack-fixture.pack",
             "runtime-packages/bridge/assets", "cache/thumb", "logs/old", "run/pid", "hub.log.1",
             "finished-terminal-tails/example.txt",
-            "node-attach.sock", "shell.lock", "resident.run", "backups/old.tar", "releases/dist",
+            "node-attach.sock", "runtime.pipe", "runtime.pipe.tmp-fixture", "shell.lock", "resident.run", "backups/old.tar", "releases/dist",
             "update/development/old", "future-feature/large-file", "unknown.json", "docker/unrelated/state",
             "controlled-upgrade/attempt.json", "managers/assistant/controlled-upgrade/attempt.json",
             "assistant-m-added-feature/unrelated", "tracks-m-abcdex/unrelated",

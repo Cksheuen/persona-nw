@@ -87,7 +87,7 @@ func (s *Service) budgetSupervisionEvent(ctx context.Context, machine, to, onceI
 func supervisionEventActionable(g superviseSignal) bool {
 	switch g.Kind {
 	case sigNeedsYou, sigAsk, sigEscalated, sigDecide, sigRecheck, sigUndecidable, sigOwnerCannot, sigCardlessWait,
-		sigDecisionReply, sigOwnerPresent, sigDeliveryHold, sigParkDecided:
+		sigDecisionReply, sigOwnerPresent, sigDeliveryHold, sigParkDecided, sigOwnerWords:
 		return true
 	case sigCheck:
 		return g.Report == checkDecidedReport

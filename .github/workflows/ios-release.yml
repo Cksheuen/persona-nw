@@ -164,6 +164,12 @@ jobs:
           PROFILE_DIR="$HOME/Library/MobileDevice/Provisioning Profiles"
           mkdir -p "$PROFILE_DIR"
           find "$PROFILE_DIR" -name '*.mobileprovision' -delete
+          # Every archive with -allowProvisioningUpdates mints a new "Apple Development:
+          # Created via API" certificate on the fresh runner; without pruning they accumulate
+          # until the ASC cap blocks signing prep (#29873). Keep the two newest and revoke the
+          # older exact-name CI certs only. Runs before the archive, so the newly minted cert is
+          # never the one removed by a concurrent run's prune (the delete is limited to stale ones).
+          python3 scripts/release/asc_signing.py --prune-ci-dev-certificates
           python3 scripts/release/asc_signing.py
           python3 scripts/release/asc_signing.py --check >/dev/null
           # Fail fast (before the ~2h archive) if every export-mapped profile does not embed the

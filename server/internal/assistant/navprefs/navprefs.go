@@ -1,7 +1,6 @@
 // Package navprefs is the shape of the user's navigation record: the page the apps open on, how the sidebar's pages
 // are arranged and how Overview is (docs/protocol/protocol.md "Navigation"). It is the shape alone — the types the
-// record decodes into and what the manager checks before it stores one — and computes nothing of its own; the route
-// that reads and writes it is the assistant's navigation_route.go.
+// record decodes into and what the manager checks before it stores one. Its HTTP adapter is navprefshttp.
 //
 //persona:layer library
 package navprefs
@@ -17,13 +16,14 @@ import (
 	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
-// Record is the stored record. A PUT changes only the fields it carries.
+// Record is the navigation projection. A PUT changes only the fields it carries.
 type Record struct {
 	// Start is the page the apps open on: "" for the default (the main conversation), else a page's key as the web's
 	// sidebar names it (`home`, `inbox`, `todos`, …, or `p:<extension>/<page>` for an extension's nav_page).
 	Start *string `json:"start,omitempty"`
 	// Pages is the sidebar's arrangement, as the web keeps it (web/src/lib/sidebar-pages.ts): a page's key as for Start.
-	Pages *Pages `json:"pages,omitempty"`
+	Pages          *Pages   `json:"pages,omitempty"`
+	SidebarOmitted []string `json:"sidebar_omitted,omitzero"`
 	// Overview is Overview's extension cards and its own sections as the user arranged them, as the web keeps it
 	// (web/src/lib/overview-cards.ts). An empty list is the default chosen (the sections in their order, then every card
 	// in the hub's order, half a row: the cards last, #11147), not "never chosen".
@@ -59,32 +59,50 @@ func CheckTabs(tabs []string) error {
 // Check says what a PUT's body is not of the shape the apps write, and that it carries a field at all: the manager
 // answers 400 with it (docs/protocol/protocol.md "Navigation").
 func (r Record) Check() error {
-	switch {
-	case r.Start == nil && r.Pages == nil && r.Overview == nil && r.Tabs == nil:
-		return errors.New("start, pages, overview or tabs is required")
-	case r.Start != nil && !ValidStartPage(*r.Start):
+	if !r.HasLegacyFields() && r.SidebarOmitted == nil {
+		return errors.New("start, pages, sidebar_omitted, overview or tabs is required")
+	}
+	if r.Start != nil && !ValidStartPage(*r.Start) {
 		return errors.New("start must be empty, a page's key or p:<extension>/<page>")
-	case r.Pages != nil:
-		return r.Pages.Check()
-	case r.Overview != nil:
-		return CheckOverview(*r.Overview)
-	case r.Tabs != nil:
+	}
+	if r.Pages != nil {
+		if err := r.Pages.Check(); err != nil {
+			return err
+		}
+	}
+	if err := checkSidebarOmitted(r.SidebarOmitted); err != nil {
+		return err
+	}
+	if r.Overview != nil {
+		if err := CheckOverview(*r.Overview); err != nil {
+			return err
+		}
+	}
+	if r.Tabs != nil {
 		return CheckTabs(*r.Tabs)
 	}
 	return nil
 }
 
-// Apply takes into r the fields body carries and writes each of them into ev, the event the apps are told: only those
-// fields, so an app holding an unsent change of another keeps it. Its caller gives ev its event type, which the hub's
-// TestBroadcastTypes reads at the send. Overview keeps the sections a list of only cards does not name (KeepSections).
-func (r *Record) Apply(body Record, ev map[string]any) {
+func (r Record) HasLegacyFields() bool {
+	return r.Start != nil || r.Pages != nil || r.Overview != nil || r.Tabs != nil
+}
+
+// Apply stores the fields supplied by the writer and returns those fields for the broadcast. Overview keeps the
+// sections a list of only cards does not name (KeepSections).
+func (r *Record) Apply(body Record) Record {
 	if body.Start != nil {
 		r.Start = body.Start
-		ev["start"] = *r.Start
 	}
 	if body.Pages != nil {
+		if body.SidebarOmitted == nil && r.Pages != nil && len(r.SidebarOmitted) != 0 {
+			body.Pages = keepOmittedPlaces(*r.Pages, *body.Pages, r.SidebarOmitted)
+		}
 		r.Pages = body.Pages
-		ev["pages"] = r.Pages
+	}
+	if body.SidebarOmitted != nil {
+		body.SidebarOmitted = ProjectSidebarOmitted(body.SidebarOmitted)
+		r.SidebarOmitted = body.SidebarOmitted
 	}
 	if body.Overview != nil {
 		var stored []OverviewPlace
@@ -92,13 +110,13 @@ func (r *Record) Apply(body Record, ev map[string]any) {
 			stored = *r.Overview
 		}
 		kept := KeepSections(stored, *body.Overview)
-		r.Overview = &kept
-		ev["overview"] = kept
+		body.Overview = &kept
+		r.Overview = body.Overview
 	}
 	if body.Tabs != nil {
 		r.Tabs = body.Tabs
-		ev["tabs"] = *r.Tabs
 	}
+	return body
 }
 
 // OverviewPlace is one of Overview's cards (an extension's overview_card, docs/extensions/extensions.md "UI slots") as
