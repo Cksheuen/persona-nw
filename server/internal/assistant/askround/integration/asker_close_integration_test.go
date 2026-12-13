@@ -19,10 +19,10 @@ import (
 // overtook it, and is not told the question was dropped; one asked as irreversible takes the owner's confirmation; the
 // snapshot marks the question as the asker's own to judge. The record-level coordination's units are in askround.
 
-const askTodoArgs = `{"why_owner":"priority","questions":[{"question":"Merge the release PR now?","header":"Merge","options":[` +
+const askTodoArgs = `{"why_owner":"priority","prior_decision":"none","new_context":"the release PR is ready","questions":[{"question":"Merge the release PR now?","header":"Merge","recommend":"Merge (Recommended)","options":[` +
 	`{"label":"Merge (Recommended)","description":"CI is green"},{"label":"Wait","description":"until the review is in"}]}]}`
 
-const askDeadlineArgs = `{"why_owner":"priority","deadline":"6h","reversible":false,"questions":[{"question":"Merge the release PR now?","header":"Merge",` +
+const askDeadlineArgs = `{"why_owner":"priority","prior_decision":"none","new_context":"the release PR is ready","deadline":"6h","reversible":false,"questions":[{"question":"Merge the release PR now?","header":"Merge",` +
 	`"recommend":"Merge","options":[{"label":"Merge","description":"CI is green"},{"label":"Wait"}]}]}`
 
 // askTodoOf expires a question asked with args and returns the to-do id it became.
@@ -246,4 +246,51 @@ func TestAskTodoReopenedAfterTheAskersCloseIsTheOwnersAgain(t *testing.T) {
 	if res := e.closeTodo("c1x1x1", id); !strings.HasPrefix(res, "Completed: ") || strings.Contains(res, "dropped") {
 		t.Fatalf("second close: %q", res)
 	}
+}
+
+// A decision the owner recorded but that never went (its relay failed because the asking conversation could not be
+// reached) is relayed instead of the asker's close, not lost: the close claims, closes the to-do, and the owner's
+// answer arrives in the conversation with the result saying so. Without the fix the to-do closed as dropped and the
+// decision stayed in the ledger forever (askTodoDecided stops at a done to-do).
+func TestAskTodoWaitingDecisionGoesInsteadOfTheAskerClose(t *testing.T) {
+	e := newAskerDBEnv(t)
+	id := e.askTodoOf(askTodoArgs)
+	// The asking conversation is gone and there is no main conversation: the recorded decision cannot be relayed and
+	// waits in the ledger.
+	e.hub.dropSession("c1x1x1")
+	relayAttempts := e.hub.sessionGets("c1x1x1")
+	e.mustApp(http.MethodPost, "/api/v1/todos/"+id+"/decisions", `{"question":"Merge the release PR now?","choice":"Wait"}`)
+	waitFor(t, "the decision's relay attempted", func() bool { return e.hub.sessionGets("c1x1x1") > relayAttempts })
+	// The conversation is back; the close must relay the decision it finds waiting (retrying while a claim the failed
+	// relay left settles).
+	e.hub.restoreSession(proto.Session{SessionID: "c1x1x1", MachineID: "server", Title: "Release chat", Assistant: true, Status: proto.StatusIdle})
+	var res string
+	waitFor(t, "the close takes the question", func() bool {
+		res = e.closeTodo("c1x1x1", id)
+		return !strings.Contains(res, "Nothing changed")
+	})
+	if !strings.Contains(res, "the owner decided meanwhile") {
+		t.Fatalf("the waiting decision did not go instead of the close: %q", res)
+	}
+	waitFor(t, "the owner's answer in the conversation", func() bool { return strings.Contains(strings.Join(e.hub.told("c1x1x1"), "\n"), "Wait") })
+	if got := strings.Join(e.hub.told("c1x1x1"), "\n"); strings.Contains(got, "没有在待办里给答案") {
+		t.Fatalf("the asker was told its question was dropped: %q", got)
+	}
+	if e.todoOpen(id) {
+		t.Fatal("the to-do is still open")
+	}
+}
+
+// A decision recorded AFTER the asking conversation closed its question still reaches it: the close keeps the ledger
+// read by the decision loop from being stranded on a done to-do (#18759's reconciliation).
+func TestAskTodoDecisionAfterTheAskerCloseStillGoes(t *testing.T) {
+	e := newAskerDBEnv(t)
+	id := e.askTodoOf(askTodoArgs)
+	if res := e.closeTodo("c1x1x1", id); !strings.Contains(res, `no "dropped" message follows`) {
+		t.Fatalf("asker close: %q", res)
+	}
+	e.mustApp(http.MethodPost, "/api/v1/todos/"+id+"/decisions", `{"question":"Merge the release PR now?","choice":"Merge"}`)
+	waitFor(t, "the owner's late answer in the conversation", func() bool {
+		return strings.Contains(strings.Join(e.hub.told("c1x1x1"), "\n"), "Merge")
+	})
 }

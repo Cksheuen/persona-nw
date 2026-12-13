@@ -21,6 +21,7 @@ nonisolated struct HubUpdateStatus: Codable, Equatable, Sendable {
     var error: String?
     var auto: Bool
     var autoNotice: Bool
+    var hideUpdateNotice: Bool?
     var lastCheck: Date?
     var confirmed: Bool
     var image: Image? // a Docker hub's image
@@ -30,6 +31,8 @@ nonisolated struct HubUpdateStatus: Codable, Equatable, Sendable {
     var cancelling: Bool
     var development: Development?
     var developmentProgress: DevelopmentProgress?
+    var upgrade: Upgrade?
+    var confirmClientCompat: String?
 
     var updateSource: HubUpdateSource { source.flatMap(HubUpdateSource.init(rawValue:)) ?? .release }
     var betaUpdates: Bool { updateSource == .beta }
@@ -115,11 +118,206 @@ nonisolated struct HubUpdateStatus: Codable, Equatable, Sendable {
         }
     }
 
+    /// Two-level upgrade decision from `schema/wire/hub-upgrade.schema.json`.
+    /// Unknown values preserve their raw string so older clients never drop a status from a newer Hub.
+    nonisolated enum UpgradeRisk: Codable, Equatable, Hashable, Sendable {
+        case clientCompatWarning
+        case hardBlock
+        case unknown(String)
+
+        var rawValue: String {
+            switch self {
+            case .clientCompatWarning: "client_compat_warning"
+            case .hardBlock: "hard_block"
+            case .unknown(let raw): raw
+            }
+        }
+
+        init(rawValue: String) {
+            switch rawValue {
+            case "client_compat_warning": self = .clientCompatWarning
+            case "hard_block": self = .hardBlock
+            default: self = .unknown(rawValue)
+            }
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.singleValueContainer()
+            self.init(rawValue: try container.decode(String.self))
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.singleValueContainer()
+            try container.encode(rawValue)
+        }
+    }
+
+    nonisolated struct UpgradeCheck: Codable, Equatable, Hashable, Sendable {
+        var category: String
+        var severity: String
+        var code: String
+        var affected: [String]
+        var nextStep: String
+
+        enum CodingKeys: String, CodingKey {
+            case category, severity, code, affected, nextStep = "next_step"
+        }
+
+        init(category: String, severity: String, code: String, affected: [String] = [], nextStep: String) {
+            self.category = category
+            self.severity = severity
+            self.code = code
+            self.affected = affected
+            self.nextStep = nextStep
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            category = try c.decodeIfPresent(String.self, forKey: .category) ?? ""
+            severity = try c.decodeIfPresent(String.self, forKey: .severity) ?? ""
+            code = try c.decodeIfPresent(String.self, forKey: .code) ?? ""
+            affected = try c.decodeIfPresent([String].self, forKey: .affected) ?? []
+            nextStep = try c.decodeIfPresent(String.self, forKey: .nextStep) ?? ""
+        }
+    }
+
+    nonisolated struct UpgradeAttempt: Codable, Equatable, Hashable, Sendable {
+        var id: String?
+        var phase: String
+        var percent: Int?
+        var nextStep: String?
+
+        enum CodingKeys: String, CodingKey {
+            case id, phase, percent, nextStep = "next_step"
+        }
+
+        init(id: String? = nil, phase: String, percent: Int? = nil, nextStep: String? = nil) {
+            self.id = id
+            self.phase = phase
+            self.percent = percent
+            self.nextStep = nextStep
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decodeIfPresent(String.self, forKey: .id)
+            phase = try c.decodeIfPresent(String.self, forKey: .phase) ?? ""
+            percent = try c.decodeIfPresent(Int.self, forKey: .percent)
+            nextStep = try c.decodeIfPresent(String.self, forKey: .nextStep)
+        }
+    }
+
+    /// One incompatible app, from a live connection or its last observation (full-access HTTP only).
+    nonisolated struct AffectedClient: Codable, Equatable, Hashable, Sendable {
+        var name: String?
+        var platform: String?
+        var version: String?
+        var build: String?
+        var online: Bool
+        var lastSeen: Date?
+        var previouslyIncompatible: Bool
+        var collapsed: Bool
+
+        enum CodingKeys: String, CodingKey {
+            case name, platform, version, build, online, lastSeen = "last_seen"
+            case previouslyIncompatible = "previously_incompatible", collapsed
+        }
+
+        init(name: String? = nil, platform: String? = nil, version: String? = nil, build: String? = nil,
+             online: Bool = false, lastSeen: Date? = nil, previouslyIncompatible: Bool = false, collapsed: Bool = false) {
+            self.name = name
+            self.platform = platform
+            self.version = version
+            self.build = build
+            self.online = online
+            self.lastSeen = lastSeen
+            self.previouslyIncompatible = previouslyIncompatible
+            self.collapsed = collapsed
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            name = try c.decodeIfPresent(String.self, forKey: .name)
+            platform = try c.decodeIfPresent(String.self, forKey: .platform)
+            version = try c.decodeIfPresent(String.self, forKey: .version)
+            build = try c.decodeIfPresent(String.self, forKey: .build)
+            online = try c.decodeIfPresent(Bool.self, forKey: .online) ?? false
+            if let raw = try c.decodeIfPresent(String.self, forKey: .lastSeen) {
+                lastSeen = JSON.parseDate(raw)
+            } else {
+                lastSeen = nil
+            }
+            previouslyIncompatible = try c.decodeIfPresent(Bool.self, forKey: .previouslyIncompatible) ?? false
+            collapsed = try c.decodeIfPresent(Bool.self, forKey: .collapsed) ?? false
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(name, forKey: .name)
+            try c.encodeIfPresent(platform, forKey: .platform)
+            try c.encodeIfPresent(version, forKey: .version)
+            try c.encodeIfPresent(build, forKey: .build)
+            try c.encode(online, forKey: .online)
+            if let lastSeen {
+                try c.encode(lastSeen.ISO8601Format(), forKey: .lastSeen)
+            }
+            try c.encode(previouslyIncompatible, forKey: .previouslyIncompatible)
+            try c.encode(collapsed, forKey: .collapsed)
+        }
+    }
+
+    nonisolated struct Upgrade: Codable, Equatable, Hashable, Sendable {
+        var epoch: String
+        var revision: Int
+        var candidateID: String?
+        var risk: UpgradeRisk?
+        var newlyIncompatibleCount: Int
+        var previouslyIncompatibleCount: Int
+        var affectedClients: [AffectedClient]
+        var checks: [UpgradeCheck]
+        var attempt: UpgradeAttempt?
+
+        enum CodingKeys: String, CodingKey {
+            case epoch, revision, candidateID = "candidate_id", risk
+            case newlyIncompatibleCount = "newly_incompatible_count"
+            case previouslyIncompatibleCount = "previously_incompatible_count"
+            case affectedClients = "affected_clients", checks, attempt
+        }
+
+        init(epoch: String = "", revision: Int = 0, candidateID: String? = nil, risk: UpgradeRisk? = nil,
+             newlyIncompatibleCount: Int = 0, previouslyIncompatibleCount: Int = 0,
+             affectedClients: [AffectedClient] = [], checks: [UpgradeCheck] = [], attempt: UpgradeAttempt? = nil) {
+            self.epoch = epoch
+            self.revision = revision
+            self.candidateID = candidateID
+            self.risk = risk
+            self.newlyIncompatibleCount = newlyIncompatibleCount
+            self.previouslyIncompatibleCount = previouslyIncompatibleCount
+            self.affectedClients = affectedClients
+            self.checks = checks
+            self.attempt = attempt
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            epoch = try c.decodeIfPresent(String.self, forKey: .epoch) ?? ""
+            revision = try c.decodeIfPresent(Int.self, forKey: .revision) ?? 0
+            candidateID = try c.decodeIfPresent(String.self, forKey: .candidateID)
+            risk = try c.decodeIfPresent(UpgradeRisk.self, forKey: .risk)
+            newlyIncompatibleCount = try c.decodeIfPresent(Int.self, forKey: .newlyIncompatibleCount) ?? 0
+            previouslyIncompatibleCount = try c.decodeIfPresent(Int.self, forKey: .previouslyIncompatibleCount) ?? 0
+            affectedClients = try c.decodeIfPresent([AffectedClient].self, forKey: .affectedClients) ?? []
+            checks = try c.decodeIfPresent([UpgradeCheck].self, forKey: .checks) ?? []
+            attempt = try c.decodeIfPresent(UpgradeAttempt.self, forKey: .attempt)
+        }
+    }
+
     enum CodingKeys: String, CodingKey {
         case version, build, channel, canUpdate = "can_update", whyNot = "why_not", latest, state, progress, busy, error, auto
-        case autoNotice = "auto_notice", lastCheck = "last_check", confirmed, image, source
+        case autoNotice = "auto_notice", hideUpdateNotice = "hide_update_notice", lastCheck = "last_check", confirmed, image, source
         case supportsPreview = "supports_preview", canCancel = "can_cancel", cancelling
         case development, developmentProgress = "development_progress"
+        case upgrade, confirmClientCompat = "confirm_client_compat"
     }
 
     init(from decoder: Decoder) throws {
@@ -136,6 +334,7 @@ nonisolated struct HubUpdateStatus: Codable, Equatable, Sendable {
         error = try c.decodeIfPresent(String.self, forKey: .error)
         auto = try c.decodeIfPresent(Bool.self, forKey: .auto) ?? false
         autoNotice = try c.decodeIfPresent(Bool.self, forKey: .autoNotice) ?? false
+        hideUpdateNotice = try c.decodeIfPresent(Bool.self, forKey: .hideUpdateNotice)
         lastCheck = try c.decodeIfPresent(Date.self, forKey: .lastCheck)
         confirmed = try c.decodeIfPresent(Bool.self, forKey: .confirmed) ?? true
         image = try c.decodeIfPresent(Image.self, forKey: .image)
@@ -145,6 +344,8 @@ nonisolated struct HubUpdateStatus: Codable, Equatable, Sendable {
         cancelling = try c.decodeIfPresent(Bool.self, forKey: .cancelling) ?? false
         development = try c.decodeIfPresent(Development.self, forKey: .development)
         developmentProgress = try c.decodeIfPresent(DevelopmentProgress.self, forKey: .developmentProgress)
+        upgrade = try c.decodeIfPresent(Upgrade.self, forKey: .upgrade)
+        confirmClientCompat = try c.decodeIfPresent(String.self, forKey: .confirmClientCompat)
     }
 
     /// Between swapping the binary and the new version confirming: the socket going away is expected.
@@ -153,8 +354,56 @@ nonisolated struct HubUpdateStatus: Codable, Equatable, Sendable {
     var working: Bool {
         ["resolving", "building", "applying_backup", "backing_up", "downloading", "waiting_idle", "installing", "restarting", "confirming"].contains(state)
     }
+    /// Hard blocks forbid installation completely (no skip or confirmation override).
+    var isHardBlocked: Bool {
+        upgrade?.risk == .hardBlock || upgrade?.attempt?.phase == "recovery_blocked"
+    }
+    /// Client compatibility warning pauses automatic installation and requires explicit manual confirmation.
+    var hasClientCompatWarning: Bool {
+        !isHardBlocked && upgrade?.risk == .clientCompatWarning
+    }
     /// A newer release the user could install now.
-    var installable: Bool { canUpdate && latest?.newer == true }
+    var installable: Bool { canUpdate && !isHardBlocked && latest?.newer == true }
+
+    /// Applies a redacted `hub_update` broadcast while keeping matching authorized HTTP details
+    /// (`affected_clients`, `confirm_client_compat`, release notes) and ignoring older revisions in the same epoch.
+    func mergingRedactedEvent(_ event: HubUpdateStatus) -> HubUpdateStatus {
+        if let prev = upgrade, let next = event.upgrade,
+           !prev.epoch.isEmpty, prev.epoch == next.epoch, next.revision > 0, next.revision < prev.revision {
+            return self
+        }
+        guard build == event.build, version == event.version, channel == event.channel else {
+            return event
+        }
+        var merged = event
+        if merged.hideUpdateNotice == nil {
+            merged.hideUpdateNotice = hideUpdateNotice
+        }
+        let sameSource = (source ?? "release") == (event.source ?? "release")
+        let sameCandidate = sameSource
+            && latest?.version == event.latest?.version
+            && latest?.build == event.latest?.build
+            && latest?.commit == event.latest?.commit
+            && latest?.backupID == event.latest?.backupID
+            && upgrade?.candidateID == event.upgrade?.candidateID
+        if sameCandidate, let prevNotes = latest?.notes, merged.latest?.notes == nil {
+            merged.latest?.notes = prevNotes
+        }
+        if sameCandidate, let prevUpgrade = upgrade, var nextUpgrade = merged.upgrade,
+           prevUpgrade.epoch == nextUpgrade.epoch,
+           prevUpgrade.risk == nextUpgrade.risk,
+           prevUpgrade.newlyIncompatibleCount == nextUpgrade.newlyIncompatibleCount,
+           prevUpgrade.previouslyIncompatibleCount == nextUpgrade.previouslyIncompatibleCount {
+            if nextUpgrade.affectedClients.isEmpty && !prevUpgrade.affectedClients.isEmpty {
+                nextUpgrade.affectedClients = prevUpgrade.affectedClients
+                merged.upgrade = nextUpgrade
+            }
+            if merged.confirmClientCompat == nil, nextUpgrade.risk == .clientCompatWarning {
+                merged.confirmClientCompat = confirmClientCompat
+            }
+        }
+        return merged
+    }
 
     var shouldAutoCheckAfterSourceSwitch: Bool {
         canUpdate && latest == nil && state != "checking" && !working && !(isWebDevSource && supportsPreview == false)
@@ -236,21 +485,62 @@ nonisolated struct SkillsResponse: Codable, Sendable {
 // What the hub said it is in its hello (its build and protocol): `HubHello` (Hubs.swift), with who the hub is.
 
 /// Whether this app and the hub go together (docs/operations/hub-update.md「Compatibility」).
-nonisolated enum HubCompat: Equatable, Sendable {
+nonisolated enum HubCompat: Equatable, Hashable, Sendable {
     case ok
     case hubTooOld // its protocol is older than this app needs (a hub from before protocols says none)
-    case appTooOld // the hub needs a newer app build than this one
+    case appTooOld // the hub needs a newer client protocol or app build than this one
 
     /// The protocol level this client implements.
-    static let clientProtocol = 1
-    /// The oldest hub protocol this app works with.
-    static let minHubProtocol = 1
+    static let clientProtocol = RequestClientMetadata.clientProtocol
+    /// The oldest hub protocol this app works with (kept at 1 for N-1 Hub compatibility).
+    static let minHubProtocol = RequestClientMetadata.minHubProtocol
 
-    static func of(_ hello: HubHello?, appBuild: Int) -> HubCompat {
+    init?(errorCode: String?) {
+        switch errorCode {
+        case "app_too_old": self = .appTooOld
+        case "hub_too_old": self = .hubTooOld
+        default: return nil
+        }
+    }
+
+    var defaultFailureMessage: String {
+        switch self {
+        case .ok: ""
+        case .appTooOld: String(localized: "This app is too old for the Persona server. Update the app to reconnect.")
+        case .hubTooOld: String(localized: "The Persona server is too old for this app. Update the Persona server to reconnect.")
+        }
+    }
+
+    static func of(_ hello: HubHello?, appBuild: Int,
+                   clientProtocol: Int = Self.clientProtocol,
+                   minHubProtocol: Int = Self.minHubProtocol,
+                   requireAppBuild: Bool = false) -> HubCompat {
         guard let hello else { return .ok } // not connected yet: nothing to say
-        if let min = hello.minAppBuild, min > 0, appBuild > 0, appBuild < min { return .appTooOld }
+        if let minProtocol = hello.minClientProtocol, minProtocol > 0, clientProtocol < minProtocol {
+            return .appTooOld
+        }
+        if let min = hello.minAppBuild, min > 0, (requireAppBuild || appBuild > 0), appBuild < min {
+            return .appTooOld
+        }
         if (hello.protocolVersion ?? 0) < minHubProtocol { return .hubTooOld }
         return .ok
+    }
+
+    /// Classifies a 6-field WS admission rejection hello (no `hub_id`, no `features`, incompatible protocol/build).
+    /// Unlike an authenticated `hello` where `appBuild == 0` stays tolerant for local/unversioned builds, a 6-field
+    /// rejection hello with a positive `min_app_build` directly classifies `appBuild == 0` as `.appTooOld`.
+    /// A pre-protocol hello omitting `protocol` (with no violated client floor) is not a 6-field admission rejection.
+    static func diagnosticRejection(for hello: HubHello, appBuild: Int,
+                                    clientProtocol: Int = Self.clientProtocol,
+                                    minHubProtocol: Int = Self.minHubProtocol) -> HubCompat? {
+        guard hello.hubID == nil, hello.features.isEmpty else { return nil }
+        let compat = of(hello, appBuild: appBuild, clientProtocol: clientProtocol, minHubProtocol: minHubProtocol,
+                        requireAppBuild: true)
+        switch compat {
+        case .ok: return nil
+        case .appTooOld: return .appTooOld
+        case .hubTooOld: return hello.protocolVersion != nil ? .hubTooOld : nil
+        }
     }
 }
 
@@ -290,11 +580,12 @@ nonisolated enum HubNotice: Equatable, Sendable {
         guard let s = status else { return out }
         if s.working { out.append(.updating(s.stateTitle)) }
         if s.state == "rolled_back", let e = s.error, let b = s.latest?.build { out.append(.rolledBack(e, build: b)) }
+        if s.hideUpdateNotice == true { return out }
         if s.autoNotice { out.append(.autoOn) }
         if let l = s.latest, l.newer {
             if s.channel == "docker" {
                 out.append(.newImage(version: l.version))
-            } else if s.installable, !s.auto || l.held != nil, !l.bad { // held: it will not install by itself either
+            } else if s.installable, !s.auto || l.held != nil || s.hasClientCompatWarning, !l.bad { // held or client compat warning: auto-update paused
                 out.append(.available(version: l.version, build: l.build))
             }
         }
@@ -302,7 +593,23 @@ nonisolated enum HubNotice: Equatable, Sendable {
     }
 }
 
+/// Outcome of `POST /api/v1/hub/update`: either the update started (200) or the Hub returned HTTP 409
+/// with an authoritative status (client compatibility confirmation required or hard block).
+nonisolated enum HubUpdateStartResult: Equatable, Sendable {
+    case started(HubUpdateStatus)
+    case conflict(HubUpdateStatus)
+}
+
 extension APIClient {
+    private struct StartHubUpdateBody: Encodable {
+        var now: Bool?
+        var target: String?
+        var confirmClientCompat: String?
+        enum CodingKeys: String, CodingKey {
+            case now, target, confirmClientCompat = "confirm_client_compat"
+        }
+    }
+
     func hubUpdate() async throws -> HubUpdateStatus { try await get("/api/v1/hub/update") }
 
     func checkHubUpdate(preview: Bool = false) async throws -> HubUpdateStatus {
@@ -310,10 +617,28 @@ extension APIClient {
         return try JSON.decoder.decode(HubUpdateStatus.self, from: data)
     }
 
-    /// Starts the update; `now` skips waiting for idle (the second confirmation's Update Now).
-    func startHubUpdate(now: Bool, target: String? = nil) async throws -> HubUpdateStatus {
-        if !now, let target { return try await post("/api/v1/hub/update", body: ["target": target]) }
-        return try await post("/api/v1/hub/update", body: ["now": now])
+    /// Starts the update; `now` skips waiting for idle (the second confirmation's Update Now),
+    /// and `confirmClientCompat` carries the one-time token returned by a 409 client compatibility conflict.
+    func startHubUpdate(now: Bool, target: String? = nil, confirmClientCompat: String? = nil) async throws -> HubUpdateStatus {
+        let body: StartHubUpdateBody = (!now && target != nil)
+            ? StartHubUpdateBody(now: nil, target: target, confirmClientCompat: confirmClientCompat)
+            : StartHubUpdateBody(now: now, target: nil, confirmClientCompat: confirmClientCompat)
+        return try await post("/api/v1/hub/update", body: body)
+    }
+
+    /// Starts the update and decodes a 409 preflight/recovery `HubUpdateStatus` conflict without losing its
+    /// affected-device list or `confirm_client_compat` token.
+    func beginHubUpdate(now: Bool, target: String? = nil, confirmClientCompat: String? = nil) async throws -> HubUpdateStartResult {
+        do {
+            return .started(try await startHubUpdate(now: now, target: target, confirmClientCompat: confirmClientCompat))
+        } catch let error as APIError where error.status == 409 {
+            if error.hubCompat != nil { throw error }
+            if let raw = error.rawBody, let status = try? JSON.decoder.decode(HubUpdateStatus.self, from: raw),
+               status.upgrade != nil || status.confirmClientCompat != nil {
+                return .conflict(status)
+            }
+            throw error
+        }
     }
 
     func cancelHubUpdate() async throws -> HubUpdateStatus {
@@ -321,14 +646,17 @@ extension APIClient {
         return try JSON.decoder.decode(HubUpdateStatus.self, from: data)
     }
 
-    func setHubUpdate(auto: Bool? = nil, noticeSeen: Bool? = nil, source: HubUpdateSource? = nil) async throws -> HubUpdateStatus {
+    func setHubUpdate(auto: Bool? = nil, noticeSeen: Bool? = nil, hideUpdateNotice: Bool? = nil, source: HubUpdateSource? = nil) async throws -> HubUpdateStatus {
         struct Body: Encodable {
             var auto: Bool?
             var autoNoticeSeen: Bool?
+            var hideUpdateNotice: Bool?
             var source: HubUpdateSource?
-            enum CodingKeys: String, CodingKey { case auto, autoNoticeSeen = "auto_notice_seen", source }
+            enum CodingKeys: String, CodingKey {
+                case auto, autoNoticeSeen = "auto_notice_seen", hideUpdateNotice = "hide_update_notice", source
+            }
         }
-        let data = try await request("PUT", "/api/v1/hub/update/settings", body: Body(auto: auto, autoNoticeSeen: noticeSeen, source: source))
+        let data = try await request("PUT", "/api/v1/hub/update/settings", body: Body(auto: auto, autoNoticeSeen: noticeSeen, hideUpdateNotice: hideUpdateNotice, source: source))
         return try JSON.decoder.decode(HubUpdateStatus.self, from: data)
     }
 

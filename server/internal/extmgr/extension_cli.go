@@ -36,9 +36,11 @@ import (
 const extensionUsage = `usage: personad extension <command> (also: personad ext, personad plugin)
   list                              the extensions and their state
   show <id>                         one extension: permissions, settings, secrets set or not
-  install <source> [--yes]          install (source: a directory, dir:/p, file:/p.tar.gz | .zip,
+  install <source> [--yes] [--discard-retained]
+                                    install (source: a directory, dir:/p, file:/p.tar.gz | .zip,
                                     https://…/p.tar.gz#sha256=<hex>, remote:rpc=/p.sock,http=/q.sock);
                                     shows what it may do and asks first unless --yes
+                                    --discard-retained permanently deletes saved data and backups on a fresh install
   upgrade <id> <source> [--yes]     a newer version of an installed extension
   rollback <id>                     back to the version before the last upgrade
   attach <id> remote:rpc=/p.sock,http=/q.sock
@@ -54,7 +56,8 @@ const extensionUsage = `usage: personad extension <command> (also: personad ext,
   config <id> key=value …           set settings (a value is JSON when it parses, text otherwise)
   secret <id> <name>                set a secret, read from stdin (never an argument)
   secret <id> <name> --delete
-  uninstall <id> [--keep-data] [--cascade] [--members]
+  uninstall <id> [--keep-data | --purge] [--cascade] [--members]
+                                    --purge also deletes data kept after a previous uninstall
                                     --members: a pack's members go with it
   market list                       the extension markets this hub reads
   market add <spec> [--token] [--key=ed25519:…]
@@ -184,6 +187,12 @@ func ExtensionCommand(ctx context.Context, args []string, stdin io.Reader, stdou
 		var d ExtensionDetail
 		body := map[string]any{"preview_id": pv.ID, "permissions_digest": pv.Digest, "bundle": bundleRefs(&pv)}
 		path := "/api/v1/extensions/-/install"
+		if flag("--discard-retained") {
+			if upgrade != "" {
+				return extension.ErrIdentity
+			}
+			body["discard_retained"] = true
+		}
 		if upgrade != "" {
 			path = "/api/v1/extensions/" + url.PathEscape(upgrade) + "/-/upgrade"
 		}
@@ -472,16 +481,16 @@ func ExtensionCommand(ctx context.Context, args []string, stdin io.Reader, stdou
 		fmt.Fprintln(stdout, idStatus(l, d))
 		return nil
 	case "uninstall":
-		q := url.Values{}
-		for f, k := range map[string]string{"--keep-data": "keep_data", "--cascade": "cascade", "--members": "members"} {
+		q := url.Values{"keep_data": {"1"}}
+		if flag("--purge") {
+			q.Set("keep_data", "0")
+		}
+		for f, k := range map[string]string{"--cascade": "cascade", "--members": "members"} {
 			if flag(f) {
 				q.Set(k, "1")
 			}
 		}
-		path := "/api/v1/extensions/" + url.PathEscape(positional[0]) + "/-/"
-		if len(q) > 0 {
-			path += "?" + q.Encode()
-		}
+		path := "/api/v1/extensions/" + url.PathEscape(positional[0]) + "/-/?" + q.Encode()
 		var out struct {
 			Warnings []string `json:"warnings"`
 		}
@@ -550,7 +559,7 @@ var extensionCommandArgs = map[string]extensionArgs{
 	"rollback":        extensionWrite(1, 1),
 	"attach":          extensionWrite(2, 2),
 	"detach":          extensionWrite(1, 1),
-	"install":         extensionWrite(1, 1, "--yes"),
+	"install":         extensionWrite(1, 1, "--yes", "--discard-retained"),
 	"upgrade":         extensionWrite(2, 2, "--yes"),
 	"enable":          extensionWrite(1, 1, "--cascade"),
 	"disable":         extensionWrite(1, 1, "--cascade"),
@@ -559,7 +568,7 @@ var extensionCommandArgs = map[string]extensionArgs{
 	"auth":            {min: 1, max: 2, valueOptions: extensionTargetOptions, writesWhen: extensionAuthWrites},
 	"config":          extensionWrite(2, -1),
 	"secret":          extensionWrite(2, 2, "--delete"),
-	"uninstall":       extensionWrite(1, 1, "--keep-data", "--cascade", "--members"),
+	"uninstall":       extensionWrite(1, 1, "--keep-data", "--purge", "--cascade", "--members"),
 	"search":          {max: -1},
 	"auto-upgrade":    extensionWrite(1, 2),
 	"dev":             extensionWrite(0, 1),
@@ -644,6 +653,9 @@ func checkExtensionArgs(args []string) (extensionInvocation, error) {
 		if spec.exclusive && a != inv.options[0] {
 			return inv, mistake("%q and %q do not go together", inv.options[0], a)
 		}
+	}
+	if name == "uninstall" && slices.Contains(inv.options, "--purge") && slices.Contains(inv.options, "--keep-data") {
+		return inv, mistake("--keep-data and --purge do not go together")
 	}
 	inv.writes = spec.writes
 	if spec.writesWhen != nil {

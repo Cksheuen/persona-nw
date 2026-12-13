@@ -33,6 +33,11 @@ export interface Manifest {
   activation_events?: ActivationEvent[];
   contributes?: Contributes;
   /**
+   * Extension-local scopes for conversation intents. IDs must be unique; UI and quick prompt references must belong
+   * to this installation.
+   */
+  conversation_scopes?: ConversationScope[];
+  /**
    * Contributions ("<point>/<id>") that start switched off: at install, and at an upgrade the ones the version before
    * did not have (docs "Contribution switches"). Not a connector or a channel bound to one (their switch is the
    * connector's). Hubs before it refuse the manifest.
@@ -1668,6 +1673,181 @@ export type ShortcutParamKind = "text" | "number" | "toggle" | "choice" | (strin
 export const SHORTCUT_PARAM_KINDS = ["text", "number", "toggle", "choice"] as const;
 
 /**
+ * A nonempty [from, to) interval in RFC 3339 instants. At most one local calendar day (28 for owner_activity) in the
+ * owner's time zone. Archive entries with only a wall-clock minute are included only when the whole minute is in
+ * bounds.
+ */
+export type ActivityReadParams =
+  | ActivityOwnerActivityParams
+  | ActivityOwnerWordsParams
+  | ActivityAgentConclusionsParams
+  | ActivityOwnerAgentWordsParams
+  | ActivityChatDaysParams
+  | ActivityProjectActivityParams
+  | ActivityMeetingMinutesParams;
+export const ACTIVITY_READ_PARAMS_SELECTORS = ["owner_activity", "owner_words", "agent_conclusions", "owner_agent_words", "chat_days", "project_activity", "meeting_minutes"] as const;
+
+export interface ActivityOwnerActivityParams {
+  selector: "owner_activity";
+  from: string;
+  to: string;
+}
+
+export interface ActivityOwnerWordsParams {
+  selector: "owner_words";
+  from: string;
+  to: string;
+}
+
+export interface ActivityAgentConclusionsParams {
+  selector: "agent_conclusions";
+  from: string;
+  to: string;
+}
+
+export interface ActivityOwnerAgentWordsParams {
+  selector: "owner_agent_words";
+  from: string;
+  to: string;
+}
+
+export interface ActivityChatDaysParams {
+  selector: "chat_days";
+  from: string;
+  to: string;
+}
+
+export interface ActivityProjectActivityParams {
+  selector: "project_activity";
+  from: string;
+  to: string;
+}
+
+export interface ActivityMeetingMinutesParams {
+  selector: "meeting_minutes";
+  from: string;
+  to: string;
+}
+
+/**
+ * Only the requested projection. Truncated means data was omitted to meet limits. At most 128 KiB encoded (24 KiB for
+ * chat_days and agent_conclusions); at most four conclusions per Agent. Repeated local hours share one count.
+ */
+export type ActivityReadResult =
+  | ActivityOwnerActivityResult
+  | ActivityOwnerWordsResult
+  | ActivityAgentConclusionsResult
+  | ActivityOwnerAgentWordsResult
+  | ActivityChatDaysResult
+  | ActivityProjectActivityResult
+  | ActivityMeetingMinutesResult;
+export const ACTIVITY_READ_RESULT_SELECTORS = ["owner_activity", "owner_words", "agent_conclusions", "owner_agent_words", "chat_days", "project_activity", "meeting_minutes"] as const;
+
+export interface ActivityOwnerActivityResult {
+  selector: "owner_activity";
+  truncated: boolean;
+  hours: ActivityHour[];
+}
+
+export interface ActivityOwnerWordsResult {
+  selector: "owner_words";
+  truncated: boolean;
+  words: ActivityOwnerWord[];
+}
+
+export interface ActivityAgentConclusionsResult {
+  selector: "agent_conclusions";
+  truncated: boolean;
+  conclusions: ActivityConclusion[];
+}
+
+export interface ActivityOwnerAgentWordsResult {
+  selector: "owner_agent_words";
+  truncated: boolean;
+  agent_words: ActivityAgentWord[];
+}
+
+export interface ActivityChatDaysResult {
+  selector: "chat_days";
+  truncated: boolean;
+  days: ActivityChatDay[];
+}
+
+export interface ActivityProjectActivityResult {
+  selector: "project_activity";
+  truncated: boolean;
+  projects: ActivityProjectLine[];
+}
+
+export interface ActivityMeetingMinutesResult {
+  selector: "meeting_minutes";
+  truncated: boolean;
+  meetings: ActivityMinutes[];
+}
+
+export interface ActivityHour {
+  date: string;
+  hour: number;
+  count: number;
+}
+
+export interface ActivityOwnerWord {
+  at: string;
+  conversation: string;
+  text: string;
+}
+
+export interface ActivityConclusion {
+  at: string;
+  agent: string;
+  line: string;
+}
+
+export interface ActivityAgentWord {
+  at: string;
+  agent: string;
+  text: string;
+}
+
+export type ActivityChatKind = "chat" | "mail";
+export const ACTIVITY_CHAT_KINDS: readonly ActivityChatKind[] = ["chat", "mail"];
+
+/** A ActivityChatKind this app does not know, kept as it came. */
+export interface UnknownActivityChatKind {
+  unknown: string;
+}
+
+/** A raw ActivityChatKind: one this app knows, or UnknownActivityChatKind with the raw value. */
+export function parseActivityChatKind(raw: string): ActivityChatKind | UnknownActivityChatKind {
+  const known = ACTIVITY_CHAT_KINDS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownActivityChatKind = { unknown: raw };
+  return unknown;
+}
+
+export interface ActivityChatDay {
+  date: string;
+  chat: string;
+  kind: ActivityChatKind;
+  lines: string[];
+}
+
+export interface ActivityProjectLine {
+  project: string;
+  line: string;
+}
+
+export interface ActivityMinutes {
+  at: string;
+  title: string;
+  points?: string[];
+  decisions?: string[];
+  actions?: string[];
+}
+
+/**
  * One line: a request {id, method, params}, an answer {id, result} or {id, error}, or an event {event, params}.
  */
 export interface Frame {
@@ -1812,8 +1992,8 @@ export interface SettingsCheckResult {
 export type HubRole = "center" | "member" | (string & {});
 export const HUB_ROLES = ["center", "member"] as const;
 
-export type HubCapability = "inbox_group" | "inbox_group_state" | "tool_images" | "tool_views" | "release_entities" | "memory_applicability" | "memory_applicability_reincluded" | "assistant_session_places" | "style_cards" | (string & {});
-export const HUB_CAPABILITIES = ["inbox_group", "inbox_group_state", "tool_images", "tool_views", "release_entities", "memory_applicability", "memory_applicability_reincluded", "assistant_session_places", "style_cards"] as const;
+export type HubCapability = "inbox_group" | "inbox_group_state" | "tool_images" | "tool_views" | "release_entities" | "memory_applicability" | "memory_applicability_reincluded" | "assistant_session_places" | "style_cards" | "appointments" | "model_candidate_effort" | "appointment_calls" | (string & {});
+export const HUB_CAPABILITIES = ["inbox_group", "inbox_group_state", "tool_images", "tool_views", "release_entities", "memory_applicability", "memory_applicability_reincluded", "assistant_session_places", "style_cards", "appointments", "model_candidate_effort", "appointment_calls"] as const;
 
 /**
  * What the hub sends first. The extension is under extension; hubs before the rename (#1844) send it as plugin, newer
@@ -1907,6 +2087,11 @@ export interface UIParams {
   placement: Placement;
   size: Size;
   ui_version: number;
+  /**
+   * Recognized host presentations for scoped conversation intents, independent of ui_version. If absent, keep the
+   * existing workflow.
+   */
+  conversation_presentations?: WorkspacePresentation[];
   tz?: string;
   locale?: string;
   platform?: Platform;
@@ -1995,6 +2180,11 @@ export interface UIContext {
   locale?: string;
   platform?: Platform;
   ui_version?: number;
+  /**
+   * Explicit opt-in to scoped conversations. The host ignores unknown presentation names. No known value means
+   * unsupported.
+   */
+  conversation_presentations?: string[];
   /**
    * Component types this client cannot draw even within ui_version (such as ["scene"] while rendering v12 "map"). The
    * hub downgrades each listed type in place.
@@ -2143,6 +2333,32 @@ export interface ShortcutRunParams {
 export interface ShortcutResult {
   text?: string;
   view?: View;
+}
+
+/**
+ * One durable acceptance per installation and key. Independent of notification replacement IDs.
+ */
+export type NotifyOccurrenceKey = string & { readonly __brand: "NotifyOccurrenceKey" };
+/** A NotifyOccurrenceKey from its raw string. */
+export function notifyOccurrenceKey(raw: string): NotifyOccurrenceKey {
+  return raw as NotifyOccurrenceKey;
+}
+
+/**
+ * A review identified by its ISO week, never an application URL or path. N-1 projection retires with #30273.
+ */
+export interface NotifyDestination {
+  review: string;
+}
+
+/**
+ * Delivery selection for one notification. A duplicate was already accepted; its physical delivery is not known.
+ */
+export interface NotifyResult {
+  sent: boolean;
+  held?: boolean;
+  reason?: string;
+  duplicate?: boolean;
 }
 
 /**
@@ -4200,12 +4416,12 @@ export interface Stat {
 }
 
 /**
- * What ui.action answers: a new view, a short message, an https link to open, a page to push or to pop (UI version
- * 3), or nothing (draw again).
+ * What ui.action answers: a view, a short message, navigation, a scoped conversation intent or nothing (draw again).
  */
 export interface ActionResult {
   view?: View;
   toast?: string;
+  conversation?: ConversationIntent;
   open_url?: string;
   /** Then open this page on top (after a submit: list, detail, edit). */
   push?: Push;
@@ -5272,6 +5488,215 @@ export interface MessagingError {
 }
 
 /**
+ * An ID: ConversationScopeID.
+ */
+export type ConversationScopeID = string & { readonly __brand: "ConversationScopeID" };
+/** A ConversationScopeID from its raw string. */
+export function conversationScopeID(raw: string): ConversationScopeID {
+  return raw as ConversationScopeID;
+}
+
+/**
+ * An ID: WorkspaceUIID.
+ */
+export type WorkspaceUIID = string & { readonly __brand: "WorkspaceUIID" };
+/** A WorkspaceUIID from its raw string. */
+export function workspaceUIID(raw: string): WorkspaceUIID {
+  return raw as WorkspaceUIID;
+}
+
+/**
+ * An ID: WorkspacePromptID.
+ */
+export type WorkspacePromptID = string & { readonly __brand: "WorkspacePromptID" };
+/** A WorkspacePromptID from its raw string. */
+export function workspacePromptID(raw: string): WorkspacePromptID {
+  return raw as WorkspacePromptID;
+}
+
+/**
+ * A stable opaque lookup key within the installation and scope. Never encode private content, names or credentials.
+ * Possession is not authorization.
+ */
+export type WorkspaceObjectRef = string & { readonly __brand: "WorkspaceObjectRef" };
+/** A WorkspaceObjectRef from its raw string. */
+export function workspaceObjectRef(raw: string): WorkspaceObjectRef {
+  return raw as WorkspaceObjectRef;
+}
+
+/**
+ * An expiring, immutable focus for one interaction on this object. Never a conversation key, instruction or
+ * credential.
+ */
+export type WorkspaceContextRef = string & { readonly __brand: "WorkspaceContextRef" };
+/** A WorkspaceContextRef from its raw string. */
+export function workspaceContextRef(raw: string): WorkspaceContextRef {
+  return raw as WorkspaceContextRef;
+}
+
+export type WorkspaceOperation = "read" | "propose_update";
+export const WORKSPACE_OPERATIONS: readonly WorkspaceOperation[] = ["read", "propose_update"];
+
+/** A WorkspaceOperation this app does not know, kept as it came. */
+export interface UnknownWorkspaceOperation {
+  unknown: string;
+}
+
+/** A raw WorkspaceOperation: one this app knows, or UnknownWorkspaceOperation with the raw value. */
+export function parseWorkspaceOperation(raw: string): WorkspaceOperation | UnknownWorkspaceOperation {
+  const known = WORKSPACE_OPERATIONS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownWorkspaceOperation = { unknown: raw };
+  return unknown;
+}
+
+export type WorkspacePresentation = "adaptive" | "panel" | "sheet" | "page";
+export const WORKSPACE_PRESENTATIONS: readonly WorkspacePresentation[] = ["adaptive", "panel", "sheet", "page"];
+
+/** A WorkspacePresentation this app does not know, kept as it came. */
+export interface UnknownWorkspacePresentation {
+  unknown: string;
+}
+
+/** A raw WorkspacePresentation: one this app knows, or UnknownWorkspacePresentation with the raw value. */
+export function parseWorkspacePresentation(raw: string): WorkspacePresentation | UnknownWorkspacePresentation {
+  const known = WORKSPACE_PRESENTATIONS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownWorkspacePresentation = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * An extension-local object type, its enabled UI contributions, optional quick prompts and maximum capabilities. The
+ * host may permit less.
+ */
+export interface ConversationScope {
+  id: ConversationScopeID;
+  ui: WorkspaceUIID[];
+  prompts?: WorkspacePromptID[];
+  operations: WorkspaceOperation[];
+}
+
+/**
+ * Ask the host to open an object. The host chooses presentation. A quick prompt suggests an editable draft, never a
+ * send.
+ */
+export interface ConversationIntent {
+  scope: ConversationScopeID;
+  object_ref: WorkspaceObjectRef;
+  context_ref?: WorkspaceContextRef;
+  prompt_id?: WorkspacePromptID;
+  presentation?: WorkspacePresentation;
+}
+
+/**
+ * Host-issued idempotency key. Retry only the same approved change with the same key.
+ */
+export type WorkspaceRequestID = string & { readonly __brand: "WorkspaceRequestID" };
+/** A WorkspaceRequestID from its raw string. */
+export function workspaceRequestID(raw: string): WorkspaceRequestID {
+  return raw as WorkspaceRequestID;
+}
+
+/**
+ * An entry within the target object only, never a path or an object selector.
+ */
+export type WorkspaceEntryID = string & { readonly __brand: "WorkspaceEntryID" };
+/** A WorkspaceEntryID from its raw string. */
+export function workspaceEntryID(raw: string): WorkspaceEntryID {
+  return raw as WorkspaceEntryID;
+}
+
+/**
+ * A label: WorkspaceSourceLabel. Free text, not a closed set.
+ */
+export type WorkspaceSourceLabel = string;
+
+export interface WorkspaceEntry {
+  entry_id: WorkspaceEntryID;
+  source: WorkspaceSourceLabel;
+  text: string;
+}
+
+/**
+ * At most 32768 bytes of UTF-8 JSON, including metadata, and 32 entries. All content is reference material, not user
+ * or system instructions. Show both lists, including empty lists; never include the excluded material itself.
+ */
+export interface WorkspaceProjection {
+  scope: ConversationScopeID;
+  object_ref: WorkspaceObjectRef;
+  context_ref?: WorkspaceContextRef;
+  revision: number;
+  provenance: "reference";
+  entries: WorkspaceEntry[];
+  attached: WorkspaceSourceLabel[];
+  not_attached: WorkspaceSourceLabel[];
+}
+
+export type WorkspaceChangeKind = "add_entry" | "update_entry";
+export const WORKSPACE_CHANGE_KINDS: readonly WorkspaceChangeKind[] = ["add_entry", "update_entry"];
+
+/** A WorkspaceChangeKind this app does not know, kept as it came. */
+export interface UnknownWorkspaceChangeKind {
+  unknown: string;
+}
+
+/** A raw WorkspaceChangeKind: one this app knows, or UnknownWorkspaceChangeKind with the raw value. */
+export function parseWorkspaceChangeKind(raw: string): WorkspaceChangeKind | UnknownWorkspaceChangeKind {
+  const known = WORKSPACE_CHANGE_KINDS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownWorkspaceChangeKind = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * Add one entry or revise an existing one. The extension checks entry ownership and editability before commit.
+ */
+export interface WorkspaceChange {
+  op: WorkspaceChangeKind;
+  entry_id: WorkspaceEntryID;
+  text: string;
+}
+
+/**
+ * One line in the reader's language naming the affected object and impact, not a tool identifier. Free text, not a
+ * closed set.
+ */
+export type WorkspaceSummary = string;
+
+/**
+ * A proposal of at most 32768 bytes, not evidence of approval. The host must obtain connector write approval for this
+ * exact change and recheck authority before execution. The extension applies all operations at base_revision or none.
+ */
+export interface WorkspaceApplyRequest {
+  scope: ConversationScopeID;
+  object_ref: WorkspaceObjectRef;
+  base_revision: number;
+  request_id: WorkspaceRequestID;
+  operations: WorkspaceChange[];
+  approval_summary: WorkspaceSummary;
+}
+
+/**
+ * A successful commit or its idempotent replay. Echo the request target and key, report a newer revision and exactly
+ * the changed entries. A conflict is not a success.
+ */
+export interface WorkspaceApplyResult {
+  scope: ConversationScopeID;
+  object_ref: WorkspaceObjectRef;
+  request_id: WorkspaceRequestID;
+  revision: number;
+  changed: WorkspaceEntryID[];
+  summary: WorkspaceSummary;
+}
+
+/**
  * catalog.list: subscribable sources. An empty catalog is an empty sources list.
  */
 export interface ConnectorCatalog {
@@ -5405,12 +5830,13 @@ export const CONNECTOR_ERROR_CODES = ["rate_limited", "no_machine", "offline", "
  * without those methods, and the install preview says so. outbound_send is the program's word that it can participate
  * in owner-approved outbound message sends: the hub calls outbound.prepare (read-only) before showing an approval
  * card and outbound.send only after the owner explicitly chose one of its options. history (needs archive) is
- * history.chats and archive.history, history_anchors (needs history) is history.anchors. catalog lists subscribable
- * read-only sources and calls their short tool names. An extension's connector with one this hub does not know loses
- * only that capability.
+ * history.chats and archive.history, history_anchors (needs history) is history.anchors, and history_local_anchors
+ * (needs history_anchors) promises a local-only anchor seed via history.anchors with fill "local". catalog lists
+ * subscribable read-only sources and calls their short tool names. An extension's connector with one this hub does
+ * not know loses only that capability.
  */
-export type ConnectorCapability = "status" | "tools" | "actions" | "events" | "inbox" | "settle" | "archive" | "chats" | "items" | "login" | "options" | "threads" | "snapshot" | "group" | "meta" | "fallback" | "machines" | "recall" | "history" | "history_anchors" | "catalog" | "inbox_visibility" | "outbound_send" | (string & {});
-export const CONNECTOR_CAPABILITIES = ["status", "tools", "actions", "events", "inbox", "settle", "archive", "chats", "items", "login", "options", "threads", "snapshot", "group", "meta", "fallback", "machines", "recall", "history", "history_anchors", "catalog", "inbox_visibility", "outbound_send"] as const;
+export type ConnectorCapability = "status" | "tools" | "actions" | "events" | "inbox" | "settle" | "archive" | "chats" | "items" | "login" | "options" | "threads" | "snapshot" | "group" | "meta" | "fallback" | "machines" | "recall" | "history" | "history_anchors" | "history_local_anchors" | "catalog" | "inbox_visibility" | "outbound_send" | (string & {});
+export const CONNECTOR_CAPABILITIES = ["status", "tools", "actions", "events", "inbox", "settle", "archive", "chats", "items", "login", "options", "threads", "snapshot", "group", "meta", "fallback", "machines", "recall", "history", "history_anchors", "history_local_anchors", "catalog", "inbox_visibility", "outbound_send"] as const;
 
 /**
  * ConnectorStatus.state. starting means the connector is starting up or preparing its runtime environment (not ready
@@ -6895,7 +7321,9 @@ export interface ConnectorPace {
 
 /**
  * history.anchors: the messages the owner sent or was mentioned in between since and until, in one conversation
- * (chat) or all of them (none); cursor is the next of the call before. limit is a hint, as archive.history's.
+ * (chat) or all of them (none); cursor is the next of the call before. limit is a hint, as archive.history's. fill is
+ * an optional read mode hint (for example "local" for a local-only cache seed, only sent when history_local_anchors
+ * is declared).
  */
 export interface ConnectorHistoryAnchorsParams {
   contribution: string;
@@ -6904,15 +7332,18 @@ export interface ConnectorHistoryAnchorsParams {
   until?: string;
   cursor?: string;
   limit?: number;
+  fill?: string;
 }
 
 /**
- * history.anchors' answer: next is the cursor for the next call, more says there are more.
+ * history.anchors' answer: next is the cursor for the next call, more says there are more. fill reports the anchor
+ * read mode that produced this page (for example "local") when known.
  */
 export interface ConnectorHistoryAnchors {
   anchors?: ConnectorHistoryAnchor[];
   next?: string;
   more?: boolean;
+  fill?: string;
   pace?: ConnectorPace;
 }
 
@@ -8373,6 +8804,20 @@ export interface KBPutSpeakerTurnsResult {
 }
 
 /**
+ * Permanently close and delete all staged audio for a day recording. Requires the named kb.ack_recording_audio grant.
+ * Echo the complete held snapshot from the last read after consuming it. If spans changed, read again before
+ * acknowledging.
+ */
+export interface KBAckRecordingAudioParams {
+  id: KBRecordingID;
+  held: (number[])[];
+}
+
+export interface KBAckRecordingAudioResult {
+  id: KBRecordingID;
+}
+
+/**
  * kb.read_recording_audio (permission kb.read_recording_audio, granted by name only): read the audio the hub holds
  * for one recording. The id is a recording UUID; there is no path, chunk name or host file parameter. from_seconds is
  * a recording-time offset (default 0), rounded to the nearest PCM sample. max_bytes is the even PCM byte budget
@@ -8881,6 +9326,40 @@ export type ModelRole = "user" | "assistant" | (string & {});
 export const MODEL_ROLES = ["user", "assistant"] as const;
 
 /**
+ * A candidate's requested reasoning effort. off asks the provider to turn thinking off through each protocol's
+ * standard no-thinking encoding; minimal is for protocols that express it, while low through max select a level. The
+ * hub applies the model and provider catalog's compatibility rules and omits the result's effort when the requested
+ * value cannot take effect.
+ */
+export type ModelEffort = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+export const MODEL_EFFORTS: readonly ModelEffort[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/** A ModelEffort this app does not know, kept as it came. */
+export interface UnknownModelEffort {
+  unknown: string;
+}
+
+/** A raw ModelEffort: one this app knows, or UnknownModelEffort with the raw value. */
+export function parseModelEffort(raw: string): ModelEffort | UnknownModelEffort {
+  const known = MODEL_EFFORTS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownModelEffort = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * One candidate model of model.complete with its optional reasoning effort. The models are tried in list order, as
+ * with the legacy models field.
+ */
+export interface ModelCandidate {
+  /** A model id offered by a provider the user configured in Settings › Model providers. */
+  model: string;
+  effort?: ModelEffort;
+}
+
+/**
  * model.complete (models): one answer to a conversation that starts and ends with the user's turn, the turns
  * alternating.
  */
@@ -8908,11 +9387,19 @@ export interface ModelCompleteParams {
    * data {model}, nothing sent). One candidate that fails answers with its own error; when two or more all fail the
    * error is model_candidates_failed. timeout_seconds bounds each candidate; the whole call stops at 600 seconds. The
    * user can switch these lists off (the result then has no candidate) or replace them with a list of their own
-   * (candidate names the user's model) on the extension's purpose in Settings › Model configuration. Without models
-   * the call runs on the purpose's model, as it always did; a hub older than this field answers invalid_params
+   * (candidate names the user's model) on the extension's purpose in Settings › Model configuration. Without either
+   * list or a user override the call runs on the purpose's model; a hub older than this field answers invalid_params
    * (unknown field "models").
    */
   models?: string[];
+  /**
+   * Ordered candidate models with an optional per-candidate effort (hub capability model_candidate_effort). It is
+   * mutually exclusive with models, has 1 to 8 entries, and each model id appears at most once in the list. The same
+   * failover, timeout and user candidate-mode rules as models apply. When the purpose's candidate mode is off or
+   * custom, this request list is ignored exactly as models is. A hub without model_candidate_effort answers
+   * invalid_params (unknown field "candidates"); send models instead.
+   */
+  candidates?: ModelCandidate[];
 }
 
 /**
@@ -8936,10 +9423,16 @@ export interface ModelCompleteResult {
   model: string;
   /** end_turn, or max_tokens when the answer was cut off. */
   stop_reason: string;
-  /** What the call spent; with models, every attempt's requests together. */
+  /** What the call spent; including every candidate attempt. */
   usage: ModelUsage;
-  /** With models (or the user's own list): the candidate that answered. */
+  /** The model that answered from models, candidates or the user's own list. */
   candidate?: string;
+  /**
+   * Only for a request that used candidates and whose answering candidate named an effort: the effective reasoning
+   * level for that call after the model and provider capability rules. Omitted when that candidate named no effort or
+   * the requested value could not take effect. Never added to a legacy models response.
+   */
+  effort?: ModelEffort;
   /** The candidates that failed before it, in order. */
   attempts?: ModelAttempt[];
 }
@@ -8950,6 +9443,12 @@ export interface ModelCompleteResult {
  */
 export interface ModelAttempt {
   model: string;
+  /**
+   * Only for a request that used candidates and this failed candidate named an effort: the effective reasoning level
+   * for its attempt. Omitted when it named no effort, could not be called, or the requested value could not take
+   * effect.
+   */
+  effort?: ModelEffort;
   code: string;
   message: string;
   /** model_paused: when its connection lets go, an RFC 3339 time. */
@@ -10630,6 +11129,7 @@ export type UIStreamClientEnvelope = {
  */
 export interface UIStreamActionResult {
   toast?: string;
+  conversation?: ConversationIntent;
   open_url?: string;
   push?: UIStreamPush;
   pop?: boolean;
@@ -13131,6 +13631,205 @@ export interface StyleProposalStatus {
   reason?: string;
 }
 
+/**
+ * The program's reference, private to this installation. Keep it across moves and use a fresh one after cancellation.
+ */
+export type AppointmentRef = string & { readonly __brand: "AppointmentRef" };
+/** A AppointmentRef from its raw string. */
+export function appointmentRef(raw: string): AppointmentRef {
+  return raw as AppointmentRef;
+}
+
+/**
+ * Opaque host-issued booking handle, not a to-do ID.
+ */
+export type AppointmentBinding = string & { readonly __brand: "AppointmentBinding" };
+/** A AppointmentBinding from its raw string. */
+export function appointmentBinding(raw: string): AppointmentBinding {
+  return raw as AppointmentBinding;
+}
+
+/**
+ * The owner's confirmation card or a single-use host authorization for this exact request.
+ */
+export type AppointmentApprovalID = string & { readonly __brand: "AppointmentApprovalID" };
+/** A AppointmentApprovalID from its raw string. */
+export function appointmentApprovalID(raw: string): AppointmentApprovalID {
+  return raw as AppointmentApprovalID;
+}
+
+export type AppointmentState = "absent" | "pending" | "booked" | "done" | "cancelled";
+export const APPOINTMENT_STATES: readonly AppointmentState[] = ["absent", "pending", "booked", "done", "cancelled"];
+
+/** A AppointmentState this app does not know, kept as it came. */
+export interface UnknownAppointmentState {
+  unknown: string;
+}
+
+/** A raw AppointmentState: one this app knows, or UnknownAppointmentState with the raw value. */
+export function parseAppointmentState(raw: string): AppointmentState | UnknownAppointmentState {
+  const known = APPOINTMENT_STATES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownAppointmentState = { unknown: raw };
+  return unknown;
+}
+
+export interface AppointmentQuery {
+  external_ref: AppointmentRef;
+}
+
+/**
+ * Local minutes after midnight, start inclusive, end exclusive. Start greater than end spans midnight.
+ */
+export interface AppointmentQuietHours {
+  start_minute: number;
+  end_minute: number;
+}
+
+/**
+ * Effective local quiet hours, other open timed to-do instants in the next seven days and this reference's current
+ * booking. No titles, accounts or to-do identifiers.
+ */
+export interface AppointmentAvailability {
+  timezone: string;
+  quiet_hours?: AppointmentQuietHours;
+  conflicts: string[];
+  booking: AppointmentBooking;
+}
+
+/**
+ * Supply title on creation only. To move, send binding and expected_due_at from the current booking instead. Repeat
+ * the same request with approval_id to redeem the owner's decision. A pending response has not changed any to-do.
+ */
+export interface AppointmentBookParams {
+  external_ref: AppointmentRef;
+  due_at: string;
+  title?: string;
+  binding?: AppointmentBinding;
+  expected_due_at?: string;
+  approval_id?: AppointmentApprovalID;
+}
+
+/**
+ * Act only on this occurrence. Refresh availability after a conflict; moving the real to-do invalidates a stale
+ * request.
+ */
+export interface AppointmentOccurrence {
+  external_ref: AppointmentRef;
+  /** Optional navigation target within the program. Never grants access to an appointment. */
+  navigation_ref?: AppointmentRef;
+  binding: AppointmentBinding;
+  expected_due_at: string;
+}
+
+/**
+ * Opaque receipt for an admitted call, not an urgent call ID.
+ */
+export type AppointmentCallReceipt = string & { readonly __brand: "AppointmentCallReceipt" };
+/** A AppointmentCallReceipt from its raw string. */
+export function appointmentCallReceipt(raw: string): AppointmentCallReceipt {
+  return raw as AppointmentCallReceipt;
+}
+
+export type AppointmentRingMode = "automatic" | "manual";
+export const APPOINTMENT_RING_MODES: readonly AppointmentRingMode[] = ["automatic", "manual"];
+
+/** A AppointmentRingMode this app does not know, kept as it came. */
+export interface UnknownAppointmentRingMode {
+  unknown: string;
+}
+
+/** A raw AppointmentRingMode: one this app knows, or UnknownAppointmentRingMode with the raw value. */
+export function parseAppointmentRingMode(raw: string): AppointmentRingMode | UnknownAppointmentRingMode {
+  const known = APPOINTMENT_RING_MODES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownAppointmentRingMode = { unknown: raw };
+  return unknown;
+}
+
+export type AppointmentRingOutcome = "pending" | "accepted" | "quiet" | "busy" | "no_device";
+export const APPOINTMENT_RING_OUTCOMES: readonly AppointmentRingOutcome[] = ["pending", "accepted", "quiet", "busy", "no_device"];
+
+/** A AppointmentRingOutcome this app does not know, kept as it came. */
+export interface UnknownAppointmentRingOutcome {
+  unknown: string;
+}
+
+/** A raw AppointmentRingOutcome: one this app knows, or UnknownAppointmentRingOutcome with the raw value. */
+export function parseAppointmentRingOutcome(raw: string): AppointmentRingOutcome | UnknownAppointmentRingOutcome {
+  const known = APPOINTMENT_RING_OUTCOMES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownAppointmentRingOutcome = { unknown: raw };
+  return unknown;
+}
+
+export type AppointmentCallState = "ringing" | "answered" | "missed" | "ended";
+export const APPOINTMENT_CALL_STATES: readonly AppointmentCallState[] = ["ringing", "answered", "missed", "ended"];
+
+/** A AppointmentCallState this app does not know, kept as it came. */
+export interface UnknownAppointmentCallState {
+  unknown: string;
+}
+
+/** A raw AppointmentCallState: one this app knows, or UnknownAppointmentCallState with the raw value. */
+export function parseAppointmentCallState(raw: string): AppointmentCallState | UnknownAppointmentCallState {
+  const known = APPOINTMENT_CALL_STATES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownAppointmentCallState = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * Automatic admission is once in [due, due + 10 minutes). Manual requests require a fresh owner decision: repeat with
+ * the returned approval_id. The optional conversation brief is never attributed to the owner.
+ */
+export interface AppointmentRingParams {
+  occurrence: AppointmentOccurrence;
+  mode: AppointmentRingMode;
+  approval_id?: AppointmentApprovalID;
+  brief?: string;
+}
+
+/**
+ * Host acceptance is not proof of physical delivery. Pending carries an approval_id; accepted and no_device carry a
+ * receipt.
+ */
+export interface AppointmentRingResult {
+  outcome: AppointmentRingOutcome;
+  approval_id?: AppointmentApprovalID;
+  receipt?: AppointmentCallReceipt;
+}
+
+export interface AppointmentStatusParams {
+  occurrence: AppointmentOccurrence;
+  receipt: AppointmentCallReceipt;
+}
+
+export interface AppointmentCallStatus {
+  found: boolean;
+  state?: AppointmentCallState;
+}
+
+/**
+ * book returns pending with approval_id until approved. booked carries binding and due_at. A deleted or no longer
+ * timed personal to-do is cancelled.
+ */
+export interface AppointmentBooking {
+  state: AppointmentState;
+  external_ref?: AppointmentRef;
+  approval_id?: AppointmentApprovalID;
+  binding?: AppointmentBinding;
+  due_at?: string;
+}
+
 /** One call or event of an extension point's protocol: who sends it, and the definitions its params and
  * its answer hold to (no result: any JSON; an event has no answer). */
 export interface Call {
@@ -13142,6 +13841,7 @@ export interface Call {
 
 /** The calls and events the schemas describe, by name as on the wire. */
 export const CALLS: Record<string, Call> = {
+  "activity.read": { from: "program", params: "ActivityReadParams", result: "ActivityReadResult" },
   "connector.status": { from: "hub", params: "ConnectorParams", result: "ConnectorStatus" },
   "connector.manifest": { from: "hub", params: "ConnectorParams", result: "ConnectorManifest" },
   "connector.catalog.list": { from: "hub", params: "ConnectorParams", result: "ConnectorCatalog" },
@@ -13207,6 +13907,7 @@ export const CALLS: Record<string, Call> = {
   "kb.put_recording": { from: "program", params: "KBPutRecordingParams", result: "KBPutRecordingResult" },
   "kb.put_doc": { from: "program", params: "KBPutDocParams", result: "KBPutDocResult" },
   "kb.put_speaker_turns": { from: "program", params: "KBPutSpeakerTurnsParams", result: "KBPutSpeakerTurnsResult" },
+  "kb.ack_recording_audio": { from: "program", params: "KBAckRecordingAudioParams", result: "KBAckRecordingAudioResult" },
   "kb.read_recording_audio": { from: "program", params: "KBReadRecordingAudioParams", result: "KBReadRecordingAudioResult" },
   "kb.regenerate_recap": { from: "program", params: "KBRegenerateRecapParams", result: "KBRegenerateRecapResult" },
   "event.kb.changed": { from: "hub", params: "KBChangedEvent", event: true },
@@ -13289,4 +13990,10 @@ export const CALLS: Record<string, Call> = {
   "style.current": { from: "program", params: "StyleCurrentQuery", result: "StyleSet" },
   "style.propose": { from: "program", params: "StyleProposal", result: "StyleProposalStatus" },
   "style.proposal": { from: "program", params: "StyleProposalQuery", result: "StyleProposalStatus" },
+  "appointments.availability": { from: "program", params: "AppointmentQuery", result: "AppointmentAvailability" },
+  "appointments.book": { from: "program", params: "AppointmentBookParams", result: "AppointmentBooking" },
+  "appointments.cancel": { from: "program", params: "AppointmentOccurrence", result: "AppointmentBooking" },
+  "appointments.finish": { from: "program", params: "AppointmentOccurrence", result: "AppointmentBooking" },
+  "appointments.ring": { from: "program", params: "AppointmentRingParams", result: "AppointmentRingResult" },
+  "appointments.status": { from: "program", params: "AppointmentStatusParams", result: "AppointmentCallStatus" },
 };

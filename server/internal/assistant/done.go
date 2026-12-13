@@ -162,6 +162,7 @@ func (s *Service) taskReplies(ctx context.Context, t Todo) (out []taskDoneReply,
 				text = strings.Join(append([]string{text, report}, evidence...), "\n")
 			} else {
 				sideTurnBlocked = true
+				s.logf("task %s: last turn of %s/%s is a %s turn (from %q) without a done report for this task", t.ID, m.ID, a.SessionID, source, from)
 			}
 		}
 		if text == "" && listed {
@@ -261,7 +262,9 @@ func (s *Service) judgeTaskDone(ctx context.Context, t Todo) (taskDoneCheck, err
 	if current, ok := s.todoNow(t.ID); ok {
 		t = current
 	}
-	if t.Phase == assistantwire.TaskPhaseWaiting {
+	brief, hasBrief := s.committedBriefOfTodo(t.ID)
+	requiresDeployment := s.deliveryGateForMode(ctx, brief.CompletionModeNow) == deliveryGateLive
+	if t.Phase == assistantwire.TaskPhaseWaiting && (requiresDeployment || !t.observedDeploymentWait()) {
 		c := taskDoneCheck{Verdict: verdictWaiting}
 		if wait := t.WaitState; wait != nil {
 			c.Reason = clip(oneLine(wait.Reason), 40)
@@ -283,13 +286,13 @@ func (s *Service) judgeTaskDone(ctx context.Context, t Todo) (taskDoneCheck, err
 			c.unlinked = unlinked
 		}
 		if sideTurnBlocked {
-			s.logf("task %s: side-conversation reply without current task completion evidence: left open", t.ID)
+			c.Reason = i18n.T(s.lang(ctx), c.reasonKey) // why, not the verdict's own name ("not done: not done")
+			s.logf("task %s: side-turn reply without current task completion evidence: left open", t.ID)
 		}
 		return c, nil
 	}
-	brief, hasBrief := s.briefOfTodo(t.ID)
 	in := taskDoneInput{Owner: s.owner(ctx), Language: answerLanguage(s.hello(ctx).Locale),
-		Delivery: s.deliveryGateForMode(ctx, brief.CompletionModeNow) == deliveryGateLive, Title: t.Title, Notes: t.Notes, Replies: replies}
+		Delivery: requiresDeployment, Title: t.Title, Notes: t.Notes, Replies: replies}
 	if t.hasStructuredDelivery(brief) {
 		d := t.Delivery
 		if d == nil {

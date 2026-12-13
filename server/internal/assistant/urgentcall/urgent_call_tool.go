@@ -25,8 +25,9 @@ const (
 	urgentWhyOwner = "owner_asked" // the owner asked for a call about this matter
 	WhyRule        = "rule"        // it matches a "what counts as urgent" rule
 	WhyTest        = "test"        // Settings › Urgent calls › Test call
-	// WhyReview is a review meeting's call (urgent_calls.why; modules_weekly_review_call.go).
-	WhyReview = "review"
+	// WhyReview is a review meeting's call (urgent_calls.why).
+	WhyReview      = "review"
+	WhyAppointment = "appointment"
 )
 
 // Why a call did not ring (the gates; docs/assistant/urgent-call.md "Hard gates"). The matter went out as a P0 push.
@@ -210,8 +211,7 @@ func (s *Component) urgentGate(ctx context.Context, st CallStore, machine, self 
 	return rule, "", nil
 }
 
-// countedMatters is how many of calls count toward the day's cap: every matter that rang once, a test call, a review
-// meeting's call and one that could not ring aside. A matter's retry is the same row, so it is never counted again.
+// countedMatters counts urgent matters that rang. A retry is the same row, so it is never counted again.
 func countedMatters(calls []db.UrgentCall) int {
 	n := 0
 	for _, c := range calls {
@@ -222,10 +222,12 @@ func countedMatters(calls []db.UrgentCall) int {
 	return n
 }
 
-// urgentCounted: c counts as an urgent matter (the day's limit, the spacing between calls): a test call, a review
-// meeting's call and one that could not ring do not.
+func usesUrgentPolicy(why string) bool {
+	return why != WhyTest && why != WhyReview && why != WhyAppointment
+}
+
 func urgentCounted(c db.UrgentCall) bool {
-	return c.Why != WhyTest && c.Why != WhyReview && c.State != CallFailed
+	return usesUrgentPolicy(c.Why) && c.State != CallFailed
 }
 
 // ownerSaid: quote appears word for word in a message the owner wrote in this conversation within the last week (not
@@ -316,11 +318,40 @@ func skipReasonText(reason string) string {
 // RingNew keeps c and rings it: the row first (so the phone can read it as soon as it rings), then call.ring. A ring
 // no phone took leaves the row failed, so it is not counted; the caller pushes the matter instead.
 func (s *Component) RingNew(ctx context.Context, st CallStore, c *db.UrgentCall, now time.Time) (assistantwire.CallRingResult, error) {
-	timeout := now.Add(urgentRingTimeout)
-	c.RangAt, c.NextAt, c.Step = &now, &timeout, StepRingTimeout
+	prepareRing(c, now)
 	if err := st.InsertUrgentCall(ctx, *c); err != nil {
 		return assistantwire.CallRingResult{}, err
 	}
+	return s.RingAccepted(ctx, st, c), nil
+}
+
+func prepareRing(c *db.UrgentCall, now time.Time) {
+	timeout := now.Add(urgentRingTimeout)
+	c.RangAt, c.NextAt, c.Step = &now, &timeout, StepRingTimeout
+}
+
+func newMeetingCall(why, matter, title, topic string, now time.Time) db.UrgentCall {
+	call := db.UrgentCall{ID: "call_" + randomHex(8), Matter: matter,
+		Title: textfmt.Cut(strings.Join(strings.Fields(title), " "), TitleMax), Body: topic, Why: why,
+		State: CallRinging, Attempt: 1, CreatedAt: now}
+	prepareRing(&call, now)
+	return call
+}
+
+func NewReviewCall(review assistantwire.WeeklyReviewID, title, topic string, now time.Time) db.UrgentCall {
+	return newMeetingCall(WhyReview, ReviewMatterPrefix+string(review), title, topic, now)
+}
+
+func NewAppointmentCall(review assistantwire.WeeklyReviewID, title string, now time.Time) db.UrgentCall {
+	return newMeetingCall(WhyReview, appointmentMatterPrefix+ReviewMatterPrefix+string(review), title, title, now)
+}
+
+func NewExtensionAppointmentCall(row db.TodoAppointment, now time.Time) db.UrgentCall {
+	matter := appointmentMatterPrefix + string(row.Owner.Extension) + ":" + string(row.Binding)
+	return newMeetingCall(WhyAppointment, matter, row.Title, row.Title, now)
+}
+
+func (s *Component) RingAccepted(ctx context.Context, st CallStore, c *db.UrgentCall) assistantwire.CallRingResult {
 	res := s.ring(ctx, *c)
 	s.host.NorthStarNoted()
 	if res.Devices == 0 {
@@ -329,11 +360,11 @@ func (s *Component) RingNew(ctx context.Context, st CallStore, c *db.UrgentCall,
 			c.Version++
 		}
 		s.host.WorkEvent(c.MachineID, c.Conversation, SkippedEvent, map[string]any{"reason": skipNoPhone, "call": c.ID, "test": c.Why == WhyTest})
-		return res, nil
+		return res
 	}
 	s.host.WorkEvent(c.MachineID, c.Conversation, CallEvent, map[string]any{"call": c.ID, "why": c.Why, "rule": c.RuleID, "test": c.Why == WhyTest})
 	s.wakeUrgent()
-	return res, nil
+	return res
 }
 
 // ring has the hub ring the owner's phones once for c, and the computers unless the owner turned that off. A ring that

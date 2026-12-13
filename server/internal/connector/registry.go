@@ -38,6 +38,8 @@ type Registry struct {
 	uses  map[string]*userRuleUse
 	// ruleUsed is notified when a bounded user rule consumes a turn.
 	ruleUsed func(ctx context.Context, id string, used int)
+	// autoAllowed is notified when an auto-allow rule lets a write through without a card (SetAutoAllowed).
+	autoAllowed func(ctx context.Context, ruleID, connector, action string)
 	// autoConfirm are the hub-side guarded conditional auto-confirm policies (manager.json connector_auto_confirm).
 	autoConfirm []AutoConfirmPolicy
 	off         map[string]bool // switched off by the user (SetEnabled)
@@ -94,6 +96,20 @@ func (r *Registry) SetUserRuleUsed(f func(ctx context.Context, id string, used i
 	r.mu.Lock()
 	r.ruleUsed = f
 	r.mu.Unlock()
+}
+
+// SetAutoAllowed registers f, told of every write an auto-allow rule (autoallow.go) lets through without a card, with
+// the rule's id, before the write runs: the manager records it in the audit (approval_rule_id).
+func (r *Registry) SetAutoAllowed(f func(ctx context.Context, ruleID, connector, action string)) {
+	r.mu.Lock()
+	r.autoAllowed = f
+	r.mu.Unlock()
+}
+
+func (r *Registry) autoAllowedHook() func(ctx context.Context, ruleID, connector, action string) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.autoAllowed
 }
 
 func (r *Registry) userRuleUsed() func(ctx context.Context, id string, used int) {
@@ -496,7 +512,7 @@ func (r *Registry) ToolsFor(ctx context.Context, agents bool) []proto.Tool {
 		}
 		m := c.Manifest()
 		for _, t := range owned(c, allTools(c)) {
-			if m.ForAgents(t.Name) == agents && m.Listed(t.Name) {
+			if WorkspaceOperation(t.Name) == "" && m.ForAgents(t.Name) == agents && m.Listed(t.Name) {
 				localized := prompts.LocalizeTool(prompts.MCPTool{Name: t.Name, Description: t.Description, InputSchema: t.InputSchema}, string(i18n.From(ctx)))
 				t.Description, t.InputSchema = localized.Description, localized.InputSchema
 				out = append(out, t)
@@ -597,7 +613,7 @@ func (p *PreparedAction) Apply(ctx context.Context, cardID string) (proto.ToolRe
 		return proto.TextResult(p.action+" was already applied", true), ErrAlreadyApplied
 	}
 	c := p.r.Owner(p.action)
-	if c == nil || c.ID() != p.connectorID || !p.r.Enabled(c.ID()) {
+	if c == nil || c.ID() != p.connectorID || !p.r.Enabled(c.ID()) || !permittedWriter(ctx, c, p.action) {
 		p.Discard()
 		res := proto.ErrorResult(proto.ToolErrorUnavailable, fmt.Sprintf("%s is not available", p.action), 0)
 		return res, fmt.Errorf("%w: connector %s is unavailable or disabled", ErrPrecheckFailed, p.connectorID)
@@ -621,7 +637,7 @@ func (p *PreparedAction) Apply(ctx context.Context, cardID string) (proto.ToolRe
 		res := proto.TextResult("unknown tool "+p.action, true)
 		return res, fmt.Errorf("%w: unknown tool %s", ErrPrecheckFailed, p.action)
 	}
-	if d, rule, _ := decide(p.r.gateRules(), c.Manifest(), c.ID(), p.action, p.input, false); d == Deny {
+	if d, rule, _ := decide(p.r.gateRules(), c.Manifest(), c.ID(), p.action, p.input, false, gateCall{}); d == Deny {
 		p.Discard()
 		text := "The hub's rules (connector_gate) do not allow " + p.action + "."
 		if rule == nil {
@@ -658,7 +674,7 @@ func (r *Registry) ApplyApproved(ctx context.Context, connectorID, action string
 		args = json.RawMessage(`{}`)
 	}
 	c := r.Owner(action)
-	if c == nil || c.ID() != connectorID || !r.Enabled(c.ID()) {
+	if c == nil || c.ID() != connectorID || !r.Enabled(c.ID()) || !permittedWriter(ctx, c, action) {
 		res := proto.ErrorResult(proto.ToolErrorUnavailable, fmt.Sprintf("%s is not available", action), 0)
 		return res, fmt.Errorf("%w: connector %s is unavailable or disabled", ErrPrecheckFailed, connectorID)
 	}
@@ -679,7 +695,7 @@ func (r *Registry) ApplyApproved(ctx context.Context, connectorID, action string
 		res := proto.TextResult("unknown tool "+action, true)
 		return res, fmt.Errorf("%w: unknown tool %s", ErrPrecheckFailed, action)
 	}
-	if d, rule, _ := decide(r.gateRules(), c.Manifest(), c.ID(), action, args, false); d == Deny {
+	if d, rule, _ := decide(r.gateRules(), c.Manifest(), c.ID(), action, args, false, gateCall{}); d == Deny {
 		text := "The hub's rules (connector_gate) do not allow " + action + "."
 		if rule == nil {
 			field, _ := repeatedField(args)
@@ -700,7 +716,7 @@ func (r *Registry) ApplyApproved(ctx context.Context, connectorID, action string
 // it returns a PreparedAction without executing the write yet.
 func (r *Registry) PrepareCall(ctx context.Context, name string, args json.RawMessage) (*PreparedAction, *proto.ToolResult) {
 	c := r.Owner(name)
-	if c == nil {
+	if c == nil || !permittedWriter(ctx, c, name) {
 		res := proto.TextResult("unknown tool "+name, true)
 		return nil, &res
 	}
@@ -719,7 +735,7 @@ func (r *Registry) PrepareCall(ctx context.Context, name string, args json.RawMe
 		res := proto.ErrorResult(kind, fmt.Sprintf("%s is not available: %s", c.Name(), why), 0)
 		return nil, &res
 	}
-	if t, ok := As[ReadTools](c); ok && has(t.Tools(), name) {
+	if t, ok := As[ReadTools](c); ok && WorkspaceOperation(name) == "" && has(t.Tools(), name) {
 		if it, ok := t.(ImageTools); ok { // its answer may carry pictures for the model (#8484)
 			a, err := it.CallImages(ctx, name, args)
 			if err != nil {
@@ -737,7 +753,7 @@ func (r *Registry) PrepareCall(ctx context.Context, name string, args json.RawMe
 		res := proto.TextResult("unknown tool "+name, true)
 		return nil, &res
 	}
-	plan := prepareGate(ctx, r.gateRules(), r.autoConfirmPolicies(), gatePolicy{ledger: r.ledger(), batches: &r.batches}, c, a, name, args, r.userRuleUsed())
+	plan := prepareGate(ctx, r.gateRules(), r.autoConfirmPolicies(), gatePolicy{ledger: r.ledger(), batches: &r.batches, autoAllowed: r.autoAllowedHook()}, c, a, name, args, r.userRuleUsed())
 	if plan.result != nil {
 		return nil, plan.result
 	}
@@ -790,6 +806,9 @@ func (r *Registry) Call(ctx context.Context, name string, args json.RawMessage, 
 // Run runs the tool name the user themselves asked for (the app's reply box, sent by their own hand): no gate. The
 // gate is there for what the AI writes; asking the user to allow what they just sent would be asking them twice.
 func (r *Registry) Run(ctx context.Context, name string, args json.RawMessage) proto.ToolResult {
+	if WorkspaceOperation(name) != "" {
+		return proto.TextResult("unknown tool "+name, true)
+	}
 	return r.call(ctx, name, args, nil, false)
 }
 

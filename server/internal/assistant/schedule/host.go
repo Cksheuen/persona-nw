@@ -310,6 +310,10 @@ type Component struct {
 	routineChecks            routinecheck.ApprovalBook
 	wakeOns                  wakeOnBook   // schedule_wake_on.go: the chats follow-ups wait on for a reply
 	quietRuns                QuietRunBook // scheduled runs with nothing to report (schedule_quiet.go)
+	// conclusions are the runs whose conclusion the main conversation got (schedule_conclusion_relay.go).
+	conclusions conclusionRelayBook
+	// escalated are the runs whose failure went to the main conversation and the Inbox (schedule_launcher_fallback.go).
+	escalated fallbackBook
 	// retryNow is the clock a due retry checks the task's time against (retryStillDue; nil: time.Now, tests set it).
 	retryNow func() time.Time
 	// failureNoticeNow is the clock failure-notice settlement and backoff read (schedule_failure_notices.go; nil:

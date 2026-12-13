@@ -1,5 +1,46 @@
 # Lessons: extension settings lifecycle
 
+- A migration marker only stops readers that know about it (#30447). Test a writer handoff to the previous
+  Manager after editing and after purge. Its archive and scheduler must not see old settings, even when the
+  current installation is enabled. Test private reads again with the program disabled or absent: those requests
+  do not pass through the program's caller checks.
+
+- An RPC initialization reply does not prove that a program's HTTP listener has bound its socket (#30447).
+  Call `ext.BindHTTP` before starting RPC, then run the returned serve function. Test a single dial on the
+  first `initialize` reply, not a loop that eventually sees the socket.
+  For an installation request, allow the first health interval for a missing or refusing Unix socket to appear.
+  Retry only the dial, never a request that might already have reached the program.
+
+- A successful POST does not prove that an older hub understood a new field (#30447). Negotiate before sending,
+  not after a timeout. Test a lost reply followed by a hub upgrade: a stable key alone is insufficient when the
+  two transports look in different receipt tables.
+
+- Revoke appointment bindings on deletion of the exact installation, not on disable or a change of provider
+  (#30447). The binding owns the call receipts, not the personal to-do or call history. A check that only tries
+  to access an old binding from a fresh installation misses orphaned rows: count them immediately after uninstall.
+
+- Test a cutover with an already booked meeting while a review is being regenerated (#30447). A `preparing`
+  review can still own a live appointment. Adopt it before activation just like a ready review, or the resumed
+  clock will miss the call. Run the real binary too: its build version must not override the manifest version.
+
+- Exercise the first forwarded request immediately after enabling a program (#30447). `BeginHTTP` admits the
+  request but waits only for on-demand programs. A startup program can still be initializing, with no socket yet.
+  Wait for readiness inside the admitted request and keep the installation pinned through the response.
+
+- A fresh built-in row is not a package reinstall (#30447). After a keep-data uninstall, restart the host and
+  check both providers: the compiled program starts with its own defaults and fresh storage, and only a verified
+  package handoff can claim retained preferences. Settings the owner saved on the replacement built-in take priority.
+
+- Send the chosen `keep_data` value explicitly in both directions (#30447). An omitted flag used to delete files;
+  now it keeps them. A late node state can also follow the stop sync, so check the live switch as well as identity
+  before publishing it: older nodes send revision zero even after the switch changes.
+  Distinguish storage retained before provenance was recorded from a new uninstall with an unverifiable provider.
+  Only the former keeps the old explicit owner restore path.
+
+- A new UI action result needs more than generated types. Both SDK dispatchers decide whether an empty action
+  should render again before applying legacy navigation. Test an intent-only response there, and check the original
+  JSON on both HTTP and native receipts before a typed decoder can discard forbidden fields (#30425).
+
 - A module switch that removes a connector must join its workers even if the connector preference already canceled
   them (#28871). The registry keeps those workers joinable after cancellation. Apply the saved switch and token source
   before starting a new connector, and leave an extension holding the same id in place.
@@ -135,7 +176,19 @@
 - Guest traffic gets its own bounded list; never share a ring with the owner's entries (#16848). A teammate's question, its refusal and its rate-limit note live in the guest's own book and its own short memory, counted and capped on their own, so a busy group cannot push the owner's dedup, thread bindings or pending cards out of their ring. The guest's reply and its chain of thought are posted through their own calls, never through the owner's progress card.
 - Call `pass()` before anything a stranger can slow down (#16848). The owner's messages and a guest's message share one intake, so the guest path releases the next message before it reads settings, parses content, checks the mention or starts a conversation. Anything that waits on the network or the store happens after that, or one slow stranger stalls the owner's chat.
 
+## Delivery after an ambiguous reply
+
+An alert replacement ID is not a receipt. Record installation-scoped acceptance before dispatch, and commit an
+appointment call with its receipt after locking the current personal to-do and rechecking the runtime (#30447).
+Replay the stored outcome, not the side effect. A lost reply cannot distinguish a disconnected phone from one that
+already rang. Do not infer ownership of an old call without a receipt from a matching title or week alone.
+
 ## Answers on the owner's behalf
+
+- An extension grant permits a booking request, not a time of the extension's choosing. Tie the owner's answer to the
+  exact proposal and installation. Recheck the personal to-do under its database lock: even after approval, an owner
+  edit can win the race with a move, finish or cancellation. Keep the old reference when deleting the to-do so a
+  delayed retry cannot recreate it (`TestOwnedAppointments`, `TestConcurrentAppointmentCreationAndStaleWriters`).
 
 - A route an extension's token shares with the apps inherits the apps' authority unless the decision is checked against the
   answerer (#19438). `POST /api/v1/interactions/{id}/resolve` cleared `answered_by` for every caller, so an extension's allow

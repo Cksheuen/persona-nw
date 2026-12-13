@@ -13,7 +13,7 @@ import { brotliCompress, constants, gzip as gzipCompress } from "node:zlib";
 import { startupMatcher } from "./i18n/startup-keys";
 import { MODULE_SWITCH_KEY } from "./core/module-switch";
 import { MODULE_HUB_KEY_PREFIX } from "./core/module-hub-storage";
-import { CLIENT_FEATURES, CLIENT_HEADERS, CLIENT_PLATFORM, CLIENT_VERSION, DEV_MODE_KEY, MANAGER_CHOICE_KEY, MANAGER_HEADER, READ_TIMEOUT_MS } from "./lib/early-contract";
+import { CLIENT_FEATURES, CLIENT_HEADERS, CLIENT_PLATFORM, CLIENT_PROTOCOL, CLIENT_PROTOCOL_HEADER, CLIENT_VERSION, DEV_MODE_KEY, MANAGER_CHOICE_KEY, MANAGER_HEADER, MIN_HUB_PROTOCOL, MIN_HUB_PROTOCOL_HEADER, READ_TIMEOUT_MS } from "./lib/early-contract";
 
 /** The languages under `dir` (src/i18n/locales): code → the language subtags its _meta.json matches. Build time only. */
 export function localeDirs(dir: string): Record<string, string[]> {
@@ -86,6 +86,8 @@ export function earlyAssistantScript(): string {
         "Accept-Language": lang,
         ${clients},
         ${JSON.stringify(CLIENT_HEADERS[0] + "-Instance")}: instance,
+        ${JSON.stringify(CLIENT_PROTOCOL_HEADER)}: ${JSON.stringify(String(CLIENT_PROTOCOL))},
+        ${JSON.stringify(MIN_HUB_PROTOCOL_HEADER)}: ${JSON.stringify(String(MIN_HUB_PROTOCOL))},
         "X-Persona-Features": ${JSON.stringify(CLIENT_FEATURES.join(","))}
       };
       if (manager) headers[${JSON.stringify(MANAGER_HEADER)}] = manager;
@@ -739,7 +741,11 @@ export function earlyCatalogBytes(dir: string, catalogs: [string, string][]): Pr
 // eager UI or startup i18n strings; origin/main left 15 B under 488,227 B, and the new lazy chunk preload entry in App's
 // `__vite__mapDeps` plus brotli chunk-hash shifts measure en 485,943 B, ja 488,295 B, zh-Hans 486,930 B. Raise the budget
 // by 68 B to the measured ja size plus 10 B of room.
-export const FIRST_SCREEN_BUDGET = 488_305;
+// cksheuen-1211 (local fork, merge of upstream 75b041e639): upstream measures ja 487,959 B; the owner's first-screen
+// changes (Persona section order, light Agents rows with keyboard hover card, inbox seen marker, to-do source titles)
+// add 643 B, measured ja 488,602 B. Moving markInboxRead into a lazy module made it 18 B larger, so the budget takes
+// the measured ja size plus 10 B of room.
+export const FIRST_SCREEN_BUDGET = 488_612;
 // The hash in a built file's name: the 8 characters of Rollup's [hash] (url-safe base64) between "-" and the
 // extension, as vite.config.ts names every chunk and asset ("assets/[name]-[hash].js", "[name]-[hash][extname]").
 const NAME_HASH = /-([A-Za-z0-9_-]{8})\.[^./]+$/;

@@ -27,6 +27,11 @@ import { CardDetailsFormat, CardDetailsSheet } from './CardDetailsSheet';
 import { CardLinksView } from './CardLinksView';
 import { Disclosure, DisclosureChevron } from './Disclosure';
 import { VerifyDrawerSheet } from './VerifyDrawerSheet';
+import {
+  acceptanceRecheckDetailKey,
+  acceptanceRecheckReasonKey,
+  parseAcceptanceRecheck
+} from '../core/AcceptVerifications';
 import type { CardDeliverableLink } from '../core/CardLinks';
 import { extractBriefRowDeliverables } from '../core/CardLinks';
 import type {
@@ -648,6 +653,38 @@ export struct AssistantCards {
       : rawChoice;
   }
 
+  private decisionReceipt(todo: Record<string, Object>): string {
+    if (this.blockedChoiceFor(todo)) return '';
+    const key = this.feed.decisionRoundKey(Wire.text(todo, 'id'), Wire.text(Wire.object(todo, 'ask'), 'asked_at'));
+    const outcome = this.feed.decisionOutcome(key);
+    const reply = this.feed.decisionReplyState(key);
+    if (outcome === 'pending' || reply === 'pending') return 'pending';
+    if (outcome === 'recorded' || reply === 'recorded') return 'recorded';
+    if (['accepted', 'handled', 'already_handled', 'dismissed'].includes(outcome) || reply === 'done') return 'done';
+    return '';
+  }
+
+  private async resendBlockedDecision(todo: Record<string, Object>): Promise<boolean> {
+    const id = Wire.text(todo, 'id');
+    const ask = Wire.object(todo, 'ask');
+    const askedAt = Wire.text(ask, 'asked_at');
+    const key = this.feed.decisionRoundKey(id, askedAt);
+    if (!this.model.canApprove() || !id || !askedAt ||
+        this.feed.decisionOutcome(key) === 'busy' || this.feed.decisionReplyState(key) === 'sending') return false;
+    // The manager accepts only its recorded option once the round is marked blocked.
+    const kept = resolveBlockedDecisionRound(Wire.text(ask, 'delivery'), Wire.text(ask, 'chosen'));
+    if (kept.blocked) return this.feed.answerTodoDecision(id, askedAt, kept.chosen);
+    const blocker = this.feed.decisionBlocker(key);
+    if (!blocker?.recorded || !blocker.choice) return false;
+    if (blocker.customReply) {
+      const askId = blocker.askId || Wire.text(ask, 'id') || Wire.text(ask, 'ask_id');
+      const origin = blocker.origin || Wire.text(todo, 'origin') || this.feed.conversationId;
+      return this.feed.sendTodoDecisionWords(id, askedAt, askId, origin, blocker.choice);
+    }
+    if (blocker.fixedResponse) return this.feed.answerTodoDecision(id, askedAt, '', blocker.fixedResponse, blocker.choice);
+    return this.feed.answerTodoDecision(id, askedAt, blocker.choice);
+  }
+
   private runningFoldedResult(): FoldRunningTaskResult {
     const progressIds: string[] = [];
     const byId = new Map<string, Record<string, Object>>();
@@ -1081,7 +1118,7 @@ export struct AssistantCards {
 
   private todoFixedResponses(todo: Record<string, Object>): string[] {
     const ask = Wire.object(todo, 'ask');
-    return Wire.strings(ask, 'fixed_responses');
+    return Array.isArray(ask['responses']) ? Wire.strings(ask, 'responses') : Wire.strings(ask, 'fixed_responses');
   }
 
   private fixedResponseLabel(code: string): string {
@@ -2734,8 +2771,7 @@ export struct AssistantCards {
             })
             .id('tray.decision.restore.' + entry.id)
         }.width('100%')
-      } else if (this.feed.decisionOutcome(this.feed.decisionRoundKey(entry.id, Wire.text(Wire.object(todo, 'ask'), 'asked_at'))) === 'pending' ||
-        this.feed.decisionReplyState(this.feed.decisionRoundKey(entry.id, Wire.text(Wire.object(todo, 'ask'), 'asked_at'))) === 'pending') {
+      } else if (this.decisionReceipt(todo) === 'pending') {
         Text(tr('card_action_recorded_pending'))
           .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
           .minFontScale(Tokens.typeMinScale('caption'))
@@ -2744,10 +2780,7 @@ export struct AssistantCards {
           .fontColor(Colors.secondary)
           .width('100%')
           .id('tray.decision.pending.' + entry.id)
-      } else if (
-        this.feed.decisionOutcome(this.feed.decisionRoundKey(entry.id, Wire.text(Wire.object(todo, 'ask'), 'asked_at'))) === 'recorded' ||
-        this.feed.decisionReplyState(this.feed.decisionRoundKey(entry.id, Wire.text(Wire.object(todo, 'ask'), 'asked_at'))) === 'recorded'
-      ) {
+      } else if (this.decisionReceipt(todo) === 'recorded') {
         Text(tr('card_action_recorded_supervisor'))
           .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
           .minFontScale(Tokens.typeMinScale('caption'))
@@ -2755,12 +2788,7 @@ export struct AssistantCards {
           .fontColor(Colors.secondary)
           .width('100%')
           .id('tray.decision.outcome.' + entry.id)
-      } else if (
-        ['accepted', 'handled', 'already_handled', 'dismissed'].includes(
-          this.feed.decisionOutcome(this.feed.decisionRoundKey(entry.id, Wire.text(Wire.object(todo, 'ask'), 'asked_at')))
-        ) ||
-        this.feed.decisionReplyState(this.feed.decisionRoundKey(entry.id, Wire.text(Wire.object(todo, 'ask'), 'asked_at'))) === 'done'
-      ) {
+      } else if (this.decisionReceipt(todo) === 'done') {
         Text(tr('card_action_answer_recorded'))
           .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
           .minFontScale(Tokens.typeMinScale('caption'))
@@ -2865,30 +2893,12 @@ export struct AssistantCards {
                 .minFontScale(Tokens.typeMinScale('caption'))
                 .maxFontScale(Tokens.typeMaxScale('caption'))
                 .enabled(
+                  this.model.canApprove() &&
                   this.feed.decisionOutcome(this.feed.decisionRoundKey(entry.id, Wire.text(Wire.object(todo, 'ask'), 'asked_at'))) !== 'busy' &&
                   this.feed.decisionReplyState(this.feed.decisionRoundKey(entry.id, Wire.text(Wire.object(todo, 'ask'), 'asked_at'))) !== 'sending'
                 )
-                .onClick(() => {
-                  const ask = Wire.object(todo, 'ask');
-                  const askedAt = Wire.text(ask, 'asked_at');
-                  const roundKey = this.feed.decisionRoundKey(entry.id, askedAt);
-                  const blocker = this.feed.decisionBlocker(roundKey);
-                  if (blocker?.customReply) {
-                    const askId = blocker.askId || Wire.text(ask, 'id') || Wire.text(ask, 'ask_id');
-                    const origin = blocker.origin || Wire.text(todo, 'origin') || this.feed.conversationId;
-                    void this.feed.sendTodoDecisionWords(entry.id, askedAt, askId, origin, blocker.choice || this.blockedChoiceFor(todo));
-                    return;
-                  }
-                  const chosenRaw = Wire.text(ask, 'chosen');
-                  const fixedCode = blocker?.fixedResponse ||
-                    (this.todoFixedResponses(todo).includes(chosenRaw) ? chosenRaw : '');
-                  if (fixedCode) {
-                    void this.feed.answerTodoDecision(entry.id, askedAt, '', fixedCode, blocker?.choice || this.fixedResponseLabel(fixedCode));
-                    return;
-                  }
-                  const choice = this.blockedChoiceFor(todo);
-                  void this.feed.answerTodoDecision(entry.id, askedAt, choice);
-                })
+                .onClick(() => { void this.resendBlockedDecision(todo); })
+                .accessibilityText(tr('w44c_resend_answer').replace('{answer}', this.blockedChoiceFor(todo)))
                 .id('tray.decision.blocked_resend.' + entry.id)
               if (this.hasBlockedTerminalTarget(todo)) {
                 Button(tr('screen_view_terminal'), { type: ButtonType.Capsule })
@@ -3093,8 +3103,44 @@ export struct AssistantCards {
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
+  private todoAcceptanceRecheckHeadline(todo: Record<string, Object>): string {
+    const recheck = parseAcceptanceRecheck(todo);
+    if (!recheck) return tr('brief_row_recheck_loading');
+    return tr('brief_row_recheck_returned').replace('{reason}', tr(acceptanceRecheckReasonKey(recheck.reason)));
+  }
+
+  private todoAcceptanceRecheckWaiting(entry: TaskTrayRow, todo: Record<string, Object>): boolean {
+    if (parseAcceptanceRecheck(todo)) return true;
+    const key = this.feed.decisionRoundKey(entry.id, Wire.text(Wire.object(todo, 'ask'), 'asked_at'));
+    return this.feed.decisionOutcome(key) === 'recheck_waiting';
+  }
+
   @Builder trayTodoVerifyBody(entry: TaskTrayRow, todo: Record<string, Object>) {
     Column({ space: Tokens.spaceS }) {
+      if (this.todoAcceptanceRecheckWaiting(entry, todo)) {
+        Column({ space: Tokens.spaceXs }) {
+          Text(this.todoAcceptanceRecheckHeadline(todo))
+            .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('caption'))
+            .maxFontScale(Tokens.typeMaxScale('caption'))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Colors.ink)
+            .width('100%')
+          if (parseAcceptanceRecheck(todo)) {
+            Text(tr(acceptanceRecheckDetailKey(parseAcceptanceRecheck(todo)!.queued)))
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .fontColor(Colors.secondary)
+              .width('100%')
+          }
+        }
+        .width('100%')
+        .padding(Tokens.spaceS)
+        .backgroundColor(Colors.subtle)
+        .borderRadius(Tokens.radiusControl)
+        .id('tray.verify.recheck.' + entry.id)
+      }
       if (this.todoVerifyRow(todo)['verdict']) {
         Text(foldCardText(Wire.text(this.todoVerifyRow(todo), 'verdict'), { maxLines: 3 }).text)
           .fontSize(Tokens.typeSize('secondary', this.environment.isCompactSlab))
@@ -3314,7 +3360,10 @@ export struct AssistantCards {
             .minFontScale(Tokens.typeMinScale('caption'))
             .maxFontScale(Tokens.typeMaxScale('caption'))
             .accessibilityText(tr('card_action_verify_pass') + ' ' + entry.title)
-            .enabled(this.feed.decisionOutcome(this.feed.decisionRoundKey(entry.id, Wire.text(Wire.object(todo, 'ask'), 'asked_at'))) !== 'busy')
+            .enabled(
+              !this.todoAcceptanceRecheckWaiting(entry, todo) &&
+              this.feed.decisionOutcome(this.feed.decisionRoundKey(entry.id, Wire.text(Wire.object(todo, 'ask'), 'asked_at'))) !== 'busy'
+            )
             .onClick(() => {
               const ask = Wire.object(todo, 'ask');
               void this.feed.answerTodoDecision(entry.id, Wire.text(ask, 'asked_at'), '');

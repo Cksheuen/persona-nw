@@ -9295,6 +9295,13 @@ if MOCK_TASKS:
     # plan_mock_1 also starts the release notes.
     if os.environ.get("MOCK_TASK_BATCH") == "1":
         TASK_PLANS["plan_mock_1"]["tasks"].append(_ptask("整理发布说明", True, "只读：只看这周合并的 PR。", "todo_task_release"))
+    # MOCK_MODEL_ROLES=1 (#30331): the first task of the two-task plan came from the ordered review role, so its hand-off
+    # card shows the recorded role name and the resolved Agent beside the reply.
+    if MODEL_ROLES_FIXTURE:
+        TASK_PLANS["plan_mock_1"]["tasks"][0]["resolved"] = {
+            "preset": "review", "preset_display_name": "Deep review", "agent": "codex",
+            "launcher": "codex", "model": "gpt-5.5",
+        }
 
     def _feed(fid, minutes, kind, ref, body=None):
         return {"id": fid, "conversation": ASK1, "at": ago(minutes=minutes), "kind": kind, "ref": ref, "body": body or {}}
@@ -9726,6 +9733,26 @@ if MOCK_TASKS:
         + tool("mcp__persona__task_plan", {"tasks": []}, "Plan plan_mock_3 is on the user's screen as a card.", 2)
         + [it("assistant", "text", 1.9, text="这个要改代码，计划在下面，你点开始就开。")]
     )
+    # MOCK_MODEL_ROLES=1 (#30331): a successful task_spawn on the review role, so the chat draws the unified role card
+    # with its recorded display name; the failed agent_start stays in the work fold as a quiet attempt.
+    if MODEL_ROLES_FIXTURE:
+        ITEMS[ASK1] += (
+            [it("user", "text", 1.7, text="让 Deep review 看一下迁移的改动")]
+            + tool("mcp__persona__task_spawn", {"tier": "review", "title": "检查迁移改动"},
+                   json.dumps({"session_id": REVIEW, "machine_id": "macbook",
+                               "launch": {"preset": "review", "preset_display_name": "Deep review",
+                                          "agent": "codex", "launcher": "codex", "actual_model": "gpt-5.5"}},
+                              ensure_ascii=False), 1.6)
+            + tool("mcp__persona__agent_start", {"tier": "review"},
+                   "launcher unavailable", 1.5, err=True)
+            + [it("assistant", "text", 1.4, text="已经交给 Deep review，结果在下面。")]
+        )
+        # The session list names its newest line, as the hub does when a turn ends: the chat opens on these items.
+        for _session in SESSIONS:
+            if _session.get("session_id") == ASK1:
+                _session["last_text"] = "已经交给 Deep review，结果在下面。"
+                _session["updated_at"] = ago(minutes=1)
+                _session["rev"] = _session.get("rev", 0) + 1
     # MOCK_INJECTED=1: what the hub typed in for the model (docs/protocol/protocol.md "Messages injected by Persona"): the release-notes
     # task's notice after its receipt (unmarked, as an older hub sends it: the apps read the text) and the assistant's
     # answer, then a daily task's run marked by the hub (injected); the apps draw each as one centered line.
@@ -10992,6 +11019,21 @@ if os.environ.get("MOCK_ASSISTANT_CARDS") == "run":
              "tool_input": {"action": "set", "key": "model_profiles." + _name, "value": _to},
              "summary": "性能 · %s：（无） → %s — 备用：主账号没额度时代替" % (_name, _to),
              "always_honored": False})
+
+# MOCK_AUTO_ALLOW=1 (#30587): Persona's main conversation asks to run an extension's write, and the card offers the hub's
+# "always allow" choices (auto_allow_options, docs/protocol/protocol.md "Auto-allow rules").
+if os.environ.get("MOCK_AUTO_ALLOW") == "1":
+    INTERACTIONS.append(
+        {"id": "ix_auto_allow", "machine_id": "server", "session_id": ASK1, "session_title": "Persona",
+         "kind": "permission", "created_at": ago(minutes=1), "expires_at": later(minutes=14),
+         "tool_name": "example_update", "tool_input": {"account_id": "acc_demo", "item": "Weekly plan", "status": "done"},
+         "summary": "Mark \"Weekly plan\" as done on the demo board (account acc_demo)",
+         "decision_class": "outward", "outward_write": True, "always_honored": False,
+         "auto_allow_options": [
+             {"scope": "conversation", "duration": "conversation"},
+             {"scope": "tool_target", "duration": "24h", "target": "account_id=acc_demo"},
+             {"scope": "tool_target", "duration": "7d", "target": "account_id=acc_demo"},
+             {"scope": "tool_target", "duration": "forever", "target": "account_id=acc_demo"}]})
 
 if os.environ.get("MOCK_IPHONE_ASK") == "1":  # an iphone_do step the node says needs approval (docs/extensions/iphone.md)
     INTERACTIONS.append(
@@ -31546,7 +31588,7 @@ def features():
             + (["inbox_sources", "inbox_sources_graph"] if SUBSCRIPTION_INBOX and SUBSCRIPTION_INBOX != "old" else []))
 
 
-MOCK_HELP.append("MOCK_MODEL_ROLES=1  Settings › Models › By purpose shows collaboration roles: a read-only, always-delegating Development role; an ordered Deep review role; a Writing role; and the built-in supervisor (#30331)")
+MOCK_HELP.append("MOCK_MODEL_ROLES=1  Settings › Models › By purpose shows collaboration roles: a read-only, always-delegating Development role; an ordered Deep review role; a Writing role; and the built-in supervisor; the assistant chat adds a successful review spawn and a failed attempt, for the role card and work-fold screenshots (#30331)")
 MOCK_HELP.append("MOCK_TASKS_CONTINUED=1|starting  (with MOCK_TASKS=1) One to-do two later plans continued: two released Agents and a running one, each plan's hand-off card its own Agent (#11854); starting: the newest Agent not linked yet")
 MOCK_HELP.append("MOCK_BG_MONITOR=1 The widget chat's Background tasks also list a running Monitor whose output file is not known yet (#10852); GET /mock/monitor_event names it, as its first event would; a watch command beside them has printed nothing yet (an empty output file, #28980)")
 MOCK_HELP.append("MOCK_SIDEBAR_GROUPS=1  (with MOCK_EXTENSIONS=1 MOCK_EXTENSION_COLUMNS=1) Today, Lark and Calendar name the sidebar group 工作台, Assets 资产 and Home devices 家里 (#9071)")
@@ -33752,7 +33794,16 @@ def model_pick_route(handler, p, body):
     s = next((x for x in ASSISTANT if x["session_id"] == m.group(1)), None)
     if s is None: return handler.send_json({"error": "conversation not found"}, 404) or True
     req = json.loads(body or b"{}") if handler.command == "PUT" else {}
-    MODEL_PICK_LOG.append({"method": handler.command, "session_id": s["session_id"], **{k: req[k] for k in ("launcher", "model", "effort") if k in req}})
+    MODEL_PICK_LOG.append({"method": handler.command, "session_id": s["session_id"], **{k: req[k] for k in ("launcher", "model", "effort", "pinned") if k in req}})
+    # {"pinned"} alone pins or unpins the pick (assistant_model_pick_pin); a conversation without a pick has nothing to pin.
+    if handler.command == "PUT" and "pinned" in req and not any(req.get(k) for k in ("launcher", "model", "effort")):
+        if not s.get("model_pick"):
+            return handler.send_json({"error": "This conversation has no model of its own to pin"}, 400) or True
+        s["model_pick"] = {k: v for k, v in s["model_pick"].items() if k != "pinned"}
+        if req["pinned"]:
+            s["model_pick"]["pinned"] = True
+        push_machine(s["machine_id"])
+        return handler.send_json({"ok": True, "model_pick": s["model_pick"]}) or True
     if handler.command == "DELETE":
         s.pop("model_pick", None)
         push_machine(s["machine_id"])
@@ -33768,6 +33819,8 @@ def model_pick_route(handler, p, body):
     if launcher == "sonnetcc" and req.get("model"):
         return handler.send_json({"error": "sonnetcc sets its own model"}, 400) or True
     pick = {k: req[k] for k in ("launcher", "model", "effort") if req.get(k)}
+    if req.get("pinned") is True or ("pinned" not in req and (s.get("model_pick") or {}).get("pinned")):
+        pick["pinned"] = True  # a pinned pick stays pinned when another model is picked
     s["model_pick"] = pick
     push_machine(s["machine_id"])
     return handler.send_json({"ok": True, "model_pick": pick}) or True
@@ -33787,7 +33840,7 @@ _features_without_model_pick = features
 
 
 def features():
-    return _features_without_model_pick() + (["assistant_model_pick", "assistant_start_service_tier"] if MODEL_PICK_MODE else [])
+    return _features_without_model_pick() + (["assistant_model_pick", "assistant_model_pick_pin", "assistant_start_service_tier"] if MODEL_PICK_MODE else [])
 
 
 _features_without_start_remedies = features
@@ -33807,6 +33860,7 @@ MOCK_HELP.append("MOCK_TOOL_SEARCH=1  普通主对话的 tool_search_unsupported
 
 MOCK_HELP.append("MOCK_MODEL_PICK=1|picked|otherkind  Persona 对话自己的模型（#5033）：features 带 assistant_model_pick；主对话的启动器（?purpose=assistant）带默认和 unavailable"
                  "（一个 Responses 直连 API、一个不对这台电脑开放的服务商）；PUT / DELETE /api/v1/assistant/conversations/{id}/model 记下或清掉 model_pick。"
+                 "PUT 只带 {\"pinned\"} 时固定或取消固定这个选择（assistant_model_pick_pin），没有选择时 400；"
                  "picked：第二个对话一开始就有自己的选择；otherkind：当前主对话跑 Codex、默认仍是 Claude（#4662）。"
                  "GET /mock/model_pick 看请求，?reset=1 复原；?default=claude|codex|gone 改启动器列表的默认。"
                  "reset=1&speed=idle|working|no-tier|ack|pending|refusal|timeout：主对话的 Codex 当前 Speed；speed_requests 记每个 /modes 的 method/path/body；"

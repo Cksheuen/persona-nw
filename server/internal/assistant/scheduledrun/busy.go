@@ -42,7 +42,7 @@ const legacyRunnerBusyText = "runner conversation still running"
 
 // busyDeferCodes are the coded refusals that mean "the conversation/runner cannot take this message now and will
 // later": the target is working or compacting, an external adapter is busy, a runtime is away or handing over,
-// or the node is restarting. runtimebusy.Refusal additionally covers the Antigravity pool/upgrade/cold-start codes
+// the node is restarting, or Codex refused to open a thread whose turn still holds its writer lock. runtimebusy.Refusal additionally covers the Antigravity pool/upgrade/cold-start codes
 // and any coded refusal that says delivered:"none" and retryable:true.
 var busyDeferCodes = []string{
 	assistantwire.CodeConversationBusy,
@@ -51,11 +51,14 @@ var busyDeferCodes = []string{
 	"runtime_away",
 	"handover",
 	"node_restarting",
+	assistantwire.CodeCodexWriterBusy,
 }
 
 // IsBusyRefusal reports whether err is a confirmed-undelivered busy/retirement refusal that the scheduler may defer
 // and retry on the same occurrence. It accepts the structured CodeConversationBusy contract (delivered:"none"), the
-// runtime-busy codes, and the legacy node's bare "runner conversation still running" sentinel.
+// runtime-busy codes, and the legacy node's bare "runner conversation still running" sentinel. A Codex
+// active-writer refusal is read the way the conversation queue reads it (callerror.WithStartupDelivery), so an older
+// node's bare "(-32600)" startup text also counts as undelivered and busy.
 func IsBusyRefusal(err error) bool {
 	if err == nil {
 		return false
@@ -63,10 +66,34 @@ func IsBusyRefusal(err error) bool {
 	if strings.Contains(err.Error(), legacyRunnerBusyText) {
 		return true
 	}
+	err = callerror.WithStartupDelivery(err)
 	if !confirmedNotDelivered(err) {
 		return false
 	}
 	return busyRefusalCode(err)
+}
+
+// TargetConversationBusy reports whether a busy refusal identifies the target conversation as busy. Its next idle
+// list is evidence that it can take the message. For other refusals, an idle list alone gives no evidence that the
+// refusal has cleared.
+func TargetConversationBusy(err error) bool {
+	if err == nil {
+		return false
+	}
+	if strings.Contains(err.Error(), legacyRunnerBusyText) {
+		return true
+	}
+	err = callerror.WithStartupDelivery(err)
+	var re *rpc.Error
+	if !confirmedNotDelivered(err) || !errors.As(err, &re) {
+		return false
+	}
+	switch re.Code {
+	case assistantwire.CodeConversationBusy, assistantwire.CodeConversationCompacting, assistantwire.CodeCodexWriterBusy:
+		return true
+	default:
+		return false
+	}
 }
 
 // confirmedNotDelivered reports whether err proves the write never reached the conversation: the transport marked
@@ -108,9 +135,9 @@ func ClassifyDispatchError(err error) DispatchErrorKind {
 	}
 }
 
-// BusyRetryDelay is the bounded ladder between busy re-probes: 10s, 15s, 30s, then 30s. The session-idle edge
-// wake makes the timer a missed-event backstop rather than the primary latency. attempt is the number of busy
-// refusals already observed (0 selects the first delay).
+// BusyRetryDelay is the bounded ladder between busy re-probes: 10s, 15s, 30s, then 30s. After the target has been
+// seen busy, an idle edge can wake the retry early and the timer covers missed edges. Otherwise the timer paces
+// retries. attempt is the number of busy refusals already observed (0 selects the first delay).
 func BusyRetryDelay(attempt int) time.Duration {
 	switch {
 	case attempt <= 0:

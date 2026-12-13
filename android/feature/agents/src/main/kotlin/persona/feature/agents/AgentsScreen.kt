@@ -573,17 +573,7 @@ internal fun AgentsScreen(
             }
             val currentNotice = hubNotice
             if (currentNotice != null && page.settings.query.isEmpty() && page.preferences.range != AgentRange.History) {
-                item("hub-notice") {
-                    HubNoticeRow(
-                        notice = currentNotice,
-                        onClick = { navigator.navigate(SettingsPageRoute(SettingsPage.HubUpdate)) },
-                        onAutoOff = { model.setAutoUpdate(false) },
-                        onNoticeSeen = model::noticeSeen,
-                        onUpdate = model::startHubUpdate,
-                        onDismiss = model::dismissHubNotice,
-                        modifier = Modifier.padding(bottom = Tokens.Space.xs),
-                    )
-                }
+                item("hub-notice") { AgentsHubNoticeItem(currentNotice, model, navigator) }
             }
             // The star card waits while a session needs the user or a card waits, so it never pushes a waiting one down (#5761).
             if (starPrompt != null && starState != null && page.loaded && waitingRows.isEmpty() && pending.isEmpty() && page.settings.query.isEmpty() &&
@@ -1701,6 +1691,8 @@ private val ConnectionState.title: String @Composable get() = when (this) {
     ConnectionState.NeedsLocalNetworkPermission -> stringResource(R.string.agents_connection_local_network)
     ConnectionState.CertificateMismatch -> stringResource(R.string.agents_connection_certificate)
     ConnectionState.Revoked -> stringResource(R.string.agents_connection_revoked)
+    ConnectionState.AppTooOld -> stringResource(R.string.agents_connection_app_too_old)
+    ConnectionState.HubTooOld -> stringResource(R.string.agents_connection_hub_too_old)
 }
 /** What TalkBack calls the level (iOS WorktreeRow: "Main worktree" / "Worktree"). */
 internal val RepoLevel.kind: String @Composable get() = stringResource(when (this) {

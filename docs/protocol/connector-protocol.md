@@ -41,7 +41,7 @@ Manifest fields:
 
 | Field | Meaning |
 | --- | --- |
-| capabilities | status, tools, actions (writes below), events, inbox, archive, items (knowledge docs / meetings / events), login, options, threads (Inbox thread opens native chat), snapshot (unread chats / today's meetings for assistant), group (Inbox event grouping, requires inbox, “Event grouping” below), meta (connector tracks each event metadata; hub calls `group.append`, requires group / `meta_description`), fallback (every Inbox item promises `extra.rule_tier`, no method, requires inbox; `docs/extensions/extensions.md` “General rules for the Inbox (#1730)”), machines (depends on user's computer; `machines.online` on connection, #2830), recall (can take back what it sent: the hub calls `recall.can` / `recall.do` below, or legacy `recall` for an older program, only once the user agreed; shown at install, `docs/extensions/extensions.md` “Taking back what it sent: recall”), `outbound_send` (participates in hub-mediated outbound message sending with owner-selected sender options: `outbound.prepare` / `outbound.send` below), history (older history can be imported into the knowledge base: `history.chats` / `archive.history`, requires archive, “History” below), `history_anchors` (can search for the owner's messages: `history.anchors`, requires history), `catalog` (subscribable read-only sources, "Source catalog" below). Hub calls only declared capabilities |
+| capabilities | status, tools, actions (writes below), events, inbox, archive, items (knowledge docs / meetings / events), login, options, threads (Inbox thread opens native chat), snapshot (unread chats / today's meetings for assistant), group (Inbox event grouping, requires inbox, “Event grouping” below), meta (connector tracks each event metadata; hub calls `group.append`, requires group / `meta_description`), fallback (every Inbox item promises `extra.rule_tier`, no method, requires inbox; `docs/extensions/extensions.md` “General rules for the Inbox (#1730)”), machines (depends on user's computer; `machines.online` on connection, #2830), recall (can take back what it sent: the hub calls `recall.can` / `recall.do` below, or legacy `recall` for an older program, only once the user agreed; shown at install, `docs/extensions/extensions.md` “Taking back what it sent: recall”), `outbound_send` (participates in hub-mediated outbound message sending with owner-selected sender options: `outbound.prepare` / `outbound.send` below), history (older history can be imported into the knowledge base: `history.chats` / `archive.history`, requires archive, “History” below), `history_anchors` (can search for the owner's messages: `history.anchors`, requires history), `history_local_anchors` (declaration-only, requires `history_anchors`; promises a fast local-only anchor cache seed over `history.anchors` when called with `fill: "local"`), `catalog` (subscribable read-only sources, "Source catalog" below). Hub calls only declared capabilities |
 | hosts | Link hostnames for app recognition |
 | `agent_tools` | Tools exposed to coding Agents, name globs; omitted means assistant only |
 | unlisted | Tools / writes excluded from model tool list, name globs; connector's frontend calls by name, e.g. Telegram tg CLI. Not permissions: direct calls still work, writes still gated, Agent access still `agent_tools` |
@@ -79,7 +79,7 @@ Manifest fields:
 | `archive.media` | `{ref}` → `{mime, data}` | Base64 archive media, max 20 MB, stored in chat attachments. Optional; absent yields [Attachment] row |
 | `history.chats` | `{}` → `{chats: [{id, name, kind, muted?, collapsed?, done?, bot?, estimate?, source?}]}` | History declared only, read-only. The conversations whose older history can be imported (“History” below) |
 | `archive.history` | `{chat, before?, after?, around?, limit?}` → `{messages?, older?, newer?, more?, unreadable?, deferred?, deferred_reason?, fill?, retry?, remaining?, proven_lo?, proven_hi?, pace?}` | History declared only, read-only. One page of one conversation, oldest first (“History” below) |
-| `history.anchors` | `{chat?, since?, until?, cursor?, limit?}` → `{anchors?: [{chat, source?, position, at?, mine?, mention?, message?}], next?, more?, pace?}` | `history_anchors` declared only, read-only. The owner's messages over a window (“History” below) |
+| `history.anchors` | `{chat?, since?, until?, cursor?, limit?, fill?}` → `{anchors?: [{chat, source?, position, at?, mine?, mention?, message?}], next?, more?, fill?, pace?}` | `history_anchors` declared only, read-only. The owner's messages over a window (“History” below); `fill: "local"` is only sent when `history_local_anchors` is declared |
 | `items.list` | `{}` → `{items: [{kind, id, title, url?, at?, where?, signals?}]}` | Knowledge items, kind docs / meetings / events; only if items declared. `signals` below (“Chat flags and document signals”) |
 | `items.doc_title` | `{url}` → `{title}` | Chat document-link title; unreadable empty string |
 | `snapshot.get` | `{tz?}` → `{chats?: {at_me: [{name, unread, preview?}], other: [{name, unread}]}, meetings?: [{start, end, title}]}` | Snapshot declared only (#1520). Current user state for assistant live snapshot / Today card: unread chats awaiting user, mentions include latest-text prefix; today's meetings in tz, not ended / declined, start order. Fast: hub waits max 3 seconds, omits on timeout. Unknown portions omitted |
@@ -131,7 +131,7 @@ A connector that declares `outbound_send` implements `connector.OutboundSender` 
 - Fallback connectors put `extra.rule_tier` on every item; model sorts first, fallback admits unclassifiable items even without tier. Ordinary connector extra reads only this field. Extension connectors without fallback need working sorting model to enable (`docs/extensions/extensions.md` “General rules for the Inbox (#1730)”).
 - Tier is fallback for unavailable / quota-exhausted / failed / timed-out model. External-extension connectors without tier have no fallback: new items sort before admission (`docs/assistant/inbox.md` “AI triage”); unclassifiable items **do not enter Inbox this round**, are not stored, and are returned again by next memory-only `inbox.collect` without special work. When model recovers they enter. `GET /api/v1/inbox` triage reports waiting count (same section).
 
-**Connectors migrated out of hub** (`connector.MigratableConnectors`, currently lark, `docs/extensions/extensions.md` “App endpoints”): thing may include extra source, account, `account_name`, `legacy_id`, avatar, count, `started_at`, `rule_tier`, and old lark / doc / moment block. Hub reads these only for migrated connectors, retaining legacy presentation only with one such block; `rule_tier` alone, e.g. GitHub takeover, remains generic (#2830). Legacy items have original block, no generic connector block; app opens Lark chat / document row / post. Thread derived from block: `chat:<feed>`, non-main chat:<account>:<feed>, `doc:<notice>`, `moment:<post>`, continuing original items without duplicates. New item ID uses legacy_id. Changed block with unchanged last (read position / reread document row) still updates item. `inbox.reply` forwards replies / status changes with original hub `client_id` (`assistant/inbox_migrate.go`).
+**Connectors migrated out of hub** (`connector.MigratableConnectors`, currently `lark` and `github`, `docs/extensions/extensions.md` “App endpoints”): thing may include extra source, account, `account_name`, `legacy_id`, avatar, count, `started_at`, `rule_tier`, and old lark / doc / moment block. Hub reads these only for migrated connectors, retaining legacy presentation only with one such block; `rule_tier` alone, e.g. GitHub takeover, remains generic (#2830). Legacy items have original block, no generic connector block; app opens Lark chat / document row / post. Thread derived from block: `chat:<feed>`, non-main chat:<account>:<feed>, `doc:<notice>`, `moment:<post>`, continuing original items without duplicates. New item ID uses legacy_id. Changed block with unchanged last (read position / reread document row) still updates item. `inbox.reply` forwards replies / status changes with original hub `client_id` (`assistant/inbox_migrate.go`).
 
 Since 2026-11-04, assistant-manager process groups / sorts Inbox (`docs/assistant/inbox.md` “Ownership: the manager owns the Inbox (2026-11-04)”). Connectors still talk only to hub; hub forwards `inbox.collect` unchanged and proxies `inbox.reply`, `inbox.settle`, `group.*` for manager. **Protocol unchanged**.
 
@@ -182,6 +182,25 @@ An extension whose writes require confirmation (including `confirm_always` actio
 - **Fallback to card**: if `auto_confirm` is absent, malformed, expired, exceeds the policy's TTL limit, or was returned without negotiation, the hub ignores it and shows the normal phone confirmation card using the same `action` and `summary`.
 - **Execution (`actions.do`)**: when the hub accepts `auto_confirm`, it re-checks expiry immediately before calling `actions.do` with the **byte-identical `args`**, a fresh `request_id`, `approval_mode: "auto_confirm"`, and `approval_token: "<token>"`. Both approval fields are omitted for phone-card approvals, `connector_gate` `allow` rules, and user-initiated `Registry.Run` writes. If the program rejects the token (expired, replayed, or args mismatch), the hub returns the error directly and never retries without approval fields.
 - **Audit and secrecy**: `approval_token` is never logged or persisted. Successful guarded auto-confirm writes are recorded in `sent_as_user` with `let_through.kind: "auto_confirm"` plus non-secret policy and verified-extension metadata (`docs/extensions/connectors.md` "Sent as the user"), never as a forged `card` approval.
+
+### Always allow
+
+An extension that keeps an "always allow" lease of its own (it re-checks each later call against its own limits and
+red lines) declares an `always_allow` property in the action's input schema. On that action's approval card the hub then
+offers delegated choices (`docs/protocol/protocol.md` "Auto-allow rules") and never makes a hub rule for it. When the
+owner allows the card with one picked, the hub adds `always_allow` to the **same** arguments, calls `actions.describe`
+again (so the extension checks and words the grant) and then `actions.do` with those arguments, as a card's approval
+(no approval token). The value is:
+
+| Owner's pick | `always_allow` |
+|---|---|
+| This conversation | `{"scope": "session"}` |
+| This account, 24 h / 7 d | `{"scope": "ttl", "ttl": "24h" \| "7d", "account_wide": true}` |
+| This account, until revoked | `{"scope": "until_revoked", "account_wide": true}` |
+
+Arguments that already carry `always_allow` get no choices. The extension's later calls covered by its lease come back
+through guarded auto-confirm above, so the hub's `connector_auto_confirm` must list the action; the hub keeps the final
+say, and listing and revoking the lease are the extension's own tools.
 
 ### Pictures in a tool's answer (#8484)
 
@@ -311,6 +330,11 @@ Messages have the `archive.changes` shape (see `mentioned` below) and are filed 
   is the name its conversation is filed under, as in `history.chats` (one the account left is often missing there). A
   search hit may carry no `sender_id`. Say `mine` or `mention` for every hit: the caller reads the `mine` rule's context
   around the owner's own messages but only the message itself for a mention (a hit that says neither counts as mine).
+  - **Local anchor seed (`history_local_anchors`)**: a connector declaring `history_local_anchors` (requires `history_anchors`,
+    no additional RPC method) promises that when `history.anchors` is called with `fill: "local"` (omitting `chat`, `since`,
+    and `until`), it pages strictly through its local cache without making remote API calls and echoes `fill: "local"` on
+    every response. The hub only sends `fill: "local"` while the source's `history_fill` is `"local"`, and immediately
+    falls back to remote pacing if a response omits `fill: "local"`.
 - **`mentioned`** on a message (here and in `archive.changes`): the owner is mentioned by name in it. The program decides
   (an @-mention of the owner, or a match of the owner's display names); an @all alone is `mentioned_all`, not `mentioned`.
 - **Pace**: an answer may carry `pace: {retry_after_ms?, stop?, reason?}`. `retry_after_ms` asks the caller to wait that
@@ -393,7 +417,7 @@ Without Go implementation to compare, `conformance.CheckProgram(t, manifest, run
 | `connector.changed` event | `serve.ChangedEvent` | Own contribution, events declared, known scope |
 | program `secrets.*` calls | `{contribution, data?}` | Own contribution present |
 
-Manifest also checked: capabilities implemented by `connector/proc.Conn` plus promise-only fallback; fallback means each nongroup-batch inbox item has known `extra.rule_tier` / tier (#1899). No duplicate capabilities; kinds only with inbox; history only with archive, `history_anchors` only with history; `kind_descriptions` keys declared. **Never call `actions.do`** (writes only after gate), `outbound.send` (writes only after owner approval), `recall` / `recall.do` (a recall deletes a message) or `inbox.reply` (user Send); a manifest may declare `recall` or `outbound_send`, which `CheckProgram` accepts without executing writes.
+Manifest also checked: capabilities implemented by `connector/proc.Conn` plus promise-only fallback; fallback means each nongroup-batch inbox item has known `extra.rule_tier` / tier (#1899). No duplicate capabilities; kinds only with inbox; history only with archive, `history_anchors` only with history, `history_local_anchors` only with `history_anchors`; `kind_descriptions` keys declared. **Never call `actions.do`** (writes only after gate), `outbound.send` (writes only after owner approval), `recall` / `recall.do` (a recall deletes a message) or `inbox.reply` (user Send); a manifest may declare `recall` or `outbound_send`, which `CheckProgram` accepts without executing writes.
 `WithLogin(values)` fills fields each step, requires ok afterward; fixture backends only, never real credentials; leaked supplied secret fails. `RequireData()` rejects empty `inbox.collect` / `thread.page` / `archive.changes` / `history.chats` / `history.anchors`, preventing empty implementations passing.
 
 For your program: first `extension/conformance` start / stop / handshake, then fresh process `CheckProgram`; internal packages cannot be imported by other repos, so tests live here:

@@ -2,6 +2,17 @@
 
 > 实现与本地隔离验证清单。基线为 `39a706a338`；改名提交为 `5969be6293`。验收范围为服务端、脚本、网页及 Android 协议／逻辑；原生系统升级边界另由 #6152／#6192 验证。本清单不授权部署、上传或恢复发布循环。
 
+## Client protocol 2 (#30273)
+
+`client_protocol = 2` means the client no longer depends on the legacy `todos_v2`, `integrations_v2` or
+`settings_v2` wire fields. It handles runtime admission refusals and asks for confirmation before a Hub upgrade
+that would disconnect clients. Web, Android, HarmonyOS, iOS and native macOS have completed this work. Web,
+Android and HarmonyOS now advertise protocol 2; the two Apple clients roll out the declaration separately.
+
+`min_hub_protocol = 1` keeps these clients compatible with an N-1 Hub. The Hub still advertises `Protocol = 1`
+and leaves `MinClientProtocol = 0`, so older clients remain admitted. Raising `MinClientProtocol` to `2` and
+removing the legacy server fields require a separate cutover after real upgrade checks on all five clients.
+
 ## Persona chat totals (#26180)
 
 The main-space assistant response may include `sidebar.unarchived_chat_count`; `assistant_settings` broadcasts carry
@@ -103,7 +114,7 @@ waiting for the profile. iOS still decodes the optional field for mixed-version 
 | Write `settings_v2: false` | The Manager checks type, target, and role as before. An authorized patch with explicit `false` is rejected in full with HTTP 409 and `code: "settings_v2_graduated"` in the standard API error body. |
 | Send `"settings_v2"` in `labs_seen` | Older clients can send it alongside other Labs IDs. The Manager accepts it as an ordinary receipt ID. |
 | Roll back the Manager binary | The old binary reads its original saved Labs preference. A GA Manager keeps the stored false, unset, and true states for rollback. |
-| Prepare a Node | The GA Manager still sends `settings_v2: true` in `assistant.prepare` for older Nodes. A Node advertising `assistant_settings_skill_default` in `node.info` selects the built-in `persona-settings` skill when the field is omitted, `null` or `true`. Explicit `false` disables only the built-in for that workspace. |
+| Prepare a Node | The Manager omits `settings_v2` from `assistant.prepare` only when the Node advertises `assistant_settings_skill_default` in `node.info`. Otherwise it sends `settings_v2: true`. Nodes with this capability select the built-in `persona-settings` skill when the field is omitted, `null` or `true`. Explicit `false` disables only the built-in for that workspace. |
 
 This optional capability describes the default, not proof of installation. User and extension skills still take
 precedence, and the second runtime gets a link only when the managed copy is present. Without the capability, a
@@ -1166,8 +1177,15 @@ tests check them. The test checks both directions:
   At the same protocol version, today's node still announces every capability the release's node announced.
 
 A field removed on purpose is listed in the test's `retiredWireFields`, with the row in this document that covers it.
-After each release, record its corpus with the commands in `server/internal/compatprobe/wire_corpus_test.go` and remove
-the previous corpus. A type added to the corpus is recorded with the next release.
+Record releases with the commands in `server/internal/compatprobe/wire_corpus_test.go`. Keep the `v0.9.1` regression
+corpus alongside `v0.16.0`. A type added to the corpus is recorded with the next release.
+
+The `v0.16.0` app entries come from the tagged Web `client_hello` in `web/src/lib/store.ts` and a Hub built from the
+same tag. Use disposable device and instance IDs, send the frame over an authenticated socket, and capture the Hub's
+hello before any replay. Remove installation IDs, addresses, mesh details and event cursors. With English selected,
+set `manual` to true through `PUT /api/v1/read-settings`, then request `POST /api/v1/hub/update` with no available
+candidate (409). Pass these four JSON values as `app.client_hello`, `app.hello`, `app.read_settings` and
+`app.update_conflict` in the object named by `PERSONA_WIRE_APP_IN`. Never include headers or credentials.
 
 ## 可重复验证
 

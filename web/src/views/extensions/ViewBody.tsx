@@ -11,6 +11,7 @@ import { onDemand } from "../../lib/on-demand";
 import { lazyPage } from "../../lib/lazy-page";
 import { openLink } from "../../lib/links";
 import { useLinkManager } from "../../lib/manager-choice";
+import { useGraphNarrowLab } from "../../lib/labs";
 import { blocks, initials, isHttps, numberProblem, percent, toneOf } from "../../lib/extension-ui-presentation";
 import type { UIAction, UIItem, UIMore, UISection, UITone, UIView } from "../../lib/extension-ui";
 import { evalBindableBoolean } from "../../lib/view-expr";
@@ -108,6 +109,7 @@ export interface ViewHandlers extends V6Handlers {
   /** Opt-in native stream binding: callbacks and controlled drafts belong to the stable node, not an action ID. */
   nodeHandlers?: (key: string) => ViewHandlers;
   draft?: { value: string; setValue: (value: string) => void };
+  composerDraft?: (item: UIItem) => ViewHandlers["draft"];
   nativeAvailable?: () => boolean;
   nativeFetch?: (a: UIAction, values?: Record<string, string>) => Promise<import("../../lib/extension-ui").UIActionResult | null>;
   local?: NativeLocal;
@@ -299,7 +301,7 @@ function Run({ items, sourceIndexes, embedded, compact, unified, bare, onPicked,
     if (b.kind === "metrics") return { key, draw: (style) => <div key={key} className={span} style={style}>{b.items.map((item) => <Item key={item.key} item={item} unified={unified} {...rest} />)}</div> };
     if (b.kind === "buttons")
       return { key, draw: (style) => (
-        <div key={key} {...mark} className={cx(pinned ? "flex flex-col gap-2 px-4 py-2" : unified ? "p-v14-action-row" : "flex flex-wrap items-center gap-2 px-4 py-2.5", span)} style={style}>
+        <div key={key} {...mark} data-extension-anchor={first?.key} className={cx(pinned ? "flex flex-col gap-2 px-4 py-2" : unified ? "p-v14-action-row" : "flex flex-wrap items-center gap-2 px-4 py-2.5", span)} style={style}>
           {b.items.map((it, j) => (
             <ItemButton key={it.key ?? j} item={it} unified={unified} busy={rest.busy} onPress={rest.onPress} nodeHandlers={rest.nodeHandlers} canPress={rest.canPress} chosen={rest.chosen} />
           ))}
@@ -312,6 +314,7 @@ function Run({ items, sourceIndexes, embedded, compact, unified, bare, onPicked,
       <div
         key={key}
         {...mark}
+        data-extension-anchor={first?.key}
         data-v14-item-wrap={unifiedSplit ? "" : undefined}
         data-v14-control-stack={isControlStack ? "" : undefined}
         className={cx(divided && !unified && !pinned && "border-t border-line", span)}
@@ -468,7 +471,7 @@ function Item(props: Omit<SectionProps, "section" | "embedded" | "onMore" | "bar
   return <div data-native-key={props.item.key}>{custom === undefined ? <NativeItem {...handlers} /> : custom}</div>;
 }
 
-function NativeItem({ item: it, compact, unified, values, setValue, busy, onPress, onChoose, canPress, chosen, locked, onAct, onPicked, draft, local, nativeFetch, nativeAvailable, renderHtml, model, onModelChange, exportMode, readOnly, ...v6 }: Omit<SectionProps, "section" | "embedded" | "onMore" | "bare"> & { item: UIItem }) {
+function NativeItem({ item: it, compact, unified, values, setValue, busy, onPress, onChoose, canPress, chosen, locked, onAct, onPicked, draft, composerDraft, local, nativeFetch, nativeAvailable, renderHtml, model, onModelChange, exportMode, readOnly, ...v6 }: Omit<SectionProps, "section" | "embedded" | "onMore" | "bare"> & { item: UIItem }) {
   const manager = useLinkManager();
   const pressable = (a: UIAction) => (canPress ? canPress(a) : true);
   const tiles = { glyphs: ROW_ICON, busy, onPress, canPress, ...v6 };
@@ -489,7 +492,7 @@ function NativeItem({ item: it, compact, unified, values, setValue, busy, onPres
     case "comment_thread":
       return <CodeItem><CommentThread item={it} {...code} /></CodeItem>;
     case "composer":
-      return locked && !local ? null : <CodeItem><Composer item={it} draft={draft} {...code} /></CodeItem>;
+      return locked && !local ? null : <CodeItem><Composer item={it} draft={draft ?? composerDraft?.(it)} {...code} /></CodeItem>;
     case "chart":
       return (
         // the chart's own frame (header, detail) around an empty plot of its height while its chunk loads, so the
@@ -526,11 +529,11 @@ function NativeItem({ item: it, compact, unified, values, setValue, busy, onPres
     case "scene": {
       const Canvas = it.type === "graph" ? GraphCanvas : SceneCanvas;
       return (
-        <div className={compact ? "" : "graph-shell"}>
+        <CanvasSlot graph={it.type === "graph"} compact={compact}>
           <Suspense fallback={<div className={compact ? "px-4 py-3" : "graph-canvas w-full"} aria-hidden>{compact && <div className="graph-preview" />}</div>}>
             <Canvas item={it} compact={compact} busy={busy} onPress={onPress} canPress={canPress} readOnly={readOnly} />
           </Suspense>
-        </div>
+        </CanvasSlot>
       );
     }
     case "map":
@@ -654,6 +657,15 @@ function splitStatValue(raw: string): { main: string; sep: string; unit: string 
   const m2 = STAT_UNIT_PCT_RE.exec(raw);
   if (m2) return { main: m2[1], sep: "", unit: m2[2] };
   return null;
+}
+
+/** Where a graph or a scene sits: on a page it keeps the canvas's height while its chunk loads. With Settings › Labs
+ *  "Graph cards that fit a phone" on, a graph keeps nothing itself — its own box does (the page's canvas keeps
+ *  `graph-shell`; a narrow card is a preview as tall as its drawing, which a reserved 70% of the window would leave
+ *  standing under it as a blank). */
+function CanvasSlot({ graph, compact, children }: { graph: boolean; compact?: boolean; children: ReactNode }) {
+  const lab = useGraphNarrowLab();
+  return <div className={compact || (graph && lab) ? "" : "graph-shell"}>{children}</div>;
 }
 
 function StatGrid({ item, compact, unified, exportMode }: { item: UIItem; compact?: boolean; unified?: boolean; exportMode?: boolean }) {

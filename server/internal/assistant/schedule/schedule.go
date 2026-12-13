@@ -141,6 +141,10 @@ type Task struct {
 	RoutineContributions []modapi.RoutineContribution `json:"-"`
 	// kbDir is the knowledge directory the run's hint names (a daily run with the knowledge base on); set on the copy, never stored.
 	kbDir string
+	// fallback is what a launcher fallback rerun starts on, and fallbackFrom the launcher it stands in for
+	// (schedule_launcher_fallback.go); set on the copy, never stored.
+	fallback     *assistantwire.ModelBinding
+	fallbackFrom string
 	// The conversation it came from (on MachineID), runs go into it; empty = the task's own conversation.
 	MachineID string `json:"machine_id,omitempty"`
 	SessionID string `json:"session_id,omitempty"`
@@ -489,6 +493,8 @@ type ScheduleRun struct {
 	emptyAnswer       bool      // the turn ended with an empty model answer (#26235); carried to the record path, never serialized
 	transientAttempt  int       // number of transient retries already performed for this occurrence; unexported
 	transientRetrying bool      // intermediate transient failure awaiting bounded retry; suppresses premature streak/alert
+	// fallbackFrom: this run is a launcher fallback rerun standing in for that launcher (schedule_launcher_fallback.go).
+	fallbackFrom string
 	// NoticeOrigin is the task's source conversation before runTask changes the task's destination.
 	NoticeOrigin    failureNoticeOrigin `json:"-"`
 	NoticeOriginSet bool                `json:"-"`
@@ -1813,9 +1819,8 @@ func (c *Component) DescribeScheduleScope(ctx context.Context, callerSpace strin
 // views/pages_ui.go).
 type RoutinePages interface {
 	AssistantPage(context.Context, string) (*db.AssistantPageRow, error)
-	BindAssistantPageRoutine(context.Context, string, string, time.Time) (*db.AssistantPageRow, bool, error)
-	UnbindAssistantPageByRoutine(context.Context, string, time.Time) (*db.AssistantPageRow, error)
-	GrantAssistantPageData(context.Context, db.AssistantPageGrantRow) (*db.AssistantPageGrantRow, error)
+	BindAssistantPageRoutineWithGrant(context.Context, string, string, time.Time, string) (*db.AssistantPageRow, bool, error)
+	HasAssistantPageDataGrant(context.Context, string, string, string) (bool, error)
 }
 
 // ToolScheduleRoutine adds a daily task from a conversation ("give me a morning briefing at 9 every day"), or changes one by id.
@@ -2271,7 +2276,7 @@ func (s *Component) ToolScheduleRoutine(ctx context.Context, machine, self strin
 		}
 		if curPageTarget != nil {
 			if i < 0 {
-				bound, _, berr := pageSt.BindAssistantPageRoutine(applyCtx, curPageTarget.ID, t.ID, applyNow)
+				bound, _, berr := pageSt.BindAssistantPageRoutineWithGrant(applyCtx, curPageTarget.ID, t.ID, applyNow, pageGranter)
 				if berr != nil {
 					_, _ = s.DeleteTask(context.WithoutCancel(applyCtx), t.ID)
 					var already *db.AssistantPageRoutineBoundError
@@ -2287,21 +2292,11 @@ func (s *Component) ToolScheduleRoutine(ctx context.Context, machine, self strin
 						s.host.RedrawPageOffer(applyCtx, full, nil)
 					}
 				} else {
-					if _, gerr := pageSt.GrantAssistantPageData(applyCtx, db.AssistantPageGrantRow{
-						PageID:      bound.ID,
-						GranteeKind: db.AssistantPageGrantRoutine,
-						GranteeRef:  t.ID,
-						Rights:      db.AssistantPageRightData,
-						GrantedBy:   pageGranter,
-						CreatedAt:   applyNow,
-					}); gerr != nil {
-						_, _ = pageSt.UnbindAssistantPageByRoutine(context.WithoutCancel(applyCtx), t.ID, applyNow)
-						_, _ = s.DeleteTask(context.WithoutCancel(applyCtx), t.ID)
-						return "", gerr
-					}
 					if !t.Enabled && (a.Enabled == nil || *a.Enabled) {
-						s.host.ArmPageRoutine(applyCtx, bound.ID, t.ID, applyNow)
-						t.Enabled = true
+						if granted, err := pageSt.HasAssistantPageDataGrant(applyCtx, bound.ID, db.AssistantPageGrantRoutine, t.ID); err == nil && granted {
+							s.host.ArmPageRoutine(applyCtx, bound.ID, t.ID, applyNow)
+							t.Enabled = true
+						}
 					}
 					s.host.PageContentChanged(bound.ID)
 				}
@@ -3138,7 +3133,14 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 		return taskAttemptResult{err: c.SkipRun(run, ErrTaskBusy), handled: true}
 	}
 	defer c.sched.End(t.ID)
-	t, model, err := c.taskRunSnapshot(ctx, t)
+	fallback, fallbackFrom := t.fallback, t.fallbackFrom
+	t, model, err := c.taskRunSnapshot(ctx, t, fallback)
+	if fallback != nil {
+		// A launcher fallback rerun goes into a new conversation for this round, with no grant: the task's own
+		// conversation, launcher and grant stay for its next runs (schedule_launcher_fallback.go).
+		t.SessionID, t.RunMachineID, t.RunSessionID, t.RunLauncher, t.RunGrantBasis = "", "", "", "", ""
+		run.fallbackFrom = fallbackFrom
+	}
 	run.NoticeOrigin = failureNoticeOrigin{MachineID: t.MachineID, SessionID: t.SessionID}
 	run.NoticeOriginSet = true
 	run.Kind, run.Title = t.Kind(), t.Label()
@@ -3180,7 +3182,7 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 		run.RunIfError = message
 		// Refresh the paired task/model snapshot after run_if passes so model-config updates
 		// (e.g. PATCH /api/v1/model-config/purposes/task.<id>) made by the pre-check apply to this run.
-		refreshed, refreshedModel, err := c.taskRunSnapshot(ctx, t)
+		refreshed, refreshedModel, err := c.taskRunSnapshot(ctx, t, nil)
 		if err != nil {
 			return taskAttemptResult{task: t, run: run, err: err, prepareFactsOnFail: true}
 		}
@@ -3270,6 +3272,9 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 	// context leaves out the live snapshot (schedule_grant.go cleanRound): only such a round may use the grant. Not a
 	// retry: it goes on in the round's conversation, which has its earlier work, and its plans ask.
 	clean := t.SessionID == "" && !retried && t.GrantEligible() && t.LiveGrant(t.RunGrantBasis) != nil
+	if fallback != nil {
+		t.SessionID = ""
+	}
 	if t.SessionID != "" {
 		sourceCwd, sourceOK := c.TaskSourceCwd(ctx, t)
 		if m, ok := c.host.Device(ctx, t.MachineID); ok && m.Online && sourceOK {
@@ -3425,7 +3430,9 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 	}
 	run.MachineID, run.SessionID = sess.MachineID, sess.SessionID
 	c.host.Logf("task %s ran %s after its time (new conversation %s, kept for the next runs)", t.ID, lateness(due, time.Now()), textfmt.Short(sess.SessionID))
-	c.AdoptConversation(t.ID, sess.MachineID, sess.SessionID, sess.Launcher, ex)
+	if fallback == nil {
+		c.AdoptConversation(t.ID, sess.MachineID, sess.SessionID, sess.Launcher, ex)
+	}
 	if trainingDay != "" {
 		c.host.KeepTrainingChat(ctx, trainingDay, assistantwire.SessionRef{MachineID: sess.MachineID, SessionID: sess.SessionID}, run.ConversationReason == "source_unavailable")
 	}
@@ -3905,6 +3912,8 @@ func (c *Component) WatchScheduledRun(run ScheduleRun, t Task, m assistantwire.D
 		c.FinishScheduledTodo(ctx, t, run)
 		if verifiedQuiet {
 			c.RecordQuietRun(run, quiet, m.ID, failedSession)
+		} else {
+			c.relayConclusion(ctx, t, run, m.ID, failedSession, "")
 		}
 		if failureNoticeTracked(t, run) {
 			// NeedsYou and a session that can no longer be read are not completed successes.
@@ -4011,6 +4020,13 @@ func (c *Component) WatchScheduledRun(run ScheduleRun, t Task, m assistantwire.D
 		c.NotifyScheduleFailed(ctx, t, run, &m, text)
 	}
 	finishWatch()
+	reran, escalated := c.fallBackOrEscalate(ctx, t, run, m.ID, text, !hasPendingWake && rec.ok && rec.usageLimit && !rec.resumes)
+	if !reran && !escalated {
+		c.relayConclusion(ctx, t, run, m.ID, failedSession, text)
+	}
+	if reran {
+		return
+	}
 	if run.Retried {
 		return
 	}

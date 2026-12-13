@@ -576,6 +576,7 @@ A runtime that declares `caps.assistant` must:
 OpenCode's companion follows the same dedicated-worker boundary as agy: Assistant conversations use separate ACP process trees, ordinary Agents share a process, and only dedicated worker PIDs are reported. Idle retirement revokes the MCP URL and PID; resume uses `session/resume` and replays acknowledged options. Its plugin path cannot isolate a server process and rejects ambiguous same-directory tool ownership. Its separate instruction channel is advertised only after a pinned version and effective-config startup self-check; prefer advertised ACP systemPrompt append, otherwise use process-local instructions. The plugin always lacks that capability. See `docs/integrations/opencode.md`.
 
 6. **Optional supervision policy channel (`supervisionPolicy: true` → `caps.supervision_policy`)** (#11173): only declare this if the runtime can apply `supervision_instructions` on an authoritative channel separate from user message text, persisting across compaction and isolated per session (never rewriting shared `~/.persona/assistant/AGENTS.md` and never leaking policy into concurrent ordinary chats). The runtime must refuse a policy change while the session is busy with `code: "busy"`, clear its per-session policy when `supervision_instructions` is `""` or the session closes, and fail closed with `code: "assistant_supervision_runtime"` (never sending the prompt) if the policy cannot be applied. Runtimes that do not declare `caps.supervision_policy` never receive `supervision_instructions` and keep the existing refusal boundary for supervision deliveries (`docs/assistant/assistant.md` "Role-scoped supervision instructions (#8251)").
+   A runtime that can satisfy this only by moving the conversation to a new native session when its policy changes (OpenCode 2.x, whose sessions keep their creation-time instructions in the system prompt) also declares `supervisionPolicyRotates: true` → `caps.supervision_policy_rotates`. Its conversation keeps its Persona `session_id`; the new native session has none of the model-side context, so the node sends the input that changes the policy with the full `<persona-context>` and the compaction recovery, as after a compaction. The runtime rotates exactly when the `supervision_instructions` text it receives differs from the text the conversation runs on (policy and style card as the node joins them; `spec/fixtures/runtime-policy-rotation`), and answers that `session.send` with `context_reset: true`; a `context_reset` the node did not expect makes the next input carry the full context.
 7. **Optional remote assistant runtime (`remoteAgent: true` → `caps.remote_agent`, `nwverse/persona#13305`)**: runtimes that back the assistant remotely (cloud APIs or sandboxed extensions without local filesystem access to `memory_dir`) declare `caps.remote_agent: true` alongside `caps.assistant: true`. The node advertises two additional MCP tools (`memory_read` and `memory_write`, implemented in `server/internal/node/assistant_runtime_memory.go`) in `mcp.tools {assistant: true}`, executes them in `mcp.call` scoped to the assistant shared memory directory (`memory_read` returns empty content when the memory directory or note does not exist yet; `memory_write` is refused in `plan` mode; both are refused for guest or non-assistant sessions), instructs the model in `runtime_instructions.md` to read/write shared memory via those tools, and enforces confirm-writes posture on command gates (converting configured write allow rules to confirm, ignoring `larkAlways`, and omitting `AlwaysKeys` even under `bypassPermissions`).
 
 The assistant launcher's entry in `launchers` may also carry `assistant_for`: the name of an Agent launcher on the same computer that runs the same agent with the same
@@ -1170,10 +1171,18 @@ The history token includes the error format so connected clients refresh items c
 **Gemini API key provider** (#13762). agy can run on a Gemini API key (`"modelProvider": "gemini"` in agy's `settings.json`, with
 `GEMINI_API_KEY` and, for a self-hosted gateway, `GOOGLE_GEMINI_BASE_URL`) instead of a Google sign-in. The companion is in this mode when
 `PERSONA_AGY_MODEL_PROVIDER=gemini` is in its environment, or, when that is unset, when `<agy config>/settings.json` says `modelProvider: gemini`
-(`PERSONA_AGY_MODEL_PROVIDER=oauth` forces the sign-in). The key and address come from the companion's environment, which
-the node fills from a Persona-managed Antigravity launcher that carries a key (`docs/integrations/launchers.md`; the first such launcher by name
-when there are several, because one companion serves every agy session on the computer): the node starts the companion with that launcher's
-`GOOGLE_GEMINI_BASE_URL` / `GEMINI_API_KEY` plus `PERSONA_AGY_MODEL_PROVIDER=gemini` and restarts it when the launcher's provider changes.
+(`PERSONA_AGY_MODEL_PROVIDER=oauth` forces the sign-in).
+
+For a Persona-managed Antigravity launcher, set the key and gateway address on that launcher and select it for both
+model discovery and sessions. The node sends its settings to the local companion for each request. Each channel has
+its own model catalog and ACP pool (see `server/internal/node/agybridge.go` and `docs/integrations/launchers.md`).
+
+If a session starts but listing models reports `GEMINI_API_KEY is not set`, check where the key is set (#30782).
+An `--agy-bin` wrapper can export the key for the CLI it starts. The companion itself calls the gateway, so it cannot
+see exports made in that child process. When starting the companion yourself, put `GEMINI_API_KEY` and any
+`GOOGLE_GEMINI_BASE_URL` in its environment and point `--agy-bin` at the CLI. Both processes then inherit the same
+configuration. Keep secrets out of command arguments and logs.
+
 In this mode:
 
 - Every `agy acp` process is authenticated with the ACP method `gemini-api-key` right after `initialize` (when agy offers it), which reads the key from
@@ -1185,7 +1194,7 @@ In this mode:
   reached or has none of agy's ids is an error in the model list, never the built-in catalog.
 - There are no account quota windows: the native quota read is skipped, and one line (`agy usage windows: not available with a Gemini API key provider`)
   is logged.
-- The key is passed in the environment of the agy child only; log lines (the companion's own and agy's stderr) have it replaced by `***`, and
+- The companion passes the key to agy through its environment. Log lines (the companion's own and agy's stderr) have it replaced by `***`, and
   provider errors carry neither the key nor the address. It is in no item, in no `runtime.hello` and in no file the companion writes.
 
 The CLI companion runs the **Antigravity CLI (`agy`)**. When `personad node`
@@ -1220,7 +1229,7 @@ When run from that store without `--no-update`, the companion reports `persona-a
 installs the version `personad` carries as the new `current` ("Auto-update (optional)" above), waits for active ACP turns,
 availability probes, rewinds, phone permission cards and finite background work to finish, then stops `agy acp` and exits so
 its supervisor restarts it on the new code; direct launches outside the store leave self-update off. Finite background work
-is what the node's drain counts above, found in every session an `agy acp` process has loaded (`acpFiniteBackground`): a
+is what the node's drain counts above, found in every session an `agy acp` process has loaded; the companion's own check for this wait is `acpProtected(acp, true)` in `integrations/antigravity/lib/runtime.js` (the node-side `agyFiniteBackground` in `server/internal/node/agybridge.go` only reads the session rows the companion reports): a
 command matched to its call, a workflow, a subagent, never a `schedule`, and only tasks started after that process did
 (#17138), since stopping the process stops them all; an unreadable summary database counts as work, as in the
 stalled-prompt recovery. `updateDrainMaxMs` (10 minutes by default) still bounds that wait. The same work keeps the

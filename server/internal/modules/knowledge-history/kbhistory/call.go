@@ -327,10 +327,13 @@ func (d *historyDriver) call(ctx context.Context, pc *historyPacer, method, fili
 	if d.lastOK {
 		d.pausedSince = time.Time{}
 	}
-	// If a local-mode history page came back reporting a non-local mode, charge its duration observation and any
-	// slowness backoff to the remote track instead of localPacer.
-	if method == "history" && pc == d.localPacer && !d.useLocalHistoryPace() && d.remotePacer != nil {
+	// If a local-mode history page came back reporting a non-local mode, or a local anchor seed response violated
+	// fill="local", charge its duration observation and any slowness backoff to the remote track instead of localPacer.
+	if pc == d.localPacer && d.remotePacer != nil &&
+		((method == "history" && !d.useLocalHistoryPace()) ||
+			(method == "history_anchors" && d.localAnchorSeedDisabled)) {
 		pc = d.remotePacer
+		pc.nextCall = time.Time{}
 		out.pacer = pc
 	}
 	v := pc.observe(method, took, d.now())

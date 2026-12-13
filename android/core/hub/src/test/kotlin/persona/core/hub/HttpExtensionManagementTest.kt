@@ -1,5 +1,10 @@
 package persona.core.hub
 
+import persona.core.contracts.api.ExtensionConversationAccess
+import persona.core.contracts.api.ExtensionConversationHost
+import persona.core.contracts.api.ExtensionConversationOrigin
+import persona.core.contracts.api.ExtensionConversationVisit
+import persona.core.contracts.generated.ExtensionWorkspacePresentation
 import persona.core.contracts.api.ExtensionConfigRejected
 import persona.core.contracts.api.ExtensionPreview
 import persona.core.contracts.api.ExtensionUiContext
@@ -373,6 +378,49 @@ class HttpExtensionManagementTest {
         assertEquals("newer_kind", (items.last().type).zhAny())
     }
 
+    @Test fun onlyALiveOwnedPageAdvertisesOnRenderAndAction() = withHub(legacy = false) { server, api ->
+        val origin = ExtensionConversationOrigin("owner", "manager", "example", "home")
+        var current = true
+        var enabled = true
+        val host = object : ExtensionConversationHost {
+            override var presentations = setOf(ExtensionWorkspacePresentation.Sheet, ExtensionWorkspacePresentation.Page)
+            override fun available(origin: ExtensionConversationOrigin) = enabled
+            override fun open(visit: ExtensionConversationVisit) = error("transport cannot present")
+            override fun close(visit: ExtensionConversationVisit) = Unit
+        }
+        fun context(owner: ExtensionConversationOrigin) = ExtensionUiContext(
+            conversation = ExtensionConversationAccess(owner, host) { current },
+        )
+        fun names() = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+            .getValue("context").jsonObject["conversation_presentations"]
+        suspend fun render(context: ExtensionUiContext?): JsonElement? {
+            server.enqueue(MockResponse().setBody("""{"view":{}}"""))
+            api.renderUi("example", "home", context)
+            return names()
+        }
+        val expected = Json.parseToJsonElement("""["sheet","page"]""")
+        val page = context(origin)
+        assertEquals(expected, render(page))
+        server.enqueue(MockResponse().setBody("""{"conversation":{"scope":"item","object_ref":"obj_1234"}}"""))
+        assertEquals("item", api.uiAction("example", "home", "discuss", page).conversation?.scope?.raw)
+        assertEquals(expected, names())
+        assertNull(render(null))
+        for (wrong in listOf(origin.copy(account = ""), origin.copy(manager = " "), origin.copy(extension = "other"),
+            origin.copy(ui = "other"))) assertNull(render(context(wrong)))
+        current = false
+        assertNull(render(page))
+        current = true
+        enabled = false
+        assertNull(render(page))
+        enabled = true
+        host.presentations = setOf(ExtensionWorkspacePresentation.Unknown("future"))
+        assertNull(render(page))
+        server.enqueue(MockResponse().setBody("""{"conversation":{"scope":"item","object_ref":"obj_1234"},"pop":false}"""))
+        val failure = runCatching { api.uiAction("example", "home", "discuss", page) }.exceptionOrNull()
+        assertEquals(HubError.Protocol, (failure as HubFailure).kind)
+        assertNull(names())
+    }
+
     @Test fun pressesAButtonWithTheStateAndValues() = withHub { server, api ->
         server.enqueue(MockResponse().setBody("""{"toast":"已保存","open_url":"https://example.com/k"}"""))
         val result = api.uiAction("example-gateway", "home", "save", state = "tab=overview", values = mapOf("note" to "hi", "auto" to "true"))
@@ -593,7 +641,7 @@ class HttpExtensionManagementTest {
         server.takeRequest().let { assertEquals("DELETE", (it.method).zhAny()); assertEquals("/api/v1/plugins/example-gateway/-/?keep_data=1", (it.path).zhAny()) }
         server.enqueue(MockResponse().setBody("""{"ok":true}"""))
         api.uninstall("example-gateway", keepData = false)
-        assertEquals("/api/v1/plugins/example-gateway/-/", (server.takeRequest().path).zhAny())
+        assertEquals("/api/v1/plugins/example-gateway/-/?keep_data=0", (server.takeRequest().path).zhAny())
         // Like the web: an uninstall keeps the data unless told otherwise.
         server.enqueue(MockResponse().setBody("""{"ok":true}"""))
         api.uninstall("example-gateway")

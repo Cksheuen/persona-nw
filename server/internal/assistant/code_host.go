@@ -3,28 +3,27 @@ package assistant
 import (
 	"context"
 	"github.com/nwverse/persona/server/internal/assistant/deliveryverify"
+	"github.com/nwverse/persona/server/internal/assistant/gitlabhost"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"strconv"
 )
 
 // Code hosts (#11584) are where a task's review requests live. The link's host picks one (codeHostFor): built-in
 // GitHub for github.com pull requests, otherwise the Node adapter or extension that claims the host, then
-// built-in GitLab (code_host_gitlab.go). A code host has three
-// layers, kept apart:
+// built-in GitLab (internal/assistant/gitlabhost). A code host has three layers, kept apart:
 //
 //   - read: ReviewStatus, what the delivery gate asks (supervise_review_delivery.go). GitHub's deploy check
 //     (deploy_check.go, prForge.Contains) stays GitHub's own.
 //   - events: none are pushed; the minute status sweep (pr_status.go) polls.
 //   - writes (comments, reviews, creating and merging requests) are connector tools behind the write gate and the
 //     node's git.pr, never a code host's.
-//
-// A host no code host can read never holds a task: the supervisor's evidence stands, and its reply says so.
 
 type codeHost = deliveryverify.PRHost
 
 var (
-	errReviewUnsupported = repository.ErrReviewUnsupported
-	errNotReviewRequest  = repository.ErrNotReviewRequest
+	errReviewUnsupported     = repository.ErrReviewUnsupported
+	errNotReviewRequest      = repository.ErrNotReviewRequest
+	errGitLabTokenUnreadable = gitlabhost.ErrTokenUnreadable
 )
 
 func (h managedWorkspaceHost) ObserveWorkspaceMerge(ctx context.Context, todo, url string) {
@@ -51,7 +50,7 @@ func (s *Service) codeHostFor(ctx context.Context, url string) (codeHost, string
 	if info, ok, _ := registry.Provider(call, url, ""); ok {
 		return providerHost{registry: registry, info: info}, host
 	}
-	if h, ok := s.gitlabHostFor(host); ok {
+	if h, ok := gitlabhost.For(host, s.repositoryConfig, func() gitlabhost.ReviewFunc { return s.gitlabReview }); ok {
 		return h, host
 	}
 	return nil, host
@@ -92,8 +91,11 @@ func (g githubHost) ReviewStatus(ctx context.Context, url string) (repository.Re
 		return out, nil
 	}
 	merged, sha, err := g.forge.PRMerge(ctx, m[1], number)
-	if err != nil || !merged {
+	if err != nil {
 		return repository.ReviewStatus{}, err
+	}
+	if !merged {
+		return repository.ReviewStatus{}, errReviewUnsupported
 	}
 	return repository.ReviewStatus{State: repository.ReviewMerged, MergeCommit: sha}, nil
 }

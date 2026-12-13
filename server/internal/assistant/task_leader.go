@@ -853,13 +853,20 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 	verdict, note := a.Verdict, clip(a.Note, 2000)
 	over, overSafetyCap, overCount := false, false, 0
 	var criteriaErr, findingErr, autoReviewErr error
+	var delivery *reviewDelivery
+	if verdict == reviewAccepted {
+		var err error
+		if delivery, err = s.qualifyDelivery(ctx, t); err != nil {
+			return "", err
+		}
+	}
 	var closing *taskReviewClose
 	if verdict == reviewAccepted || verdict == reviewCancelled {
 		reason := cmp.Or(clip(oneLine(note), 80), "验收通过") // i18n-ignore: done_reason, as a conversation's review writes it
 		if verdict == reviewCancelled {
 			reason = "取消：" + cmp.Or(clip(oneLine(note), 80), "不做了") // i18n-ignore: done_reason, as a conversation's review writes it
 		}
-		closing = &taskReviewClose{reason: reason, accepted: verdict == reviewAccepted}
+		closing = &taskReviewClose{reason: reason, accepted: verdict == reviewAccepted, expected: delivery.guard(db.TodoReviewGuard{})}
 	}
 	var cancelCheckedAgents []TodoAgent
 	cancelWorkersGone := false
@@ -909,7 +916,7 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 				verdict, over, overSafetyCap, overCount = reviewNeedsUser, true, safetyCap, count
 			}
 		}
-		r := TaskReview{At: time.Now().UTC(), Verdict: verdict, Checks: checks, Note: note}
+		r := TaskReview{At: time.Now().UTC(), Verdict: verdict, Checks: checks, Note: note, VerifiedDelivery: delivery}
 		if verdict == reviewAccepted && t.DoneAt == nil {
 			r.UnconfirmedOwnerInstructions = v.unconfirmedOwnerInstructions(t.Agents)
 		}
@@ -1138,14 +1145,6 @@ func (s *Service) leaderResumeTime() time.Duration {
 		return s.leaderResume
 	}
 	return leaderResumeWait
-}
-
-// leaderTaskIDOf is the task leader agent lead belongs to ("" if none).
-func (s *Service) leaderTaskIDOf(lead TodoAgent) string {
-	if t, ok := s.taskOfAny(context.Background(), lead.MachineID, lead.SessionID); ok {
-		return t.ID
-	}
-	return ""
 }
 
 // leaderRetryBackoff caps how often an undelivered worker supervision message is tried again.

@@ -12,15 +12,27 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 enum class ConnectionState {
-    Online, Connecting, Updating, WaitingForNetwork, NeedsLocalNetworkPermission, CertificateMismatch, Revoked,
+    Online,
+    Connecting,
+    Updating,
+    WaitingForNetwork,
+    NeedsLocalNetworkPermission,
+    CertificateMismatch,
+    Revoked,
+    AppTooOld,
+    HubTooOld,
 }
 
 /** Local authenticated socket identity, distinct even when two hellos have equal payloads. */
 data class SocketHello(val generation: Long, val hello: Hello)
 private val noCurrentHello = MutableStateFlow<SocketHello?>(null).asStateFlow()
+private val okCompatibility = MutableStateFlow(HubCompat.Ok).asStateFlow()
 
 interface HubConnection {
     val state: StateFlow<ConnectionState>
+
+    /** Compatibility verdict from the hub's admission check or hello; retained after an incompatibility disconnect. */
+    val compatibility: StateFlow<HubCompat> get() = okCompatibility
 
     /** Everything the hub pushes over the WebSocket, decoded. Hot: a late collector misses earlier events. */
     val events: SharedFlow<ServerEvent>

@@ -61,6 +61,18 @@ const DismissedCleared = "cleared"
 // one ask_user card that is Resumable (a waiting one lives in the manager's memory and is not).
 func (ix Interaction) AskedWithoutWaiting() bool { return ix.ToolName == "ask_user" && ix.Resumable }
 
+// UnwaitedAcrossRestart reports whether no live turn is held by ix and restart recovery restores the pending card
+// without changing its decision. It includes AskedWithoutWaiting and persistent exact owner-action batch/item
+// proposals. NoExpiry is manager-owned and valid only on those proposals, and ApprovalBatchID excludes other
+// owner-only cards. Non-persistent proposals, ordinary and detachable approvals, and waiting questions stay false.
+// Callers that also protect an executing turn must check the session's working/blocked state separately.
+func (ix Interaction) UnwaitedAcrossRestart() bool {
+	if ix.AskedWithoutWaiting() {
+		return true
+	}
+	return ix.Kind == IxPermission && ix.OwnerProposal && ix.ApprovalBatchID != "" && ix.Resumable && ix.NoExpiry
+}
+
 // OneTapQuestion is the question ix asks when one tap may answer it without opening the app (a notification's
 // options, a to-do's row): a question card with exactly one question, options to choose from and no fields or context,
 // not raised in a Just me turn (whose push says nothing of what it asks), and whose asker did not say going ahead
@@ -386,6 +398,10 @@ type Interaction struct {
 	// cards: the extensions' tools, persona_settings…), so the apps offer only Allow and Deny. Absent (an older manager,
 	// and Agents sessions' cards, whose agent keeps it itself) the apps keep their own rule.
 	AlwaysHonored *bool `json:"always_honored,omitempty"`
+	// AutoAllowOptions are the "always allow" choices the manager offers on a connector write's card (#30587,
+	// docs/protocol/protocol.md "Auto-allow rules"): which scopes and durations an answer with Resolution.AlwaysAllow may
+	// pick. Absent: the card offers none, and an AlwaysAllow in the answer is ignored.
+	AutoAllowOptions []AutoAllowOption `json:"auto_allow_options,omitempty"`
 	// ToolTitle is the tool's name for people in the user's language ("iPhone control" for iphone_do), set by the
 	// manager on its own tools' cards and on a node's card for one of Persona's own MCP tools ("Report to supervisor ·
 	// Done", #4966); the apps name the tool with it, else with ToolName as before.
@@ -530,7 +546,11 @@ type Resolution struct {
 	// Absent on resolutions from older managers; newer nodes fall back to their legacy composition.
 	ReceiptMessage string `json:"receipt_message,omitempty"`
 	Always         bool   `json:"always,omitempty"`
-	Message        string `json:"message,omitempty"`
+	// AlwaysAllow is the owner's pick of one of the card's AutoAllowOptions on an Allow (#30587): the manager allows
+	// this write and makes the auto-allow rule (or, for an extension that keeps its own lease, runs the write with
+	// always_allow). Only the owner's own answer on a device carries it.
+	AlwaysAllow *AutoAllowChoice `json:"always_allow,omitempty"`
+	Message     string           `json:"message,omitempty"`
 	// EditedText is the replacement body text on a plain Allow of an editable_text card, and nothing else in the
 	// answer: no route, target, recipients, tool or other arguments can be changed from the card.
 	EditedText string `json:"edited_text,omitempty"`

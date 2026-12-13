@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/deliveryverify"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/repositorywire"
 )
@@ -128,11 +131,49 @@ func TestAllThreeVerifiedWithExactRevision(t *testing.T) {
 	if commit.Status != assistantwire.DeliveryVerified || commit.FullSHA != headSHA {
 		t.Fatalf("commit check = %+v", commit)
 	}
-	summary := deliveryverify.RenderSummary(report)
+	summary := deliveryverify.RenderSummary(&report, "")
 	for _, want := range []string{"unverified is not a pass", "pr: verified", "gate: verified", "commit: verified", "untrusted verifier output", "ci.example"} {
 		if !strings.Contains(summary, want) {
 			t.Fatalf("summary missing %q:\n%s", want, summary)
 		}
+	}
+}
+
+func TestDeliveryEvidenceGoldens(t *testing.T) {
+	node := &nodeAnswer{
+		commit: repositorywire.DeliveryCommitExistsResult{Exists: true, FullSHA: headSHA},
+		gate: repositorywire.DeliveryGateStatusResult{State: repositorywire.DeliveryGateFailed,
+			Summary: "Build failed\nretry later", Output: "exit=1", URL: "https://ci.example/run/1"},
+	}
+	report := runCheck(t, closeoutWith("yes", headSHA), repository.ReviewStatus{
+		State: repository.ReviewOpen, HeadSHA: headSHA,
+	}, nil, node)
+	for _, lang := range []string{"en", "zh-Hans", "ja"} {
+		t.Run(lang, func(t *testing.T) {
+			got := deliveryverify.RenderSummary(&report, lang)
+			path := filepath.Join("testdata", "delivery_evidence."+lang+".golden")
+			if os.Getenv("UPDATE_GOLDEN") == "1" {
+				if err := os.WriteFile(path, []byte(got), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != string(want) {
+				t.Fatalf("unexpected %s delivery evidence:\n%s", lang, got)
+			}
+			if lang == "en" && deliveryverify.RenderSummary(&report, "") != got {
+				t.Fatal("empty language changed the original English text")
+			}
+			entries := []prompts.SuperviseEntry{{ID: "todo_1", Kind: "report", Report: "done", DeliveryEvidence: got}}
+			for _, message := range []string{prompts.RenderSupervise(prompts.Supervise{Entries: entries}), prompts.RenderWorkerSupervise(entries)} {
+				if !strings.Contains(message, strings.ReplaceAll(got, "\n", "\n   ")) {
+					t.Errorf("missing delivery evidence in supervision prompt:\n%s", message)
+				}
+			}
+		})
 	}
 }
 
@@ -259,7 +300,7 @@ artifact: pr ` + prURL + `
 
 func TestNoTargetReturnsZeroReport(t *testing.T) {
 	report := runCheck(t, "finished without a PR or commit", repository.ReviewStatus{}, nil, nil)
-	if report.SchemaVersion != 0 || len(report.Checks) != 0 || deliveryverify.RenderSummary(report) != "" {
+	if report.SchemaVersion != 0 || len(report.Checks) != 0 || deliveryverify.RenderSummary(&report, "") != "" {
 		t.Fatalf("report = %+v", report)
 	}
 	if deliveryverify.HasTarget("", nil, "just a summary") {
@@ -290,6 +331,22 @@ func TestMergeOnlyPRDoesNotTurnAnExistingHeadIntoMismatch(t *testing.T) {
 	gate := checkOf(t, report, assistantwire.DeliveryCheckGate)
 	if gate.Status != assistantwire.DeliveryUnverified || gate.Reason != "gate_pr_head_unavailable" {
 		t.Fatalf("gate = %+v, want unverified head-unavailable, not mismatch", gate)
+	}
+}
+
+func TestReplyCitationsAreNotDeliveryTargets(t *testing.T) {
+	current := []string{"Related work: https://github.com/o/r/pull/9 and https://github.com/o/r/pull/10"}
+	if deliveryverify.HasTargetSources("", nil, current, nil) {
+		t.Fatal("a citation alone triggered delivery verification")
+	}
+	var reads []string
+	host := func(_ context.Context, url string) (deliveryverify.PRHost, string) {
+		reads = append(reads, url)
+		return fakeHost{status: repository.ReviewStatus{State: repository.ReviewMerged}}, "GitHub"
+	}
+	deliveryverify.CheckSources(context.Background(), nil, host, prURL, nil, current, nil, nil, time.Now())
+	if len(reads) != 1 || reads[0] != prURL {
+		t.Fatalf("read %v, want only the bound delivery %s", reads, prURL)
 	}
 }
 
@@ -340,7 +397,7 @@ func TestNonPRLinksDoNotBecomeTargetsAndCustomPRURLsKeepNumber(t *testing.T) {
 				return fakeHost{status: repository.ReviewStatus{State: repository.ReviewMerged, HeadSHA: headSHA}}, "CustomHost"
 			}
 			now, _ := time.Parse(time.RFC3339, checkedAt)
-			report := deliveryverify.Check(context.Background(), nil, host, "", nil, "opened "+tc.raw, agent(), now)
+			report := deliveryverify.Check(context.Background(), nil, host, tc.raw, nil, "", agent(), now)
 			pr := checkOf(t, report, assistantwire.DeliveryCheckPR)
 			if gotURL != tc.wantURL || pr.URL != tc.wantURL || pr.Repository != tc.wantRepo || pr.Status != assistantwire.DeliveryVerified {
 				t.Fatalf("gotURL=%q pr=%+v, want url=%q repo=%q", gotURL, pr, tc.wantURL, tc.wantRepo)
@@ -405,12 +462,20 @@ func TestUntrustedURLAndSummaryCannotForgeEvidenceLines(t *testing.T) {
 	if gate.URL != "" {
 		t.Fatalf("malicious URL survived: %q", gate.URL)
 	}
-	summary := deliveryverify.RenderSummary(report)
+	summary := deliveryverify.RenderSummary(&report, "")
 	if lines := strings.Split(summary, "\n"); len(lines) != 4 {
 		t.Fatalf("rendered %d lines, want header plus three checks:\n%s", len(lines), summary)
 	}
 	if strings.Contains(summary, "ci.example/run") || !strings.Contains(summary, "untrusted verifier summary") {
 		t.Fatalf("summary was not sanitized and quoted:\n%s", summary)
+	}
+	node.commit.FullSHA = "abc\n- forged"
+	report = runCheck(t, closeoutWith("yes", headSHA), repository.ReviewStatus{State: repository.ReviewMerged, HeadSHA: headSHA}, nil, node)
+	for _, lang := range []string{"zh-Hans", "ja"} {
+		got := deliveryverify.RenderSummary(&report, lang)
+		if strings.Count(got, "\n") != 3 {
+			t.Fatalf("unexpected evidence line in %s:\n%s", lang, got)
+		}
 	}
 }
 

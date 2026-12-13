@@ -85,6 +85,12 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, http.StatusBadRequest, err)
 		return
 	}
+	if jsonHasKey(raw, "conversation_groups") && settings.Conditional(s.store()) {
+		if s.tagEditor().PutLegacyGroupList(w, r, raw, s.prefs.profile.Expire) {
+			apierr.WriteJSON(w, s.view(ctx, false))
+		}
+		return
+	}
 	if in.OwnerWordsTriagePatch != nil {
 		setting, ok := s.moduleKernel(r.Context()).Setting(modapi.OwnerWordsTriageEnabledKey)
 		if !ok {
@@ -462,7 +468,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		todosV2QuietHours = strings.TrimSpace(*qh)
 		if todosV2QuietHours != "" {
-			if _, ok := parseTodosV2QuietHours(todosV2QuietHours); !ok {
+			if _, ok := settings.ParseQuietHours(todosV2QuietHours); !ok {
 				apierr.Write(w, http.StatusBadRequest, errors.New("todos_v2_quiet_hours must be empty or HH:MM-HH:MM (24-hour range with distinct start and end)"))
 				return
 			}
@@ -548,7 +554,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 	var labsSeenChanged bool
 	var leadersReordered bool
 	var beforeTodoSettings Settings
-	var save settingsWriter
+	var save profileSave
 	if in.TodosV2DigestWindowMinutes != nil && s.store() != nil {
 		save = saveSettingsWithAttentionDigest
 	}
@@ -589,7 +595,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 			}
 			v.WorkspaceRules = rules
 		}
-		*v = s.effective(ctx, *v) // saved as they are in effect, as the hub saved them
+		*v = s.profileDefaults(ctx, *v)
 		v.MachineID, v.Launcher = machine, launcher
 		if in.Launcher != "" {
 			v.Launcher = in.Launcher
@@ -618,6 +624,8 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 			settings.CopyBool(&v.SupervisedTasksQuietUnread, in.SupervisedTasksQuietUnread),
 			settings.CopyBool(&v.ApprovalPlainExplain, in.ApprovalPlainExplain),
 			settings.CopyBool(&v.PromptWorkerSlim, in.PromptWorkerSlim),
+			settings.CopyBool(&v.ScheduleConclusionRelay, in.ScheduleConclusionRelay),
+			settings.CopyBool(&v.ScheduleLauncherFallback, in.ScheduleLauncherFallback),
 			settings.CopyBool(&v.ApprovalMirrorMain, in.ApprovalMirrorMain),
 			settings.CopyBool(&v.ApprovalInlinePreview, in.ApprovalInlinePreview),
 		)
@@ -1125,6 +1133,8 @@ func zoneWritten(saved Settings, zone string, picked *bool) string {
 
 func writeSettingsSaveError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, settings.ErrProfileConflict):
+		apierr.Write(w, http.StatusConflict, err)
 	case errors.Is(err, settings.ErrLabsSeenLimit), errors.Is(err, errAutoFreshSegmentPatch):
 		apierr.Write(w, http.StatusBadRequest, err)
 	case errors.Is(err, errAssistantSettingsUnread):

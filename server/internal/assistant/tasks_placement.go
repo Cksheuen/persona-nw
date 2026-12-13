@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentprompt"
+	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistant/launch"
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
 	"github.com/nwverse/persona/server/internal/assistant/models"
@@ -172,8 +173,9 @@ func (s *Service) fitTaskLauncher(ctx context.Context, t *PlanTask, m Device, ow
 		}
 	}
 	resolved, pick, err := s.models().FitTaskLaunch(ctx, models.LaunchResolveReq{
-		Draft:  assistantwire.LaunchDraftInput{Machine: m.ID, Pool: t.Pool, Workdir: t.Cwd, Host: t.Host, Preset: cmp.Or(own.Tier, t.Tier), Runtime: t.Runtime, Channel: t.Channel, Launcher: own.Launcher, Model: own.Model, Effort: own.Effort, Speed: own.Speed, Capability: t.Capability, LegacyPermissionMode: own.Permission, ReadonlyWork: t.Readonly, Todo: t.TodoID},
-		Target: &m, OutAgent: &agent, Space: space, SkipModelDefaults: t.LauncherDefaultModel,
+		Draft:      assistantwire.LaunchDraftInput{Machine: m.ID, Pool: t.Pool, Workdir: t.Cwd, Host: t.Host, Preset: cmp.Or(own.Tier, t.Tier), Runtime: t.Runtime, Channel: t.Channel, Launcher: own.Launcher, Model: own.Model, Effort: own.Effort, Speed: own.Speed, Capability: t.Capability, LegacyPermissionMode: own.Permission, ReadonlyWork: t.Readonly, Todo: t.TodoID},
+		EntryPoint: "task_plan",
+		Target:     &m, OutAgent: &agent, Space: space, SkipModelDefaults: t.LauncherDefaultModel,
 	}, preset, own.ExplicitLauncher(), params)
 	if err != nil {
 		return models.StartAgent{}, err
@@ -709,8 +711,8 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 	} else {
 		rules = append(rules, prompts.RenderTaskFiles(language))
 	}
-	contract, _ := s.briefOfTodo(t.TodoID)
-	if t.Brief != nil {
+	contract, committed := s.committedBriefOfTodo(t.TodoID)
+	if !committed && t.Brief != nil {
 		contract = *t.Brief
 	}
 	delivery := !t.Readonly && s.deliveryGateForMode(ctx, contract.CompletionModeNow) == deliveryGateLive
@@ -799,9 +801,9 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 		}, t.Readonly)
 	}
 	params["cwd"], params["prompt"], params["tab_name"] = t.Cwd, prompt, localTabName(t.Title)
-	startID := "task-start:" + newStartSessionID()
+	startID := taskStartIDPrefix + newStartSessionID()
 	if t.startAttempt != nil {
-		startID = "task-start:" + string(t.startAttempt.Key)
+		startID = taskStartIDPrefix + string(t.startAttempt.Key)
 	}
 	params["client_msg_id"], params["message_source"] = cmp.Or(t.WaitInputID, startID), &proto.MessageSource{Kind: proto.SourceConversation}
 	if w := t.WorkspaceResolved; w != nil && w.WorkspaceID != "" {
@@ -820,7 +822,10 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 	}
 	if modes {
 		mode := t.Permission
-		if mode == "" { // a plan saved before task_plan settled it, or a task started another way (tasks_permission.go)
+		if dispatchcap.IsPlanCapability(t.Capability) {
+			mode = "plan"
+		}
+		if mode == "" {
 			if fit.AllowAll() {
 				mode = "bypassPermissions"
 			} else {
@@ -897,7 +902,10 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 		expectID = newStartSessionID()
 		params["session_id"] = expectID
 	}
-	s.setPlanThen(ctx, m.ID, params)
+	s.setPlanThen(ctx, m.ID, params, t.Capability)
+	if t.Readonly {
+		params["enforce_readonly"] = true
+	}
 	deferredImages, _ := params["images"].([]proto.Image)
 	deferredText := agentprompt.DeferredTaskPrompt(prompt, params)
 	companionTarget := t.inPane == "" && !t.backendWorkspace() && params["host"] == proto.HostAgy
@@ -1339,10 +1347,10 @@ func (s *Service) taskDispatchSpace(ctx context.Context, supervisor string) stri
 	return space
 }
 
-func (s *Service) resolvePlanTask(ctx context.Context, t *PlanTask, draftFn func(assistantwire.LaunchDraftInput) kitoutcome.Of[launch.LaunchDraft, launch.Fail], keep *models.TierKeep, target ...*Device) (assistantwire.ResolvedLaunchWire, *models.TierPick, models.StartAgent, map[string]any, error) {
-	if draftFn == nil {
-		draftFn = launchadapt.DraftFromTaskPlan
-	}
+// planTaskLaunchReq is the part of t's dispatch request that chooses what it starts: its draft, its space, the
+// direction lead whose pin it follows and whether it skips the model defaults. resolvePlanTask starts t with it and
+// fallbackTaskLauncher judges the computers t could start on with it, so the two never disagree on the launcher.
+func (s *Service) planTaskLaunchReq(ctx context.Context, t *PlanTask) models.LaunchResolveReq {
 	launcher, model, perm := t.Launcher, t.Model, t.Permission
 	if t.defaulted {
 		launcher = ""
@@ -1353,17 +1361,25 @@ func (s *Service) resolvePlanTask(ctx context.Context, t *PlanTask, draftFn func
 	if t.CallerPermission != nil && !t.preservePermission {
 		perm = *t.CallerPermission
 	}
+	return models.LaunchResolveReq{
+		Draft:      assistantwire.LaunchDraftInput{Machine: t.Machine, Pool: t.Pool, Workdir: t.Cwd, Host: t.Host, Preset: t.Tier, Runtime: t.Runtime, Channel: t.Channel, Launcher: launcher, Model: model, Effort: t.Effort, Speed: t.Speed, Capability: t.Capability, LegacyPermissionMode: perm, ReadonlyWork: t.Readonly, Todo: t.TodoID},
+		EntryPoint: "task_plan", Space: s.taskDispatchSpace(ctx, t.Supervisor), DirectionID: s.taskPinDirection(ctx, t), TaskDispatch: true,
+		SkipModelDefaults: t.LauncherDefaultModel, RequireLauncher: t.Pool != "",
+	}
+}
+
+func (s *Service) resolvePlanTask(ctx context.Context, t *PlanTask, draftFn func(assistantwire.LaunchDraftInput) kitoutcome.Of[launch.LaunchDraft, launch.Fail], keep *models.TierKeep, target ...*Device) (assistantwire.ResolvedLaunchWire, *models.TierPick, models.StartAgent, map[string]any, error) {
+	if draftFn == nil {
+		draftFn = launchadapt.DraftFromTaskPlan
+	}
 	var tgt *Device
 	if len(target) > 0 {
 		tgt = target[0]
 	}
 	var agent models.StartAgent
-	req := models.LaunchResolveReq{
-		Draft:   assistantwire.LaunchDraftInput{Machine: t.Machine, Pool: t.Pool, Workdir: t.Cwd, Host: t.Host, Preset: t.Tier, Runtime: t.Runtime, Channel: t.Channel, Launcher: launcher, Model: model, Effort: t.Effort, Speed: t.Speed, Capability: t.Capability, LegacyPermissionMode: perm, ReadonlyWork: t.Readonly, Todo: t.TodoID},
-		DraftFn: draftFn, Space: s.taskDispatchSpace(ctx, t.Supervisor), DirectionID: s.taskPinDirection(ctx, t), Keep: keep, TaskDispatch: true, DescribePreset: true, Target: tgt, SkipModelDefaults: t.LauncherDefaultModel,
-		RequireLauncher: t.Pool != "", OutAgent: &agent,
-		FailClosedReadonly: true, Caller: assistantwire.LaunchCallerInput{Ceiling: "full", Outbound: "allowed"},
-	}
+	req := s.planTaskLaunchReq(ctx, t)
+	req.DraftFn, req.Keep, req.DescribePreset, req.Target, req.OutAgent = draftFn, keep, true, tgt, &agent
+	req.FailClosedReadonly, req.Caller = true, assistantwire.LaunchCallerInput{Ceiling: "full", Outbound: "allowed"}
 	if spawn, ok := ctx.Value(taskSpawnLaunchKey{}).(assistantwire.LaunchCallerInput); ok {
 		req.DraftFn, req.Caller, req.IgnorePresetPermission = launchadapt.DraftFromTaskSpawn, spawn, true
 	}

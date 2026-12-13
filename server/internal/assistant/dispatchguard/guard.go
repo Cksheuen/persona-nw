@@ -6,10 +6,10 @@ package dispatchguard
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -57,16 +57,39 @@ func QueueReminderDue(queuedAt time.Time, now time.Time) bool {
 	return !queuedAt.IsZero() && now.Sub(queuedAt) > QueueReminderAfter
 }
 
-// Executing reports whether a live session is starting, running a turn, holding queued input, or still running
-// background work. An ordinary idle session does not block parking.
+// WaitingOnShell reports a finished turn whose only activity is a node-confirmed shell wait.
+// The raw node row has BackgroundWaiting, while a projected row also has BackgroundWorking.
+func WaitingOnShell(s proto.Session) bool {
+	if !s.BackgroundWaiting || s.BackgroundStalledSince != 0 || len(s.Background) == 0 || otherWork(s) {
+		return false
+	}
+	for _, b := range s.Background {
+		if b.Kind != proto.BackgroundTaskKindShell || b.EndedAt != nil || b.Status != "" {
+			return false
+		}
+	}
+	return true
+}
+
+// Executing reports whether a live session has work that blocks an evidenced external park.
 func Executing(s proto.Session) bool {
-	if s.Starting || s.Status == proto.StatusWorking || s.State == proto.StateWorking || len(s.Queued) > 0 || s.BackgroundWorking {
+	if WaitingOnShell(s) {
+		return false
+	}
+	if s.BackgroundWorking || otherWork(s) {
 		return true
 	}
 	for _, b := range s.Background {
 		if b.EndedAt == nil && b.Status == "" {
 			return true // running entries have no terminal status or EndedAt; retained entries do
 		}
+	}
+	return false
+}
+
+func otherWork(s proto.Session) bool {
+	if s.Starting || s.Status == proto.StatusWorking || s.State == proto.StateWorking && !s.BackgroundWorking || len(s.Queued) > 0 {
+		return true
 	}
 	for _, a := range s.Subagents {
 		if a.Running {
@@ -81,7 +104,7 @@ func Executing(s proto.Session) bool {
 	return false
 }
 
-var todoIDPattern = regexp.MustCompile(`\btodo_[A-Za-z0-9]{6,64}\b`)
+var todoIDPattern = lazyre.New(`\btodo_[A-Za-z0-9]{6,64}\b`)
 
 // PromptTodoIDs returns unique syntactically valid to-do IDs in first-seen order. Callers must still resolve every ID
 // against the accessible store; a prompt can mention a dependency or another task as context.

@@ -182,8 +182,8 @@ Space ids carry no host kind, so a session's row names its host (`space_kind`), 
 | Rename spaces / tabs | Yes | Yes (written into Herdr App's layout) | Yes (`worktree.set` display name; `terminal.rename` for tabs, the assistant's guarded tab rename and the bulk rename included, #17043; on the web and iOS also a native chat's space, #17053, #17056) | Yes | Yes (`session.set_label` / `session.set_window_label`) | Spaces (Paseo's projects) and workspace titles on the web, #6297; no tabs (backend supports session names; app button currently only for terminal sessions) |
 | Native workspace pins first in the Agents workspace tree | No | No | Yes (Orca's own Pin, `isPinned` on a local worktree, in Orca's order; read only, #19323; [orca.md](orca.md), "Mapping") | No | No | Yes (Paseo's Pin, newest first, #9300; `docs/integrations/paseo.md` ("Pinned workspaces")) |
 | Split a pane, close a whole tab ([terminal.md](terminal.md), "21. Node menus") | Yes | No | Yes (`terminal.split`, `terminal.closeTab`; an Orca without them is refused and its `abilities` say so, #17043; the web, Android and iOS offer each item where `abilities` say, #17053, #17056) | No | Yes | No (no terminal) |
-| Live terminal, phone takeover | Yes | No | No live terminal; taking control fits the terminal to the phone's size, read by screen, typed into through `/keys` and given back when control ends (Android, and the web on a touch device, #19343; Orca's `terminal.resizeForClient`, #19324, [terminal.md](terminal.md) "32. Orca terminals at the phone's size") | No | No | No (no terminal) |
-| Colored screen reads, draft detection | Yes | No (plain text, dialogs only) | No colors; drafts seen (Orca 1.4.277 hands back the input box's text, which a plain read puts back in its row); before a message or one of Persona's own slash commands, Claude's grey suggestion is told from a draft by typing one character into the box and erasing it, so a draft refuses a message with `input_draft` as on herdr and Clear and Send (`clear_draft`) clears a one-row draft ([orca.md](orca.md), "The box probe (#17042)" and "Clearing a draft (#19340)") | Yes | Yes (`rex capture --format=vt`) | No (no terminal) |
+| Live terminal, phone takeover | Yes | Passive live view Yes with observer-capable cores (#22329); older cores fall back to screen reads; phone takeover No | No live terminal; taking control fits the terminal to the phone's size, read by screen, typed into through `/keys` and given back when control ends (Android, and the web on a touch device, #19343; Orca's `terminal.resizeForClient`, #19324, [terminal.md](terminal.md) "32. Orca terminals at the phone's size") | No | No | No (no terminal) |
+| Colored screen reads, draft detection | Yes | Yes through passive attach when the core offers observers (#22329), plain-text fallback on older cores; the colored path does draft / grey-text detection, while the plain fallback refuses dialogs only (herdr-core has no box probe) | No colors; drafts seen (Orca 1.4.277 hands back the input box's text, which a plain read puts back in its row); before a message or one of Persona's own slash commands, Claude's grey suggestion is told from a draft by typing one character into the box and erasing it, so a draft refuses a message with `input_draft` as on herdr and Clear and Send (`clear_draft`) clears a one-row draft ([orca.md](orca.md), "The box probe (#17042)" and "Clearing a draft (#19340)") | Yes | Yes (`rex capture --format=vt`) | No (no terminal) |
 | Change permission mode / thinking effort | Yes | Supported, untested | Yes (fake-runtime tests; checked on isolated Orca 1.4.277 and 1.4.284 with Claude Code 2.1.331): the mode by shift+tab; effort, speed and the model while the input box is empty or shows only Claude's grey suggestion (the box probe, #17042); a draft refuses them | Supported, untested | Supported, untested | Yes (end-to-end tested) |
 
 Windows: herdr has native Windows support since 0.9.5; except live terminal, capabilities match above. Orca works too. See [windows.md](../operations/windows.md), "herdr."
@@ -325,7 +325,7 @@ Selecting `herdr-both` attaches both herdr and herdr-core hosts:
 - Agents merges sessions; spaces / tabs, state, screen reads, messages, keys, closing route to the pane's own host, as when selected alone.
 - **Phone create / continue Not running / space rename use classic herdr** (complete capabilities); New Agent can also be pointed at Herdr App
   in its host picker. Continuing an exited Herdr App session from phone opens a new herdr pane with `--resume` (same Claude session ID, continuous
-  history, different window). herdr-core live terminal / phone takeover remain unavailable.
+  history, different window). herdr-core passive live view is available with observer-capable cores (#22329, with the plain-read fallback otherwise); phone takeover remains unavailable.
 - Neither slows the other: snapshots fetched concurrently with separate timeouts; herdr-core events refresh only herdr-core,
   herdr events only herdr; a failed side clears only its own online state.
 - Available only when both herdr and herdr-core are detected (can preselect offline, effective on reconnect; if only one exists,
@@ -584,6 +584,14 @@ all talk to that server. With T3 Code enabled, the node runs an in-process runti
   of its earlier ones too, newest first (`earlier_transcripts`, [runtimes.md](runtimes.md)), so the node lists none of them as a session
   not running beside the thread and the manager shows no archive record under them (#26214). A thread whose latest provider thread is not
   Claude's still names none, earlier ones included.
+- **T3 Code's sender note** (`transcript/t3code.go`): in front of a message an agent or a tool sent rather than a person typed,
+  T3 Code writes a line for the model and a blank line (`[T3 Code: this message came through T3 Code's tools, not from the user
+  typing in this chat.]`, or that another thread's agent or a scheduled task sent it). Every message the node sends with
+  `t3 thread send` comes with it, so in the thread's Claude transcript Persona's provenance block was no longer the message's leading
+  block: an A2A request's relay id went unread, and its task stayed `working` after the thread had answered; a relayed message read
+  as the owner's words. The node's transcript reader drops the note on lines T3 Code wrote (entrypoint `t3-code`) where a Persona
+  context block follows it, and on reads, so transcripts written before this read the same way. Anywhere else the note stays: before
+  another agent's own words it is the only sign that the owner did not write them.
 - **Waiting on the user**: a run that asks a question or wants an approval keeps running in T3 Code, and its thread's status says only
   `running`; T3 Code's `waiting` means background work the run still holds. So for each live thread the bridge reads `pendingRequestCount`
   (`t3_thread_read`, as T3 Code's own command line does), and a thread with one or more is Needs you; `waiting` with none is working. A server
@@ -622,6 +630,16 @@ all talk to that server. With T3 Code enabled, the node runs an in-process runti
   missing receipt) return `delivered: "unknown"` without falling back so the message is never delivered twice. A new thread goes to the
   T3 project whose folder is the deepest one holding the chosen directory, in the permission mode picked (below), else that project's
   default mode; a directory outside every T3 project is refused.
+- **Calls from a thread** (`node/clicall.go`, `claudeCallerSession`; `node/runtimetranscript.go`, `t3codeThreadOf`): a thread on
+  Claude has no Persona MCP tools, so its Agent runs `personad tool <name>`, as Codex does. Its claude is in no pane and no Codex thread,
+  and its Claude session is not one Persona lists: Persona lists the thread, whose row names that session as its transcript (above). The
+  node binds such a call to the thread itself: the live claude nearest the caller in its process lineage, that claude's session from
+  Claude's own session file, the bridge's one row naming that session, and that claude being a child of the T3 server the bridge reads
+  (the pid in its runtime state). Anything else goes as before: no such row or two, or a claude elsewhere that resumed the thread's
+  session (in a terminal, or nested under a thread's claude), which speaks for itself. Before, an A2A call went as the Claude session
+  (an `a2a_send` recorded a sender nobody lists, `a2a_report` found no task addressed to it) and the Agent tools of the thread's to-do
+  (`todo_decisions`, `report_to_supervisor` and the rest of `callerTools`) were refused as if no Agent had called them. The permission
+  evidence of a send (`source_permission`) is the thread's, its class read from the mode the Claude session runs in.
 - **Provider and model of a new thread** (`node/t3codebridge_models.go`): T3 Code starts a thread with the model its caller passes, else
   its default model for the project, options and all: the project's own, else the default for all projects (Settings › Threads › New
   threads › Model); it refuses a start when there is neither ("Pass modelSelection: the project has no default model"). That default may be

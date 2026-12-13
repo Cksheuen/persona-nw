@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
+	"github.com/nwverse/persona/server/internal/assistant/reviews"
 	"github.com/nwverse/persona/server/internal/assistant/settingcard"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/spacereview"
@@ -195,12 +196,15 @@ func (s *Service) ownSettings(ctx context.Context) []ownSetting {
 	// A module's setting is listed only while its module is loaded (modules.go): its value stays stored, hidden.
 	modules := s.moduleKernel(ctx)
 	return slices.DeleteFunc(s.allOwnSettings(), func(o ownSetting) bool {
+		if o.Key == reviews.WeeklySetting {
+			return !s.weeklyReviews().Enabled(ctx)
+		}
 		_, loaded := modules.Setting(o.Key)
 		return moduleSettingKeys[o.Key] && !loaded
 	})
 }
 
-var moduleSettingKeys = map[string]bool{"assistant.briefing_waits": true, weeklyReviewSettingKey: true, modapi.OwnerWordsProgressAwayKey: true, modapi.OwnerWordsTriageEnabledKey: true, modapi.OwnerWordsTriageEveryKey: true}
+var moduleSettingKeys = map[string]bool{"assistant.briefing_waits": true, reviews.WeeklySetting: true, modapi.OwnerWordsProgressAwayKey: true, modapi.OwnerWordsTriageEnabledKey: true, modapi.OwnerWordsTriageEveryKey: true}
 
 func (s *Service) ownModuleSetting(key, cardKey, applied string) ownSetting {
 	return ownSetting{Setting: settings.ManagerEntry(key, []string{"get", "set"}),
@@ -209,7 +213,7 @@ func (s *Service) ownModuleSetting(key, cardKey, applied string) ownSetting {
 
 func (s *Service) setModuleSwitch(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
 	st := s.store()
-	replacement, err := settings.PrepareModuleReplacement(ctx, st, s.moduleKernel(ctx), raw)
+	replacement, err := s.moduleChanges.Prepare(ctx, st, s.moduleKernel(ctx), raw)
 	if err != nil {
 		return nil, err
 	}
@@ -430,10 +434,10 @@ func (s *Service) allOwnSettings() []ownSetting {
 			set: s.setMeetingAttendanceDefault},
 		{Setting: settings.ManagerEntry("assistant.meeting_transcription_default", getSet),
 			get: s.getMeetingTranscriptionDefault, set: s.setMeetingTranscriptionDefault},
-		{Setting: settings.ManagerEntry("assistant.delivery_gate", getSet),
+		{Setting: settings.ManagerEntry(settings.DeliveryGateKey, getSet),
 			get: func(ctx context.Context) (string, error) { return s.deliveryGate(ctx), nil },
 			set: s.setDeliveryGate},
-		{Setting: settings.ManagerEntry("assistant.done_needs_delivery", getSet),
+		{Setting: settings.ManagerEntry(settings.DoneNeedsDeliveryKey, getSet),
 			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.doneNeedsDelivery(ctx)), nil },
 			set: s.setDoneNeedsDelivery},
 		{Setting: settings.ManagerEntry("assistant.review_sample_percent", getSet),
@@ -443,7 +447,7 @@ func (s *Service) allOwnSettings() []ownSetting {
 			get: s.getLeaders,
 			set: s.setLeaders},
 		s.ownModuleSetting("assistant.briefing_waits", "change_briefing_waits", "assistant.briefing_waits updated; the next briefing's deterministic wait lists use it."),
-		s.ownModuleSetting(weeklyReviewSettingKey, "change_weekly_review", weeklyReviewSettingKey+" updated; the next weekly review follows it."),
+		s.weeklyReviewSetting(),
 		s.ownModuleSetting(modapi.OwnerWordsProgressAwayKey, "change_progress_away", modapi.OwnerWordsProgressAwayKey+" updated."),
 		s.ownModuleSetting(modapi.OwnerWordsTriageEnabledKey, "change_owner_words_triage", modapi.OwnerWordsTriageEnabledKey+" updated."),
 		s.ownModuleSetting(modapi.OwnerWordsTriageEveryKey, "change_owner_words_triage_every", modapi.OwnerWordsTriageEveryKey+" updated; the triage's next check uses it."),
@@ -490,6 +494,10 @@ func (s *Service) allOwnSettings() []ownSetting {
 			set: s.setSupervisionTriage},
 		s.promptSlimSetting(settings.PromptContextDedupKey, "assistant-settings_tool.change_prompt_context_dedup", getSet,
 			func(v *Settings) **bool { return &v.PromptContextDedup }),
+		s.promptSlimSetting(settings.ScheduleConclusionRelayKey, "assistant-settings_tool.change_schedule_conclusion_relay", getSet,
+			func(v *Settings) **bool { return &v.ScheduleConclusionRelay }),
+		s.promptSlimSetting(settings.ScheduleLauncherFallbackKey, "assistant-settings_tool.change_schedule_launcher_fallback", getSet,
+			func(v *Settings) **bool { return &v.ScheduleLauncherFallback }),
 		{Setting: settings.ManagerEntry("assistant.auto_supervision_messages", getSet),
 			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.autoSupervisionOn(ctx)), nil },
 			set: s.setAutoSupervisionMessages},
@@ -654,6 +662,9 @@ func (s *Service) managedOwnSettings(ctx context.Context) []ownSetting {
 }
 
 func (s *Service) lookupManagedOwnSetting(ctx context.Context, key string) (ownSetting, bool, error) {
+	if key == "assistant.modules" {
+		key = modulesKey
+	}
 	for _, setting := range s.managedOwnSettings(ctx) {
 		if setting.Key == key {
 			return setting, true, nil
@@ -708,9 +719,7 @@ func settingCardTitle(o ownSetting, l i18n.Lang) string {
 func (s *Service) batchSettingsHooks(call ToolCall) settings.BatchHooks {
 	return settings.NewBatchHooks(
 		func(ctx context.Context) context.Context {
-			s.prefs.mu.Lock()
-			s.prefs.at = time.Time{}
-			s.prefs.mu.Unlock()
+			s.prefs.profile.Expire()
 			return models.WithOwnerProfilePlan(ctx)
 		},
 		func(ctx context.Context, action, key string, value json.RawMessage) error {
@@ -1494,7 +1503,7 @@ func (s *Service) promptWorkerSlimOn(ctx context.Context) bool {
 	return s.settings(ctx).promptWorkerSlimOn()
 }
 
-// promptSlimSetting is one of the three prompt-slimming switches. Its effective value is the saved one, or on under
+// promptSlimSetting is one of the three prompt-slimming switches, or another switch of their form. Its effective value is the saved one, or on under
 // autonomous (autonomy.PromptSlimSetting), and get says which. set works on the saved value alone: under autonomous
 // a change is stored even though the effective value stays on, and it takes effect once the tier is guided
 // again. A tier change never rewrites what is saved.
@@ -1827,7 +1836,7 @@ func (s *Service) setDoneNeedsDelivery(ctx context.Context, v json.RawMessage) (
 		func(v *Settings) error { v.DoneNeedsDelivery = &on; v.DeliveryGate = nil; return nil },
 		fmt.Sprintf("assistant.done_needs_delivery is %v from the next judgment and task on.", on), nil)
 	if beforeGate == deliveryGateMerged {
-		rev.restoreArgs = reversibleSettingJSON(map[string]any{"action": "set", "key": "assistant.delivery_gate", "value": beforeGate})
+		rev.restoreArgs = reversibleSettingJSON(map[string]any{"action": "set", "key": settings.DeliveryGateKey, "value": beforeGate})
 	}
 	return &ownChange{cardText: func(l i18n.Lang) string {
 		if beforeGate == deliveryGateMerged && !on {
@@ -2360,7 +2369,7 @@ func (s *Service) setTodosV2QuietHours(ctx context.Context, v json.RawMessage) (
 	}
 	next := strings.TrimSpace(*rawPtr)
 	if next != "" {
-		if _, ok := parseTodosV2QuietHours(next); !ok {
+		if _, ok := settings.ParseQuietHours(next); !ok {
 			return nil, errors.New("todos_v2_quiet_hours must be empty or HH:MM-HH:MM (24-hour range with distinct start and end)")
 		}
 	}

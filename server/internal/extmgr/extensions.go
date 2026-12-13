@@ -29,6 +29,7 @@ import (
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/connector/proc"
 	"github.com/nwverse/persona/server/internal/connector/serve"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/host"
 	"github.com/nwverse/persona/server/internal/extwire"
@@ -661,6 +662,8 @@ func (h *Manager) attachExtensions(ctx context.Context) {
 	for _, m := range modapi.ExtensionModules() {
 		reg.HoldModule(string(m.ID), !h.modules().On(string(m.ID)))
 	}
+	h.addStandardBuiltins(reg)
+	reg.Bootstraps = h.opts.BuiltinBootstraps
 	loadErr := reg.Load(ctx)
 	ps.loadFailed.Store(loadErr != nil)
 	if loadErr != nil {
@@ -748,6 +751,9 @@ func (ps *extensions) changed(c extension.Change) {
 	if ps.h != nil && ps.h.opts.TracksChanged != nil {
 		defer ps.h.opts.TracksChanged()
 	}
+	if ps.h != nil && ps.h.opts.ModuleAliasesChanged != nil && slices.Contains(ps.h.opts.BuiltinModuleAliases, c.ID) {
+		defer ps.h.opts.ModuleAliasesChanged()
+	}
 	ctx := ps.runtimeContext(nil)
 	if c.Kind == "config" {
 		ps.settingsMoved(c.ID) // before the restart: the old address is refused from now on
@@ -814,6 +820,12 @@ func (ps *extensions) changed(c extension.Change) {
 		}
 	}
 	switch c.Kind {
+	case "disabled":
+		ps.nodes.mu.Lock()
+		if current := ps.reg.SnapshotExact(c.ID); current != nil && !current.Record.Enabled {
+			delete(ps.nodes.states, c.ID)
+		}
+		ps.nodes.mu.Unlock()
 	case "removed", "upgraded", "rolled_back": // only the version installed now keeps its packages for computers
 		ps.dropNodePackages(c.ID)
 	}
@@ -1032,7 +1044,7 @@ func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom 
 	if p.Record.Enabled && p.Problem == "" { // the extensions whose gates the assistant is given (assistantGates), running or not
 		hp.gateCommands = gateCommandsOf(p)
 	}
-	if p.Record.Source == extension.SourceInstalled {
+	if p.Record.UsesPublicRuntime() {
 		hp.recallNotBefore = p.Record.InstalledAt
 	}
 	var published chan struct{}
@@ -1054,7 +1066,14 @@ func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom 
 			hp.status, hp.err = host.StateError, err.Error()
 			break
 		}
-		if spec.OnEvent != nil || spec.OnUp != nil {
+		if ps.h != nil {
+			name := func(l i18n.Lang) string { return p.L10n.Name(l, p.Full.Name) }
+			spec.OnPaused = func(health host.RestartHealth) {
+				oom, count, signal := pausedBy(health)
+				ps.h.extensionPaused(id, name, oom, count, signal, func() bool { return ps.runtimeAt(id) == hp })
+			}
+		}
+		if spec.OnEvent != nil || spec.OnUp != nil || spec.OnPaused != nil {
 			published = make(chan struct{})
 			if onEvent := spec.OnEvent; onEvent != nil {
 				spec.OnEvent = func(event string, params json.RawMessage) {
@@ -1070,6 +1089,16 @@ func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom 
 					if ps.runtimeAt(id) == hp {
 						onUp()
 					}
+				}
+			}
+			if onPaused := spec.OnPaused; onPaused != nil {
+				spec.OnPaused = func(health host.RestartHealth) {
+					go func() { // off the supervisor: the push waits on the hub
+						<-published
+						if ps.runtimeAt(id) == hp {
+							onPaused(health)
+						}
+					}()
 				}
 			}
 		}
@@ -1090,7 +1119,7 @@ func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom 
 	}
 	if hp.proc != nil && ps.h != nil && ps.h.connectors != nil {
 		for _, c := range hp.conns {
-			if err := ps.h.addExtensionConnector(ctx, c, p.Record.Source == extension.SourceBuiltin); err != nil {
+			if err := ps.h.addExtensionConnector(ctx, c, p.Record.Source == extension.SourceBuiltin && !p.Record.UsesPublicRuntime()); err != nil {
 				ps.logf("plugin %s: %v", id, err)
 			} else if c.ID() == "github" {
 				// after this start: the move changes its settings, which restarts it
@@ -1105,8 +1134,22 @@ func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom 
 func (hp *hubExtension) setProxy(id string) {
 	socket := hp.socket
 	dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
-		var d net.Dialer
-		return d.DialContext(ctx, "unix", socket)
+		var dialer net.Dialer
+		conn, err := dialer.DialContext(ctx, "unix", socket)
+		if err == nil || ctx.Value(installationHTTP{}) == nil {
+			return conn, err
+		}
+		startup, cancel := context.WithTimeout(ctx, host.HealthFirst)
+		defer cancel()
+		for errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) {
+			select {
+			case <-startup.Done():
+				return nil, startup.Err()
+			case <-time.After(10 * time.Millisecond):
+				conn, err = dialer.DialContext(startup, "unix", socket)
+			}
+		}
+		return conn, err
 	}
 	hp.client = &http.Client{Transport: &http.Transport{DialContext: dial}, Timeout: 5 * time.Second}
 	hp.proxyTransport = &http.Transport{DialContext: dial}
@@ -1143,6 +1186,10 @@ func (hp *hubExtension) setProxy(id string) {
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			w.Header().Set("Cache-Control", "no-store")
+			if r.Context().Value(installationHTTP{}) != nil {
+				writeExtensionResponseErr(w, r, http.StatusServiceUnavailable, i18n.Err("http-status.unavailable"))
+				return
+			}
 			writeErr(w, http.StatusBadGateway, fmt.Errorf("plugin %s is not answering: %w", id, err))
 		},
 	}
@@ -1335,7 +1382,7 @@ func (ps *extensions) specOf(ctx context.Context, p *extension.Extension, hp *hu
 			s.Args = rt.Args
 		}
 		s.Dir = p.Dir
-		s.CleanEnv = p.Record.Source == extension.SourceInstalled || p.Record.Source == extension.SourceDev // not the hub's own credentials
+		s.CleanEnv = p.Record.UsesPublicRuntime() || p.Record.Source == extension.SourceDev // not the hub's own credentials
 		dataDir := ps.reg.DataDir(id)
 		if err := os.MkdirAll(dataDir, 0o700); err != nil {
 			return s, err
@@ -1397,13 +1444,11 @@ func (ps *extensions) specOf(ctx context.Context, p *extension.Extension, hp *hu
 		if ps.h != nil {
 			build = ps.h.build.Number
 		}
-		role, tz, locale := "center", "", ""
+		role := "center"
 		if ps.h != nil && ps.h.isMember() {
 			role = "member"
 		}
-		if ps.h != nil {
-			tz, locale = ps.h.userTZName(), string(ps.h.userLang())
-		}
+		current := ps.h.runtimeInfo()
 		var inboxVisibility json.RawMessage
 		if ps.h != nil && ps.h.cfg != nil {
 			visibility := ps.h.cfg.Inbox.Visibility
@@ -1416,9 +1461,9 @@ func (ps *extensions) specOf(ctx context.Context, p *extension.Extension, hp *hu
 		if err != nil {
 			return extension.InitializeParams{}, err
 		}
-		params := extension.InitializeParams{Hub: extension.HubInfo{Build: build, ExtensionPoints: extension.PointVersions(), Role: role, Timezone: tz,
-			Locale:       locale,
-			Capabilities: extension.HubCapabilities()}, Extension: info,
+		params := extension.InitializeParams{Hub: extension.HubInfo{Build: build, ExtensionPoints: extension.PointVersions(), Role: role, Timezone: current.Timezone,
+			Locale:       current.Locale,
+			Capabilities: append(extension.HubCapabilities(), current.Capabilities...)}, Extension: info,
 			Config: config, InboxVisibility: inboxVisibility, Secrets: secrets, Granted: p.Record.Granted, Active: map[string][]string{}}
 		if ps.h != nil && !ps.h.builtin() {
 			params.Hub.Manager = ps.h.opts.ManagerID
@@ -1494,14 +1539,22 @@ func (ps *extensions) specOf(ctx context.Context, p *extension.Extension, hp *hu
 			return ps.storageCall(ctx, p, method, params)
 		}
 		switch method {
+		case "hub.context":
+			return ps.h.runtimeInfo(), nil
+		case "notify.compat":
+			return ps.notifyCompat(ctx, p, hubToken.current(), params)
+		case assistantwire.MethodAppointmentsAvailability, assistantwire.MethodAppointmentsBook,
+			assistantwire.MethodAppointmentsCancel, assistantwire.MethodAppointmentsFinish,
+			assistantwire.MethodAppointmentsRing, assistantwire.MethodAppointmentsStatus:
+			return ps.appointmentCall(ctx, p, method, params)
 		case kbImportCheckpoint, kbSentMarkers:
 			return ps.kbProviderCall(ctx, p, hp, settingsEpoch, method, params)
 		case "kb.list", "kb.get", "kb.day", "kb.search", "kb.update", "kb.owner", "kb.recent", "kb.put_recording", "kb.put_doc",
-			assistantwire.MethodKBPutSpeakerTurns, assistantwire.MethodKBReadRecordingAudio, assistantwire.MethodKBRegenerateRecap:
+			assistantwire.MethodKBPutSpeakerTurns, assistantwire.MethodKBReadRecordingAudio, assistantwire.MethodKBAckRecordingAudio, assistantwire.MethodKBRegenerateRecap:
 			return ps.extensionKBCall(ctx, id, method, params)
-		case "assistant.conversations", "assistant.messages", assistantwire.MethodAssistantSessionPlaces, "assistant.memory", assistantwire.MethodAssistantEntriesList,
+		case assistantwire.MethodActivityRead, "assistant.conversations", "assistant.messages", assistantwire.MethodAssistantSessionPlaces, "assistant.memory", assistantwire.MethodAssistantEntriesList,
 			assistantwire.MethodAssistantRulebooksList, assistantwire.MethodAssistantMemoryDeliveriesList: // assistant.read, assistant.memory.read, assistant.entries.read (extension_assistant_read.go)
-			return ps.extensionAssistantCall(ctx, id, method, params)
+			return ps.extensionAssistantCall(ctx, p, method, params)
 		case assistantwire.MethodAssistantEntriesWrite, assistantwire.MethodAssistantEntriesWithdraw: // assistant.entries.write (rulebook_tokens.go)
 			return ps.extensionRulebookCall(ctx, id, method, params)
 		case assistantwire.MethodStyleResolve, assistantwire.MethodStyleCurrent, assistantwire.MethodStylePropose,
@@ -1621,7 +1674,7 @@ func (ps *extensions) specOf(ctx context.Context, p *extension.Extension, hp *hu
 		for kind, d := range c.KindDescriptions {
 			extensionKinds.Store(c.ID+"/"+kind, d)
 		}
-		if p.Record.Source == extension.SourceBuiltin {
+		if p.Record.Source == extension.SourceBuiltin && !p.Record.UsesPublicRuntime() {
 			extensionConnectors.Delete(c.ID)
 		} else if c.ID == imessagewire.ID && ps.h != nil && approvedIMessageProvider(p.Record, ps.h.marketSpec) {
 			// The approved official Messages package supplies the same id the built-in module used: its connector is
@@ -1634,11 +1687,13 @@ func (ps *extensions) specOf(ctx context.Context, p *extension.Extension, hp *hu
 		}
 		cfg := proc.Config{ID: c.ID, Name: c.Name, Manifest: ps.knownOnly(id, connectorManifest(c)), Secrets: secrets, KB: kbase,
 			Logf: ps.logf, Link: link, Identity: &connector.ExtensionIdentity{
-				Extension: p.Record.ID,
-				Version:   p.Record.Version,
-				Source:    p.Record.Source,
-				MarketKey: p.Record.MarketKey,
-				Remote:    p.Record.Remote != nil,
+				InstallationScope: db.ExtensionInstallationScope(p.Record.StorageKey(), p.Record.InstalledAt),
+				UpdatedAt:         p.Record.UpdatedAt,
+				Extension:         p.Record.ID,
+				Version:           p.Record.Version,
+				Source:            p.Record.Source,
+				MarketKey:         p.Record.MarketKey,
+				Remote:            p.Record.Remote != nil,
 			}}
 		cfg.RecallNotBefore = hp.recallNotBefore // the program is not asked about a send before this install, whoever asks
 		if p.Record.Granted.GhLogin && ps.h != nil {

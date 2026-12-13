@@ -1,5 +1,5 @@
 // Package agentdays is what the Agents did on a day, read from their own conversations, for the weekly review's day
-// digest (modapi.WeeklyReviewPort's AgentLines, #23224): each turn an Agent ended in the window and the last reply it
+// digest (#23224): each turn an Agent ended in the window and the last reply it
 // wrote in that turn, or its closeout's account when it wrote one. It makes no model call of its own: the digest
 // condenses the day's lines in the one call it makes per day, where the per-turn triage would make one per turn.
 //
@@ -13,6 +13,7 @@ package agentdays
 
 import (
 	"context"
+	"errors"
 	"path"
 	"slices"
 	"sort"
@@ -25,7 +26,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/closeout"
 	"github.com/nwverse/persona/server/internal/identity"
-	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
@@ -69,21 +69,34 @@ type agent struct {
 	turns     []turn
 }
 
+type conclusion struct {
+	At               time.Time
+	Agent, Dir, Line string
+}
+
 // Lines are the turns the Agents ended in [from, to), at most limit, oldest first.
-func (r *Reader) Lines(ctx context.Context, from, to time.Time, limit int) []modapi.WeeklyReviewAgentLine {
+func (r *Reader) Lines(ctx context.Context, from, to time.Time, limit int) []conclusion {
+	lines, _, _ := r.Read(ctx, from, to, limit, nil)
+	return lines
+}
+
+func (r *Reader) Read(ctx context.Context, from, to time.Time, limit int, visible func(context.Context, proto.Session) bool) ([]conclusion, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
 	var sessions []struct {
 		machine string
 		c       proto.Session
 	}
-	for _, d := range r.host.DeviceList(ctx) {
+	devices := r.host.DeviceList(ctx)
+	unreachable := 0
+	for _, d := range devices {
 		if !d.Reachable {
+			unreachable++
 			r.host.Logf("assistant: weekly review: %s cannot be reached: its Agents' day is not read", d.ID)
 			continue
 		}
 		for _, c := range r.host.AgentSessions(d.ID, from) {
-			if c.Space == "" && identity.SpaceAt(c.Cwd) == "" {
+			if c.Space == "" && identity.SpaceAt(c.Cwd) == "" && (visible == nil || visible(ctx, c)) {
 				sessions = append(sessions, struct {
 					machine string
 					c       proto.Session
@@ -91,10 +104,14 @@ func (r *Reader) Lines(ctx context.Context, from, to time.Time, limit int) []mod
 			}
 		}
 	}
+	if unreachable > 0 && unreachable == len(devices) {
+		return nil, false, errors.New("no reachable Agent computers")
+	}
 	var (
 		mu     sync.Mutex
 		agents []agent
 		budget atomic.Int64
+		failed atomic.Bool
 		wg     sync.WaitGroup
 	)
 	budget.Store(pageBudget)
@@ -107,6 +124,7 @@ func (r *Reader) Lines(ctx context.Context, from, to time.Time, limit int) []mod
 				s := sessions[i]
 				items, err := r.read(ctx, s.machine, s.c.SessionID, from, &budget)
 				if err != nil {
+					failed.Store(true)
 					r.host.Logf("assistant: weekly review: read an Agent's day on %s: %v", s.machine, err)
 				}
 				turns := turnsOf(items, from, to, s.c.Status != proto.StatusWorking)
@@ -124,7 +142,23 @@ func (r *Reader) Lines(ctx context.Context, from, to time.Time, limit int) []mod
 	}
 	close(work)
 	wg.Wait()
-	return pick(agents, limit)
+	lines := pick(agents, limit)
+	total := 0
+	for _, session := range agents {
+		total += len(session.turns)
+	}
+	err := ctx.Err()
+	if failed.Load() && err == nil {
+		err = errors.New("could not read an Agent session")
+	}
+	return lines, unreachable > 0 || len(lines) < total || budget.Load() < 0, err
+}
+
+type pageRequest struct {
+	SessionID  string `json:"session_id"`
+	Limit      int    `json:"limit"`
+	LazyImages bool   `json:"lazy_images"`
+	BeforeSeq  int    `json:"before_seq,omitempty"`
 }
 
 // read is a session's items from its latest page back to the first page that reaches before from, oldest first.
@@ -135,10 +169,7 @@ func (r *Reader) read(ctx context.Context, machine, session string, from time.Ti
 		if ctx.Err() != nil || budget.Add(-1) < 0 {
 			break
 		}
-		params := map[string]any{"session_id": session, "limit": pageSize, "lazy_images": true}
-		if before > 0 {
-			params["before_seq"] = before
-		}
+		params := pageRequest{SessionID: session, Limit: pageSize, LazyImages: true, BeforeSeq: before}
 		var page struct {
 			Items   []proto.Item `json:"items"`
 			HasMore bool         `json:"has_more"`
@@ -264,12 +295,12 @@ func cwdBase(cwd string) string {
 
 // pick takes the latest turnsPerAgent turns of each Agent, one round at a time across the Agents (the latest turn of
 // each first), until limit lines or dayBytes, and gives them oldest first.
-func pick(agents []agent, limit int) []modapi.WeeklyReviewAgentLine {
+func pick(agents []agent, limit int) []conclusion {
 	sort.SliceStable(agents, func(i, j int) bool {
 		a, b := agents[i].turns, agents[j].turns
 		return a[len(a)-1].at.After(b[len(b)-1].at)
 	})
-	var out []modapi.WeeklyReviewAgentLine
+	var out []conclusion
 	used := 0
 	for round := 0; round < turnsPerAgent; round++ {
 		for _, a := range agents {
@@ -282,13 +313,13 @@ func pick(agents []agent, limit int) []modapi.WeeklyReviewAgentLine {
 				return sorted(out)
 			}
 			used += len(t.line)
-			out = append(out, modapi.WeeklyReviewAgentLine{At: t.at, Agent: a.name, Dir: a.dir, Line: t.line})
+			out = append(out, conclusion{At: t.at, Agent: a.name, Dir: a.dir, Line: t.line})
 		}
 	}
 	return sorted(out)
 }
 
-func sorted(lines []modapi.WeeklyReviewAgentLine) []modapi.WeeklyReviewAgentLine {
-	slices.SortStableFunc(lines, func(a, b modapi.WeeklyReviewAgentLine) int { return a.At.Compare(b.At) })
+func sorted(lines []conclusion) []conclusion {
+	slices.SortStableFunc(lines, func(a, b conclusion) int { return a.At.Compare(b.At) })
 	return lines
 }

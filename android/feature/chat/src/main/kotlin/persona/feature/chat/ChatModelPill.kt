@@ -598,6 +598,7 @@ fun PersonaModelPill(
     var switching by remember(session?.key) { mutableStateOf(false) }
     var switchUncertain by remember(session?.key) { mutableStateOf(false) }
     var speedApplying by remember(session?.key) { mutableStateOf(false) }
+    var pinBusy by remember(session?.key) { mutableStateOf(false) }
     val latestSession by rememberUpdatedState(session)
     // A runtime switch this page asked for, drawn on the pill at once until the conversation runs on it (or a while passed).
     var requestedSwitch by remember(session?.key) { mutableStateOf<ModelPick?>(null) }
@@ -696,11 +697,14 @@ fun PersonaModelPill(
         JModelPill(content, spoken, if (management != null) ({ open = true }) else null, modifier.testTag("model-pill"), width = width, open = open,
             enabled = enabled)
     }
+    suspend fun drawWhile(next: DrawnPick, write: suspend () -> Unit) =
+        drawWhileWriting(drawn, next, { drawn = it }, { onNotice(operationFeedback(it).text.resolve(res)) }, write)
     fun keep(pick: ModelPick?, after: () -> Unit = {}) {
         val s = session
         if (s == null || !kept) { onPagePick(pick); after(); return }
         val before = drawn
-        drawn = DrawnPick(pick, s.rev)
+        // a pinned pick stays pinned when another model is picked (the hub keeps the pin)
+        drawn = DrawnPick(pick?.let { if (shownSession?.modelPick?.pinned == true) it.copy(pinned = true) else it }, s.rev)
         scope.launch {
             try {
                 if (pick == null) management?.clearModelPick(s.key) else management?.setModelPick(s.key, pick)
@@ -717,19 +721,7 @@ fun PersonaModelPill(
             onClearHandled()
             return@LaunchedEffect
         }
-        val before = drawn
-        drawn = DrawnPick(null, s.rev)
-        try {
-            management?.clearModelPick(s.key)
-        } catch (cancelled: CancellationException) {
-            drawn = before
-            throw cancelled
-        } catch (error: Exception) {
-            drawn = before
-            onNotice(operationFeedback(error).text.resolve(res))
-        } finally {
-            onClearHandled()
-        }
+        try { drawWhile(DrawnPick(null, s.rev)) { management?.clearModelPick(s.key) } } finally { onClearHandled() }
     }
     val executionCatalog = rememberExecutionCatalog(execution, machineId, enabled = open && execution != null)
     val recommended = remember(executionCatalog) { ExecutionRules.recommendedPicks(executionCatalog) }
@@ -750,6 +742,25 @@ fun PersonaModelPill(
     val named = listOfNotNull(info?.launchers?.firstOrNull { it.name == setup.provider }?.title ?: setup.provider,
         panel.providers.firstOrNull { it.id == setup.provider }?.models?.firstOrNull { it.id == panel.state.current?.model }?.name ?: view.setup.model)
         .joinToString(" · ")
+    // Pin the chat's own pick (feature assistant_model_pick_pin): Switch all models then leaves it on this model.
+    val canPin = PersonaModelPanel.PICK_PIN in features && kept && shownSession?.modelPick != null
+    val pinComposable: @Composable () -> Unit = {
+        val s = session
+        val current = shownSession?.modelPick
+        if (canPin && s != null && current != null) {
+            PickPinRow(current.pinned, pinBusy) { next ->
+                if (pinBusy) return@PickPinRow
+                pinBusy = true
+                // Undispatched: the pin is drawn in this frame, before the write suspends.
+                scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                    try {
+                        drawWhile(DrawnPick(current.copy(pinned = next), s.rev)) { management?.setModelPickPinned(s.key, next) }
+                            .let { saved -> if (saved) onNotice(pinNotice(res, s, next, named)) }
+                    } finally { pinBusy = false }
+                }
+            }
+        }
+    }
     fun needsExplicitSwitch(pick: ModelPick): Boolean {
         val s = session ?: return false
         if (!kept || !canSwitch) return false
@@ -829,6 +840,7 @@ fun PersonaModelPill(
                 PickStrip(chat, setup, named) {
                     keep(null) { open = false }
                 }
+                pinComposable()
             },
             onApply = { pick ->
                 if (needsExplicitSwitch(pick)) {
@@ -850,20 +862,10 @@ fun PersonaModelPill(
                         if (pick.effort != null && pick.effort != session?.effort) onEffort?.invoke(pick.effort!!)
                         true
                     } else {
-                        val before = drawn
-                        drawn = DrawnPick(pick, s.rev)
-                        try {
+                        drawWhile(DrawnPick(if (shownSession?.modelPick?.pinned == true) pick.copy(pinned = true) else pick, s.rev)) {
                             management?.setModelPick(s.key, pick)
                             recent?.let { prefs = prefs.pushRecent(it) }
                             onSwitched()
-                            true
-                        } catch (cancelled: CancellationException) {
-                            drawn = before
-                            throw cancelled
-                        } catch (error: Exception) {
-                            drawn = before
-                            onNotice(operationFeedback(error).text.resolve(res))
-                            false
                         }
                     }
                 }
@@ -925,6 +927,7 @@ fun PersonaModelPill(
                 keep(null)
                 if (shownSession == null) onPageServiceTier?.invoke(null)
             }
+            pinComposable()
         },
         onApplyCurrent = panel.state.current?.let { now -> { effort: String ->
             PersonaModelPanel.pickOf(now.copy(effort = effort), lists.list(machineId, now.provider).list, null)?.let { pick ->
@@ -1017,7 +1020,41 @@ internal fun PersonaSwitchConfirmation(
     )
 }
 
+/** Draws [next] on the pill at once and runs [write]; a refusal puts [before] back and is told through [onFail]. True when
+ *  the write went through. Cancellation puts [before] back too and passes on. */
+internal suspend fun drawWhileWriting(before: DrawnPick?, next: DrawnPick, draw: (DrawnPick?) -> Unit, onFail: (Exception) -> Unit,
+    write: suspend () -> Unit): Boolean {
+    draw(next)
+    return try {
+        write()
+        true
+    } catch (cancelled: CancellationException) {
+        draw(before)
+        throw cancelled
+    } catch (error: Exception) {
+        draw(before)
+        onFail(error)
+        false
+    }
+}
+
+/** What the page says after a pin or unpin of [session]'s pick, [named] being the model it keeps. */
+private fun pinNotice(res: Resources, session: Session, pinned: Boolean, named: String): String {
+    val name = session.title.ifBlank { res.getString(R.string.chat_modelpanel_pin_this_chat) }
+    return if (pinned) res.getString(R.string.chat_modelpanel_pin_saved, name, named) else res.getString(R.string.chat_modelpanel_pin_cleared, name)
+}
+
 /** The strip on top of a Persona chat's panel (the web's `PickStrip`): where the setup comes from and, for a pick, the way back. */
+/** "Keep this model when switching all models", under the strip, while the chat keeps a pick of its own. */
+@Composable
+internal fun PickPinRow(pinned: Boolean, busy: Boolean, onChange: (Boolean) -> Unit) {
+    Column(Modifier.fillMaxWidth().testTag("pick-pin")) {
+        JSwitchRow(stringResource(R.string.chat_modelpanel_pin_label), pinned, onChange, Modifier.testTag("pick-pin-toggle"),
+            subtitle = stringResource(R.string.chat_modelpanel_pin_hint), enabled = !busy, titleLines = 2, subtitleLines = 3)
+        JDivider()
+    }
+}
+
 @Composable
 private fun PickStrip(chat: PersonaModelPanel.Chat, setup: PersonaModelPanel.Setup, named: String, onBack: () -> Unit) {
     val palette = PersonaTheme.palette

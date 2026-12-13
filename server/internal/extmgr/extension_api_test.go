@@ -127,7 +127,7 @@ func apiPackage(t *testing.T) string {
 		"engines": {"plugin_protocol": 1}, "runtime": {"command": {%q: "bin/feed"}, "http": true},
 		"activation_events": ["on_startup"],
 		"contributes": {
-			"api": [{"id": "feed", "prefix": "examplefeed", "features": ["example_feed", "extension_ui_stream_v1"], "events": ["examplefeed"],
+			"api": [{"id": "feed", "prefix": "examplefeed", "features": ["example_feed", "extension_ui_stream_v1", "extension_ui_conversation_v1"], "events": ["examplefeed"],
 			         "receipts": [{"method": "POST", "path": "/rooms/*/send", "kind": "examplefeed_send"}]},
 			        {"id": "lark", "prefix": "lark"}, {"id": "mine", "prefix": "machines"}],
 			"assistant": [{"id": "feed", "skills": ["skills/example-feed"], "instructions": "assistant.md", "gate": "gate.json"}],
@@ -204,12 +204,15 @@ func TestExtensionAPI(t *testing.T) {
 		}
 	}
 	if _, out := call(t, mux, "GET", "/api/v1/examplefeed/role", master, ""); out["role"] != "center" ||
-		fmt.Sprint(out["capabilities"]) != "[inbox_group inbox_group_state tool_images tool_views release_entities memory_applicability memory_applicability_reincluded assistant_session_places style_cards]" {
+		fmt.Sprint(out["capabilities"]) != "[inbox_group inbox_group_state tool_images tool_views release_entities memory_applicability memory_applicability_reincluded assistant_session_places style_cards appointments model_candidate_effort appointment_calls]" {
 		t.Fatalf("the hub's role and capabilities at initialize: %v", out)
 	}
 	// A send it declared a receipt for is kept by the hub, which relays it (hub/extensions_link.go): the report
 	// says which; the send itself reaches the plugin.
 	rep := h.report()
+	if slices.Contains(rep.Features, extwire.FeatureUIConversation) {
+		t.Fatalf("extension advertised a missing host capability: %v", rep.Features)
+	}
 	if featureCount(rep.Features, extwire.FeatureUIStream) != 1 {
 		t.Fatalf("extension-declared feature duplicates manager transport: %v", rep.Features)
 	}

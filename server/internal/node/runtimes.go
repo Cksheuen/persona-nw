@@ -19,6 +19,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -109,6 +110,10 @@ type runtimeHello struct {
 		// policy channel (separate from user messages) on session.start and session.send, and fails closed
 		// (assistant_supervision_runtime) when a nonempty policy cannot be applied (#11173).
 		SupervisionPolicy bool `json:"supervision_policy"`
+		// SupervisionPolicyRotates: a changed policy moves the conversation to a new native session, which keeps none
+		// of the model-side context (OpenCode 2.x keeps a session's creation-time instructions in its system prompt).
+		// The node sends that input with the full context and the compaction recovery (runtimePolicyRotates).
+		SupervisionPolicyRotates bool `json:"supervision_policy_rotates,omitempty"`
 		// InboxPolicy: the built-in companion enforces Persona's Inbox origin attestation and isolation policy
 		// before exposing tools or running turns on origin:inbox.
 		InboxPolicy bool `json:"inbox_policy,omitempty"`
@@ -188,6 +193,8 @@ type runtimeConn struct {
 	hello    runtimeHello
 	ready    bool            // runtime.hello arrived
 	sessions []proto.Session // its last runtime.sessions
+	// observedModes suppresses unchanged observed_mode reports, read only by this connection's event loop.
+	observedModes runtimeextras.ModeBaseline
 	// sessionsListed is true once this connection has pushed its first runtime.sessions list.
 	// Before that arrives (for example while a freshly started runtime scans disk), absence from
 	// runtimeRegistry.owner/known cannot prove a runtime session is gone.
@@ -440,6 +447,13 @@ func (h *runtimeConn) supervisionPolicy() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.hello.Caps.Assistant && h.hello.Caps.SupervisionPolicy
+}
+
+// supervisionPolicyRotates reports whether h starts a new native session when a conversation's policy changes.
+func (h *runtimeConn) supervisionPolicyRotates() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.hello.Caps.Assistant && h.hello.Caps.SupervisionPolicy && h.hello.Caps.SupervisionPolicyRotates
 }
 
 // inboxPolicyLocked reports whether h is a verified built-in Antigravity companion that satisfies Persona's full Inbox

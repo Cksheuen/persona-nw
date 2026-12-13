@@ -89,6 +89,9 @@ class GroupRuntime internal constructor(
     private val mutableCurrentHello = MutableStateFlow<SocketHello?>(null)
     /** The live identity-checked socket hello for this group; null immediately on loss/reconnect. */
     val currentHello: StateFlow<SocketHello?> = mutableCurrentHello.asStateFlow()
+    private val mutableCompatibility = MutableStateFlow(HubCompat.Ok)
+    /** Compatibility verdict from admission checks or hello for this group; retained after disconnect. */
+    val compatibility: StateFlow<HubCompat> = mutableCompatibility.asStateFlow()
     private val mutableTunnel = MutableStateFlow<HubTunnel?>(null)
     /** The tunnel the connection goes through now (Settings › Hubs). */
     val tunnel = mutableTunnel.asStateFlow()
@@ -202,7 +205,7 @@ class GroupRuntime internal constructor(
                 if (state == ConnectionState.Online && syncing && !connection.resumed) ConnectionState.Updating else state
             }.collect { state ->
                 if (live !== connection) return@collect
-                if (state !in setOf(ConnectionState.Online, ConnectionState.Updating, ConnectionState.Connecting)) {
+                if (shouldCancelReconciliation(state)) {
                     reconciliationJob?.cancel()
                     reconciling.value = false
                 }
@@ -212,6 +215,9 @@ class GroupRuntime internal constructor(
         }
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             connection.currentHello.collect { if (live === connection) mutableCurrentHello.value = it }
+        }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            connection.compatibility.collect { if (live === connection) mutableCompatibility.value = it }
         }
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             connection.diagnostics.collect { if (live === connection) mutableDiagnostics.value = it }
@@ -266,10 +272,15 @@ class GroupRuntime internal constructor(
         job.cancel()
         mutableTunnel.value = null
         mutableCurrentHello.value = null
+        mutableCompatibility.value = HubCompat.Ok
         mutableDiagnostics.value = ConnectionDiagnostics()
         mutableState.value = ConnectionState.WaitingForNetwork
     }
 }
+
+/** States that stop active sync/reconciliation, including incompatible admission stops. */
+internal fun shouldCancelReconciliation(state: ConnectionState): Boolean =
+    state !in setOf(ConnectionState.Online, ConnectionState.Updating, ConnectionState.Connecting)
 
 /** The pairing's own candidates (the pairing address and its alternatives), before the hub sends its list. */
 internal fun pairingEndpoints(credentials: HubCredentials) =

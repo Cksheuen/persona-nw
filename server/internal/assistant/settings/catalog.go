@@ -19,6 +19,8 @@ const (
 	PromptRuntimeSlimKey       = "assistant.prompt_runtime_slim"
 	PromptContextDedupKey      = "assistant.prompt_context_dedup"
 	ParkWatchAutoApproveKey    = "assistant.park_watch_auto_approve"
+	DeliveryGateKey            = "assistant.delivery_gate"
+	DoneNeedsDeliveryKey       = "assistant.done_needs_delivery"
 	CapabilityPinningKey       = "assistant.capability_pinning"
 	CapabilityUsageKey         = "assistant.capability_usage"
 	AgentNotesDispatchKey      = "assistant.agent_notes_dispatch"
@@ -27,6 +29,11 @@ const (
 	// CrossSpaceBorrowKey lets the main conversation read a private space (spaceborrow.Key). Its on or off value shows on
 	// the approval card, and under Autonomous the card still waits for the owner (autonomy's settings gate).
 	CrossSpaceBorrowKey = "assistant.cross_space_borrow_enabled"
+	// ScheduleConclusionRelayKey puts a scheduled run's conclusion into the main conversation as a quiet message (#30415).
+	ScheduleConclusionRelayKey = "assistant.schedule_conclusion_relay"
+	// ScheduleLauncherFallbackKey reruns a scheduled run once on the role's next launcher when it hits a usage limit
+	// or fails to start, and escalates repeated failures (#30414).
+	ScheduleLauncherFallbackKey = "assistant.schedule_launcher_fallback"
 )
 
 // promptSlimTierNote ends the catalog entry of each prompt-slimming switch (autonomy.PromptSlimSetting).
@@ -434,20 +441,16 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 			About: prompts.RenderMeetingTranscriptionSetting(),
 			Value: "device or hub",
 		},
-		"assistant.delivery_gate": {
+		DeliveryGateKey: {
 			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_delivery_gate"),
-			About: "merged (the default): supervised tasks with linked PR(s) or GitHub issue(s) stay open until the PR is merged " +
-				"and linked issue(s) are closed (unless explicitly PR-only/draft-only or outcome cannot). off: close strictly on " +
-				"done_when with no delivery gate. live: also require the change to be deployed and live on the running hub " +
-				"(equivalent to assistant.done_needs_delivery=true). Applies from the next judgment / review",
+			About: "Minimum delivery requirement for supervised code tasks. Opening a PR is not completion. " +
+				"merged (default): wait for delivery PRs to merge and related issues to close. live: also verify deployment. " +
+				"off: no global requirement. Stricter task commitments still apply. Tasks without code delivery are unaffected. Changes require owner confirmation.",
 			Value: "off, merged or live",
 		},
-		"assistant.done_needs_delivery": {
+		DoneNeedsDeliveryKey: {
 			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_done_needs_delivery"),
-			About: "legacy boolean alias for assistant.delivery_gate: true sets delivery_gate to live (close only once live and " +
-				"checked, and hand the delivery standard to the agent); false sets delivery_gate to off (no delivery gate). " +
-				"Prefer assistant.delivery_gate (off / merged / live). Either way the judge never closes a supervised task: delivery " +
-				"waits for its supervisor's task_review. Applies from the next judgment / task",
+			About: "Legacy alias for assistant.delivery_gate: true sets live, false sets off. Prefer assistant.delivery_gate for merged. Changes require owner confirmation.",
 			Value: "true or false",
 		},
 		"assistant.review_sample_percent": {
@@ -655,6 +658,22 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_prompt_context_dedup"),
 			About: "off by default. On groups follow-up signals for the same task and skips repeating About Me notes when recovering after compaction." +
 				promptSlimTierNote,
+			Value: "true or false",
+		},
+		ScheduleConclusionRelayKey: {
+			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_schedule_conclusion_relay"),
+			About: "off by default. On puts each scheduled run's conclusion (the task title, the answer up to a length cap " +
+				"and a link to its conversation) into the main conversation as a quiet message that does not wake it, unless " +
+				"the run ended with schedule_run_quiet or ran in the main conversation itself; a failed run is relayed too. " +
+				"Applies from the next run" + promptSlimTierNote,
+			Value: "true or false",
+		},
+		ScheduleLauncherFallbackKey: {
+			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_schedule_launcher_fallback"),
+			About: "off by default. On reruns a scheduled run that hit its usage limit or failed to start once, at once, on " +
+				"the next launcher of its role (the task's tier, else the default collaboration role) in a new conversation " +
+				"for that round only. When that rerun fails too, or a task fails twice in a row, the main conversation gets a " +
+				"quiet message that does not wake it and the Inbox a row. Applies from the next run" + promptSlimTierNote,
 			Value: "true or false",
 		},
 		"assistant.auto_supervision_messages": {
@@ -1037,8 +1056,8 @@ var CardTitleKeys = map[string]string{
 	"assistant.recording_days":                      "title_recording_days",
 	"assistant.recording_audio_days":                "title_recording_audio_days",
 	"assistant.recording_text_days":                 "title_recording_text_days",
-	"assistant.delivery_gate":                       "title_delivery_gate",
-	"assistant.done_needs_delivery":                 "title_done_needs_delivery",
+	DeliveryGateKey:                                 "title_delivery_gate",
+	DoneNeedsDeliveryKey:                            "title_done_needs_delivery",
 	"assistant.review_sample_percent":               "title_review_sample_percent",
 	"assistant.leaders":                             "title_leaders",
 	"assistant.briefing_waits":                      "title_briefing_waits",
@@ -1081,6 +1100,8 @@ var CardTitleKeys = map[string]string{
 	DiscoveredOptInKey:                              "title_execution_discovered_opt_in",
 	"assistant.supervision_triage":                  "title_supervision_triage",
 	PromptContextDedupKey:                           "title_prompt_context_dedup",
+	ScheduleConclusionRelayKey:                      "title_schedule_conclusion_relay",
+	ScheduleLauncherFallbackKey:                     "title_schedule_launcher_fallback",
 	"assistant.approval_plain_explain":              "title_approval_plain_explain",
 	"assistant.cross_space_borrow_enabled":          "title_cross_space_borrow",
 	PromptWorkerSlimKey:                             "title_prompt_worker_slim",

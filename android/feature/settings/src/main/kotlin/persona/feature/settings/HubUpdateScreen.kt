@@ -77,7 +77,7 @@ internal fun HubUpdateContent(
         else jLoadableContent(loadable, onRetry = model?.let { m -> { scope.launch { m.load() } } }) { s ->
             state.actionError?.let { item("action-error") { JInlineStatus(it.text(), Modifier.padding(top = Tokens.Space.m), tone = InlineTone.Failed) } }
             // Told once that it updates itself (the hub forgets the line once seen or once auto-update was chosen).
-            if (s.autoNotice) item("auto-notice") {
+            if (s.autoNotice && s.hideUpdateNotice != true) item("auto-notice") {
                 // Like the web's line: "Turn off" turns auto-update off, "Got it" only hides this (both tell the hub it was seen).
                 JCard(Modifier.padding(top = Tokens.Space.m)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
@@ -96,6 +96,21 @@ internal fun HubUpdateContent(
                         JSwitchRow(stringResource(R.string.settings_hub_update_auto), s.auto, { on -> model?.let { m -> scope.launch { m.setAuto(on) } } }, enabled = !state.sending)
                     }
                     Note(stringResource(R.string.settings_hub_update_auto_footer))
+                }
+            }
+            s.hideUpdateNotice?.let { hidden ->
+                item("hide-update-notice") {
+                    Column {
+                        JGroupItem(GroupPosition.Single, Modifier.padding(top = Tokens.Space.section)) {
+                            JSwitchRow(
+                                stringResource(R.string.settings_hub_update_hide_notice),
+                                hidden,
+                                { on -> model?.let { m -> scope.launch { m.setHideUpdateNotice(on) } } },
+                                enabled = !state.sending,
+                            )
+                        }
+                        Note(stringResource(R.string.settings_hub_update_hide_notice_footer))
+                    }
                 }
             }
             if (hubOps != null && s.source == "web-dev" && s.development != null) {
@@ -117,6 +132,14 @@ internal fun HubUpdateContent(
         onDismiss = { confirmNow = false }, title = stringResource(R.string.settings_hub_update_now_title), text = stringResource(R.string.settings_hub_update_now_warning),
         confirm = stringResource(R.string.settings_hub_update_now) to { confirmNow = false; model?.let { m -> scope.launch { m.update(now = true) } }; Unit },
     )
+    state.compatConfirm?.let { pending ->
+        HubUpdateCompatConfirmDialog(
+            confirm = pending,
+            sending = state.sending,
+            onUpdateAppsFirst = { model?.dismissCompatConfirm() },
+            onUpgradeAnyway = { model?.let { m -> scope.launch { m.confirmCompatUpdate() } } },
+        )
+    }
 }
 
 private fun LazyListScope.version(s: HubUpdateStatus, state: HubUpdateState, resources: Resources, onCheck: () -> Unit) {
@@ -140,8 +163,26 @@ private fun LazyListScope.update(s: HubUpdateStatus, state: HubUpdateState, reso
     item("update-header") { JSectionHeader(stringResource(R.string.settings_hub_update_header)) }
     item("update") {
         Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
-            when (val view = HubUpdateText.view(s, resources)) {
+            val view = HubUpdateText.view(s, resources)
+            when (view) {
                 HubUpdateView.Docker -> DockerRows(s)
+                is HubUpdateView.HardBlocked -> {
+                    s.latest?.takeIf { it.newer }?.let { latest ->
+                        JGroupItem(GroupPosition.Single) {
+                            JRow {
+                                Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
+                                        Text(stringResource(R.string.settings_hub_update_newer, latest.version), Modifier.weight(1f, fill = false), style = PersonaTheme.type.bodyStrong,
+                                            color = PersonaTheme.palette.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        HubUpdateText.released(s, resources)?.let { Text(it, style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink3, maxLines = 1) }
+                                    }
+                                    latest.notes?.takeIf { it.isNotBlank() }?.let { Callout(it) }
+                                }
+                            }
+                        }
+                    }
+                    JInlineStatus(view.reason, tone = InlineTone.Failed)
+                }
                 is HubUpdateView.Cannot -> JGroupItem(GroupPosition.Single) { JRow { Callout(view.why) } }
                 is HubUpdateView.Newer -> {
                     val latest = s.latest!!
@@ -158,6 +199,9 @@ private fun LazyListScope.update(s: HubUpdateStatus, state: HubUpdateState, reso
                         }
                     }
                     HubUpdateText.latestWarning(s, resources)?.let { JInlineStatus(it, tone = InlineTone.Caution) }
+                    if (!view.working && s.isClientCompatWarning) {
+                        HubUpdateAffectedClients(s.upgrade)
+                    }
                     if (view.working) Progress(s, onNow)
                     else JButton(stringResource(R.string.settings_hub_update_update_hub), onUpdate, Modifier.fillMaxWidth(), loading = state.sending, loadingText = stringResource(R.string.settings_hub_update_starting), enabled = !state.sending)
                 }
@@ -170,8 +214,10 @@ private fun LazyListScope.update(s: HubUpdateStatus, state: HubUpdateState, reso
                     }
                 }
             }
-            s.error?.takeIf { it.isNotBlank() && !s.working }?.let {
-                JInlineStatus(it, tone = if (s.state == "rolled_back") InlineTone.Caution else InlineTone.Failed)
+            if (view !is HubUpdateView.HardBlocked) {
+                s.error?.takeIf { it.isNotBlank() && !s.working }?.let {
+                    JInlineStatus(it, tone = if (s.state == "rolled_back") InlineTone.Caution else InlineTone.Failed)
+                }
             }
         }
     }

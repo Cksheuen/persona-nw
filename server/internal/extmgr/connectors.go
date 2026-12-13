@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/buswire"
@@ -149,6 +150,14 @@ func (h *Manager) callConnector(ctx context.Context, by asker, name string, args
 		return *immediate
 	}
 	summary := prep.Summary()
+	workspace := connector.WorkspaceOperation(name) != ""
+	if workspace {
+		var change wire.WorkspaceApplyRequest
+		if json.Unmarshal(prep.Input(), &change) != nil {
+			return workspaceRefused()
+		}
+		summary = string(change.ObjectRef) + " · " + string(change.ApprovalSummary) + "\n\n" + summary
+	}
 	if privacyReview {
 		summary = i18n.T(h.userLang(), "assistant-outbound.privacy_review") + "\n\n" + summary
 	}
@@ -171,6 +180,8 @@ func (h *Manager) callConnector(ctx context.Context, by asker, name string, args
 		yes := true
 		ix.AlwaysLabel = clubFollowAlwaysLabel
 		ix.AlwaysHonored = &yes
+	} else if !workspace {
+		ix.AutoAllowOptions = h.autoAllowOptions(ctx, by, name, prep.Input(), privacyReview)
 	}
 	confirmEach := connector.ConfirmsEach(ctx)
 	moveSummary := ""
@@ -216,7 +227,23 @@ func (h *Manager) callConnector(ctx context.Context, by asker, name string, args
 			if moveCall != nil {
 				applyCtx = context.WithValue(applyCtx, mailMoveKey{}, moveCall)
 			}
-			res, applyErr := prep.Apply(applyCtx, ix.ID)
+			pick, picked := autoAllowPick(r, ix.AutoAllowOptions)
+			picked = picked && !privacyReview && !confirmEach
+			var (
+				res      proto.ToolResult
+				applyErr error
+				handled  bool
+			)
+			if picked {
+				if res, handled, applyErr = h.applyDelegatedPick(applyCtx, prep.ConnectorID(), name, prep.Input(), pick); handled {
+					prep.Discard() // the write ran with always_allow instead of the prepared arguments
+				}
+			}
+			if !handled {
+				res, applyErr = h.applyConnector(applyCtx, by, name, prep.Input(), ix.ExpiresAt, r, func(checked context.Context) (proto.ToolResult, error) {
+					return prep.Apply(checked, ix.ID)
+				})
+			}
 			if applyErr != nil {
 				applyMu.Lock()
 				applyResult = &res
@@ -225,6 +252,9 @@ func (h *Manager) callConnector(ctx context.Context, by asker, name string, args
 					return "", fmt.Errorf("%w: %v", approval.ErrNotApplied, applyErr)
 				}
 				return "", applyErr
+			}
+			if picked {
+				h.grantAutoAllow(applyCtx, prep.ConnectorID(), name, prep.Input(), ix.ID, summary, pick)
 			}
 			if canFollow && r.Always && r.AnsweredBy == "" && !r.Remembered && !r.Late && !privacyReview {
 				if freshRule, ok := h.clubFollowCardRule(applyCtx, by, name, prep.Input()); ok {
@@ -304,6 +334,7 @@ func (h *Manager) connectorRoutes(api *http.ServeMux) {
 	h.sentRoutes(api)
 	h.sentRecallRoutes(api)
 	h.chatRuleRoutes(api)
+	h.autoAllowRoutes(api)
 	api.HandleFunc("GET /api/v1/connectors", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"connectors": h.listedConnectors(r.Context(), r.URL.Query().Get("all") == "1")})
 	})

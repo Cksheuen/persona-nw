@@ -47,7 +47,8 @@ import { agentKey, isSpacePinned, pinnedSessions } from "../lib/pins";
 import { firstAndCurrent } from "../lib/persona-nav";
 import { isAside } from "../lib/conversation-origins";
 import { availableConversation } from "../lib/conversation-deleted";
-import { groupOf, groupsSupported, moveGroupTo, usePendingTags } from "../lib/conversation-groups";
+import { useGroupPreview } from "../lib/conversation-groups";
+import { groupProfileCurrent } from "../lib/conversation-groups-scope";
 import { isBackgroundSupervisor } from "../lib/background-supervisor";
 import { type AlwaysKind, useRecentCount } from "../lib/sidebar-recent";
 import { useTagGroupFolds } from "../lib/use-tag-group-folds";
@@ -65,6 +66,7 @@ import { isInFlightLaunch } from "../lib/launch-handoff";
 import { getSession, getState, refresh, refreshTodos, useHubUnreachable, useStore } from "../lib/store";
 import { SESSIONS_SIDE_FOLD_FEATURE } from "../lib/side-fold";
 import { conversationTitle } from "./assistant/conversations";
+import { useSidebarGroups } from "./use-sidebar-groups";
 import { holdArrangeDown, preloadHoldArrange } from "./assistant/hold-arrange-trigger";
 import { sameManager, useShownManager } from "../lib/manager-choice";
 import { agentGroupLabel, agentTreeState, buildTodoTree, shareTree, worstTreeState, type TodoTree } from "../lib/todo-tree";
@@ -213,7 +215,7 @@ const ConversationRowMenu = lazyPage(() => import("./ConversationRowMenu").then(
 const preloadRowMenu = () => void ConversationRowMenu.preload().catch(() => {});
 const SidebarTagGroups = lazy(() => import("./SidebarTagGroups"));
 const ConversationGroupEditor = lazy(() => import("./ConversationGroupEditor"));
-const groupWrites = () => import("../lib/conversation-groups-save");
+
 const ClearSeenButton = lazy(() => import("./agents/ClearSeenButton"));
 const MarkSeenDialog = memo(MarkSeenDialogContent);
 
@@ -274,7 +276,8 @@ export function Sidebar(props: SidebarProps) {
 function SidebarDefault({ route, onSearch, onNewAgent, onNavigate, workspaceActions, active = true, hideCollapse = false, opening }: SidebarProps) {
   const bindings = useBindings();
   const searchHint = jumpHint(bindings);
-  const assistant = useStore((s) => s.assistant);
+  // useStore shallow-compares its result. A new profile must retire previews and group actions even if its fields match.
+  const { assistant } = useStore((s) => ({ assistant: s.assistant }));
   const manager = useShownManager();
   const assistantMachine = assistant?.machine_id;
   const liveChats = useStore((s) => (assistantMachine ? s.sessions[assistantMachine] ?? NO_CONVERSATIONS : NO_CONVERSATIONS));
@@ -362,8 +365,8 @@ function SidebarDefault({ route, onSearch, onNewAgent, onNavigate, workspaceActi
   // a press and hold on a Recent row moves it (hold-arrange-trigger.ts), in the order the list is drawn from
   // the sidebar's groups (#25940): the hub's list (an older hub: the filter entries, drawn but not edited), with the
   // tags this page just wrote drawn at once (lib/conversation-groups.ts)
-  const canGroup = groupsSupported(assistant);
-  const pendingTags = usePendingTags();
+  const canGroup = groupProfileCurrent(assistant);
+  const preview = useGroupPreview(assistant);
   const codeProjectsLabs = useCodeProjectsEnabled();
   const codeProjectsView = useCodeProjectsView();
   // The separate chat-list view temporarily overrides the lens without losing the chosen local view. The same hook is
@@ -391,17 +394,13 @@ function SidebarDefault({ route, onSearch, onNewAgent, onNavigate, workspaceActi
   const heldChats = useHeldPersonaChats(allConversations, chatsHeld, mutes, activeKey?.startsWith("j:") ? activeKey.slice(2) : undefined, treeRunningIds);
   useReorderGlide(personaBlock, chatsHeld);
   const chatOrder = useMemo(
-    () => personaChatOrder({ assistant, conversations: heldChats.conversations, pendingTags, recentCount, mutes, alwaysOpen, codeProjects, treeRunningIds, sections: convPlacement, timeOf: heldChats.timeOf, kindOf: heldChats.kindOf }),
+    () => personaChatOrder({ assistant, conversations: heldChats.conversations, preview, recentCount, mutes, alwaysOpen, codeProjects, treeRunningIds, sections: convPlacement, timeOf: heldChats.timeOf, kindOf: heldChats.kindOf }),
     // directionNames and baseCounts re-run when direction tree / leaders metadata refreshes directionExternal.
-    [assistant, heldChats, pendingTags, recentCount, mutes, alwaysOpen, codeProjects, directionNames, baseCounts, treeRunningIds, convPlacement],
+    [assistant, heldChats, preview, recentCount, mutes, alwaysOpen, codeProjects, directionNames, baseCounts, treeRunningIds, convPlacement],
   );
   const { directions, own: ownChats, chats: shownChats, groupList, tagGroups: pinnedTagGroups, ungrouped: ungroupedChats, plan } = chatOrder;
-  const [groupEditor, setGroupEditor] = useState<{ anchor: HTMLElement; chat?: Session; tag?: string } | null>(null);
-  const moveToGroup = (id: string, group: string) => {
-    const chat = shownChats.find((c) => c.session_id === id);
-    if (chat) void groupWrites().then((m) => m.moveToGroup(chat, group));
-  };
-  const arrangeDown = (e: React.PointerEvent<HTMLElement>) => holdArrangeDown(e, () => ownChats, canGroup ? moveToGroup : undefined);
+  const groups = useSidebarGroups(assistant, groupList, ownChats);
+  const arrangeDown = (e: React.PointerEvent<HTMLElement>) => holdArrangeDown(e, () => ownChats, canGroup ? groups.prepareDrop : undefined);
   const hasPinnedTags = pinnedTagGroups.length > 0;
   if (alwaysOpen && !plan.foldAt) setAlwaysOpen(false);
   const waitingChats = plan.waiting;
@@ -471,10 +470,7 @@ function SidebarDefault({ route, onSearch, onNewAgent, onNavigate, workspaceActi
   // the main row sits above the pages, so"Persona chats"waits for the assistant (a hub without it has none)
   const chats = !!assistant;
   // a conversation row's ⋯ / right click (iOS: its long press)
-  const [convMenu, setConvMenu] = useState<{ s: Session; anchor: HTMLElement; at?: MenuAt; main?: boolean } | null>(null);
-  // one function for the sidebar's life: the conversation rows and the main row keep their memo across pushes
-  const onConvMenu = useCallback<RowMenuFn>((s, anchor, at) => setConvMenu((m) => (!at && m?.anchor === anchor ? null : { s, anchor, at })), []);
-  const onMainMenu = useCallback<RowMenuFn>((s, anchor, at) => setConvMenu((m) => (!at && m?.anchor === anchor ? null : { s, anchor, at, main: true })), []);
+  const { convMenu, setConvMenu, onConvMenu, onMainMenu } = groups;
   if (convMenu?.main && convMenu.s.session_id !== assistant?.main) setConvMenu(null);
   const [personaFolded, togglePersona] = useFolded("persona", false, {
     holds: revealKey === "history"
@@ -780,9 +776,7 @@ function SidebarDefault({ route, onSearch, onNewAgent, onNavigate, workspaceActi
                           isExpandable={hasConversationChildren}
                           renderRow={conversationRow}
                           editable={canGroup}
-                          onEdit={(tag, anchor) => setGroupEditor({ tag, anchor })}
-                          onReorder={(next) => void groupWrites().then((m) => m.saveGroups(next))}
-                          onUngroup={(tag) => void groupWrites().then((m) => m.ungroup(tag))}
+                          {...groups.capsule}
                         />
                       </Suspense>
                     </div>
@@ -877,40 +871,16 @@ function SidebarDefault({ route, onSearch, onNewAgent, onNavigate, workspaceActi
               onNavigate={onNavigate}
               order={activeSession.session_id !== activeOffWindowId && ownChats.includes(activeSession) ? ownChats : undefined}
               leaderOrder={isLeader(activeSession.session_id) && directionIds.length > 1 ? directionIds : undefined}
-              {...(canGroup && ownChats.includes(activeSession) ? {
-                groups: groupList,
-                group: groupOf(shownChats.find((c) => c.session_id === activeSession.session_id)?.tags ?? activeSession.tags, groupList),
-                onGroup: (action: { kind: "new" } | { kind: "move"; tag: string }) => {
-                  if (action.kind === "new") setGroupEditor({ anchor: convMenu.anchor, chat: activeSession });
-                  else moveToGroup(activeSession.session_id, action.tag);
-                },
-              } : {})}
+              groupSource={groups.groupSource}
             />
           </Suspense>
         );
       })()}
-      {groupEditor && (groupEditor.chat || groupList.some((g) => g.tag === groupEditor.tag)) && (() => {
-        const { chat, tag, anchor } = groupEditor;
-        const index = groupList.findIndex((g) => g.tag === tag);
-        return (
-          <Suspense fallback={null}>
-            <ConversationGroupEditor
-              mode={chat ? "new" : "edit"}
-              anchor={anchor}
-              group={groupList[index]}
-              groups={groupList}
-              conversations={shownChats}
-              chatId={chat?.session_id}
-              onCreate={(name, color) => chat && void groupWrites().then((m) => m.moveToGroup(shownChats.find((c) => c.session_id === chat.session_id) ?? chat, name, color))}
-              onRename={(to) => tag && void groupWrites().then((m) => m.renameGroup(tag, to))}
-              onColor={(color) => void groupWrites().then((m) => m.saveGroups(groupList.map((g) => (g.tag === tag ? { ...g, color } : g))))}
-              onMove={(by) => tag && void groupWrites().then((m) => m.saveGroups(moveGroupTo(groupList, tag, index + by)))}
-              onUngroup={() => tag && void groupWrites().then((m) => m.ungroup(tag))}
-              onClose={() => setGroupEditor(null)}
-            />
-          </Suspense>
-        );
-      })()}
+      {groups.editor && (
+        <Suspense fallback={null}>
+          <ConversationGroupEditor key={groups.editor.action.opId} source={groups.editor} conversations={shownChats} onClose={groups.closeEditor} />
+        </Suspense>
+      )}
       {/* what a module keeps live away from its page (a voice call, #20622): nothing is drawn while nothing is */}
       <ShellLive place="sidebar" />
       {/* hub update notice (#30097): quiet single-line footer strip, outside every fold */}
@@ -2713,7 +2683,13 @@ const SEGMENT = "touch-hit relative z-[1] flex h-6 items-center gap-1 whitespace
  *  design system's track and sliding thumb; the owner, 2026-12-02: chips read as loose and the chosen one did not stand
  *  out); the pinned Agents are a button on the title row (PinnedAgentsButton), not a filter. */
 const FilterBar = memo(function FilterBar({ selection, counts, pending, onChoose }: { selection: AgentFilter; counts: FilterCounts; pending?: boolean; onChoose: (f: AgentFilter) => void }) {
-  const keys = shownFilters(selection, counts);
+  const live = shownFilters(selection, counts);
+  // Hold the buttons through the current choice. New states appear to its right
+  // and empty states to its left keep their slot until the user switches.
+  const [held, setHeld] = useState<AgentFilter[]>([]);
+  const prefix = held.at(-1) === selection ? held : live.slice(0, live.indexOf(selection) + 1);
+  if (prefix !== held && !pending && counts !== NO_COUNTS && prefix.length) setHeld(prefix);
+  const keys = [...prefix.filter((k) => k !== "feishu" || counts.feishu > 0), ...live.filter((k) => !prefix.includes(k))];
   const row = useSidewaysRow({ chosen: selection });
   if (keys.length < 2) return null;
   return (
@@ -2723,6 +2699,7 @@ const FilterBar = memo(function FilterBar({ selection, counts, pending, onChoose
       {keys.map((k) => {
         const f = AGENT_FILTERS.find((x) => x.key === k)!;
         const on = k === selection;
+        const empty = !live.includes(k);
         const n = k === "all" || (pending && !counts[k]) ? undefined : counts[k];
         return (
           // ui-placement-ok: selects a status within the Agents filter
@@ -2730,12 +2707,13 @@ const FilterBar = memo(function FilterBar({ selection, counts, pending, onChoose
             key={k}
             type="button"
             role="radio"
+            disabled={empty}
             aria-checked={on}
             data-selected={on}
             aria-label={n === undefined ? f.label : `${f.label} ${n}`}
             title={f.label}
             onClick={() => onChoose(k)}
-            className={cx(SEGMENT, on ? "font-medium text-ink" : "text-ink-2 hover:text-ink")}
+            className={cx(SEGMENT, on ? "font-medium text-ink" : "text-ink-2 hover:text-ink", empty && "opacity-50 [&_.busy-motion]:[animation-play-state:paused]")}
           >
             {f.state && <StatusMark state={f.state} size="sm" waiting={k === "bg_waiting"} />}
             {/* a state's chip is its mark and count until chosen, so every chip fits the line; its name is the tooltip */}

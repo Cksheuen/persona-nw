@@ -6,6 +6,7 @@
 import { createContext, useContext, useEffect, useSyncExternalStore, type ReactNode } from "react";
 import type { DiffScope, MarkdownAnchor } from "./comments";
 import type { MessagePinRole } from "./message-pins";
+import type { ExtensionConversation } from "./extension-conversation";
 import { followSubagentLink } from "./subagent-link";
 
 /** Maximum number of previous panels kept in the side-panel back stack. */
@@ -15,6 +16,8 @@ const PANEL_SEL = "[data-side-panel]";
 const TRIGGER_EVENTS = ["click", "keydown", "submit"] as const;
 
 export interface OpenPanelOptions {
+  /** A file link click can start a video once. This never belongs to saved panel state. */
+  playVideo?: boolean;
   /** Push the current panel onto the back stack (`true`), clear it (`false`), or auto-detect from the trigger (default). */
   push?: boolean;
   /** Replace the current panel in place without pushing or clearing the existing back stack. */
@@ -74,6 +77,7 @@ export interface ReviewSpot {
 export type TaskPanelAgent = { mid: string; sid: string; awaitingLink?: boolean };
 
 export type Panel =
+  | { kind: "extension-conversation"; conversation: ExtensionConversation }
   /** `path`: the folder to open at; `file`: a file open in it (a panel brought back, lib/panel-memory.ts); `highlight`: a name
    *  in the folder to mark (the viewer's Show in Files, #5827); `kept`: brought back by lib/panel-memory.ts, so a folder or
    *  file gone since falls back quietly (#25359). */
@@ -141,6 +145,15 @@ export function directoryPanelKey(panel: { mid: string; sid: string; cwd: string
 }
 
 let current: Panel | null = null;
+let pendingVideo: Extract<Panel, { kind: "file" }> | null = null;
+
+/** Only the requested file in the active panel can consume the click, after its signed source is ready. */
+export function takeVideoPlayback(panel: Panel | null, mid: string, path: string): boolean {
+  if (!pendingVideo || pendingVideo !== current || panel !== pendingVideo || pendingVideo.mid !== mid || pendingVideo.path !== path) return false;
+  pendingVideo = null;
+  return true;
+}
+
 let history: Panel[] = [];
 let opener: Element | null = null;
 const listeners = new Set<() => void>();
@@ -182,6 +195,8 @@ function setTracking(on: boolean) {
 
 function panelTargetKey(p: Panel): string {
   switch (p.kind) {
+    case "extension-conversation":
+      return `extension-conversation:${p.conversation.key}`;
     case "files":
     case "git":
     case "review":
@@ -225,6 +240,7 @@ const emit = () => listeners.forEach((l) => l());
 export const subscribePanel = sub;
 
 export function openPanel(p: Panel | null, options?: OpenPanelOptions) {
+  pendingVideo = p?.kind === "file" && options?.playVideo ? p : null;
   // a subagent's conversation is not opened (#5030): its parent's chat, at the subagent's card
   if (p?.kind === "agent") p = { ...p, sid: followSubagentLink(p.mid, p.sid) };
   // what had the focus when the panel opened (its header button): closing gives the focus back to it (#5155). Called
@@ -265,12 +281,21 @@ export function clearPanelHistory() {
   emit();
 }
 
+export function releaseExtensionConversation(conversation: ExtensionConversation) {
+  if (current?.kind === "extension-conversation" && current.conversation === conversation) return closePanel();
+  const remaining = history.filter((panel) => panel.kind !== "extension-conversation" || panel.conversation !== conversation);
+  if (remaining.length === history.length) return;
+  history = remaining;
+  emit();
+}
+
 /** Pops the top panel from the back stack into `current`; if the stack is empty, closes the panel. */
 export function popPanel(): boolean {
   if (!history.length) {
     if (current) closePanel();
     return false;
   }
+  pendingVideo = null;
   current = history[history.length - 1];
   history = history.slice(0, -1);
   setTracking(true);

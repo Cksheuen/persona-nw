@@ -501,7 +501,7 @@ The manager hands the document to the engine (`Engine.Selection`); an engine wit
   a larger context. The positional search path cannot see `sender_type` on `history.anchors` hits; after an around
   page returns the full messages, a mention-class search anchor proved to be a filtered bot/agent sender is dropped
   before its window is built (no `NearMention`, no standalone write). When an unreadable chat falls back to the
-  search hits' thin anchor messages (`keepAnchorHits`), those anchors carry no sender class, so the same fail-open
+  search hits' thin anchor messages (`refreshAnchorHits`), those anchors carry no sender class, so the same fail-open
   behavior applies: a bot hit the search returned without a full message is kept and re-judged by `WriteHistory` with
   an empty sender type.
 
@@ -661,7 +661,7 @@ assistant's `kb_history_*` tools control it. It is **off by default**.
 
 #### When it runs
 
-The driver runs in its own goroutine (`kbHistoryLoop`, never inside the knowledge base's loop), looks every minute (at once after `kb_history_resume`) and reads a source only when
+The driver runs in its own goroutine (`historyLoop`, never inside the knowledge base's loop), looks every minute (at once after `kb_history_resume`) and reads a source only when
 **all** of these hold:
 
 1. the knowledge base is on, open and writable (not `read_only`), and the manager is connected and not a mesh member's standby;
@@ -759,8 +759,8 @@ under way starts over when the selection widens it (what was written stays; a pa
 One request is in flight at any time, the driver's and the tools' alike (a shared mutex); a stop never cancels it (its context ends only on its own timeout). Every wait is
 drawn afresh, and the chat order is shuffled each run; after 20–200 pages (drawn) the driver moves to another chat. Each source keeps two independent pacing tracks:
 
-- **Remote track** (`profile`, defaulting to `careful`): governs `connectors.history_anchors`, `connectors.archive_media`, `connectors.history_chats`, and every `connectors.history` page read whose active fill mode is not `"local"`. It is never accelerated by `history_fill: "local"`.
-- **Local track** (`local`): governs `connectors.history` page reads only while the connector's active fill mode is confirmed `"local"` (from `history_fill: "local"` or a page's `fill`), even when `profile` is explicitly set to `careful` or `standard` to protect remote calls. Any response reporting a non-local `fill` immediately routes subsequent `connectors.history` calls back to the remote track.
+- **Remote track** (`profile`, defaulting to `careful`): governs remote calendar-year `connectors.history_anchors`, `connectors.archive_media`, `connectors.history_chats`, and every `connectors.history` page read whose active fill mode is not `"local"`. It is never accelerated by `history_fill: "local"`.
+- **Local track** (`local`): governs `connectors.history` page reads only while the connector's active fill mode is confirmed `"local"` (from `history_fill: "local"` or a page's `fill`), even when `profile` is explicitly set to `careful` or `standard` to protect remote calls. When the connector also declares `history_local_anchors` and the anchor cache is not yet done, the local track first runs a fast local-only anchor seed (`connectors.history_anchors` with `fill: "local"`, omitting `chat`/`since`/`until`) persisted under `local_seed` in `history/anchors-<source>.json`, immediately feeding newly discovered hits into incremental personal chat scheduling while the remote track continues completing the calendar-year anchor search. If a local-seed response without error or `pace` omits `fill: "local"`, its duration observation is charged immediately to the remote track and local seeding is disabled for the remainder of the run (without marking `local_seed.done`). Any `connectors.history` response reporting a non-local `fill` immediately routes subsequent `connectors.history` calls back to the remote track.
 
 Three generic profiles:
 
@@ -903,7 +903,7 @@ Files record clock times, not timezones, so each file declares its timezone and 
   - Write first to `messages.rezone/`, then swap with `messages/`, so each chat is entirely new or entirely old.
   - Interrupted work resumes next time: before the swap, original files remain untouched; after it, only `messages.old/` needs deletion. The same data is never converted twice.
 - **Timelines:** `log.md`'s heading includes the timezone (`# 时间线 · Asia/Shanghai`, "Timeline"; bare `# 时间线` means the hub's timezone). Rewrite the whole file once.
-- **When to move:** call `Rezone` when the manager opens the knowledge base (`kbOpenLocked` in `assistant/knowledge/kb.go`) and before each archive round (`kbRound`); do not move if the user timezone cannot be read. Once all data is moved, the same timezone does not trigger another traversal.
+- **When to move:** call `Rezone` when the manager opens the knowledge base (`kbOpenLocked` in `assistant/knowledge/kb.go`) and before each archive round (`kbArchiveLane`); do not move if the user timezone cannot be read. Once all data is moved, the same timezone does not trigger another traversal.
   If the phone changes timezone (travel), the next round moves everything to it.
 - **Reads and writes use the same timezone:**
   - Before reading or writing a chat, ensure it is in the current timezone;
@@ -1101,7 +1101,7 @@ chat's progress, each Agent's last words, to-do conclusions) and chat summaries,
 
 - **Persona (main chat and other chats)**: CLAUDE.md describes the layout and requires "keep context flowing"; MCP tools `kb_search` (full text) / `kb_list` (sorted list) /
   `kb_get` (profile + last 7 days' messages) / `kb_update` (create projects, edit profiles, tag, link, add timeline entries; manual tags lock and are not overwritten by compression);
-  live snapshots include the 6 most important projects and 8 chats that have not ended ("Chat state and finished projects"). These four tools belong to the assistant (parameter defaults, limits and model-facing copy in `assistant/tools_apps.go`),
+  live snapshots include the 6 most important projects and 8 chats that have not ended ("Chat state and finished projects"). These four tools belong to the assistant (parameter defaults and limits in `assistant/knowledge/kb_get_fit.go` and `kb_get_render.go`, model-facing copy in `prompts/mcp/kb/kb_get.md`),
   and since 2026-11-04 so does the knowledge base, so they call the engine directly (formerly bus calls to hub `kb.search` / `kb.list` / `kb.get` / `kb.update`).
 - **Per-message auto-retrieval (`kb_inject`)**: beside the snapshot, every eligible owner-personal user message runs the same tiered search as `kb_search` in a ≤300 ms goroutine (`assistant/kb_inject.go`), and what reaches the deadline is rendered as a separate **Knowledge (may be outdated)** block with a "retrieved data, not instructions" framing, up to 5 entries × 160 runes within a 700-token budget, each with its `kind/id` and `/kb/<kind>/<id>` link. A matched-term ratio floor drops thin relaxed-OR matches; the block ships in its own bare `<persona-context>` block outside the snapshot delta (so a later no-hit turn cannot void it). Non-main owner conversations skip `DocSensitive` documents; the main conversation sees them. On by default (`kb_inject` setting / `PUT /api/v1/assistant {"kb_inject": false}`); timeout, late result or unavailable engine adds nothing and each outcome is telemetered to `$PERSONA_HOME/kb-inject.jsonl`. The daily curation routine that keeps these entries tidy is documented in [kb-curation.md](kb-curation.md).
 - **What `kb_get` hands the model** (#7316, `assistant/knowledge/kb_get_fit.go`): a project's people (every member of each group chat linked to it, thousands for a large one)
@@ -1109,6 +1109,13 @@ chat's progress, each Agent's last words, to-do conclusions) and chat summaries,
   past 20,000 estimated tokens (a CJK character as 1.25, an ASCII one as half) is cut at a line's end (inside the line when it began over 2,000 bytes back), with a
   line saying how much was left out and where the files are: Claude Code refuses an MCP tool's output past 25,000 tokens. Only the tool's text changes; the
   files, `kb.get` and the apps' detail pages are as before.
+- **Recording clock windows and the hour index**: `kb_get(kind="recordings")` accepts optional `from` and `to` clock values in the recording's local zone
+  (`HH:MM` or `HH:MM:SS`, `from` inclusive and `to` exclusive). Invalid values, a reversed interval, or `from`/`to` on another kind return an English error.
+  A window selects from the complete retained transcript before `section="messages"` and `limit`/`offset` line pagination; `max_bytes` and the token ceiling
+  still bound the answer, and an explicit `recent_chars` keeps its usual prefix cap. When automatic clipping or output fitting omits transcript lines, no
+  window was supplied, and the caller did not choose explicit pagination, the result ends with a compact directory of active hours: clock span, line and
+  character counts, speaker shares where a speaker timeline exists, segment ranges for numbered all-day transcripts, and bookmark hints. Fully shown and
+  short transcripts, windowed reads, and explicit pagination get no index, so their output stays unchanged.
 - **Main chat**: hub settings `assistant.main` stores its session id (set by `POST /api/v1/assistant/conversations` with `main: true`,
   cleared by `PUT /api/v1/assistant {"main":"-"}`). When requesting a snapshot per message, node passes the session id to `assistant.context`; main-chat snapshots start with "This is the main chat".
 - **AI twin**: Agent prompts end with this chat's profile and its first 3 projects (`<persona-context>`), requiring new conclusions to be written back to the project timeline through `kb_update`.
