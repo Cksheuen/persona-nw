@@ -4,10 +4,10 @@ import { t } from "../i18n";
 import { agentId, agentName } from "../lib/agent-kind";
 import { awaitsReply, justFinished, replyAsk, sessionSource, sourceName } from "../lib/agent-groups";
 import { fetchMessages, mergeMessages, personalAgentDraftKey, providerLabel, type AgentSession } from "../lib/agents";
-import { sessionHarnessLabel } from "../lib/agent-chatlist-filter";
+import { sessionHarnessLabel, sessionProjectName } from "../lib/agent-chatlist-filter";
 import { agentRef, conversationDirections, DIRECTION_STATE_TONE, directionStateName, hasConversationHomes, hasDirectionChildren, taskAgents, useDirectionTree } from "../lib/direction-tree";
 import { storedPageDraft } from "../lib/drafts";
-import { backgroundWaiting, sessionCan, sessionPreview, sourceSubtitle, stateOf } from "../lib/format";
+import { backgroundWaiting, baseName, sessionCan, sessionPreview, sourceSubtitle, stateOf } from "../lib/format";
 import { executionMachineId, machineWithHub } from "../lib/mesh";
 import { plainMarkdown } from "../lib/plain-markdown";
 import { launcherTitle, useProviderNames } from "../lib/provider-names";
@@ -18,10 +18,13 @@ import { stateName } from "../lib/state-labels";
 import { useSidebarConversationTreeEnabled } from "../lib/sidebar-conversation-tree";
 import { useStore } from "../lib/store";
 import { rowCards } from "../lib/supervisor-held";
+import { sourceName as taskSourceName, useTaskSource } from "../lib/task-source-name";
 import type { Session } from "../lib/types";
 import { usePublicUIPlacements } from "../lib/ui-placements-client";
 import { NARROW, useMedia } from "../lib/viewport";
 import { NAV_RAIL_METRICS } from "../ui/nav-rail-metrics";
+import { BackgroundStallHint } from "../ui/BackgroundStallHint";
+import { cx } from "../ui/atoms";
 import { Icon, type IconName } from "../ui/icons";
 import { StatusMark } from "../ui/StatusMark";
 import type { RowHover, RowHoverDetail } from "./SidebarRowHover";
@@ -41,11 +44,11 @@ import {
 
 // The card is read at a glance (the owner, 2026-12-02: the label column read as a lump of text): the state, the tool
 // and the model as chips under the preview, then one line each with its mark, the labels kept for screen readers.
-function Detail({ label, icon, placementId, children }: { label: string; icon: IconName; placementId?: string; children: ReactNode }) {
+function Detail({ label, icon, placementId, iconClassName, children }: { label: string; icon: IconName; placementId?: string; iconClassName?: string; children: ReactNode }) {
   if (!children) return null;
   return (
     <div data-ui-placement={placementId} className="flex min-w-0 items-start gap-2">
-      <Icon name={icon} size={13} className="mt-0.5 shrink-0 text-ink-3" />
+      <Icon name={icon} size={13} className={cx("mt-0.5 shrink-0", iconClassName ?? "text-ink-3")} />
       <dt className="sr-only">{label}</dt>
       <dd className="min-w-0 wrap-anywhere text-ink-2">{children}</dd>
     </div>
@@ -72,11 +75,12 @@ function Activity({ at, placementId }: { at?: string; placementId?: string }) {
   </Detail>;
 }
 
-function CardContent({ title, titleDetail, preview, chips, progress, details }: { title: string; titleDetail?: string; preview?: string; chips?: ReactNode; progress?: ReactNode; details?: readonly ReactNode[] }) {
+function CardContent({ title, titleDetail, preview, stall, chips, progress, details }: { title: string; titleDetail?: string; preview?: string; stall?: ReactNode; chips?: ReactNode; progress?: ReactNode; details?: readonly ReactNode[] }) {
   return <>
     <p data-ui-protected="true" className="wrap-anywhere text-sm font-semibold leading-snug text-ink">{title}</p>
     {titleDetail && <p className="mt-1 wrap-anywhere text-submeta text-ink-3">{titleDetail}</p>}
     {preview && <p data-sidebar-hover-preview data-ui-placement={NAV_HOVER_PREVIEW} className="mt-2 line-clamp-3 wrap-anywhere text-meta leading-snug text-ink-2">{preview}</p>}
+    {stall}
     {chips && <div data-sidebar-hover-chips data-ui-placement={NAV_HOVER_CHIPS} className="mt-3 flex flex-wrap gap-1.5 text-submeta">{chips}</div>}
     {progress}
     {details && details.length > 0 && (
@@ -154,11 +158,17 @@ function SessionDetails({ detail, row, placement }: { detail: Extract<RowHoverDe
   const draft = detail.draft ?? draftLine({ text: storedPageDraft(`${s.machine_id}/${s.session_id}`), quoted: false });
   const line = draft ?? (s.view ? rowLine(s, ix) : ix && rowLine({ ...s, state: "needs_you" }, ix));
   const question = state === "needs_you" || awaiting ? replyAsk(s) : "";
-  const preview = line ? `${line.lead ?? ""}${line.text}` : plainMarkdown(question || sessionPreview(s));
+  const preview = line ? `${line.lead ?? ""}${line.text}` : plainMarkdown(question || sessionPreview(s)) || (detail.agentList ? s.activity?.trim() ?? "" : "");
   const tool = s.agent || s.agent_label || s.agent_name || s.source_kind?.startsWith("codex_") ? sessionHarnessLabel(s) : "";
   const launcher = (s.launcher || s.model_pick?.launcher)?.trim();
   const model = (s.model || s.model_pick?.model)?.trim();
   const source = sessionSource(s);
+  // A to-do opened from another conversation carries its origin: the Agents row moved that attribution into the card.
+  // The session's own to-do is only { id, title }; the origin lives on the full to-do in the store (as SidebarRows resolves it).
+  const todo = useStore((state) => (s.todo?.id ? state.todos.find((item) => item.id === s.todo?.id) : undefined));
+  const taskSource = useTaskSource(todo?.origin?.trim() ? todo : undefined, "");
+  const sourceConversation = taskSource ? taskSourceName(taskSource) ?? t("sidebar.source_another") : "";
+  const project = sessionProjectName(s);
   // The origin mark already knows whether the extension's icon and name are ready.
   const origin = row.querySelector("[data-origin-mark]")?.getAttribute("aria-label");
   const sourceDetail = s.source_kind && !sessionCan(s, "send") ? sourceSubtitle(s) : origin || (source && sourceName(source));
@@ -190,11 +200,35 @@ function SessionDetails({ detail, row, placement }: { detail: Extract<RowHoverDe
       details.push(<Detail key={id} label={t("sidebar-row-hover.todo")} icon="todo" placementId={id}>{s.todo.title}</Detail>);
     }
   }
+  // The Agents chat-list row is one line: its project and error marks move here, beside the matching workspace/status lines.
+  // A project named by the workspace folder's own basename adds nothing over the Workspace line (full path or basename).
+  if (detail.agentList && project && project !== workspace && project !== baseName(workspace)) {
+    details.push(<Detail key="agent-project" label={t("sidebar-row-hover.project")} icon="folder">{project}</Detail>);
+  }
+  if (detail.agentList && detail.error) {
+    const reason = detail.errorReason?.trim() || t("sidebar-row-hover.error");
+    details.push(
+      <Detail key="agent-error" label={t("sidebar-row-hover.error")} icon="warning" iconClassName="text-red">
+        <span className="font-medium text-red">{reason}</span>
+      </Detail>,
+    );
+  }
+  if (detail.agentList && sourceConversation) {
+    details.push(
+      <Detail key="agent-source-conversation" label={t("sidebar-row-hover.source")} icon="chat">
+        {t("sidebar.source_from", { name: sourceConversation })}
+      </Detail>,
+    );
+  }
+  const stall = detail.agentList
+    ? <BackgroundStallHint session={s} className="mt-2 text-meta leading-snug" />
+    : undefined;
   return (
     <CardContent
       title={detail.title}
       titleDetail={detail.titleDetail}
       preview={placement.showPreview ? preview : undefined}
+      stall={stall}
       chips={placement.showChips ? chips : undefined}
       progress={detail.directionId && <ConversationProgress id={detail.directionId} />}
       details={details}

@@ -9,33 +9,31 @@ import {
   buildEvidenceSnippet,
   SEARCH_SCOPES,
   sessionHasError,
-  sessionModelId,
-  sessionProjectName,
   type AgentDimensionFilters,
   type AgentFacetCounts,
   type EvalContext,
   type SearchPlan,
 } from "../../lib/agent-chatlist-filter";
-import { awaitsReply, justFinished, sessionSource, sourceName, type AgentMutes } from "../../lib/agent-groups";
-import { activityOf, backgroundWaiting, sessionPreview, sessionTitle, stateOf, tabLabel } from "../../lib/format";
+import { awaitsReply, justFinished, type AgentMutes } from "../../lib/agent-groups";
+import { activityOf, backgroundWaiting, failureReason, sessionPreview, sessionTitle, stateOf, tabLabel } from "../../lib/format";
 import { rowCards } from "../../lib/supervisor-held";
 import { ownRow } from "../../lib/folded-rows";
-import { machineWithHub } from "../../lib/mesh";
-import { plainMarkdown } from "../../lib/plain-markdown";
 import { openPaletteWith } from "../../lib/palette";
 import { href, type Route } from "../../lib/router";
 import { draftLine, rowLine } from "../../lib/row-line";
 import { useLeftDraft } from "../../lib/drafts";
+import { plainMarkdown } from "../../lib/plain-markdown";
 import { rememberSessionRow, useStore } from "../../lib/store";
 import type { Session } from "../../lib/types";
 import { usePublicUIPlacements } from "../../lib/ui-placements-client";
 import { ultracodeMarkShown } from "../../lib/ultracode";
 import { PHONE, useMedia } from "../../lib/viewport";
+import { When } from "../../ui/When";
 import { CodingAgentAvatar } from "../../ui/CodingAgentAvatar";
-import { BackgroundStallHint } from "../../ui/BackgroundStallHint";
 import { cx } from "../../ui/atoms";
 import { contextMenuProps } from "../../ui/context-menu";
 import { Icon } from "../../ui/icons";
+import { StatusMark } from "../../ui/StatusMark";
 import { UltraMark } from "../chat/Ultracode";
 import { CURRENT_ROW, type GoFn, type RegFn, type RowMenuFn, useRowMenuSource } from "../SidebarParts";
 import { sidebarRowHover } from "../SidebarRowHover";
@@ -187,12 +185,21 @@ export function AgentFilterChips({
   );
 }
 
-/** IM Chat-List style Agent Session Row:
- *  - Left: Harness avatar tile + live status dot badge on the bottom-right corner
- *  - Top line: Bold session title (+ Ultracode / Pinned indicator)
- *  - Second line: Role-attributed search evidence snippet (with highlighted match) OR live last message / tool summary
- *  - Bottom compact chips: `Machine · Project · Tab · Model`
- *  - Right action: One-click Pin / Unpin button + `⋯` actions menu
+/** The sentence behind the row's red error mark: the hub's failure reason first, then the turn/start/attention text the
+ *  session carries; the generic error label when none is known. Used for the mark's title/accessible label and the card. */
+function agentErrorReason(s: Session): string {
+  return failureReason(s)?.trim()
+    || s.turn_error?.trim()
+    || s.start_error?.trim()
+    || s.attention_reason?.trim()
+    || t("sidebar-row-hover.error");
+}
+
+/** IM Chat-List style Agent Session Row, light variant:
+ *  - One line at SessionRow rhythm: small coding-Agent mark + state dot, title (pin / Ultracode inline), tiny error mark, time
+ *  - Search mode adds the role-attributed evidence snippet as a second line (the search result, not a resting detail)
+ *  - Preview, stall hint and machine/project/tab/model/source/error details live in the hover card, which keyboard focus opens
+ *  - Pin / more actions overlay the time on hover or focus without moving it (the time only goes invisible)
  */
 export const AgentChatListRow = memo(function AgentChatListRow({
   s,
@@ -221,30 +228,27 @@ export const AgentChatListRow = memo(function AgentChatListRow({
   ctx: EvalContext;
   onMenu?: RowMenuFn;
 }) {
-  const { ix, heldOnly } = useStore((state) => rowCards(state.interactions, s.machine_id, s.session_id));
+  const { heldOnly, ix } = useStore((state) => rowCards(state.interactions, s.machine_id, s.session_id));
   const row = !s.view && heldOnly && stateOf(s) === "needs_you" ? { ...s, state: "working" as const, pending_interactions: 0 } : s;
   const st = activityOf(row);
   const title = sessionTitle(s);
   const awaiting = awaitsReply(row, mutes);
   const finished = justFinished(row, mutes);
   const draft = draftLine(useLeftDraft(`${s.machine_id}/${s.session_id}`));
-  const line: { lead?: string; text: string; tone?: "needs" | "reply" } | undefined = draft ?? rowLine(row, ix, awaiting, finished);
-  const previewText = line?.text || plainMarkdown(sessionPreview(s)) || s.activity || "";
+  const touchLine: { lead?: string; text: string; tone?: "needs" | "reply" } | undefined = draft ?? rowLine(row, ix, awaiting, finished);
+  const touchPreview = touchLine?.text || plainMarkdown(sessionPreview(s)) || s.activity?.trim() || "";
   const ultra = ultracodeMarkShown(s);
   const hasErr = sessionHasError(s, ctx.interactions);
+  const showErrorMark = hasErr && st !== "needs_you";
+  const errorReason = showErrorMark ? agentErrorReason(s) : "";
 
   const evidence = useMemo(
     () => (filters.query.trim() || filters.scope === "errors" ? buildEvidenceSnippet(s, filters.query, filters.scope, ctx) : null),
     [s, filters.query, filters.scope, ctx],
   );
 
-  const machineLabel = machineWithHub(s.machine_id, ctx.machines) || s.machine_id;
-  const projectLabel = sessionProjectName(s);
   const hasTabAssociation = !!(s.slot_id?.trim() || s.tab_id?.trim());
   const associatedTab = hasTabAssociation ? tabLabel(s) : "";
-  const tabIdentity = associatedTab ? t("sidebar.tab_named", { label: associatedTab }) : "";
-  const modelLabel = sessionModelId(s);
-  const source = sessionSource(s);
   const regRow = useMemo(() => reg(k), [reg, k]);
   const readSource = useRowMenuSource(ownRow(s));
   const publicPlacements = usePublicUIPlacements();
@@ -253,6 +257,22 @@ export const AgentChatListRow = memo(function AgentChatListRow({
     () => projectAgentRowMenu(publicPlacements, formFactor).visibility[AGENT_ROW_PIN] !== "hidden",
     [publicPlacements, formFactor],
   );
+  const rowHover = sidebarRowHover(() => ({
+    title,
+    session: row,
+    draft,
+    tab: associatedTab,
+    agentList: true,
+    error: showErrorMark,
+    errorReason,
+  }));
+  const showMenu = !!onMenu;
+  const actionCount = (showPinButton ? 1 : 0) + (showMenu ? 1 : 0);
+  const hasActions = actionCount > 0;
+  // The overlay is 24 px per button plus a 2 px gap; the cluster reserves the same width so hover covers only it.
+  const clusterWidth = actionCount >= 2 ? "min-w-[56px]" : "min-w-[30px]";
+  // On touch the overlay is always shown: reserve its width inside the link so the buttons sit beside the time.
+  const touchTrailingPad = actionCount >= 2 ? "[@media(hover:none)]:pr-14" : "[@media(hover:none)]:pr-[30px]";
 
   return (
     <div
@@ -272,28 +292,32 @@ export const AgentChatListRow = memo(function AgentChatListRow({
           go(to)(e);
         }}
         {...(onMenu ? contextMenuProps((at, el) => onMenu(s, el, at, readSource)) : {})}
-        {...sidebarRowHover(() => ({ title, session: row, draft, tab: associatedTab }))}
+        {...rowHover}
         onMouseEnter={() => hover(k)}
-        onFocus={() => hover(k)}
-        onBlur={() => hover(null)}
+        onFocus={(e) => {
+          hover(k);
+          rowHover.onFocus(e);
+        }}
+        onBlur={(e) => {
+          hover(null);
+          rowHover.onBlur(e);
+        }}
         aria-current={active ? "page" : undefined}
         className={cx(
-          "relative z-10 flex w-full items-start gap-2.5 rounded-[10px] px-2.5 py-2 transition-colors",
+          "sidebar-row relative z-10 flex w-full items-center gap-2 rounded-[10px] px-2.5 transition-colors",
+          // touch: the always-visible pin/⋯ sit at the end, so reserve their width beside the time instead of covering it
+          hasActions && touchTrailingPad,
           active ? CURRENT_ROW : "hover:bg-hover",
         )}
       >
-        {/* Left: Bare colored Agent mark + top-right live status + bottom-right cutout hosting engine badge */}
-        <CodingAgentAvatar
-          session={row}
-          size={28}
-          markSize={25}
-          ring="canvas"
-          status={{ state: stateOf(row), awaiting, finished, waiting: backgroundWaiting(row) }}
-          className="mt-0.5"
-        />
+        {/* Small coding-Agent mark with its state dot, matching SessionRow's thin list rhythm */}
+        <CodingAgentAvatar session={row} size={16} markSize={15} ring="canvas" />
+        <span className="flex size-3.5 shrink-0 items-center justify-center">
+          <StatusMark state={stateOf(row)} awaiting={awaiting} finished={finished} waiting={backgroundWaiting(row)} />
+        </span>
 
-        {/* Center column: Title, evidence snippet or latest message, and metadata chips */}
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        {/* Title line; the evidence snippet is the only resting second line (search mode) */}
+        <span className="flex min-w-0 flex-1 flex-col">
           {/* Line 1: Session title + Ultracode + pinned badge */}
           <span className="flex min-w-0 items-center gap-1.5">
             {pinned && (
@@ -312,8 +336,8 @@ export const AgentChatListRow = memo(function AgentChatListRow({
             {ultra && <UltraMark size={10} />}
           </span>
 
-          {/* Line 2: Role-attributed Evidence Snippet when searching, else Last message / status line */}
-          {evidence ? (
+          {/* Search mode only: the role-attributed evidence snippet is the one resting second line */}
+          {evidence && (
             <span data-testid="agent-evidence-snippet" className="truncate text-[11.5px] leading-4 text-ink-2">
               <span
                 className={cx(
@@ -331,62 +355,46 @@ export const AgentChatListRow = memo(function AgentChatListRow({
               )}
               <span>{evidence.after}</span>
             </span>
-          ) : (
-            (line?.lead || previewText) && (
-              <span className="truncate text-submeta leading-4 text-ink-3">
-                {line?.lead && (
-                  <span className={cx("mr-1 font-medium", line.tone === "reply" ? "text-green" : "text-status-needs-ink")}>
-                    {line.lead}
-                  </span>
-                )}
-                {previewText}
-              </span>
-            )
           )}
 
-          <BackgroundStallHint session={s} className="text-submeta leading-4" />
+          {/* Touch only: the hover card never opens on a touch screen, so the old status/preview line stays as this
+              second line there; hover-capable devices keep the row to one line and read it in the card. */}
+          {!evidence && touchPreview && (
+            <span data-testid="agent-touch-preview-line" className="hidden truncate text-submeta leading-4 text-ink-3 [@media(hover:none)]:block">
+              {touchLine?.lead && (
+                <span className={cx("mr-1 font-medium", touchLine.tone === "reply" ? "text-green" : "text-status-needs-ink")}>
+                  {touchLine.lead}
+                </span>
+              )}
+              {touchPreview}
+            </span>
+          )}
+        </span>
 
-          {/* Line 3: Compact metadata capsules (Machine · Project · Tab · Model) */}
-          <span className="mt-0.5 flex flex-wrap items-center gap-1 text-[10.5px] leading-4 text-ink-3" data-testid="agent-chatlist-chips">
-            {machineLabel && (
-              <span className="inline-flex max-w-[96px] items-center gap-0.5 truncate rounded bg-inset px-1.5 py-px">
-                <Icon name="machine" size={9} stroke={2} />
-                <span className="truncate">{machineLabel}</span>
-              </span>
-            )}
-            {projectLabel && (
-              <span className="inline-flex max-w-[110px] items-center gap-0.5 truncate rounded bg-inset px-1.5 py-px">
-                <Icon name="folder" size={9} stroke={2} />
-                <span className="truncate">{projectLabel}</span>
-              </span>
-            )}
-            {tabIdentity && (
-              <span className="inline-flex max-w-[96px] items-center gap-0.5 truncate rounded bg-inset px-1.5 py-px" title={tabIdentity}>
-                <span className="truncate">{tabIdentity}</span>
-              </span>
-            )}
-            {modelLabel && (
-              <span className="inline-flex max-w-[110px] items-center gap-0.5 truncate rounded bg-inset px-1.5 py-px font-mono text-[10px]">
-                <span className="truncate">{modelLabel}</span>
-              </span>
-            )}
-            {source && (
-              <span className="inline-flex items-center rounded bg-inset px-1 py-px" title={sourceName(source)}>
-                {sourceName(source)}
-              </span>
-            )}
-            {hasErr && st !== "needs_you" && (
-              <span className="inline-flex items-center gap-0.5 rounded bg-red/10 px-1.5 py-px font-medium text-red">
-                <Icon name="warning" size={9} stroke={2.2} />
-              </span>
-            )}
-          </span>
+        {/* The trailing status/time cluster stays in flow; the actions overlay covers it on hover/focus. Its min width
+            matches the overlay so the overlay covers only this cluster, never the title tail. On touch it stays visible:
+            the link's touch padding places the always-shown buttons beside it. */}
+        <span
+          className={cx(
+            "flex shrink-0 items-center justify-end gap-1.5",
+            hasActions && clusterWidth,
+            hasActions && "group-hover/row:invisible group-focus-within/row:invisible",
+          )}
+        >
+          {showErrorMark && (
+            <span className="inline-flex items-center" title={errorReason}>
+              <Icon name="warning" size={12} stroke={2.2} className="text-red" />
+              <span className="sr-only">{errorReason}</span>
+            </span>
+          )}
+          <When at={s.updated_at} className="shrink-0 whitespace-nowrap text-[11px] text-ink-3" />
         </span>
       </a>
 
-      {/* Hover / right actions: One-click Pin/Unpin button + More menu button */}
-      {(showPinButton || onMenu) && (
-        <div className="absolute top-1.5 right-1.5 z-20 hidden items-center gap-0.5 group-hover/row:flex [@media(hover:none)]:flex">
+      {/* Hover / keyboard actions: One-click Pin/Unpin + More. Absolute and vertically centered so the one-line row never
+          changes height; the trailing cluster is only made invisible above, never removed from flow. */}
+      {hasActions && (
+        <div className="absolute top-1/2 right-1.5 z-20 hidden -translate-y-1/2 items-center gap-0.5 group-hover/row:flex group-focus-within/row:flex [@media(hover:none)]:flex">
           {showPinButton && (
             /* ui-placement-ok: projected core/agents.row-pin quick action */
             <button

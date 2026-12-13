@@ -810,6 +810,10 @@ export const SessionRow = memo(function SessionRow({ s: row, k, reg, hover, acti
       endSplitDrag();
     },
   } : noNativeDrag ? { draggable: false } : {};
+  const rowHover = sidebarRowHover(() => ({
+    title: displayTitle, session: s, titleDetail: hideTitleDetail ? undefined : displayTitle !== title ? title : sessionTitleDetail(s, preferTab),
+    draft, working: leadActive, tab: associatedTab || structuralTabHint, directionId,
+  }));
   const link = (
     <RowTag
       ref={unified ? undefined : regRow}
@@ -820,13 +824,16 @@ export const SessionRow = memo(function SessionRow({ s: row, k, reg, hover, acti
       data-row-key={unified || onMenu ? undefined : k}
       // right click (at the pointer), the menu key and Shift+F10 (beside the row): the row's menu, the same as its ⋯
       {...(onMenu ? contextMenuProps((at, el) => onMenu(s, el, at, readSource)) : {})}
-      {...sidebarRowHover(() => ({
-        title: displayTitle, session: s, titleDetail: hideTitleDetail ? undefined : displayTitle !== title ? title : sessionTitleDetail(s, preferTab),
-        draft, working: leadActive, tab: associatedTab || structuralTabHint, directionId,
-      }))}
+      {...rowHover}
       onMouseEnter={unified ? undefined : () => hover(k)}
-      onFocus={unified ? undefined : () => hover(k)}
-      onBlur={unified ? undefined : () => hover(null)}
+      onFocus={(e) => {
+        if (!unified) hover(k);
+        rowHover.onFocus(e);
+      }}
+      onBlur={(e) => {
+        if (!unified) hover(null);
+        rowHover.onBlur(e);
+      }}
       aria-current={active ? "page" : undefined}
       aria-haspopup={hasPopover ? "dialog" : undefined}
       aria-expanded={hasPopover ? popoverOpen : undefined}
@@ -1287,6 +1294,7 @@ export const AgentRow = memo(function AgentRow({ s, reg, hover, active, go, pinn
   const to: Route = { name: "agents", id: s.id };
   const unread = s.unreadCount > 0;
   const title = s.title || t("lib-format.untitled_session");
+  const rowHover = sidebarRowHover(() => ({ title, agent: s }));
   return (
     <div className="group/row relative" onContextMenu={(e) => {
       e.preventDefault();
@@ -1296,10 +1304,16 @@ export const AgentRow = memo(function AgentRow({ s, reg, hover, active, go, pinn
         ref={regRow}
         href={href(to)}
         onClick={go(to)}
-        {...sidebarRowHover(() => ({ title, agent: s }))}
+        {...rowHover}
         onMouseEnter={() => hover(k)}
-        onFocus={() => hover(k)}
-        onBlur={() => hover(null)}
+        onFocus={(e) => {
+          hover(k);
+          rowHover.onFocus(e);
+        }}
+        onBlur={(e) => {
+          hover(null);
+          rowHover.onBlur(e);
+        }}
         aria-current={active ? "page" : undefined}
         className={cx("relative z-10 flex w-full items-center gap-2 rounded-row px-2 sidebar-row transition-transform duration-150 active:scale-[0.98] [@media(hover:none)]:pr-11 [@media(pointer:coarse)]:min-h-11", active && cx(CURRENT_ROW, "pr-7"))}
       >

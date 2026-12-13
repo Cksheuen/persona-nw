@@ -161,8 +161,14 @@ describe("Agents list Filter menu (#4397) on the title row, the search in ⌘K (
     const rows = [...host.querySelectorAll<HTMLElement>('[data-testid="agent-chatlist-row"]')];
     expect(rows.map((r) => r.getAttribute("data-session-id"))).toEqual(["s2", "s1"]);
     expect(rows[0].getAttribute("data-pinned")).toBe("true");
-    expect(rows[0].textContent).toContain("Mac Studio");
-    expect(rows[0].textContent).toContain("orca");
+    // round 3: the row is one line (title + time); machine/project/harness chips and the preview moved to the hover card,
+    // whose content is covered end to end in AgentChatListRow.test.tsx.
+    expect(rows[0].querySelector('[data-testid="agent-chatlist-chips"]')).toBeNull();
+    expect(rows[0].textContent).toContain("Fix WebSocket Reconnect");
+    expect(rows[0].querySelector("time[dateTime]")?.getAttribute("dateTime")).toBe("2026-11-09T11:00:00Z");
+    expect(rows[0].textContent).not.toContain("Mac Studio");
+    expect(rows[0].textContent).not.toContain("orca");
+    expect(rows[0].textContent).not.toContain("Should we retry after 5 seconds?");
     expect(rows[0].textContent).not.toContain("Codex");
     expect(rows[1].textContent).not.toContain("Claude Code");
 
@@ -294,7 +300,9 @@ describe("an associated tab name in the complete Agents list (#7595)", () => {
     });
 
     const row = () => host.querySelector<HTMLElement>('[data-session-id="s2"]')!;
-    expect(row().textContent).toContain(t("sidebar.tab_named", { label: "Release Review" }));
+    // the tab name no longer sits on the one-line row; it is in the hover card (AgentChatListRow.test.tsx)
+    expect(row().textContent).toContain("Fix WebSocket Reconnect");
+    expect(row().textContent).not.toContain(t("sidebar.tab_named", { label: "Release Review" }));
 
     await act(async () => filterAgentList("Release Review"));
     expect(row()).toBeTruthy();
@@ -304,7 +312,7 @@ describe("an associated tab name in the complete Agents list (#7595)", () => {
     await act(async () => {
       upsertSession({ ...named, slot_name: "Triage" });
     });
-    expect(row().textContent).toContain(t("sidebar.tab_named", { label: "Triage" }));
+    expect(row().textContent).not.toContain(t("sidebar.tab_named", { label: "Triage" }));
     expect(row().textContent).not.toContain(t("sidebar.tab_named", { label: "Release Review" }));
 
     await act(async () => filterAgentList("Triage"));
@@ -335,7 +343,8 @@ describe("an associated tab name in the complete Agents list (#7595)", () => {
     });
 
     const row = host.querySelector<HTMLElement>('[data-session-id="s2"]')!;
-    expect(row.textContent).toContain(t("sidebar.tab_named", { label: "#2" }));
+    // the index-only tab fallback ("#2") is a hover-card detail now; the one-line row keeps the title only
+    expect(row.textContent).not.toContain(t("sidebar.tab_named", { label: "#2" }));
     expect(row.textContent).toContain("Fix WebSocket Reconnect");
   });
 

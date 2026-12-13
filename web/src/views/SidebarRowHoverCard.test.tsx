@@ -250,6 +250,21 @@ describe("sidebar row hover details", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it("opens a SessionRow's card on keyboard focus-visible and still reports hover(k)", async () => {
+    const hover = vi.fn();
+    const row = render(<SessionRow {...common} s={session} k="s:studio/review" to={{ name: "session", mid: "studio", sid: "review" }} onMenu={() => {}} hover={hover} />);
+    const originalMatches = row.matches.bind(row);
+    vi.spyOn(row, "matches").mockImplementation((selector: string) =>
+      selector === ":focus-visible" ? true : originalMatches(selector),
+    );
+    act(() => row.focus());
+    await dwell();
+    expect(card()).not.toBeNull();
+    expect(card()?.textContent).toContain(title);
+    // the row's own hover(k) side effect (the row's active/preview state) still runs alongside the card handler
+    expect(hover).toHaveBeenCalledWith("s:studio/review");
+  });
+
   it.each([
     ["pointer leave", (row: HTMLElement) => row.dispatchEvent(new PointerEvent("pointerout", { pointerType: "mouse", bubbles: true, relatedTarget: document.body }))],
     ["row click", (row: HTMLElement) => row.click()],
