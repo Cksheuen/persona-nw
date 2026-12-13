@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { componentPage, connect, decodeState, encodeState, ExtError, image, isWidget, open, values, type Program } from "./index.ts";
+import { componentPage, connect, decodeState, encodeState, ExtError, Hub, image, isWidget, open, usageMachineID, values, type Program } from "./index.ts";
 import { View } from "./components.ts";
-import { conversationScopeID, inboxScopeChannelID, inboxScopeLocalID, inboxScopeMachineID, inboxScopeSessionID, workspaceObjectRef } from "./wire.ts";
+import { conversationScopeID, inboxScopeChannelID, inboxScopeLocalID, inboxScopeMachineID, inboxScopeSessionID, reviewTicket, workspaceObjectRef } from "./wire.ts";
 
 // A hub's end of connect(): send a request, wait for its answer.
 function harness(prog: Program) {
@@ -42,6 +42,31 @@ const prog = (): Program => ({
       },
     },
   },
+});
+
+test("machine usage sends only the selected computer and preserves truncation", async () => {
+  const hub = new Hub((line) => {
+    const frame = JSON.parse(line);
+    expect(frame.method).toBe("machines.usage_snapshot");
+    expect(frame.params).toEqual({ machine_id: "here" });
+    hub.answer({ id: frame.id, result: { as_of: "2026-01-01T00:00:00Z", entries: [], truncated: true } });
+  });
+  const snapshot = await hub.machineUsageSnapshot({ machine_id: usageMachineID("here") });
+  expect(snapshot.truncated).toBe(true);
+});
+
+test("review sends only the invocation ticket, instructions and token limit", async () => {
+  const request = { ticket: reviewTicket("ab".repeat(16)), instructions: "Identify risks", max_output_tokens: 1024 };
+  const hub = new Hub((line) => {
+    const frame = JSON.parse(line);
+    expect(frame.method).toBe("review.run");
+    expect(frame.params).toEqual(request);
+    hub.answer({ id: frame.id, result: { snapshot: { kind: "plan", content_hash: "sha256:" + "a".repeat(64), files: [] },
+      text: "Check rollback", truncated: false, provider: "example", model: "review", used: 1, limit: 10, resets_at: "2026-01-01T00:00:00Z" } });
+  });
+  const result = await hub.runReview(request);
+  expect(result.snapshot.kind).toBe("plan");
+  expect(result.text).toBe("Check rollback");
 });
 
 test("the protocol", async () => {
@@ -367,6 +392,9 @@ test("events to the hub", () => {
     [() => conn.hub.invalidate("home"), { event: "ui.invalidate", params: { contribution: "home" } }],
     [() => conn.hub.invalidate(""), { event: "ui.invalidate", params: {} }],
     [() => conn.hub.invalidate(), { event: "ui.invalidate", params: {} }],
+    [() => conn.hub.busy(2), { event: "host.busy", params: { sessions: 2 } }],
+    [() => conn.hub.busy(0), { event: "host.busy", params: { sessions: 0 } }],
+    [() => conn.hub.busy(-1), { event: "host.busy", params: { sessions: 0 } }],
   ];
   for (const [send, want] of cases) {
     send();

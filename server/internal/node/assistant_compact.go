@@ -185,7 +185,8 @@ func (n *Node) assistantCompact(ctx context.Context, id string, onlyRunning bool
 		// (no built-in tools, strict MCP config, project setting sources, its own settings and profile), and
 		// spawnAssistant refuses one whose launcher runs another agent by now.
 		execution := modelExecution{Source: st.ModelSource, Model: st.Model, Effort: st.ModelEffort, UseEffort: st.ModelFingerprint != "", Fingerprint: st.ModelFingerprint, IsMain: st.IsMain, MainCompactWindow: st.MainCompactWindow, ConfigDir: st.ConfigDir, SupervisionInstructions: st.SupervisionInstructions, SupervisionRole: st.SupervisionRole, StyleInstructions: st.StyleInstructions, Origin: st.Origin, OriginKnown: st.OriginKnown, FollowsSetting: st.FollowsSetting, PersistedModel: st.Model != "" && !isGuest}
-		resolved, current, _ := n.assistantModelDecision(ctx, id)
+		resolved, current, answered := n.assistantModelDecision(ctx, id)
+		execution.IsMain = n.compactStartsMain(id, execution.IsMain, current, answered)
 		if current.OriginKnown {
 			execution.Origin, execution.OriginKnown = current.Origin, true
 		}
@@ -309,6 +310,23 @@ func (n *Node) assistantCompact(ctx context.Context, id string, onlyRunning bool
 		return err
 	}
 	return finishExternalStartup(ctx)
+}
+
+// compactStartsMain reports whether a cold compaction starts conversation id as the main conversation: by its stored
+// state, by the manager's word (current), which a state record carried over from another node can lack, or, when the
+// manager gave no decision of its own (no answer, or an empty one such as a refusal's, which has no origin_known), by a
+// write boundary kept for its replacement (launchWritePolicy), which only the main conversation's process leaves.
+// Otherwise the start would leave the main conversation's write boundary out. The manager's word that it is not the
+// main conversation forgets what is kept for it.
+func (n *Node) compactStartsMain(id string, stored bool, current modelExecution, answered bool) bool {
+	if stored || current.IsMain {
+		return true
+	}
+	if answered && current.OriginKnown {
+		n.forgetWriteLaunchKept(id)
+		return false
+	}
+	return n.hasWriteLaunchKept(id)
 }
 
 // compactAssistantProc starts an in-place compaction while assistantLife is held.
@@ -566,8 +584,51 @@ type HandoffTurn struct {
 // Handoff is what assistant.handoff reads from a conversation: its latest compaction summary ("" when it was never
 // compacted) and the messages after it, the newest last.
 type Handoff struct {
-	Summary string        `json:"summary"`
-	Recent  []HandoffTurn `json:"recent"`
+	NativeSessionID string        `json:"native_session_id,omitempty"`
+	TranscriptPath  string        `json:"transcript_path,omitempty"`
+	Summary         string        `json:"summary"`
+	Recent          []HandoffTurn `json:"recent"`
+}
+
+// handoffReference resolves a local file without reading its contents, even when the manager already has a summary.
+func (n *Node) handoffReference(id string) (string, string) {
+	id = n.resolveSessionAlias("assistant.handoff", id)
+	native := id
+	var path string
+	if conv := n.agyHandoffConversation(id); conv != "" {
+		native = conv
+		if localAgyCompactionRuntime(n.runtimes.ownerOf(id)) {
+			path = n.agyTranscriptFilePath(conv)
+			if !n.scopedTranscriptAllows(path) {
+				path = ""
+			}
+		}
+	} else {
+		if src, ok := n.codexSource(id); ok && src.thread != "" {
+			native = src.thread
+		} else if alias := n.runtimes.transcriptOf(id); alias != "" {
+			native = alias
+		} else if runtimeSessionID(id) {
+			if thread := n.runtimeCodexThreadOf(id); thread != "" {
+				native, id = thread, thread
+			}
+		}
+		if validID(native) || runtimeSessionID(id) {
+			path = n.transcriptPath(id)
+		}
+	}
+	if path == "" {
+		return native, ""
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return native, ""
+	}
+	defer f.Close()
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		return native, ""
+	}
+	return native, path
 }
 
 // assistantHandoff reads what a new main conversation should know of conversation id (docs/assistant/assistant.md

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/nwverse/persona/server/internal/assistant/convtags"
+	"github.com/nwverse/persona/server/internal/assistant/integrationscompat"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 	"net/http"
@@ -311,6 +312,8 @@ type Settings struct {
 	VisualAnswersLane2B  *bool  `json:"visual_answers_lane2b,omitempty"`
 	// WorktreeBuildCache opts into reusing warm Cargo target/ build caches across Git worktrees (#26264). nil is off (the default).
 	WorktreeBuildCache *bool `json:"worktree_build_cache,omitempty"`
+	// HealthStrengthAtlas enables the experimental exercise reference and muscle maps. Nil is off.
+	HealthStrengthAtlas *bool `json:"health_strength_atlas,omitempty"`
 	// SidebarDerivedNav enables the 3-tab Assistant sidebar and derived work navigation across clients (#25221). nil is off (the default).
 	SidebarDerivedNav *bool `json:"sidebar_derived_nav,omitempty"`
 	// MemoryExtensionStandingBytes is how many bytes of the memory extension's standing (always-in-context) entries a
@@ -1353,6 +1356,7 @@ type assistantView struct {
 	IntelligentUIV1              bool     `json:"intelligent_ui_v1"`
 	VisualAnswersLane2B          bool     `json:"visual_answers_lane2b"`
 	WorktreeBuildCache           bool     `json:"worktree_build_cache"`
+	HealthStrengthAtlas          *bool    `json:"health_strength_atlas,omitempty"`
 	SidebarDerivedNav            bool     `json:"sidebar_derived_nav"`
 	LabsSeen                     []string `json:"labs_seen"`
 	// MemoryExtensionStandingBytes is in effect: 4096, 8192, 16384 or 32768.
@@ -1542,7 +1546,7 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 		TodosV2FoldChildren:             v.todosV2FoldChildrenOn(),
 		TodosV2QuietHours:               v.todosV2QuietHours(),
 		TodosV2DigestWindowMinutes:      v.todosV2DigestWindowMinutes(),
-		IntegrationsV2:                  integrationsV2CompatibilityValue,
+		IntegrationsV2:                  integrationscompat.IntegrationsV2CompatibilityValue,
 		AgentsHighlights:                v.agentsHighlightsOn(),
 		TimelineHighlights:              v.timelineHighlightsOn(),
 		ReadableWorkRows:                settings.BoolOn(v.ReadableWorkRows),
@@ -1551,6 +1555,7 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 		IntelligentUIV1:                 settings.BoolOn(v.IntelligentUIV1),
 		VisualAnswersLane2B:             settings.BoolOn(v.VisualAnswersLane2B),
 		WorktreeBuildCache:              settings.BoolOn(v.WorktreeBuildCache),
+		HealthStrengthAtlas:             s.healthStrengthAtlasView(v),
 		SidebarDerivedNav:               settings.BoolOn(v.SidebarDerivedNav),
 		MemoryExtensionStandingBytes:    v.memoryExtensionStandingBytes(),
 		MemoryEntityNonMain:             s.memoryEntityNonMainOn(ctx),

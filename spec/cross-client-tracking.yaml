@@ -730,7 +730,7 @@ items:
     evidence:
       issues: [14802, 22476, 18024, 28451]
       paths:
-        - server/internal/assistant/integrations_compat.go
+        - server/internal/assistant/integrationscompat/integrations_compat.go
         - server/internal/assistant/capability_routes.go
         - server/internal/assistant/channels_revision_test.go
         - server/internal/extmgr/extension_compat.go
@@ -775,7 +775,7 @@ items:
         note: "`CountsViewRepository` and `ShellCounts` consume server `counts_view` snapshots across primary navigation surfaces with old-hub fallback."
       harmony:
         status: shipped
-        note: "`CountsView.ts` and `ClientModel.ets` advertise `counts_view` and consume per-manager `counts` snapshots across primary navigation and summary counters with legacy fallback."
+        note: "`CountsView.ts` and `ClientModel.ets` advertise `counts_view` and consume per-manager `counts` snapshots across primary navigation and summary counters with legacy fallback. The home Needs you dock and the widgets draw the same `agents_needs_you` and `persona_cards` numbers (issue 31053)."
     exit_bar: Primary navigation reads authoritative snapshots for the available count IDs. The iOS fallback requires an old-hub hello, and composite counts require every input.
     evidence:
       issues: [15397, 18022]
@@ -1927,8 +1927,8 @@ items:
         status: gap
         note: "`AgentShareSheet` still follows the earlier flow (#26554)."
       harmony:
-        status: gap
-        note: "`AgentSharingSheet.ets` still follows the earlier flow (#26555)."
+        status: experiment
+        note: "One sheet checks links, catalog and sharing address on open. Settings and the sheet offer address setup. Persona has a header shortcut when space permits and Agent defaults to More per #30772. See #26769 for default and private sharing addresses."
     exit_bar: Every client opens one Share sheet from the conversation header that lists missing prerequisites with their fixes, sets the sharing address, shows links with Stop sharing, and previews Markdown losslessly.
     evidence:
       issues: [26515, 26554, 26555, 26838]
@@ -1942,6 +1942,9 @@ items:
         - apple/Persona/Views/Settings/SharingSiteSettingsView.swift
         - android/feature/chat/src/main/kotlin/persona/feature/chat/AgentShareSheet.kt
         - harmony/entry/src/main/ets/components/AgentSharingSheet.ets
+        - harmony/entry/src/main/ets/components/SharingAddress.ets
+        - harmony/entry/src/main/ets/core/AgentSharing.ts
+        - harmony/tests/share-opening.test.mjs
   - id: share-default-hub-address
     title: Default conversation sharing to the hub's own public address
     priority: P1
@@ -1967,8 +1970,8 @@ items:
         status: gap
         note: "`AgentShareModel` and `AgentShareSheet` need `default_origin`, `private_network`, optional separate address, and `site_private_address` handling (#26768)."
       harmony:
-        status: gap
-        note: "`AgentSharing.ts` and `AgentSharingSheet.ets` need `default_origin`, `private_network`, optional separate address, and `site_private_address` handling (#26769)."
+        status: experiment
+        note: "Same-origin links work for both chat types. Share and Settings show the public address, distinguish private networks from an unavailable viewer, and offer an eligible current address or a return to the Hub default (#26769)."
     exit_bar: Every client accepts same-origin share links, shares out of the box when the hub has a public address, treats a separate sharing address as optional, and explains private-network hubs with a one-click fix where available.
     evidence:
       issues: [26752, 26768, 26769, 26838]
@@ -1983,6 +1986,9 @@ items:
         - apple/Persona/Views/Settings/SharingSiteSettingsView.swift
         - android/feature/chat/src/main/kotlin/persona/feature/chat/AgentShareModel.kt
         - harmony/entry/src/main/ets/core/AgentSharing.ts
+        - harmony/entry/src/main/ets/components/AgentSharingSheet.ets
+        - harmony/entry/src/main/ets/components/SharingAddress.ets
+        - harmony/tests/share-opening.test.mjs
   - id: question-option-previews
     title: Question option previews from Claude Code's AskUserQuestion
     priority: P2
@@ -2088,8 +2094,8 @@ items:
         status: gap
         note: No role row or switch on a meeting-bot recording yet (#28521).
       harmony:
-        status: gap
-        note: No role row or switch on a meeting-bot recording yet (#28522).
+        status: experiment
+        note: "Recording facts show the meeting bot's role. MeetingAttendance follows room changes, switches while speaking is available, and rolls back refusals (#28522)."
     exit_bar: Every client that opens a meeting-bot recording shows Persona's role and offers the switch exactly while the meeting runs and the hub reports `can_speak`.
     evidence:
       issues: [27480, 28480, 28521, 28522]
@@ -2098,6 +2104,10 @@ items:
         - web/src/modules/recording/RecordingConversation.tsx
         - apple/Persona/Recording/HubMeetingAttendance.swift
         - apple/Persona/Views/Knowledge/KBRecordingDetailSections.swift
+        - harmony/entry/src/main/ets/models/MeetingAttendance.ets
+        - harmony/entry/src/main/ets/components/MeetingAttendanceRow.ets
+        - harmony/entry/src/main/ets/components/KnowledgeWorkspacePage.ets
+        - harmony/tests/meeting-attendance.test.mjs
   - id: cursor-agent-acp-runtime
     title: First-class Cursor CLI runtime via cursor-agent ACP
     priority: P1
@@ -2184,3 +2194,40 @@ items:
         - android/feature/settings/src/main/kotlin/persona/feature/settings/CollaborationRolesState.kt
         - android/core/domain/src/main/kotlin/persona/core/domain/lines/CollaborationCalls.kt
         - docs/assistant/model-profiles.md
+  - id: assistant-direction-mentions
+    title: Mention directions from the Assistant composer
+    priority: P2
+    kind: feature
+    client_changes:
+      - Offer directions in the Assistant mention and attachment pickers. Match names, titles and IDs, excluding the current conversation.
+      - Keep the direction ID and the linked conversation or Agent together. Preserve the current recipient for text and images.
+    impact: People can ask about work in another direction without leaving the current conversation.
+    rollout: Reuse the existing direction list and context blocks. Keep the Agent picker and older context readers compatible.
+    clients:
+      server:
+        status: shipped
+        note: Provides the existing Assistant leaders and conversation data. No new API is needed.
+      web:
+        status: shipped
+        note: "AssistantComposerPanel and MentionDirections tests cover both pickers, identity and image sending (#29064)."
+      ios:
+        status: shipped
+        note: "MentionMenu keeps direction mentions distinct from links to the same Agent (#29161)."
+      android:
+        status: gap
+        note: "ComposerMentions still needs a separate direction choice and context identity (#29051)."
+      harmony:
+        status: experiment
+        note: "Assistant mentions reuse the current directory, preserve separate Agent references and open readable history targets (#29051)."
+    exit_bar: All chat clients can reference another direction with an optional image while keeping the current chat as the recipient.
+    evidence:
+      issues: [29051, 29064, 29161]
+      paths:
+        - web/src/views/chat/AssistantComposerPanel.tsx
+        - web/src/views/chat/MentionDirections.test.tsx
+        - apple/Persona/Views/Chat/MentionMenu.swift
+        - android/feature/chat/src/main/kotlin/persona/feature/chat/ComposerMentions.kt
+        - harmony/entry/src/main/ets/core/MentionMenu.ts
+        - harmony/entry/src/main/ets/models/MentionMenuModel.ets
+        - harmony/entry/src/main/ets/components/MentionReferences.ets
+        - harmony/tests/direction-mentions.test.mjs

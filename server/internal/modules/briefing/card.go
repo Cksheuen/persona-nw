@@ -1,7 +1,6 @@
 package briefing
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -49,15 +48,6 @@ func (r *runner) RenderCards(f *modapi.BriefSnapshot, label, answer, header, ope
 	return splitBriefAnswerCards(card, plain, title), plain, shown
 }
 
-// PostMirror keeps the briefing's page-to-delivery adaptation in the module. DeliveryPort owns the channel-specific send.
-func (r *runner) PostMirror(ctx context.Context, to assistantwire.LarkMirror, lang string, pages []modapi.BriefCardPage, key string, sent func()) {
-	cards, fallbacks := make([]*assistantwire.BotCard, len(pages)), make([]string, len(pages))
-	for i, page := range pages {
-		cards[i], fallbacks[i] = page.Card, page.Fallback
-	}
-	r.delivery.PostMirror(ctx, to, lang, cards, fallbacks, key, sent)
-}
-
 // briefCardWithHeader is briefCard with a fixed first line in place of the usual routine title. The model-failure
 // fallback uses it: both the Feishu title and the plain-text body's first line say the model was unavailable.
 func (runner *runner) briefCardWithHeader(f *modapi.BriefSnapshot, label, answer, header string) (card *botcard.Card, fallback string, shown []string) {
@@ -103,7 +93,7 @@ func (runner *runner) briefCardWithHeader(f *modapi.BriefSnapshot, label, answer
 
 	// Waiting for you: the board's rows that hold an Agent up.
 	var waiting []briefBlock
-	for i, r := range f.Waiting {
+	for i, r := range first(f.Waiting, RowsMax) {
 		waiting = append(waiting, briefBlock{md: runner.prompts.BoardRowMarkdown(f.Lang, i+1, r), plain: runner.prompts.BoardRowPlain(f.Lang, i+1, r)})
 	}
 	if f.WaitingUnknown { // the cards waiting were not read yet: it does not say that none waits
@@ -146,7 +136,7 @@ func (runner *runner) briefCardWithHeader(f *modapi.BriefSnapshot, label, answer
 
 	// To verify, each row with its Accept button.
 	var accept []briefBlock
-	for i, r := range f.Accept {
+	for i, r := range first(f.Accept, RowsMax) {
 		md := runner.prompts.BoardRowMarkdown(f.Lang, i+1, r)
 		btnLabel := i18n.T(l, "assistant-reports.accept_pass")
 		a, asked := f.Asks[r.ID]

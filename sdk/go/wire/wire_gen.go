@@ -10167,6 +10167,104 @@ type AssistantDataStatusResult struct {
 	Items []AssistantDataItem `json:"items"`
 }
 
+// UsageMachineID: the exact local computer ID selected by the owner for usage reads.
+type UsageMachineID string
+
+// String returns the ID as it is on the wire.
+func (v UsageMachineID) String() string { return string(v) }
+
+// MachineUsageParams: requires machines.usage.read by name and the exact local computer ID the owner saved in
+// usage_machine. No aliases, paths or remote targets. At most 256 bytes.
+type MachineUsageParams struct {
+	MachineID UsageMachineID `json:"machine_id"`
+}
+
+// MachineUsageSnapshot: the last seven days of local model requests, oldest first, counted once across copied
+// histories. At most 1 MiB. If truncated, only a recent suffix is present; do not report it as complete.
+type MachineUsageSnapshot struct {
+	AsOf      time.Time           `json:"as_of"`
+	Entries   []MachineUsageEntry `json:"entries"`
+	Truncated bool                `json:"truncated"`
+}
+
+// MachineUsageEngine is a closed set of values.
+// A value this side does not know keeps its raw string and is not Valid.
+type MachineUsageEngine string
+
+const (
+	MachineUsageEngineClaude   MachineUsageEngine = "claude"
+	MachineUsageEngineCodex    MachineUsageEngine = "codex"
+	MachineUsageEngineTraex    MachineUsageEngine = "traex"
+	MachineUsageEnginePi       MachineUsageEngine = "pi"
+	MachineUsageEngineOmp      MachineUsageEngine = "omp"
+	MachineUsageEngineOpencode MachineUsageEngine = "opencode"
+	MachineUsageEngineAgy      MachineUsageEngine = "agy"
+)
+
+// MachineUsageEngines are the values of MachineUsageEngine, in order.
+var MachineUsageEngines = []MachineUsageEngine{MachineUsageEngineClaude, MachineUsageEngineCodex, MachineUsageEngineTraex, MachineUsageEnginePi, MachineUsageEngineOmp, MachineUsageEngineOpencode, MachineUsageEngineAgy}
+
+// Valid reports whether v is one of MachineUsageEngines.
+func (v MachineUsageEngine) Valid() bool {
+	switch v {
+	case MachineUsageEngineClaude, MachineUsageEngineCodex, MachineUsageEngineTraex, MachineUsageEnginePi, MachineUsageEngineOmp, MachineUsageEngineOpencode, MachineUsageEngineAgy:
+		return true
+	}
+	return false
+}
+
+// MachineUsageModel is a closed set of values.
+// A value this side does not know keeps its raw string and is not Valid.
+type MachineUsageModel string
+
+const (
+	MachineUsageModelClaudeOpus48        MachineUsageModel = "claude-opus-4-8"
+	MachineUsageModelClaudeOpus47        MachineUsageModel = "claude-opus-4-7"
+	MachineUsageModelClaudeOpus46        MachineUsageModel = "claude-opus-4-6"
+	MachineUsageModelClaudeOpus45        MachineUsageModel = "claude-opus-4-5"
+	MachineUsageModelClaudeSonnet46      MachineUsageModel = "claude-sonnet-4-6"
+	MachineUsageModelClaudeSonnet45      MachineUsageModel = "claude-sonnet-4-5"
+	MachineUsageModelClaudeHaiku45       MachineUsageModel = "claude-haiku-4-5"
+	MachineUsageModelGpt5                MachineUsageModel = "gpt-5"
+	MachineUsageModelGpt51               MachineUsageModel = "gpt-5.1"
+	MachineUsageModelGpt52               MachineUsageModel = "gpt-5.2"
+	MachineUsageModelGpt53Codex          MachineUsageModel = "gpt-5.3-codex"
+	MachineUsageModelGpt52Codex          MachineUsageModel = "gpt-5.2-codex"
+	MachineUsageModelGpt54               MachineUsageModel = "gpt-5.4"
+	MachineUsageModelGpt54Mini           MachineUsageModel = "gpt-5.4-mini"
+	MachineUsageModelGemini25Pro         MachineUsageModel = "gemini-2.5-pro"
+	MachineUsageModelGemini25Flash       MachineUsageModel = "gemini-2.5-flash"
+	MachineUsageModelGemini3ProPreview   MachineUsageModel = "gemini-3-pro-preview"
+	MachineUsageModelGemini3FlashPreview MachineUsageModel = "gemini-3-flash-preview"
+	MachineUsageModelGemini31ProPreview  MachineUsageModel = "gemini-3.1-pro-preview"
+	MachineUsageModelOther               MachineUsageModel = "other"
+)
+
+// MachineUsageModels are the values of MachineUsageModel, in order.
+var MachineUsageModels = []MachineUsageModel{MachineUsageModelClaudeOpus48, MachineUsageModelClaudeOpus47, MachineUsageModelClaudeOpus46, MachineUsageModelClaudeOpus45, MachineUsageModelClaudeSonnet46, MachineUsageModelClaudeSonnet45, MachineUsageModelClaudeHaiku45, MachineUsageModelGpt5, MachineUsageModelGpt51, MachineUsageModelGpt52, MachineUsageModelGpt53Codex, MachineUsageModelGpt52Codex, MachineUsageModelGpt54, MachineUsageModelGpt54Mini, MachineUsageModelGemini25Pro, MachineUsageModelGemini25Flash, MachineUsageModelGemini3ProPreview, MachineUsageModelGemini3FlashPreview, MachineUsageModelGemini31ProPreview, MachineUsageModelOther}
+
+// Valid reports whether v is one of MachineUsageModels.
+func (v MachineUsageModel) Valid() bool {
+	switch v {
+	case MachineUsageModelClaudeOpus48, MachineUsageModelClaudeOpus47, MachineUsageModelClaudeOpus46, MachineUsageModelClaudeOpus45, MachineUsageModelClaudeSonnet46, MachineUsageModelClaudeSonnet45, MachineUsageModelClaudeHaiku45, MachineUsageModelGpt5, MachineUsageModelGpt51, MachineUsageModelGpt52, MachineUsageModelGpt53Codex, MachineUsageModelGpt52Codex, MachineUsageModelGpt54, MachineUsageModelGpt54Mini, MachineUsageModelGemini25Pro, MachineUsageModelGemini25Flash, MachineUsageModelGemini3ProPreview, MachineUsageModelGemini3FlashPreview, MachineUsageModelGemini31ProPreview, MachineUsageModelOther:
+		return true
+	}
+	return false
+}
+
+// MachineUsageEntry: non-overlapping token counts. Age and the preceding request gap in the same session are rounded
+// up to milliseconds. Gap is capped at seven days and absent for a first request. Custom model IDs become other.
+type MachineUsageEntry struct {
+	Engine     MachineUsageEngine `json:"engine"`
+	Model      MachineUsageModel  `json:"model"`
+	AgeMs      int64              `json:"age_ms"`
+	GapMs      *int64             `json:"gap_ms,omitempty"`
+	Input      int64              `json:"input"`
+	Output     int64              `json:"output"`
+	CacheRead  int64              `json:"cache_read"`
+	CacheWrite int64              `json:"cache_write"`
+}
+
 // MachinesPairLinkParams: machines.pair_link (machines.pair): request a one-time persona://link?... pairing link for
 // a pending link computer.
 type MachinesPairLinkParams struct {
@@ -12614,6 +12712,89 @@ type InboxScopeChannelsResult struct {
 	Channels []InboxScopeChannel `json:"channels,omitempty"`
 }
 
+// ReviewTicket: single-use authority for the source of this live read-tool invocation. Never store or forward it.
+type ReviewTicket string
+
+// String returns the ID as it is on the wire.
+func (v ReviewTicket) String() string { return string(v) }
+
+// ReviewPlanID is an ID.
+type ReviewPlanID string
+
+// String returns the ID as it is on the wire.
+func (v ReviewPlanID) String() string { return string(v) }
+
+// ReviewTodoID is an ID.
+type ReviewTodoID string
+
+// String returns the ID as it is on the wire.
+func (v ReviewTodoID) String() string { return string(v) }
+
+// ReviewSource: the host takes exactly one target and optional tracked paths from the original tool arguments, never
+// from review.run. Other tool arguments are private to the program.
+type ReviewSource struct {
+	PlanID       ReviewPlanID `json:"plan_id,omitempty"`
+	TodoID       ReviewTodoID `json:"todo_id,omitempty"`
+	ContextFiles []string     `json:"context_files,omitempty"`
+}
+
+// ReviewRunParams: requires review.run by name. One isolated, tool-free call on a host snapshot. Instructions are at
+// most 8192 UTF-8 bytes. No user messages, model choice, session, paths or quota overrides.
+type ReviewRunParams struct {
+	Ticket          ReviewTicket `json:"ticket"`
+	Instructions    string       `json:"instructions"`
+	MaxOutputTokens int          `json:"max_output_tokens"`
+}
+
+// ReviewSourceKind is a closed set of values.
+// A value this side does not know keeps its raw string and is not Valid.
+type ReviewSourceKind string
+
+const (
+	ReviewSourceKindPlan     ReviewSourceKind = "plan"
+	ReviewSourceKindDecision ReviewSourceKind = "decision"
+)
+
+// ReviewSourceKinds are the values of ReviewSourceKind, in order.
+var ReviewSourceKinds = []ReviewSourceKind{ReviewSourceKindPlan, ReviewSourceKindDecision}
+
+// Valid reports whether v is one of ReviewSourceKinds.
+func (v ReviewSourceKind) Valid() bool {
+	switch v {
+	case ReviewSourceKindPlan, ReviewSourceKindDecision:
+		return true
+	}
+	return false
+}
+
+type ReviewFileReceipt struct {
+	Path      string `json:"path"`
+	Sha256    string `json:"sha256"`
+	BytesRead int    `json:"bytes_read"`
+	Truncated bool   `json:"truncated"`
+}
+
+// ReviewSnapshot: receipt for the reviewed target and the exact bytes sent. The raw document and file contents stay
+// with the host and its configured reviewer.
+type ReviewSnapshot struct {
+	Kind        ReviewSourceKind    `json:"kind"`
+	ContentHash string              `json:"content_hash"`
+	Files       []ReviewFileReceipt `json:"files"`
+}
+
+// ReviewRunResult: advisory text for this invocation only. Usage is persisted before dispatch and resets at the
+// owner's next local midnight.
+type ReviewRunResult struct {
+	Snapshot  ReviewSnapshot `json:"snapshot"`
+	Text      string         `json:"text"`
+	Truncated bool           `json:"truncated"`
+	Provider  string         `json:"provider"`
+	Model     string         `json:"model"`
+	Used      int            `json:"used"`
+	Limit     int            `json:"limit"`
+	ResetsAt  time.Time      `json:"resets_at"`
+}
+
 // MCPToolArguments: the model's arguments for one tool call: a JSON object the tool's input_schema describes. The hub
 // forwards the bytes unread; the program decodes them against the schema it declared.
 // It stays opaque: The model's arguments, an object the tool's input_schema describes; the hub forwards them unread.
@@ -12639,6 +12820,7 @@ func (v MCPToolRequestID) String() string { return string(v) }
 type MCPToolCallParams struct {
 	Contribution MCPToolName      `json:"contribution"`
 	Args         MCPToolArguments `json:"args,omitempty"`
+	ReviewTicket ReviewTicket     `json:"review_ticket,omitempty"`
 	// The calling conversation's information categories (health, finance, relationships, emotion, legal_id); empty is
 	// general. Absent means not known (an older hub, a turn not tagged yet): take it for sensitive. Whether the phone
 	// confirms a write stays the hub's decision.
@@ -14620,6 +14802,9 @@ var newDef = map[string]func() any{
 	"AssistantDataStatusParams":       func() any { return new(AssistantDataStatusParams) },
 	"AssistantDataItem":               func() any { return new(AssistantDataItem) },
 	"AssistantDataStatusResult":       func() any { return new(AssistantDataStatusResult) },
+	"MachineUsageParams":              func() any { return new(MachineUsageParams) },
+	"MachineUsageSnapshot":            func() any { return new(MachineUsageSnapshot) },
+	"MachineUsageEntry":               func() any { return new(MachineUsageEntry) },
 	"MachinesPairLinkParams":          func() any { return new(MachinesPairLinkParams) },
 	"MachinesPairLinkResult":          func() any { return new(MachinesPairLinkResult) },
 	"MachinesStatusParams":            func() any { return new(MachinesStatusParams) },
@@ -14779,6 +14964,11 @@ var newDef = map[string]func() any{
 	"InboxScopeChannelsParams":        func() any { return new(InboxScopeChannelsParams) },
 	"InboxScopeChannel":               func() any { return new(InboxScopeChannel) },
 	"InboxScopeChannelsResult":        func() any { return new(InboxScopeChannelsResult) },
+	"ReviewSource":                    func() any { return new(ReviewSource) },
+	"ReviewRunParams":                 func() any { return new(ReviewRunParams) },
+	"ReviewFileReceipt":               func() any { return new(ReviewFileReceipt) },
+	"ReviewSnapshot":                  func() any { return new(ReviewSnapshot) },
+	"ReviewRunResult":                 func() any { return new(ReviewRunResult) },
 	"MCPToolCallParams":               func() any { return new(MCPToolCallParams) },
 	"MCPToolDoParams":                 func() any { return new(MCPToolDoParams) },
 	"MCPToolCallResult":               func() any { return new(MCPToolCallResult) },
@@ -14911,6 +15101,7 @@ var Calls = map[string]Call{
 	"assistant.data_status":            {Name: "assistant.data_status", From: "program", Params: "AssistantDataStatusParams", Result: "AssistantDataStatusResult"},
 	"machines.pair_link":               {Name: "machines.pair_link", From: "program", Params: "MachinesPairLinkParams", Result: "MachinesPairLinkResult"},
 	"machines.status":                  {Name: "machines.status", From: "program", Params: "MachinesStatusParams", Result: "MachinesStatusResult"},
+	"machines.usage_snapshot":          {Name: "machines.usage_snapshot", From: "program", Params: "MachineUsageParams", Result: "MachineUsageSnapshot"},
 	"browser.machines":                 {Name: "browser.machines", From: "program", Params: "BrowserMachinesParams", Result: "BrowserMachinesResult"},
 	"browser.run":                      {Name: "browser.run", From: "program", Params: "BrowserRunParams", Result: "BrowserRunResult"},
 	"device.relay.devices":             {Name: "device.relay.devices", From: "program", Params: "DeviceRelayDevicesParams", Result: "DeviceRelayDevicesResult"},
@@ -14960,6 +15151,7 @@ var Calls = map[string]Call{
 	"schedule.run":                     {Name: "schedule.run", From: "hub", Params: "ScheduleRunParams", Result: "ScheduleRunResult"},
 	"inbox_scope.list":                 {Name: "inbox_scope.list", From: "hub", Params: "InboxScopeListParams", Result: "InboxScopeListResult"},
 	"inbox_scope.channels":             {Name: "inbox_scope.channels", From: "hub", Params: "InboxScopeChannelsParams", Result: "InboxScopeChannelsResult"},
+	"review.run":                       {Name: "review.run", From: "program", Params: "ReviewRunParams", Result: "ReviewRunResult"},
 	"mcp_tools.call":                   {Name: "mcp_tools.call", From: "hub", Params: "MCPToolCallParams", Result: "MCPToolCallResult"},
 	"mcp_tools.describe":               {Name: "mcp_tools.describe", From: "hub", Params: "MCPToolCallParams", Result: "MCPToolDescribeResult"},
 	"mcp_tools.do":                     {Name: "mcp_tools.do", From: "hub", Params: "MCPToolDoParams", Result: "MCPToolCallResult"},

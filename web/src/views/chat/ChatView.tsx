@@ -8,7 +8,7 @@ import { usePromptCacheExpired } from "../../lib/prompt-cache";
 import { lazy, memo, Suspense, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
 import { api, ApiError, errorText, sessionPath } from "../../lib/api";
 import type { TextAnchor } from "../../lib/comments";
-import { attentionReason, externalLink, failureReason, isStoppedAgent, resumeCommand, sessionCan, sessionCanRename, sessionDisplayTab, sessionHasRenameTitle, sessionMenuActions, sourceSubtitle, sessionTitle, sessionTitleDetail, shortPath, activityOf, stateOf, tabLabel, uuid, viewOf } from "../../lib/format";
+import { attentionReason, copyableSessionId, externalLink, failureReason, isStoppedAgent, resumeCommand, sessionCan, sessionCanRename, sessionDisplayTab, sessionHasRenameTitle, sessionMenuActions, sourceSubtitle, sessionTitle, sessionTitleDetail, shortPath, activityOf, stateOf, tabLabel, uuid, viewOf } from "../../lib/format";
 import { useHerdrTabName } from "../../lib/agents-display";
 import { conversationPage } from "../../lib/conversation-page";
 import { navigate, subscribeRoute, syncRouteAfterReplace, type SessionView } from "../../lib/router";
@@ -30,7 +30,7 @@ import { SessionDetailNotice } from "../../ui/SessionDetailNotice";
 import { asBackgroundSupervisorCard, isBackgroundSupervisor, isBackgroundSupervisorInteraction } from "../../lib/background-supervisor";
 import { canInterruptAgentRow, getSession, getState, hubHas, listenSession, markRead, refresh, refreshAssistant, refreshTodos, saveMutes, taskSessionLookup, upsertSession, useStore, viewSession } from "../../lib/store";
 import { useStoreRows } from "../../lib/store-rows";
-import { usePublicUIPlacements } from "../../lib/ui-placements-client";
+import { usePublicUIPlacements, usePublicUIPlacementsReadOnly } from "../../lib/ui-placements-client";
 import { useCodexThread, waitsForFirstMessage } from "../../lib/codex-waiting";
 import { useManualRead } from "../../lib/manual-read";
 import { foldRows } from "../../lib/folded-rows";
@@ -711,6 +711,10 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const narrowPage = useMedia(NARROW);
   const phoneViewport = useMedia(PHONE);
   const publicPlacements = usePublicUIPlacements();
+  const readOnlyPlacements = usePublicUIPlacementsReadOnly();
+  const topicsLayout = useMemo(() => publicPlacements && !readOnlyPlacements
+    ? { base: publicPlacements, formFactor: phoneViewport ? "compact" : "regular" } as const
+    : undefined, [publicPlacements, readOnlyPlacements, phoneViewport]);
   const chromePlacements = useMemo(
     () => projectConversationChrome(publicPlacements, phoneViewport ? "compact" : "regular"),
     [publicPlacements, phoneViewport],
@@ -4443,8 +4447,9 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       {isMain && !embedded && <MainRuntimeSlot sid={sid} />}
       {isMain && !embedded && <MainRotationSlot sid={sid} manager={session?.manager ?? assistantManager} />}
       {isAssistant && !embedded && <AssistantUpdateSlot mid={mid} manager={session?.manager ?? assistantManager} />}
-      {chromePlacements.showTopicsBar && isAssistant && !embedded && !notFound && (
+      {(!topicsLayout || chromePlacements.showTopicsBar) && isAssistant && !embedded && !notFound && (
         <ConversationTopicsSlot
+          layout={topicsLayout}
           key={`${mid}/${sid}`}
           sid={sid}
           mid={mid}
@@ -5502,15 +5507,20 @@ export const Header = memo(function Header({
     });
   }
   if (overview) {
+    const showingSubagent = panelVisible && panel?.kind === "subagent";
     offeredHeaderActions.push({
       id: CONVERSATION_SESSION_OVERVIEW,
       overviewTrigger: true,
+      active: showingSubagent,
       pressed: overview.open,
       checked: overview.open,
       ariaDescription: running > 0 ? t("chat-chatview.background_running", { count: running }) : undefined,
       ariaControls: overview.open ? overview.id : undefined,
       badgeCount: running > 0 && !overview.open ? running : undefined,
-      onSelect: overview.toggle,
+      onSelect: () => {
+        if (showingSubagent) closePanel();
+        if (!showingSubagent || !overview.open) overview.toggle();
+      },
     });
   }
   if (showFiles) {
@@ -5689,7 +5699,7 @@ export const Header = memo(function Header({
       menuKey: "sid",
       label: t("chat-chatview.copy_session_id"),
       icon: "copy",
-      onSelect: () => { void copyText(session.session_id); },
+      onSelect: () => { void copyText(copyableSessionId(session)); },
     });
   }
   if (session && !archived && offerSessionDelete(session, features)) {

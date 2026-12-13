@@ -101,6 +101,7 @@ type Options struct {
 	// AssistantEvent tells the assistant an event the hub used to send it (feishu.owner).
 	AssistantEvent func(event string, params json.RawMessage)
 	WorkspaceTurns func() WorkspaceTurns
+	ScopedReview   scopedReviewer
 	// The owner's isolated reviewers and one-shot selection on this manager.
 	WebBundleReviewOptions func(context.Context) []extwire.WebBundleReviewOption
 	WebBundleReviewer      func(context.Context, *extwire.WebBundleReviewerSelection) (wireids.MachineID, func(context.Context, extwire.WebBundleReviewRun) extwire.WebBundleReviewResult, error)
@@ -154,6 +155,7 @@ type Options struct {
 
 // Manager is the extensions, connectors and bots as the manager runs them.
 type Manager struct {
+	localUsage machineUsageCache
 	// handoffRulesMu: one change of the hand-off rules at a time (secret_handoff_rules.go).
 	handoffRulesMu sync.Mutex
 	// ownerUITokens are the one-use owner tokens ui.action hands extensions granted assistant.entries.write
@@ -362,6 +364,9 @@ func New(opts Options) *Manager {
 	opts.Modules = moduleswitch.Set{}
 	h := &Manager{opts: opts, cfg: cfg, version: opts.Build.Version, build: opts.Build, store: opts.Store,
 		logger: log.New(logWriter(opts.Logf), "", 0)}
+	if prepare := usageProvider.Load(); prepare != nil {
+		h.localUsage.prepare = *prepare
+	}
 	h.moduleSwitch.Store(&modules)
 	h.secret = secretkey.NewWithFallback(h.secretKeyPath()) // and the old keys while a rotation keeps them
 	h.ruleStore = &settingRuleStore{h: h}
@@ -703,7 +708,6 @@ func (h *Manager) SyncModules(modules moduleswitch.Set) {
 	defer h.moduleUpdates.Unlock()
 	h.moduleSwitch.Store(&modules)
 	if h.startedNow() {
-		h.syncCacheMonitor()
 		if h.syncGitHubConnector() && h.opts.MCPToolsChanged != nil {
 			h.opts.MCPToolsChanged()
 		}
