@@ -18,7 +18,9 @@ import (
 
 // A follow-up the assistant scheduled for itself goes into its conversation on that conversation's launcher (#1518): the main conversation on Models › Main chat (even when it last ran on another launcher), another
 // of its conversations on what it runs. On the Agents launcher (plain claude by default) a follow-up moved the main
-// conversation off its launcher, and every message after stayed there.
+// conversation off its launcher, and every message after stayed there. Owner request 2.2 changed the main-sourced case:
+// scheduled tasks never run inside the main conversation, one-offs included, so fu_main starts its own new conversation
+// while keeping the main chat's launcher.
 func TestAFollowUpKeepsItsConversationsLauncher(t *testing.T) {
 	h, _ := modelTestHub(t)
 	n := newAssistantNode(t, h)
@@ -47,8 +49,34 @@ func TestAFollowUpKeepsItsConversationsLauncher(t *testing.T) {
 		schedule.Task{ID: "r", Prompt: "早报", Repeat: "daily", Time: "09:00", Enabled: true, RunMachineID: "server", RunSessionID: "daily", RunLauncher: "conv"},
 		schedule.Task{ID: "fu_daily", Prompt: "会前准备", Repeat: "once", Enabled: true, MachineID: "server", SessionID: "daily", CreatedBy: "assistant"})
 	connectAssistant(t, h) // the follow-ups are the assistant's, the launcher and model they run on its decision
+	// Owner request 2.2: a one-off follow-up sourced from the main conversation is isolated like every other
+	// main-sourced scheduled task, so it runs in its own new conversation (the fixture node numbers the first one
+	// s1), not "main"/"side"/"daily"; it keeps the main chat's launcher (conv, effort high, no pinned model) and a
+	// model fingerprint.
+	gotMain, err := runNow(t, h, "fu_main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pMain := n.lastSend(t)
+	if gotMain.SessionID == "" || gotMain.SessionID == "main" || gotMain.SessionID == "side" || gotMain.SessionID == "daily" {
+		t.Errorf("fu_main: into %q, want its own new conversation outside main/side/daily", gotMain.SessionID)
+	}
+	if pMain["session_id"] != nil {
+		t.Errorf("fu_main: the new conversation send must not name an existing session, got session_id=%v", pMain["session_id"])
+	}
+	if pMain["launcher"] != "conv" {
+		t.Errorf("fu_main: launcher = %v, want conv (the main chat's launcher)", pMain["launcher"])
+	}
+	if model, _ := pMain["model"].(string); model != "" {
+		t.Errorf("fu_main: model = %q, want the launcher default (empty)", model)
+	}
+	if effort, _ := pMain["effort"].(string); effort != "high" {
+		t.Errorf("fu_main: effort = %q, want high", effort)
+	}
+	if fp, _ := pMain["model_fingerprint"].(string); fp == "" {
+		t.Errorf("fu_main: no model fingerprint: %v", pMain)
+	}
 	for _, c := range []struct{ task, session, launcher, model, effort string }{
-		{"fu_main", "main", "conv", "", "high"},
 		{"fu_side", "side", "side-l", "side-m", ""},
 		// a scheduled task's own conversation follows the main chat like the main one, whatever it ran last (#1544)
 		{"fu_daily", "daily", "conv", "", "high"},

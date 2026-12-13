@@ -35,6 +35,7 @@ var listedDrops = map[string]string{
 	"task_event_marks":        "bookkeeping: per-task dedup keys for terminal task events",
 	"owner_response":          "bookkeeping: the owner's reply or reaction a connector reported, waiting for the settle pass",
 	"replied_of":              "bookkeeping: Last when a state report recorded the owner's reply",
+	"opened_of":               "bookkeeping: Last when the owner opened it in Persona; listed as seen",
 	"arrived_of":              "bookkeeping: what ArrivedAt stamps",
 	"arrived_at":              "bookkeeping: when it first held Last",
 	"meta":                    "the connector's event meta, kept and handed back as it is",
