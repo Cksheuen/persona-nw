@@ -741,11 +741,16 @@ export function earlyCatalogBytes(dir: string, catalogs: [string, string][]): Pr
 // eager UI or startup i18n strings; origin/main left 15 B under 488,227 B, and the new lazy chunk preload entry in App's
 // `__vite__mapDeps` plus brotli chunk-hash shifts measure en 485,943 B, ja 488,295 B, zh-Hans 486,930 B. Raise the budget
 // by 68 B to the measured ja size plus 10 B of room.
-// cksheuen-1211 (local fork, merge of upstream 75b041e639): upstream measures ja 487,959 B; the owner's first-screen
-// changes (Persona section order, light Agents rows with keyboard hover card, inbox seen marker, to-do source titles)
-// add 643 B, measured ja 488,602 B. Moving markInboxRead into a lazy module made it 18 B larger, so the budget takes
-// the measured ja size plus 10 B of room.
-export const FIRST_SCREEN_BUDGET = 488_612;
+// cksheuen-1211 (local fork, task-r5-budget after merging upstream dd518ca0a1): the round-5 merge shifted the shared
+// chunks and the owner's eager first-screen additions now measure en 486,915 B, ja 488,916 B, zh-Hans 487,577 B, so ja
+// sits 304 B over the previous 488,612 B. The only large ours-only lever is the duplicate-to-do source title
+// (lib/task-source-name, pulled into the app chunk by SidebarRows): moving it behind a lazy boundary saves 210 B but
+// defers a title the row renders on first paint and SidebarRows.source.test.tsx pins synchronously, i.e. a behaviour
+// change. Extracting markInboxRead into a lazy module was already measured 18 B larger, and startup-namespaces.json has
+// no surplus entry to drop (the whole "sidebar"/"lib-inbox" namespaces are read at startup). Closing the gap with an
+// ours-only, behaviour-preserving move is therefore not feasible; the budget takes the measured ja size plus 10 B of
+// room (a 314 B raise, under the 1 KB fallback).
+export const FIRST_SCREEN_BUDGET = 488_926;
 // The hash in a built file's name: the 8 characters of Rollup's [hash] (url-safe base64) between "-" and the
 // extension, as vite.config.ts names every chunk and asset ("assets/[name]-[hash].js", "[name]-[hash][extname]").
 const NAME_HASH = /-([A-Za-z0-9_-]{8})\.[^./]+$/;
