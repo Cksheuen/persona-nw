@@ -407,6 +407,63 @@ func toolsRule(tools string, real func(string) string) string {
 	return `(allow file-read* (subpath ` + strconv.Quote(real(tools)) + `))`
 }
 
+// homeAncestorMetadataRule emits file-read-metadata literal allows for the directories from HOME down to the parent
+// of each path under HOME: SQLite lstats every ancestor of a database path, and the HOME deny blocks that metadata.
+// Only metadata literals are granted (no subpath, data read or listing); paths outside HOME need nothing. It names both
+// the resolved form the subpath allows use and the path as named (for home symlinks), de-duplicated in first-seen order.
+func homeAncestorMetadataRule(home string, real func(string) string, paths ...string) string {
+	home = filepath.Clean(home)
+	realHome := filepath.Clean(real(home))
+	seen := make(map[string]struct{})
+	var rules []string
+	add := func(dir string) {
+		dir = filepath.Clean(dir)
+		if _, ok := seen[dir]; ok {
+			return
+		}
+		seen[dir] = struct{}{}
+		rules = append(rules, "(allow file-read-metadata (literal "+strconv.Quote(dir)+"))")
+	}
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		rp := filepath.Clean(real(p))
+		for _, dir := range ancestorDirs(rp, realHome) {
+			add(dir)
+		}
+		if named := filepath.Clean(p); named != rp {
+			for _, dir := range ancestorDirs(named, home) {
+				add(dir)
+			}
+		}
+	}
+	return strings.Join(rules, "\n")
+}
+
+// ancestorDirs returns base inclusive through the parent of p exclusive of p, ordered HOME first, when p is below
+// base; nil when p equals base or lies outside it.
+func ancestorDirs(p, base string) []string {
+	p, base = filepath.Clean(p), filepath.Clean(base)
+	if p == base || !pathWithin(p, base) {
+		return nil
+	}
+	var dirs []string
+	for d := filepath.Dir(p); d != base; d = filepath.Dir(d) {
+		dirs = append(dirs, d)
+	}
+	dirs = append(dirs, base)
+	slices.Reverse(dirs)
+	return dirs
+}
+
+func pathWithin(p, base string) bool {
+	if base == "/" {
+		return filepath.IsAbs(p)
+	}
+	return p == base || strings.HasPrefix(p, base+string(os.PathSeparator))
+}
+
 // Darwin is the command line that runs plan under sandbox-exec, and the environment it adds: no network but the hub's
 // proxy on loopback, no writing but its data and run directories, no reading the home directory but its package,
 // data and run directories.
@@ -452,6 +509,9 @@ func Darwin(plan Plan) (string, []string, []string) {
 	if plan.Pkg != "" {
 		programRead = `(subpath ` + q(real(plan.Pkg)) + `)`
 	}
+	// SQLite resolves a database path by stat-ing every ancestor; the HOME deny blocks even that metadata, so these
+	// literal metadata allows let it open while HOME stays neither listable nor readable.
+	metaRule := homeAncestorMetadataRule(home, real, plan.Pkg, plan.Data, plan.Run, plan.Tools, tmp)
 	profile := strings.Join([]string{
 		"(version 1)",
 		"(allow default)",
@@ -462,6 +522,7 @@ func Darwin(plan Plan) (string, []string, []string) {
 		`(allow file-write* (subpath ` + q(real(plan.Data)) + `) (subpath ` + q(real(plan.Run)) + `) (subpath "/dev"))`,
 		`(deny file-read* (subpath ` + q(real(home)) + `))`,
 		`(allow file-read* ` + programRead + ` (subpath ` + q(real(plan.Data)) + `) (subpath ` + q(real(plan.Run)) + `))`,
+		metaRule,
 		toolsRule(plan.Tools, real),
 		linkRule,
 	}, "\n")

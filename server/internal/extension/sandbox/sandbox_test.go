@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -71,6 +72,30 @@ func probeInside(args []string) int {
 	say("write tmp", os.WriteFile(filepath.Join(os.TempDir(), "x"), []byte("x"), 0o600))
 	_, err := os.ReadFile(filepath.Join(home, homeFixtureName))
 	say("read home", err)
+	if runtime.GOOS == "darwin" {
+		// SQLite resolves a database path by lstat-ing every ancestor; the HOME deny must not block that metadata for
+		// the ancestor directories under HOME. Walk all the way to root so a failure names the first denied ancestor.
+		var statErr error
+		for a := filepath.Dir(data); ; a = filepath.Dir(a) {
+			if _, err := os.Lstat(a); err != nil && statErr == nil {
+				statErr = err
+			}
+			if filepath.Dir(a) == a {
+				break
+			}
+		}
+		say("stat ancestors", statErr)
+		// The ancestor grant is metadata-only: it must not let the kernel list HOME or the data parent (readdir is
+		// file-read-data, and getattrlistbulk must not ride along either).
+		var listErr error
+		if _, err := os.ReadDir(home); err != nil {
+			listErr = err
+		}
+		if _, err := os.ReadDir(filepath.Dir(data)); err != nil && listErr == nil {
+			listErr = err
+		}
+		say("list home", listErr)
+	}
 	c, err := net.DialTimeout("tcp", "192.0.2.1:80", 2*time.Second)
 	if c != nil {
 		c.Close()
@@ -218,6 +243,106 @@ func TestDarwinProfile(t *testing.T) {
 	}
 	if !slices.Contains(env, "HTTPS_PROXY=http://ext:c@127.0.0.1:40001") || !slices.Contains(env, "HOME="+data) {
 		t.Errorf("env %v", env)
+	}
+}
+
+// TestDarwinHomeAncestorMetadata pins the ancestor-metadata rule: SQLite resolves a database path by lstat-ing every
+// ancestor, so the profile lets file-read-metadata (and only that, as literals) through for HOME and each directory
+// down to Data's parent. A sibling of those ancestors is not named, and no ancestor gains a subpath or data-read grant.
+func TestDarwinHomeAncestorMetadata(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	state := filepath.Join(home, ".persona")
+	pkg := filepath.Join(state, "extensions", "installed", "probe")
+	data := filepath.Join(state, "extensions", "data", "probe")
+	run := filepath.Join(state, "extensions", "run", "probe")
+	tools := filepath.Join(state, "extensions", "tools", "probe")
+	sibling := filepath.Join(home, "sibling")
+	for _, d := range []string{pkg, data, run, tools, sibling} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan := Plan{Command: filepath.Join(pkg, "probe"), Pkg: pkg, Data: data, Run: run, Tools: tools,
+		ProxyURL: "http://ext:c@127.0.0.1:40001"}
+	_, args, _ := Darwin(plan)
+	profile := args[1]
+	real := func(p string) string {
+		if r, err := filepath.EvalSymlinks(p); err == nil {
+			return r
+		}
+		return p
+	}
+	ancestors := []string{
+		real(home),
+		filepath.Join(real(home), ".persona"),
+		filepath.Join(real(home), ".persona", "extensions"),
+		filepath.Join(real(home), ".persona", "extensions", "data"),
+	}
+	for _, dir := range ancestors {
+		want := `(allow file-read-metadata (literal ` + strconv.Quote(dir) + `))`
+		if !strings.Contains(profile, want) {
+			t.Errorf("profile missing %s in\n%s", want, profile)
+		}
+		// The ancestor gets metadata only: no allow rule grants it by subpath (the HOME deny subpath is expected)
+		// and no explicit file-read-data literal names it.
+		for _, line := range strings.Split(profile, "\n") {
+			if strings.Contains(line, "(allow") && strings.Contains(line, `(subpath `+strconv.Quote(dir)+`)`) {
+				t.Errorf("ancestor %s must not be allowed by subpath: %s", dir, line)
+			}
+		}
+		if strings.Contains(profile, `file-read-data (literal `+strconv.Quote(dir)+`)`) {
+			t.Errorf("ancestor %s must not gain file-read-data in\n%s", dir, profile)
+		}
+	}
+	for _, dir := range []string{sibling, real(sibling)} {
+		if strings.Contains(profile, `file-read-metadata (literal `+strconv.Quote(dir)+`)`) {
+			t.Errorf("sibling directory %s must not be allowed metadata in\n%s", dir, profile)
+		}
+	}
+	if strings.Contains(profile, "file-read-metadata (subpath") {
+		t.Errorf("metadata grants must be literal only:\n%s", profile)
+	}
+	// The metadata rules sit after the HOME deny so the allow wins (last matching rule).
+	denyAt := strings.Index(profile, `(deny file-read* (subpath `)
+	metaAt := strings.Index(profile, "(allow file-read-metadata")
+	if denyAt < 0 || metaAt < 0 || metaAt < denyAt {
+		t.Errorf("metadata allow must follow the HOME deny (deny=%d meta=%d):\n%s", denyAt, metaAt, profile)
+	}
+}
+
+// TestHomeAncestorMetadataRule checks the helper's de-duplication, order and outside-HOME exclusion.
+func TestHomeAncestorMetadataRule(t *testing.T) {
+	real := func(p string) string { return p }
+	got := homeAncestorMetadataRule("/home/u", real,
+		"/home/u/.persona/extensions/data/probe",
+		"/home/u/.persona/extensions/run/probe",
+		"/home/u/.persona/extensions/data/probe/tmp")
+	want := strings.Join([]string{
+		`(allow file-read-metadata (literal "/home/u"))`,
+		`(allow file-read-metadata (literal "/home/u/.persona"))`,
+		`(allow file-read-metadata (literal "/home/u/.persona/extensions"))`,
+		`(allow file-read-metadata (literal "/home/u/.persona/extensions/data"))`,
+		`(allow file-read-metadata (literal "/home/u/.persona/extensions/run"))`,
+		`(allow file-read-metadata (literal "/home/u/.persona/extensions/data/probe"))`,
+	}, "\n")
+	if got != want {
+		t.Errorf("rule =\n%s\nwant\n%s", got, want)
+	}
+	if again := homeAncestorMetadataRule("/home/u", real,
+		"/home/u/.persona/extensions/data/probe",
+		"/home/u/.persona/extensions/run/probe",
+		"/home/u/.persona/extensions/data/probe/tmp"); again != got {
+		t.Errorf("rule not deterministic:\n%s\n%s", again, got)
+	}
+	if out := homeAncestorMetadataRule("/home/u", real, "/x/data", "/etc/passwd", ""); out != "" {
+		t.Errorf("paths outside HOME must produce no rule, got %q", out)
+	}
+	if dirs := ancestorDirs("/home/u/a/b", "/home/u"); !slices.Equal(dirs, []string{"/home/u", "/home/u/a"}) {
+		t.Errorf("ancestorDirs = %v", dirs)
+	}
+	if dirs := ancestorDirs("/home/u", "/home/u"); dirs != nil {
+		t.Errorf("the home path itself needs no ancestor rule: %v", dirs)
 	}
 }
 
@@ -375,7 +500,7 @@ func TestDarwinSandboxForReal(t *testing.T) {
 		t.Fatalf("%v\n%s\nprofile:\n%s", err, out, args[1])
 	}
 	got := string(out)
-	for _, want := range []string{"write data: yes", "write home: no", "write tmp: yes", "read home: no", "dial out: no", "get allowed.test: yes", "get denied.test: no",
+	for _, want := range []string{"write data: yes", "write home: no", "write tmp: yes", "read home: no", "stat ancestors: yes", "list home: no", "dial out: no", "get allowed.test: yes", "get denied.test: no",
 		"get loopback as 127.0.0.1: no", "get loopback as " + egress.LocalHost + ": yes"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("want %q in\n%s", want, got)
