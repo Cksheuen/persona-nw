@@ -200,6 +200,13 @@ func TestInstallBuiltinLaunchdInstalledMacStaysOnPersonad(t *testing.T) {
 	if err := os.WriteFile(plist, []byte(agent), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// A current stamp makes the loaded agent genuinely up to date, so the loop below exercises program retention
+	// rather than the binary-change re-bootstrap path.
+	sum, err := update.FileSHA256(personad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	update.WriteBinaryStamp(managerconf.BuiltinServiceStamp(data), sum)
 	note := "Program: " + personad + " (this Mac was installed with personad"
 	for _, loaded := range []bool{true, false} {
 		f.active, f.calls = loaded, nil

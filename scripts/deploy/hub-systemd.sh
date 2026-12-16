@@ -156,23 +156,57 @@ for path in sorted(glob.glob(os.path.expanduser('~/Library/LaunchAgents/*.plist'
     run = job.get('Program') or (argv[0] if argv else '')
     program, args = (os.path.realpath(os.path.expanduser(run)) if run else ''), argv[1:]
     if program == personad and args[:1] == ['hub']:
-        print('personad\t' + job.get('Label', ''))
+        print('personad\t' + job.get('Label', '') + '\t' + path)
         break
     # persona-hub runs the hub with no arguments, "run", or personad's "hub [run]".
     if program == split and args in ([], ['run'], ['hub'], ['hub', 'run']):
-        print('persona-hub\t' + job.get('Label', ''))
+        print('persona-hub\t' + job.get('Label', '') + '\t' + path)
         break
 PY
 )
-  label=${found#*$'\t'}
+  kind=${found%%$'\t'*}
+  found_rest=${found#*$'\t'}
+  label=${found_rest%%$'\t'*}
+  plist_path=${found_rest#*$'\t'}
   if [ -z "$found" ] || [ -z "$label" ]; then
     echo "hub: no launchd agent in ~/Library/LaunchAgents runs $ROOT/bin/personad hub or $SPLIT_HUB; restart the hub yourself" >&2
     exit 1
   fi
-  [ "${found%%$'\t'*}" != persona-hub ] || use_split_hub
-  switch_or_restart && exit 0
+  [ "$kind" != persona-hub ] || use_split_hub
+  # lwcr_warn <label> <plist> <what>: a binary replaced under a loaded job leaves launchd's launch constraint stale
+  # ("needs LWCR update"); neither kickstart nor a later crash refreshes it, and launchd then cannot respawn the job
+  # (last exit 78 EX_CONFIG). Bootout + bootstrap is the only refresh, so name the exact commands. Read-only and
+  # never fatal: the deploy must keep going. The pair is printed as one line: bootout kills every process launchd
+  # started under the job, including a shell the job spawned, so two separate commands could die before bootstrap.
+  lwcr_warn() {
+    local lw_label="$1" lw_plist="$2" lw_what="${3:-job}" lw_uid lw_print
+    lw_uid="$(id -u)"
+    lw_print="$(launchctl print "gui/$lw_uid/$lw_label" 2>/dev/null || true)"
+    case "$lw_print" in
+      *"needs LWCR update"*)
+        echo "hub: WARNING: launchd's launch constraint for the $lw_what $lw_label is stale (needs LWCR update) after its binary was replaced." >&2
+        echo "hub: a crash before the constraint is refreshed would leave launchd unable to respawn the $lw_what (last exit code 78 EX_CONFIG)." >&2
+        echo "hub: refresh it with this one line, run from Terminal on the Mac (a desktop session; an ssh session may be refused):" >&2
+        echo "hub:   launchctl bootout gui/$lw_uid/$lw_label; launchctl bootstrap gui/$lw_uid \"$lw_plist\"" >&2
+        ;;
+    esac
+  }
+  # Check the hub agent and every built-in manager agent (com.persona.manager.* plists) the same way.
+  lwcr_check() {
+    lwcr_warn "$label" "$plist_path" hub
+    local lw_plist
+    for lw_plist in "$HOME"/Library/LaunchAgents/com.persona.manager.*.plist; do
+      [ -e "$lw_plist" ] || continue
+      lwcr_warn "$(basename "$lw_plist" .plist)" "$lw_plist" manager
+    done
+  }
+  if switch_or_restart; then
+    lwcr_check || true
+    exit 0
+  fi
   launchctl kickstart -k "gui/$(id -u)/$label"
   echo "hub: restarted launchd agent $label"
+  lwcr_check || true
   exit 0
 fi
 # The listening sockets belong to $UNIT.socket (socket activation, docs/operations/hub-restart.md "Zero gap: systemd socket activation"): restarting the

@@ -114,6 +114,36 @@ func bootstrapAgent(ctx context.Context, e *env, domain, path string) (string, e
 	return out, err
 }
 
+// rebootstrapBuiltinAgent boots the agent out and bootstraps its plist back, which refreshes the launch constraint
+// launchd captured when the job was loaded (a kickstart -k keeps the stale one). When loaded is true and this runs
+// outside the Mac's Aqua desktop session (over ssh, `launchctl managername` answers "Background") it refuses before
+// the bootout: launchd may take the agent away and then refuse bootstrap into gui/<uid>, leaving no manager. When the
+// job is not loaded there is nothing to take away, so the guard is skipped and bootstrap runs as a fresh install
+// (bootout is a no-op). An empty managername answer does not refuse, matching personad-link node switch's
+// macOutsideDesktop.
+func (e *env) rebootstrapBuiltinAgent(ctx context.Context, domain, label, plist string, loaded bool) error {
+	if loaded && e.goos == "darwin" {
+		if out, err := e.run(ctx, "launchctl", "managername"); err == nil {
+			if name := strings.TrimSpace(out); name != "" && name != "Aqua" {
+				return fmt.Errorf("this is not a session of the Mac's desktop (launchd's manager here: %s): refresh the stale launch constraint with launchctl bootout %s/%s; launchctl bootstrap %s %s from Terminal on the Mac",
+					name, domain, label, domain, plist)
+			}
+		}
+	}
+	_, bootoutErr := e.run(ctx, "launchctl", "bootout", domain+"/"+label)
+	if out, err := bootstrapAgent(ctx, e, domain, plist); err != nil {
+		cause := firstLine(out + " " + err.Error())
+		if bootoutErr == nil {
+			// The bootout unloaded the job and bootstrap never took: kickstart cannot recover it, so say the agent is
+			// unloaded and name the command that loads it again.
+			return fmt.Errorf("the agent %s is now unloaded: launchctl bootstrap %s %s kept failing (%s); reload it with launchctl bootstrap %s %s",
+				label, domain, plist, cause, domain, plist)
+		}
+		return fmt.Errorf("launchctl bootstrap failed: %s", cause)
+	}
+	return nil
+}
+
 // isBuiltin: the command's arguments ask for the built-in manager (--builtin).
 func isBuiltin(args []string) bool {
 	for _, a := range args {
@@ -492,9 +522,10 @@ func (e *env) builtinService(ctx context.Context, home, bin string, bounce bool)
 		}
 		domain := "gui/" + strconv.Itoa(e.uid)
 		printOut, loadedErr := e.run(ctx, "launchctl", "print", domain+"/"+label)
+		loaded := loadedErr == nil
 		moved := programSwitch("the agent", string(before), bin)
 		binSum, binStale := "", false
-		if loadedErr == nil {
+		if loaded {
 			binSum, binStale = e.builtinBinaryStale(ctx, home, bin, label, printOut)
 		} else {
 			binSum, _ = update.FileSHA256(bin)
@@ -502,22 +533,24 @@ func (e *env) builtinService(ctx context.Context, home, bin string, bounce bool)
 		what := "running already, left as it was"
 		switch {
 		case changed || loadedErr != nil:
-			_, _ = e.run(ctx, "launchctl", "bootout", domain+"/"+label)
-			if out, err := bootstrapAgent(ctx, e, domain, path); err != nil {
-				return fmt.Errorf("launchctl bootstrap failed: %s", firstLine(out+" "+err.Error()))
+			if err := e.rebootstrapBuiltinAgent(ctx, domain, label, path, loaded); err != nil {
+				return err
 			}
 			what = "started"
-			if loadedErr == nil && binStale && moved == "" {
+			if loaded && binStale && moved == "" {
 				what = managerconf.BuiltinRestartedNewVersion
 			}
 		case binStale:
-			if out, err := e.run(ctx, "launchctl", "kickstart", "-k", domain+"/"+label); err != nil {
-				return fmt.Errorf("launchctl kickstart failed: %s", firstLine(out+" "+err.Error()))
+			// A replaced binary leaves launchd's stale launch constraint; kickstart keeps it, so re-bootstrap from
+			// the plist. This branch is only reachable with the job loaded and the plist identical to what we wrote,
+			// hence present.
+			if err := e.rebootstrapBuiltinAgent(ctx, domain, label, path, true); err != nil {
+				return err
 			}
 			what = managerconf.BuiltinRestartedNewVersion
 		case bounce:
-			if out, err := e.run(ctx, "launchctl", "kickstart", "-k", domain+"/"+label); err != nil {
-				return fmt.Errorf("launchctl kickstart failed: %s", firstLine(out+" "+err.Error()))
+			if err := e.rebootstrapBuiltinAgent(ctx, domain, label, path, true); err != nil {
+				return err
 			}
 			what = "restarted"
 		}

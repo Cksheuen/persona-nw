@@ -2,11 +2,13 @@ package manager
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
@@ -165,24 +167,26 @@ func TestInstallBuiltinLaunchdRestartsOnBinaryChange(t *testing.T) {
 		t.Fatalf("unchanged rerun restarted: calls %v\n%s", f.calls, out)
 	}
 
-	// Binary hash changed (without live lsof): kickstarts and reports new version.
+	// Binary hash changed (without live lsof): bootout + re-bootstrap refreshes the launch constraint and reports
+	// the new version; kickstart would keep the stale constraint.
 	if err := os.WriteFile(pm, []byte("#!/bin/sh\n# v2\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	f.calls = nil
 	out = installOut(t, e)
-	if !f.called("launchctl kickstart -k "+target) || f.called("launchctl bootstrap") || !strings.Contains(out, managerconf.BuiltinRestartedNewVersion) {
-		t.Fatalf("binary change did not kickstart: calls %v\n%s", f.calls, out)
+	if !f.called("launchctl bootout "+target) || !f.called("launchctl bootstrap") || f.called("launchctl kickstart") ||
+		!strings.Contains(out, managerconf.BuiltinRestartedNewVersion) {
+		t.Fatalf("binary change did not bootout/bootstrap: calls %v\n%s", f.calls, out)
 	}
 
-	// Rerun after kickstart: left alone.
+	// Rerun after the re-bootstrap: left alone.
 	f.calls = nil
 	out = installOut(t, e)
-	if f.called("launchctl kickstart") || f.called("launchctl bootstrap") {
+	if f.called("launchctl kickstart") || f.called("launchctl bootstrap") || f.called("launchctl bootout") {
 		t.Fatalf("post-upgrade rerun restarted: calls %v\n%s", f.calls, out)
 	}
 
-	// Live launchd inspection via launchctl print + lsof: stale inode triggers kickstart even when stamp matches.
+	// Live launchd inspection via launchctl print + lsof: stale inode triggers bootout + re-bootstrap even when stamp matches.
 	info, err := os.Stat(pm)
 	if err != nil {
 		t.Fatal(err)
@@ -207,8 +211,9 @@ func TestInstallBuiltinLaunchdRestartsOnBinaryChange(t *testing.T) {
 	}
 	f.calls = nil
 	out = installOut(t, e)
-	if !f.called("launchctl kickstart -k "+target) || !strings.Contains(out, managerconf.BuiltinRestartedNewVersion) {
-		t.Fatalf("stale launchd inode did not kickstart: calls %v\n%s", f.calls, out)
+	if !f.called("launchctl bootout "+target) || !f.called("launchctl bootstrap") || f.called("launchctl kickstart") ||
+		!strings.Contains(out, managerconf.BuiltinRestartedNewVersion) {
+		t.Fatalf("stale launchd inode did not bootout/bootstrap: calls %v\n%s", f.calls, out)
 	}
 
 	// Confirmed current inode via lsof: does NOT kickstart even when stamp is stale, and refreshes stamp.
@@ -221,5 +226,99 @@ func TestInstallBuiltinLaunchdRestartsOnBinaryChange(t *testing.T) {
 	}
 	if _, changed, ok := update.BinaryStampChanged(managerconf.BuiltinServiceStamp(data), pm); !ok || changed {
 		t.Fatalf("stamp was not refreshed after confirming current launchd inode: changed=%v ok=%v", changed, ok)
+	}
+}
+
+// Over a Background (ssh) launchd session the re-bootstrap guard refuses before the bootout: bootout followed by a
+// refused bootstrap into gui/<uid> would leave the manager unloaded. The error names the hand-off pair and Terminal.
+func TestInstallBuiltinLaunchdBackgroundSessionRefusesRebootstrap(t *testing.T) {
+	e, f, data := splitManager(t, "darwin", "persona 1.0 abc")
+	pm := filepath.Join(data, "bin", "persona-manager")
+	plist := filepath.Join(e.home, "Library", "LaunchAgents", managerconf.BuiltinLabel+".plist")
+	target := "gui/501/" + managerconf.BuiltinLabel
+
+	// Initial install in the fake Aqua session bootstraps and records the stamp.
+	if out := installOut(t, e); !strings.Contains(out, ", started;") {
+		t.Fatalf("initial install: calls %v\n%s", f.calls, out)
+	}
+
+	// A replaced binary with the agent loaded would re-bootstrap; with managername=Background the guard stops first.
+	if err := os.WriteFile(pm, []byte("#!/bin/sh\n# v2\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.active, f.managerName, f.calls = true, "Background", nil
+	err := cmdInstallBuiltin(context.Background(), e, []string{"--builtin"})
+	if err == nil {
+		t.Fatalf("expected a desktop-session error; calls %v", f.calls)
+	}
+	msg := err.Error()
+	for _, want := range []string{
+		"Background",
+		"Terminal on the Mac",
+		"launchctl bootout " + target,
+		"launchctl bootstrap gui/501 " + plist,
+	} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("error %q missing %q", msg, want)
+		}
+	}
+	if !f.called("launchctl managername") || f.called("launchctl bootout") || f.called("launchctl bootstrap") ||
+		f.called("launchctl kickstart") {
+		t.Fatalf("Background session must only read managername: %v", f.calls)
+	}
+}
+
+// N1: when the job is not loaded there is nothing a bootout could take away, so a Background (ssh) managername must
+// not block the bootstrap: install runs as it did before the desktop guard.
+func TestInstallBuiltinLaunchdNotLoadedBackgroundSkipsGuard(t *testing.T) {
+	e, f, _ := splitManager(t, "darwin", "persona 1.0 abc")
+	plist := filepath.Join(e.home, "Library", "LaunchAgents", managerconf.BuiltinLabel+".plist")
+	// f.active stays false, so `launchctl print` reports the job as absent; the session is Background.
+	f.managerName = "Background"
+
+	if out := installOut(t, e); !strings.Contains(out, ", started;") {
+		t.Fatalf("not-loaded Background install should bootstrap: calls %v\n%s", f.calls, out)
+	}
+	if !f.called("launchctl bootstrap gui/501 " + plist) {
+		t.Fatalf("expected bootstrap of the absent job: %v", f.calls)
+	}
+	if f.called("launchctl managername") {
+		t.Fatalf("the desktop guard must not run for an unloaded job: %v", f.calls)
+	}
+}
+
+// N2: once a bootout has succeeded and every bootstrap retry is refused, the helper says the agent is now unloaded,
+// carries the first launchctl output line and names the command that reloads it.
+func TestRebootstrapBuiltinAgentBootstrapExhaustedReportsUnloaded(t *testing.T) {
+	e, f, _ := splitManager(t, "darwin", "persona 1.0 abc")
+	defer func(w time.Duration) { bootstrapWait = w }(bootstrapWait)
+	bootstrapWait = time.Millisecond
+	plist := filepath.Join(e.home, "Library", "LaunchAgents", managerconf.BuiltinLabel+".plist")
+	baseRun := e.run
+	bootstraps := 0
+	e.run = func(ctx context.Context, name string, args ...string) (string, error) {
+		if name == "launchctl" && len(args) > 0 && args[0] == "bootstrap" {
+			bootstraps++
+			return "Bootstrap failed: 5: Input/output error\n", errors.New("exit status 5")
+		}
+		return baseRun(ctx, name, args...)
+	}
+
+	err := e.rebootstrapBuiltinAgent(context.Background(), "gui/501", managerconf.BuiltinLabel, plist, true)
+	if err == nil {
+		t.Fatalf("want an error when bootstrap always refuses; calls %v", f.calls)
+	}
+	msg := err.Error()
+	for _, want := range []string{
+		"the agent " + managerconf.BuiltinLabel + " is now unloaded",
+		"Bootstrap failed: 5",
+		"launchctl bootstrap gui/501 " + plist,
+	} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("error %q missing %q", msg, want)
+		}
+	}
+	if bootstraps != bootstrapTries {
+		t.Fatalf("bootstrap attempts = %d, want %d", bootstraps, bootstrapTries)
 	}
 }

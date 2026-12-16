@@ -217,6 +217,10 @@ func (f *fakeCommands) run(_ context.Context, env []string, name string, args ..
 		}
 	}
 	if best == "" {
+		// The desktop session the launchd re-bootstrap guards expect; tests for another manager reply set the key.
+		if call == "launchctl managername" {
+			return []byte("Aqua\n"), nil
+		}
 		return nil, nil
 	}
 	r := f.replies[best]

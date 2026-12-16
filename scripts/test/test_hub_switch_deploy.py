@@ -484,7 +484,8 @@ class HubProgramOnAMac(unittest.TestCase):
                                      {'personad': 3, 'persona-hub': 3, 'persona-hub.prev': 0})
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(calls, ['persona-hub hub switch --binary <root>/bin/persona-hub --timeout 8m --prev <root>/bin/persona-hub.prev',
-                                 f'launchctl kickstart -k gui/{uid}/my.hub'])
+                                 f'launchctl kickstart -k gui/{uid}/my.hub',
+                                 f'launchctl print gui/{uid}/my.hub'])
 
     def test_an_agent_whose_program_is_persona_hub(self):
         # launchd runs Program, with ProgramArguments only as its argv.
@@ -496,12 +497,14 @@ class HubProgramOnAMac(unittest.TestCase):
     def test_an_agent_running_persona_hub_without_its_prev_restarts(self):
         r, calls, uid = self.run_mac({'my.hub': ['<root>/bin/persona-hub', 'run']}, {'personad': 0, 'persona-hub': 0})
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(calls, [f'launchctl kickstart -k gui/{uid}/my.hub'])
+        self.assertEqual(calls, [f'launchctl kickstart -k gui/{uid}/my.hub',
+                                 f'launchctl print gui/{uid}/my.hub'])
 
     def test_an_agent_running_personad_stays_on_personad(self):
         r, calls, uid = self.run_mac({'my.hub': ['<root>/bin/personad', 'hub']}, {'personad': 0, 'persona-hub': 0})
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(calls, ['personad hub switch --binary <root>/bin/personad --timeout 8m'])
+        self.assertEqual(calls, ['personad hub switch --binary <root>/bin/personad --timeout 8m',
+                                 f'launchctl print gui/{uid}/my.hub'])
 
     def test_no_agent_is_an_error(self):
         r, calls, _ = self.run_mac({'other': ['<root>/bin/persona-hub', 'pair']}, {'personad': 0, 'persona-hub': 0})

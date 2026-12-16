@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -273,7 +276,22 @@ func (e *setupEnv) builtinManager(ctx context.Context, cfg *setupConfig) error {
 		if activeName, printOut, active := e.builtinActiveService(ctx); active {
 			restarted, rerr := e.restartStaleBuiltinManager(ctx, cfg.Config, activeName, printOut, programAfter)
 			if rerr != nil {
-				return e.fail("manager", i18n.T(e.l, "hub-setup.manager_restart_failed", i18n.Args{"unit": unit, "error": rerr.Error()}), e.managerLog())
+				var unloaded *managerUnloadedError
+				var desktop *managerDesktopError
+				switch {
+				case errors.As(rerr, &unloaded):
+					detail := i18n.T(e.l, "hub-setup.manager_unloaded", i18n.Args{
+						"unit": unloaded.unit, "domain": unloaded.domain, "plist": unloaded.plist, "error": unloaded.cause,
+					})
+					return e.fail("manager", detail, e.managerLog())
+				case errors.As(rerr, &desktop):
+					detail := i18n.T(e.l, "hub-setup.manager_desktop_required", i18n.Args{
+						"manager": desktop.manager, "unit": desktop.unit, "domain": desktop.domain, "plist": desktop.plist,
+					})
+					return e.fail("manager", detail, e.managerLog())
+				default:
+					return e.fail("manager", i18n.T(e.l, "hub-setup.manager_restart_failed", i18n.Args{"unit": unit, "error": rerr.Error()}), e.managerLog())
+				}
 			}
 			restartedForBinary = restarted
 		}
@@ -364,7 +382,9 @@ func (e *setupEnv) restartStaleBuiltinManager(ctx context.Context, cfg *Config, 
 	var err error
 	switch e.goos {
 	case "darwin":
-		out, err = e.run(ctx, nil, "launchctl", "kickstart", "-k", "gui/"+strconv.Itoa(e.uid)+"/"+activeName)
+		// Re-bootstrap instead of kickstart: kickstart keeps launchd's stale launch constraint after the binary is
+		// replaced, so a later crash is exit 78 (EX_CONFIG) and launchd cannot respawn the manager.
+		err = e.restartDarwinManager(ctx, activeName)
 	default:
 		out, err = e.run(ctx, nil, "systemctl", "--user", "restart", activeName)
 	}
@@ -376,6 +396,160 @@ func (e *setupEnv) restartStaleBuiltinManager(ctx context.Context, cfg *Config, 
 	}
 	update.WriteBinaryStamp(stamp, sum)
 	return true, nil
+}
+
+// darwinBootstrapTries caps launchctl bootstrap attempts after a bootout (or an already-absent job). bootout is
+// asynchronous and launchd can still be tearing the old job down, so bootstrap briefly fails (5: Input/output error).
+// The backoff schedule below spends just under darwinBootstrapDeadline; the cap also keeps tests whose sleep seam is
+// a no-op bounded instead of spinning until the wall-clock deadline.
+const darwinBootstrapTries = 12
+
+// darwinBootstrapDeadline bounds the whole re-bootstrap once the manager job is known to be out. A successful bootout
+// (or one reporting the job absent) leaves nothing for kickstart to find, so the whole remaining budget is bootstrap.
+const darwinBootstrapDeadline = 10 * time.Second
+
+// darwinBootstrapBackoff is the wait before bootstrap retry `retry` (1-based): 200ms doubling, capped at 1s.
+func darwinBootstrapBackoff(retry int) time.Duration {
+	d := 200 * time.Millisecond * time.Duration(1<<(retry-1))
+	if d > time.Second {
+		return time.Second
+	}
+	return d
+}
+
+// managerUnloadedError is the terminal failure of restartDarwinManager once the job was booted out (or found
+// absent) and bootstrap never took: the agent is unloaded. builtinManager renders the localized recovery
+// instruction from the fields. contextErr carries ctx.Err() when the retry loop stopped for cancellation, so
+// errors.Is(err, context.Canceled) still holds.
+type managerUnloadedError struct {
+	unit       string
+	domain     string
+	plist      string
+	cause      string
+	contextErr error
+}
+
+func (e *managerUnloadedError) Error() string {
+	return fmt.Sprintf("the manager agent %s is unloaded and launchctl bootstrap %s %s kept failing (%s); reload it with launchctl bootstrap %s %s",
+		e.unit, e.domain, e.plist, e.cause, e.domain, e.plist)
+}
+
+func (e *managerUnloadedError) Unwrap() error { return e.contextErr }
+
+// managerDesktopError means launchctl's manager is not the Mac desktop session (over ssh it answers "Background"),
+// where bootout can take the agent away and bootstrap refuse to load it again. The stale launch constraint still
+// needs the bootout+bootstrap pair, run from Terminal on the Mac; builtinManager localizes that instruction.
+type managerDesktopError struct {
+	manager string
+	unit    string
+	domain  string
+	plist   string
+}
+
+func (e *managerDesktopError) Error() string {
+	return fmt.Sprintf("this is not a session of the Mac's desktop (launchd's manager here: %s); refresh the stale launch constraint with launchctl bootout %s/%s; launchctl bootstrap %s %s from Terminal on the Mac",
+		e.manager, e.domain, e.unit, e.domain, e.plist)
+}
+
+// macManagerOutsideDesktop reports whether launchctl's manager is a session other than the Mac's Aqua desktop
+// (typically "Background" over ssh). launchd there may boot the agent out and then refuse bootstrap into
+// gui/<uid>; an answer that says nothing does not refuse, matching persona-link node switch's macOutsideDesktop
+// (server/cmd/persona-link/nodeswitch.go).
+func (e *setupEnv) macManagerOutsideDesktop(ctx context.Context) (string, bool) {
+	if e.goos != "darwin" {
+		return "", false
+	}
+	out, err := e.run(ctx, nil, "launchctl", "managername")
+	if err != nil {
+		return "", false
+	}
+	name := strings.TrimSpace(string(out))
+	return name, name != "" && name != "Aqua"
+}
+
+// restartDarwinManager restarts the stale built-in manager by booting its launchd agent out and bootstrapping its
+// plist back, which refreshes the launch constraint launchd captured when the job was loaded. Without a plist, or
+// when bootout fails for another reason (the job is still loaded), it falls back to the kickstart -k the restart used
+// before. Once bootout succeeded or the job was already absent, kickstart cannot recover an unloaded job, so the
+// bounded deadline is spent on bootstrap and a final failure says the agent is unloaded and names the bootstrap command.
+func (e *setupEnv) restartDarwinManager(ctx context.Context, activeName string) error {
+	domain := "gui/" + strconv.Itoa(e.uid)
+	target := domain + "/" + activeName
+	plist := e.agentPlist(activeName)
+	kickstart := func() error {
+		out, err := e.run(ctx, nil, "launchctl", "kickstart", "-k", target)
+		if err == nil {
+			return nil
+		}
+		if line := setupFirstLine(string(out)); line != "" {
+			return errors.New(line)
+		}
+		return err
+	}
+	if _, err := os.Stat(plist); err != nil {
+		return kickstart() // no plist to bootstrap from: kickstart is all there is
+	}
+	if name, outside := e.macManagerOutsideDesktop(ctx); outside {
+		return &managerDesktopError{manager: name, unit: activeName, domain: domain, plist: plist}
+	}
+	// A bootout on an already-unloaded job is fine; any other bootout error leaves the job loaded, so kickstart.
+	if out, err := e.run(ctx, nil, "launchctl", "bootout", target); err != nil && !launchctlJobAbsent(string(out), err) {
+		return kickstart()
+	}
+	deadline := time.Now().Add(darwinBootstrapDeadline)
+	bootstrapFirst := ""
+	for try := 0; try < darwinBootstrapTries; try++ {
+		if try > 0 {
+			if err := ctx.Err(); err != nil {
+				return &managerUnloadedError{unit: activeName, domain: domain, plist: plist, cause: bootstrapFirst, contextErr: err}
+			}
+			wait := darwinBootstrapBackoff(try)
+			if left := time.Until(deadline); wait > left {
+				wait = left
+			}
+			if wait > 0 {
+				e.sleep(wait)
+			}
+		}
+		out, err := e.run(ctx, nil, "launchctl", "bootstrap", domain, plist)
+		if err == nil {
+			return nil
+		}
+		if bootstrapFirst == "" {
+			if line := setupFirstLine(string(out)); line != "" {
+				bootstrapFirst = line
+			} else {
+				bootstrapFirst = err.Error()
+			}
+		}
+		if !time.Now().Before(deadline) {
+			break
+		}
+	}
+	// The job was booted out (or already absent) and bootstrap never took: kickstart would only fail with "Could not
+	// find service". Say the agent is unloaded and name the command that loads it again; carry ctx.Err() when the loop
+	// ended on cancellation so errors.Is(err, context.Canceled) still holds.
+	return &managerUnloadedError{unit: activeName, domain: domain, plist: plist, cause: bootstrapFirst, contextErr: ctx.Err()}
+}
+
+// launchctlAbsentExit matches the exact exit codes launchctl uses for a job that is not loaded, at the end of an error
+// string ("exit status 3"). The trailing anchor matters: the bare substring "exit status 3" also matches 30-39/3xx,
+// e.g. 37 (operation already in progress), which is not "absent".
+var launchctlAbsentExit = regexp.MustCompile(`exit status (3|113)$`)
+
+// launchctlJobAbsent reports whether launchctl says the job is not loaded (a bootout of an already-out job).
+func launchctlJobAbsent(out string, err error) bool {
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && (exitErr.ExitCode() == 3 || exitErr.ExitCode() == 113) {
+		return true
+	}
+	msg := strings.ToLower(out + " " + err.Error())
+	if launchctlAbsentExit.MatchString(msg) {
+		return true
+	}
+	return strings.Contains(msg, "no such process") ||
+		strings.Contains(msg, "not loaded") ||
+		strings.Contains(msg, "could not find service")
 }
 
 // builtinProgram is the program the built-in manager's service runs, under its name or its former one: its unit as

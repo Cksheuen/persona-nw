@@ -145,6 +145,14 @@ Pitfalls, unusual behavior, and the decisions made at the time (formerly in `CLA
   Change both ends: set hub-computer sshd `ClientAliveInterval` to 60 (run `sshd -t` before reload), and replace the launchd tunnel command with
   `~/.local/bin/hub-tunnel.sh` (first ssh to kill processes still listening on that port, `sort -u | xargs -r kill`, then create the `-R` tunnel).
   When stuck, `launchctl kickstart -k gui/$(id -u)/dev.persona.hub-tunnel` lets the wrapper clean up itself.
+- Replacing a running launchd agent's binary leaves launchd's launch constraint stale: `launchctl print gui/<uid>/<label>`
+  shows `needs LWCR update`, and `kickstart -k` then leaves the job exiting 78 (`EX_CONFIG`) with no respawn. The constraint is
+  captured at load, so kickstart keeps it; only `launchctl bootout gui/<uid>/<label>` followed by `launchctl bootstrap gui/<uid>
+  "<plist>"` refreshes it, and bootstrap can briefly fail with `5: Input/output error` and must retry (`docs/lessons/server.md:2707`).
+  `personad hub setup` and `personad manager install --builtin` do the bootout+bootstrap themselves and refuse first when
+  a loaded job would be booted out while `launchctl managername` is not `Aqua` (over ssh it is `Background`, where
+  bootout can leave the agent unloaded; an absent job is bootstrapped without the guard); the deploy script only checks
+  and prints the pair to run from Terminal on the Mac in a desktop session, not over ssh.
 - Two views each contributing a `.navigation` window-toolbar item (shell sidebar button, Agents-list filter menu) have unreliable ordering. As soon as the detail page adds any toolbar item
   (space-page ⋯, machine-page ⓘ, regardless of placement), SwiftUI rearranges the entire toolbar and puts the list item before the shell item (#483, 2026-11-02).
   Put them in one `ToolbarItemGroup` for fixed order: on Mac, the shell draws the filter menu after its sidebar button (`MacShellState.agentsList`); ChatsView's own item remains iOS-only.

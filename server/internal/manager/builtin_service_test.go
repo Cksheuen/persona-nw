@@ -68,8 +68,9 @@ func joinCounter(t *testing.T) (*httptest.Server, func() int) {
 }
 
 type fakeServices struct {
-	calls  []string
-	active bool
+	calls       []string
+	active      bool
+	managerName string // what `launchctl managername` answers; Aqua by default (the Mac desktop session)
 }
 
 func (f *fakeServices) env(t *testing.T, goos string) (*env, *bytes.Buffer) {
@@ -82,6 +83,13 @@ func (f *fakeServices) env(t *testing.T, goos string) (*env, *bytes.Buffer) {
 		run: func(_ context.Context, name string, args ...string) (string, error) {
 			call := name + " " + strings.Join(args, " ")
 			f.calls = append(f.calls, call)
+			if name == "launchctl" && len(args) == 1 && args[0] == "managername" {
+				manager := f.managerName
+				if manager == "" {
+					manager = "Aqua"
+				}
+				return manager + "\n", nil
+			}
 			if (strings.Contains(call, "is-active") || strings.HasPrefix(call, "launchctl print")) && !f.active {
 				return "inactive\n", errors.New("exit status 3")
 			}
@@ -222,12 +230,14 @@ func TestJoinBuiltinInstall(t *testing.T) {
 	if trades() != 1 || !fileExists(plist) || !f.called("launchctl bootstrap gui/501 "+plist) {
 		t.Fatalf("trades %d, calls %v", trades(), f.calls)
 	}
-	// The same again: traded again (join always trades), the agent unchanged and loaded, so kickstarted.
+	// The same again: traded again (join always trades), the agent unchanged and loaded, so it is re-bootstrapped
+	// (bootout plus bootstrap refreshes the launch constraint; kickstart -k would keep it).
 	f.calls = nil
 	if err := cmdJoin(context.Background(), e, []string{"--builtin", srv.URL, "mi_builtin", "--install"}); err != nil {
 		t.Fatal(err)
 	}
-	if trades() != 2 || !f.called("launchctl kickstart -k gui/501/"+managerconf.BuiltinLabel) || f.called("launchctl bootstrap") {
+	if trades() != 2 || !f.called("launchctl bootout gui/501/"+managerconf.BuiltinLabel) ||
+		!f.called("launchctl bootstrap gui/501 "+plist) || f.called("launchctl kickstart") {
 		t.Fatalf("trades %d, calls %v", trades(), f.calls)
 	}
 }
