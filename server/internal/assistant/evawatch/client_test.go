@@ -165,8 +165,8 @@ func TestLoopbackURLRefused(t *testing.T) {
 	}
 	bad := []string{
 		"http://example.com:8788",
-		"http://192.168.1.10:8788",
-		"http://10.0.0.1:8788",
+		"http://203.0.113.10:8788",
+		"http://198.51.100.1:8788",
 		"https://127.0.0.1:8788",
 		"http://127.0.0.1",       // no explicit port
 		"http://127.0.0.1:0",     // port 0

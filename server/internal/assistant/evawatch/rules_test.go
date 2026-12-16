@@ -456,7 +456,7 @@ func TestRulesDedupesQueueAndChild(t *testing.T) {
 // finishedAt.
 func TestRulesCrossTaskSharedReportDedupe(t *testing.T) {
 	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
-	report := "/Users/bytedance/Documents/Pingu/.pingu-briefs/report-dnswatch-fix-1216.md"
+	report := "/Users/owner/Documents/Pingu/.pingu-briefs/report-dnswatch-fix-1216.md"
 	liveFinished := time.Date(2026, 12, 15, 15, 6, 6, 114000000, time.UTC)
 
 	livePair := func() []taskWire {
@@ -623,7 +623,7 @@ func TestRulesCrossTaskSharedReportDedupe(t *testing.T) {
 // survivor, the gate still settles the event through the member receipt.
 func TestRulesCollapsedNoticeCarriesAllMemberRunIDs(t *testing.T) {
 	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
-	report := "/Users/bytedance/Documents/Pingu/.pingu-briefs/report-dnswatch-fix-1216.md"
+	report := "/Users/owner/Documents/Pingu/.pingu-briefs/report-dnswatch-fix-1216.md"
 	bFinished := now.Add(-2 * time.Minute)
 	aFinished := bFinished.Add(-5 * time.Second) // A is 5 s earlier
 
