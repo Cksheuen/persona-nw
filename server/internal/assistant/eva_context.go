@@ -15,6 +15,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/evawatch"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -63,7 +64,7 @@ func evaModeOf(v Settings) string {
 
 // evaURLOf is the loopback base URL injection uses ("" when the stored one is not a loopback URL).
 func evaURLOf(v Settings) string {
-	base, err := evaLoopbackURL(cmp.Or(strings.TrimSpace(derefString(v.EvaURL)), evaDefaultURL))
+	base, err := evawatch.LoopbackURL(cmp.Or(strings.TrimSpace(derefString(v.EvaURL)), evaDefaultURL))
 	if err != nil {
 		return ""
 	}

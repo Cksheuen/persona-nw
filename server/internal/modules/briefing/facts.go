@@ -202,6 +202,7 @@ func (r *runner) ModelText(f *modapi.BriefSnapshot) string {
 	b.Briefs, b.BriefsDone, b.Day = f.Briefs, f.BriefsDone, f.Day
 	b.Setup = f.Setup.Lines()
 	b.Captures = f.Captures
+	b.Eva = f.Eva
 	if len(f.DeferredSupervision) > 0 {
 		b.DeferredSupervisionHeading = r.prompts.Translate(f.Lang, "assistant-briefing.supervision_deferred", nil)
 		for _, row := range f.DeferredSupervision {

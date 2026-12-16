@@ -14,6 +14,13 @@ type factSource interface {
 	day(context.Context, time.Time, *time.Location) *modapi.BriefDay
 }
 
+// evaBriefSource is the optional host port for the "eva" section. The
+// assistant root implements it with its loopback eva watch; hosts without
+// it simply omit the section.
+type evaBriefSource interface {
+	EvaBriefLines(ctx context.Context, lang string, now time.Time, loc *time.Location) []string
+}
+
 type factRead struct {
 	snapshot     modapi.BriefSnapshot
 	waiting, due factRows[modapi.BriefFollow]
@@ -82,6 +89,9 @@ func (source hostFacts) read(ctx context.Context, now time.Time, self string) fa
 			facts.TopicProgress = topics.TopicProgress(ctx, self)
 		}
 		facts.Captures = tasks.Captures(ctx, facts.Lang, since)
+		if eva, ok := tasks.(evaBriefSource); ok {
+			facts.Eva = eva.EvaBriefLines(ctx, facts.Lang, now, facts.Loc)
+		}
 	}
 	if source.later != nil {
 		rows, total := source.later.Rows(ctx, facts.Lang, facts.Web, now, RowsMax)

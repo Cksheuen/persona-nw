@@ -1,0 +1,17 @@
+{
+  "heading": "eva",
+  "failed_with_title": "{name} が失敗（{title}）",
+  "failed": "{name} が失敗",
+  "stalled": "{name} は {duration} 実行中で、まだ終わっていません",
+  "no_report": "{name} は終了しましたがレポートがありません",
+  "done_with_report": "{name} が完了、レポート：{path}",
+  "done": "{name} が完了",
+  "still_running": "{name} はまだ実行中（{duration} 経過）",
+  "still_running_no_duration": "{name} はまだ実行中",
+  "group_failed": "{count} 件の run が失敗：",
+  "group_stalled": "{count} 件の run が長時間実行中：",
+  "group_mixed": "{count} 件の run に新しい動き：",
+  "digest_summary": "この間に {learned} 件を覚え、{changed} 件を変更し、{forgotten} 件を忘れました",
+  "digest_learned_example": "記憶：{text}",
+  "digest_changed_example": "変更前の言い方（置き換え済み）：{text}"
+}

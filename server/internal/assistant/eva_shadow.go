@@ -8,11 +8,9 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +18,9 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/nwverse/persona/server/internal/assistant/evawatch"
+	"github.com/nwverse/persona/server/internal/i18n"
 )
 
 // RETIRED as a setting: eva_mode is now the user's visible on/off switch (eva_context.go) and a stored "shadow" reads as
@@ -381,50 +382,36 @@ func (s *Service) evaShadowInit() {
 	}
 }
 
-// evaLoopbackClient reaches Eva on loopback only: the dialer refuses any other address (whatever the name resolved
-// to), no proxy, no redirects. Per-request deadlines come from the task's ctx.
-func evaLoopbackClient() *http.Client {
-	dialer := &net.Dialer{Timeout: evaShadowDialTimeout, Control: evaLoopbackOnly}
-	return &http.Client{
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		Transport: &http.Transport{
-			DialContext:  dialer.DialContext,
-			MaxIdleConns: 1,
-			Proxy:        nil,
-		},
-	}
+// evaLoopbackClient is the strict loopback client owned by evawatch (no non-loopback dial, proxy, redirects).
+func evaLoopbackClient() *http.Client { return evawatch.LoopbackHTTPClient() }
+func evaLoopbackOnly(network, address string, conn syscall.RawConn) error {
+	return evawatch.LoopbackOnly(network, address, conn)
+}
+func evaLoopbackURL(raw string) (string, error) { return evawatch.LoopbackURL(raw) }
+
+// evaWatchNew wires a fresh Watch per call (the loop goroutine and each briefing build one), so no shared instance or Service field.
+func evaWatchNew(s *Service) *evawatch.Watch {
+	return evawatch.New(
+		evawatch.WithPrincipal(evaShadowPrincipal),
+		evawatch.WithBaseURLFunc(func(ctx context.Context) string { return evaURLOf(s.settings(ctx)) }),
+		evawatch.WithStoreFunc(func() evawatch.SettingStore { return s.store() }),
+		evawatch.WithLang(func(ctx context.Context) i18n.Lang { return s.lang(ctx) }),
+		evawatch.WithLogger(s.logf),
+		evawatch.WithSender(func(ctx context.Context, p evawatch.Push) error {
+			_, err := s.pushResult(withCard(ctx, cardEvaWatch), Notification{ID: p.ID(), Title: p.Title(), Body: p.Body(), Level: evawatch.PushLevelP1})
+			return err
+		}),
+	)
 }
 
-// evaLoopbackOnly is the dialer's Control: the resolved address must be a loopback IP.
-func evaLoopbackOnly(_, address string, _ syscall.RawConn) error {
-	host, _, err := net.SplitHostPort(address)
-	if err != nil {
-		return err
+// EvaBriefLines implements modules/briefing.evaBriefSource; nil omits the section.
+func (p briefTaskPort) EvaBriefLines(ctx context.Context, lang string, now time.Time, loc *time.Location) []string {
+	s := p.s
+	if loc == nil {
+		loc = s.location(ctx)
 	}
-	if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
-		return fmt.Errorf("eva shadow: %s is not a loopback address", host)
-	}
-	return nil
-}
-
-// evaLoopbackURL checks an eva_url: http, host 127.0.0.1 / localhost / ::1, an explicit port, nothing else (no
-// userinfo, path, query or fragment). It returns the normalised base URL.
-func evaLoopbackURL(raw string) (string, error) {
-	bad := errors.New("eva_url must be a loopback http URL (http://127.0.0.1:<port>)")
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Scheme != "http" || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
-		return "", bad
-	}
-	switch u.Hostname() {
-	case "127.0.0.1", "localhost", "::1":
-	default:
-		return "", bad
-	}
-	port, err := strconv.Atoi(u.Port())
-	if err != nil || port < 1 || port > 65535 {
-		return "", bad
-	}
-	return "http://" + u.Host, nil
+	// Same brief_digest checkpoint as the task briefing (store, else the in-memory book); BriefWindowStart adds the Monday rule.
+	return evaWatchNew(s).BriefLines(ctx, i18n.Lang(lang), evawatch.BriefWindowStart(s.briefDigestSince(ctx, now), now, loc), now)
 }
 
 func derefString(p *string) string {

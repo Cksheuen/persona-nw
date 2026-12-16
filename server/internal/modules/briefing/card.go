@@ -218,6 +218,16 @@ func (runner *runner) briefCardWithHeader(f *modapi.BriefSnapshot, label, answer
 		room.section(c, &plain, l, i18n.T(l, "assistant-captures.heading"), captures, len(captures))
 	}
 
+	// eva's runs and memory digest (evawatch): ready lines, empty when eva is
+	// unreachable or there is nothing to say, so the whole section is omitted.
+	if len(f.Eva) > 0 {
+		evaRows := make([]briefBlock, 0, len(f.Eva))
+		for _, line := range f.Eva {
+			evaRows = append(evaRows, briefBlock{md: botcard.EscapeMarkdown(line), plain: line})
+		}
+		room.section(c, &plain, l, i18n.T(l, "assistant-eva.heading"), evaRows, len(evaRows))
+	}
+
 	// The recommended setup, on the week's first briefing when the numbers name something (setup_suggest.go): what each
 	// mechanism would have removed, its cost and where it is turned on. Nothing is turned on from here.
 	if f.Setup != nil && len(f.Setup.Suggestions) > 0 {

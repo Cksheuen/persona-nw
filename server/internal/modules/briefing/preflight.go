@@ -10,7 +10,7 @@ func hasReportableFacts(f *modapi.BriefSnapshot) bool {
 		len(f.Failed) != 0 || f.FailedTotal != 0 || len(f.Progress) != 0 || f.ProgressTotal != 0 ||
 		len(f.DeferredSupervision) != 0 || len(f.TopicProgress) != 0 || len(f.SourceSync) != 0 || len(f.Contributions) != 0 ||
 		len(f.InboxWaiting) != 0 || len(f.InboxDue) != 0 || len(f.Briefs) != 0 || len(f.BriefsDone) != 0 ||
-		len(f.Captures) != 0 || f.Day != nil || f.Setup != nil && len(f.Setup.Suggestions) != 0 {
+		len(f.Captures) != 0 || len(f.Eva) != 0 || f.Day != nil || f.Setup != nil && len(f.Setup.Suggestions) != 0 {
 		return true
 	}
 	// North Star always has explanatory lines. Its typed counts, comparisons and alerts tell us whether there is news.

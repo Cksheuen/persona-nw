@@ -216,6 +216,8 @@ type BriefFacts struct {
 	Day                                                              *BriefDay
 	Setup                                                            []string
 	Captures                                                         []string
+	// Eva are the ready-to-read eva run/digest lines for the "eva" section.
+	Eva []string
 }
 
 // BriefDay is today's all-day recording in the evening routine's facts (#4741), the day's parts merged by time.
@@ -584,6 +586,8 @@ type BriefSnapshot struct {
 	Day               *BriefDay
 	Setup             *BriefSetup
 	Captures          []string
+	// Eva is the optional eva run/digest section's ready lines; empty omits it.
+	Eva []string
 	// Overview is the server-owned read-only digest for the card renderer; nil when unavailable.
 	Overview       *assistantwire.OverviewDigest
 	OverviewCharts bool

@@ -67,6 +67,7 @@ const (
 	cardHealthWater        = "health_water"         // health_water.go: the water reminders the owner switched on
 	cardPageAlert          = "page_alert"           // views/pages_alert.go: a watch page's alert rule newly tripped
 	cardExternalWatch      = "external_watch"       // inbox_external_watch.go: a deterministic external watch rule matched
+	cardEvaWatch           = "eva_watch"            // eva_shadow.go: eva core run failures and stalls
 	cardMinutesReady       = "minutes_ready"        // kb_minutes.go: a recording's minutes
 	cardWeeklyReview       = "weekly_review"        // a saved weekly review notification
 	cardDayRecap           = "day_recap"            // kb_day.go: the day's recap
@@ -186,6 +187,7 @@ var cardCategories = map[string]int{
 	cardHealthWater:       cardCatSubscribed, // a reminder the owner switched on
 	cardPageAlert:         cardCatSubscribed, // a watch page alert the owner switched on
 	cardExternalWatch:     cardCatSubscribed, // an external source watch rule the owner created
+	cardEvaWatch:          cardCatSubscribed, // the eva core run watch the owner asked for: failures and stalls
 	cardMinutesReady:      cardCatSubscribed, // the minutes of a recording the owner made
 	cardWeeklyReview:      cardCatSubscribed, // the weekly review the owner scheduled
 	cardDayRecap:          cardCatSubscribed, // the recap the owner subscribed to

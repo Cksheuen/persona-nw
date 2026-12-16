@@ -61,6 +61,7 @@ func TestBriefingPreflightReportableFacts(t *testing.T) {
 		{"recording to recap", modapi.BriefSnapshot{Day: &modapi.BriefDay{Date: "2026-12-02"}}},
 		{"setup recommendation", modapi.BriefSnapshot{Setup: &modapi.BriefSetup{Suggestions: []modapi.BriefSetupSuggestion{{Text: "Try this"}}}}},
 		{"new capture", modapi.BriefSnapshot{Captures: []string{"Follow up after lunch"}}},
+		{"eva only", modapi.BriefSnapshot{Eva: []string{"eva watch run failed（Ship eva watch）"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if !hasReportableFacts(&tc.fact) {

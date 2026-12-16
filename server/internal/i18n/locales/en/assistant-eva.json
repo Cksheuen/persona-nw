@@ -1,0 +1,17 @@
+{
+  "heading": "eva",
+  "failed_with_title": "{name} failed ({title})",
+  "failed": "{name} failed",
+  "stalled": "{name} has been running for {duration} and has not finished",
+  "no_report": "{name} finished but left no report",
+  "done_with_report": "{name} done, report: {path}",
+  "done": "{name} done",
+  "still_running": "{name} is still running ({duration} elapsed)",
+  "still_running_no_duration": "{name} is still running",
+  "group_failed": "{count} runs failed:",
+  "group_stalled": "{count} runs have run too long:",
+  "group_mixed": "{count} runs have updates:",
+  "digest_summary": "This period I learned {learned} items / changed {changed} / forgot {forgotten}",
+  "digest_learned_example": "Learned: {text}",
+  "digest_changed_example": "Old wording (replaced): {text}"
+}

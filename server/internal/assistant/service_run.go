@@ -66,6 +66,8 @@ func (s *Service) Run(ctx context.Context) {
 	go s.admissionQueueLoop(ctx)           // plan tasks the admission gate parked: timed retries until they start or time out (task_queue.go)
 	go s.evaShadowRun(ctx)                 // Eva shadow: settings, Eva's deadlines and the one shadow worker (eva_shadow.go)
 	go s.placementFallbackLoop(ctx)        // plan tasks waiting for automatic machine placement (placement_queue.go)
+	// Eva run failures/stalls push + briefing eva section (eva_shadow.go).
+	go func() { evaWatchNew(s).Run(ctx) }()
 	// The leaders' tasks that got stuck (leader_reports.go).
 	go s.leaderReportsLoop(ctx)
 	go s.models().UpkeepLoop(ctx) // launchers' health, reference prices (models)

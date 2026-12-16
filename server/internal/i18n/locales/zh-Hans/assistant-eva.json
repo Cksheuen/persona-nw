@@ -1,0 +1,17 @@
+{
+  "heading": "eva",
+  "failed_with_title": "{name} 失败（{title}）",
+  "failed": "{name} 失败",
+  "stalled": "{name} 已运行 {duration} 仍未结束",
+  "no_report": "{name} 结束但没有报告",
+  "done_with_report": "{name} 完成，报告：{path}",
+  "done": "{name} 完成",
+  "still_running": "{name} 仍在运行（已运行 {duration}）",
+  "still_running_no_duration": "{name} 仍在运行",
+  "group_failed": "{count} 个 run 失败：",
+  "group_stalled": "{count} 个 run 运行过久：",
+  "group_mixed": "{count} 个 run 有新情况：",
+  "digest_summary": "这段时间我记住了 {learned} 条 / 改掉了 {changed} 条 / 忘掉了 {forgotten} 条",
+  "digest_learned_example": "记住：{text}",
+  "digest_changed_example": "旧说法（已改掉）：{text}"
+}
