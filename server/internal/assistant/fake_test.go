@@ -1510,6 +1510,10 @@ func withSettings(t testing.TB, f *fakeHub, s *Service) *Service {
 	if f.settings != nil {
 		setSettings(t, s, func(v *Settings) { *v = *f.settings })
 	}
+	// Isolate unit tests from any live local Eva core-service when EvaURL is unset.
+	if s.store() != nil && derefString(s.settings(context.Background()).EvaURL) == "" {
+		setSettings(t, s, func(v *Settings) { v.EvaURL = new("http://127.0.0.1:1") })
+	}
 	return s
 }
 

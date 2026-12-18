@@ -41,7 +41,7 @@ const (
 	evaModeOn  = "on"
 	evaModeOff = "off"
 	// evaDefaultURL is the local core-service when the settings name none.
-	evaDefaultURL = "http://127.0.0.1:8788"
+	evaDefaultURL = "http://127.0.0.1:8787"
 	// evaInjectBudgetTokens caps the block (framing included), by evaTokens' estimate.
 	evaInjectBudgetTokens = 1500
 	// evaInjectLineRunes caps one memory line.
@@ -54,9 +54,13 @@ var evaInjectDeadline = 800 * time.Millisecond
 // evaRenderHook runs after the HTTP answer, before decode's result is rendered (tests: a slow render).
 var evaRenderHook func()
 
-// evaModeOf is the mode in effect: "on" only when set so; anything else (nil, "off", the retired "shadow") is off.
+// evaModeOf is the mode in effect: defaults to "on" when unset (nil or "");
+// explicit "off" or the retired "shadow" disables Eva calls.
 func evaModeOf(v Settings) string {
-	if v.EvaMode != nil && *v.EvaMode == evaModeOn {
+	if v.EvaMode == nil || strings.TrimSpace(*v.EvaMode) == "" {
+		return evaModeOn
+	}
+	if *v.EvaMode == evaModeOn {
 		return evaModeOn
 	}
 	return evaModeOff

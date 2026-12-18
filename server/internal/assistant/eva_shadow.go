@@ -411,7 +411,11 @@ func (p briefTaskPort) EvaBriefLines(ctx context.Context, lang string, now time.
 		loc = s.location(ctx)
 	}
 	// Same brief_digest checkpoint as the task briefing (store, else the in-memory book); BriefWindowStart adds the Monday rule.
-	return evaWatchNew(s).BriefLines(ctx, i18n.Lang(lang), evawatch.BriefWindowStart(s.briefDigestSince(ctx, now), now, loc), now)
+	lines := evaWatchNew(s).BriefLines(ctx, i18n.Lang(lang), evawatch.BriefWindowStart(s.briefDigestSince(ctx, now), now, loc), now)
+	if personal := s.evaPersonalBriefingLines(ctx); len(personal) > 0 {
+		lines = append(lines, personal...)
+	}
+	return lines
 }
 
 func derefString(p *string) string {

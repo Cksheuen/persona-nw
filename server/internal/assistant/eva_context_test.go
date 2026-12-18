@@ -59,7 +59,7 @@ func TestEvaModeOf(t *testing.T) {
 	for _, c := range []struct {
 		mode *string
 		want string
-	}{{nil, "off"}, {new(""), "off"}, {new("off"), "off"}, {new("shadow"), "off"}, {new("on"), "on"}, {new("ON"), "off"}} {
+	}{{nil, "on"}, {new(""), "on"}, {new("off"), "off"}, {new("shadow"), "off"}, {new("on"), "on"}, {new("ON"), "off"}} {
 		if got := evaModeOf(Settings{EvaMode: c.mode}); got != c.want {
 			t.Errorf("%v: %s, want %s", c.mode, got, c.want)
 		}
@@ -112,7 +112,7 @@ func TestEvaInjectOffMakesNoCall(t *testing.T) {
 		_, _ = w.Write([]byte(evaHotJSON))
 	}))
 	defer srv.Close()
-	for _, mode := range []string{"", "off", "shadow"} {
+	for _, mode := range []string{"off", "shadow"} {
 		s := evaInjectService(t, mode, srv.URL)
 		if res := s.Context(context.Background(), ContextParams{SessionID: "main", MachineID: "server", Query: "what is 72538703 doing", Source: "user"}); res.Eva != "" {
 			t.Fatalf("mode %q injected", mode)
@@ -238,7 +238,7 @@ func TestEvaModeSettingsAPI(t *testing.T) {
 		_ = json.Unmarshal(rec.Body.Bytes(), &v)
 		return rec.Code, v
 	}
-	if v := view(); v["eva_mode"] != "off" {
+	if v := view(); v["eva_mode"] != "on" {
 		t.Fatalf("default eva_mode %v", v["eva_mode"])
 	}
 	if code, v := put(`{"eva_mode":"on"}`); code != http.StatusOK || v["eva_mode"] != "on" || evaModeOf(s.settings(context.Background())) != "on" {
@@ -338,12 +338,12 @@ func TestEvaModeChangeBroadcastsSettings(t *testing.T) {
 		return n
 	}
 	before := count()
-	put(`{"eva_mode":"on"}`)
-	if count() != before+1 {
-		t.Fatal("turning eva on did not broadcast assistant_settings")
-	}
 	put(`{"eva_mode":"off"}`)
-	if count() != before+2 {
+	if count() != before+1 {
 		t.Fatal("turning eva off did not broadcast assistant_settings")
+	}
+	put(`{"eva_mode":"on"}`)
+	if count() != before+2 {
+		t.Fatal("turning eva on did not broadcast assistant_settings")
 	}
 }
