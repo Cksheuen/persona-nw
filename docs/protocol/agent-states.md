@@ -90,7 +90,22 @@ forgotten. So a stopped session carries `awaits_reply` (`state` is unchanged; ol
   error, no background work or `/loop`, and either triage found an answerable user wait (not put off on its card:
   `work.deferred`), or triage has no word on the turn (off, not yet, unsure) and the turn has `asks`. A model's
   summary alone is not a user wait: it must have a grounded question or an authorization link. A turn the triage
-  found done does not count (a closing "shall I also…" is an offer).
+  found done does not count (a closing "shall I also…" is an offer). A session superseded by a closed or cancelled
+  to-do does not carry `awaits_reply` for the turn that was open when the to-do closed: the old Asks text and the old
+  triage user-Work are settled with the task and neither rank nor remind. The manager proves the settled turn with a
+  close-bound node-turn identity (the session's own `updated_at` at close, stored in the manager's session-work record,
+  not on the wire) and compares it node-clock to node-clock with the same ±2 s same-turn window as turn detection. It
+  suppresses only while the row still sits on that exact turn, so a slow or fast node clock cannot mistake a genuinely
+  new post-close turn for the settled one. A hub-stamped `work.at` at or before the cutoff is a clock-independent
+  supplement. The identity is written only by the close/cancel path; a later User Stopped, `/exit`, or node recovery on
+  a new turn updates the ordinary retirement marker but not the close identity. With neither a matching identity nor a
+  pre-cutoff hub stamp the wait is kept (fail-open toward a reminder); the manager never guesses from a hub-versus-node
+  clock gap. A turn that differs from the close-bound identity — including a new question on the old session after the
+  close, even when the node clock is skewed — still counts, as do open tasks and a released link with no successor.
+  Two limits are deliberate: a new turn whose node `updated_at` lands within the ±2 s window of the close identity is
+  treated as the same turn (a real new question turn cannot finish inside that window), and reassigned/released/
+  dismissed links do not bind a close identity, so their stale cards still leave by the card cutoff while their
+  Asks/Work wait fails open and stays until other evidence settles it.
 - **Lists**: a Seen, not muted agent with `awaits_reply` gets its own rank, Awaiting Reply, after Unread and before Working;
   it and its space stay out of Idle Spaces and the "N more idle" folds, and its row shows what it asks (the triage's line when
   it has one).
@@ -265,6 +280,7 @@ State computation takes it into account: **done**, or **blocked on something the
 for a decision you need to make, the hub opens a question card, so it's `needs_you`. Anything not triaged (just stopped, model failure, can't tell) stays `unread`.
 There is only one set of colors: `apple/Shared/StatusPalette.swift`, shared by the App, the watch and Live Activities (`docs/apple/ios.md` ("Design language")).
 The Agents list also has "Waiting": the state is Seen, but a `/loop` hasn't fired yet (`Session.isWaiting`), so a new message will come. Sessions whose background commands / sub-Agents are still running are counted as Working directly by the hub (#2228, `fleetstate.BackgroundState`) and no longer go into Waiting; the assistant chat's background tasks and Monitor are always running and don't count.
+An Antigravity Swarm's working workers count the same way while their coordinator's own turn is over (#34430, `docs/integrations/runtimes.md`).
 A long-running process started in the background (such as a dev server) keeps the Agent Working until it exits (node stops listing background tasks older than 24 hours). Stop on such a session, once its turn is positively over, presses no Escape into the idle box (#10827) and answers `turn_over_background`, so the app says the turn had ended and the background work still runs instead of "Interrupted" (#10828); ending the background work itself is done in the terminal. Turn-end decisions such as the "done" push and hub self-update look at the host state and aren't affected by this.
 
 ### Background workflows and Monitor (#2935)

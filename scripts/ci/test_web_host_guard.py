@@ -1,6 +1,7 @@
 """Conversation header entry ratchet, including the lazy mount from #31234."""
 import json
 import os
+from collections import Counter
 from pathlib import Path
 import shutil
 import subprocess
@@ -16,6 +17,19 @@ from ui_governance import slots, web_host_guard as guard
 
 ROOT = Path(__file__).resolve().parents[2]
 CHAT = "web/src/views/chat/"
+SHELL_CHAT = "web/src/views/shell/chat/"
+# 6C-2B1 relocated these composer/status hosts under views/shell/chat; the rest of CHAT stays for 6C-2B2.
+SHELL_CHAT_FILES = frozenset({
+    "ForwardHost.tsx", "ReplyBar.tsx", "Composer.tsx", "ComposerPanel.tsx", "ComposerPinnedTool.tsx",
+    "CollapsibleComposer.tsx", "AgentStatusLine.tsx", "RefinedAgentStatusLine.tsx", "RunningStatusBar.tsx",
+    "StoppedAgentLine.tsx", "ReadOnlyAgentLine.tsx", "ContextRestartNotice.tsx", "QueueStrip.tsx", "QueuePanel.tsx",
+})
+
+
+def chat_path(file):
+    return (SHELL_CHAT if file in SHELL_CHAT_FILES else CHAT) + file
+
+
 HOST = CHAT + "ChatView.tsx"
 WEB = slots.local().web
 BINDING = WEB["bindings"]["placements"]
@@ -52,6 +66,117 @@ class CounterTests(unittest.TestCase):
         self.assertEqual(len(guard.violations([shown, gated], [shown, shown])), 1)
 
 
+class PathCanonTests(unittest.TestCase):
+    """Cross-directory moves must compare equal after one unified normalization choke point."""
+
+    SIDEBAR_OLD = "web/src/views/Sidebar.tsx"
+    SIDEBAR_NEW = "web/src/views/shell/navigation/Sidebar.tsx"
+    HOST_OLD = "web/src/views/FooHost.tsx"
+    HOST_NEW = "web/src/views/shell/FooHost.tsx"
+    LAZY = "web/src/LazyOverlay.tsx"
+
+    def canon(self, renames, *known):
+        paths = set(known)
+        for old, new in renames.items():
+            paths.update((old, new))
+        return guard.PathCanon(renames, paths)
+
+    def test_target_specifier_is_resolved_and_mapped_through_the_move_table(self):
+        canon = self.canon({self.SIDEBAR_OLD: self.SIDEBAR_NEW})
+        before = canon.canon_target("web/src/App.tsx", "./views/Sidebar#Sidebar")
+        after = canon.canon_target("web/src/App.tsx", "./views/shell/navigation/Sidebar#Sidebar")
+        self.assertEqual(before, after)
+        self.assertEqual(before, "web/src/views/shell/navigation/Sidebar#Sidebar")
+
+    def test_depth_change_of_a_moved_declarer_resolves_to_the_same_module(self):
+        canon = self.canon({self.HOST_OLD: self.HOST_NEW}, self.LAZY)
+        before = canon.canon_target(self.HOST_OLD, "../LazyOverlay#LazyOverlay")
+        after = canon.canon_target(self.HOST_NEW, "../../LazyOverlay#LazyOverlay")
+        self.assertEqual(before, after)
+        self.assertEqual(before, "web/src/LazyOverlay#LazyOverlay")
+
+    def test_chain_renames_follow_to_the_final_destination(self):
+        canon = self.canon({
+            "web/src/views/A.tsx": "web/src/views/shell/A.tsx",
+            "web/src/views/shell/A.tsx": "web/src/views/shell/navigation/A.tsx",
+        })
+        self.assertEqual(canon.canon_path("web/src/views/A.tsx"),
+                         "web/src/views/shell/navigation/A.tsx")
+        self.assertEqual(canon.canon_path("web/src/views/shell/A.tsx"),
+                         "web/src/views/shell/navigation/A.tsx")
+
+    def test_surface_owner_path_and_identity_are_canonicalized(self):
+        canon = self.canon({self.HOST_OLD: self.HOST_NEW})
+        entry = guard.Entry(
+            surface=f"Core UI in {self.HOST_OLD}", identity="FooToggle", guarded=False,
+            path=self.HOST_OLD, line=12, target="../LazyOverlay#LazyOverlay")
+        canonical = canon.entry(entry)
+        self.assertEqual(canonical.path, self.HOST_NEW)
+        self.assertIn(self.HOST_NEW, canonical.surface)
+        self.assertNotIn(self.HOST_OLD, canonical.surface)
+        self.assertEqual(canonical.target, "web/src/LazyOverlay#LazyOverlay")
+
+    def test_filter_text_rewrites_import_and_typeof_import_specifiers(self):
+        canon = self.canon({self.SIDEBAR_OLD: self.SIDEBAR_NEW})
+        cases = (
+            ('lazy(() => import("./views/Sidebar"))',
+             'lazy(() => import("web/src/views/shell/navigation/Sidebar"))'),
+            ('typeof import("./views/Sidebar")',
+             'typeof import("web/src/views/shell/navigation/Sidebar")'),
+        )
+        for text, expected in cases:
+            with self.subTest(text=text):
+                self.assertEqual(canon.canon_text("web/src/App.tsx", text), expected)
+
+    def test_filter_counter_keys_match_across_a_move(self):
+        canon = self.canon({self.HOST_OLD: self.HOST_NEW}, self.LAZY)
+        before = Counter({(self.HOST_OLD, 'root loader import("../LazyOverlay")'): 1})
+        after = Counter({(self.HOST_NEW, 'root loader import("../../LazyOverlay")'): 1})
+        old_keys, new_keys = canon.filters(before), canon.filters(after)
+        self.assertEqual(old_keys, new_keys)
+        self.assertFalse(old_keys - new_keys)
+
+    def test_pure_move_entries_compare_equal_in_violations(self):
+        canon = self.canon({self.HOST_OLD: self.HOST_NEW}, self.LAZY)
+        before = [guard.Entry(
+            surface=f"Core UI in {self.HOST_OLD}", identity="FooToggle", guarded=False,
+            path=self.HOST_OLD, line=10, target="../LazyOverlay#LazyOverlay")]
+        after = [guard.Entry(
+            surface=f"Core UI in {self.HOST_NEW}", identity="FooToggle", guarded=False,
+            path=self.HOST_NEW, line=10, target="../../LazyOverlay#LazyOverlay")]
+        self.assertEqual(guard.violations(before, after, canon=canon), [])
+
+    def test_new_control_smuggled_into_a_move_is_still_reported(self):
+        canon = self.canon({self.HOST_OLD: self.HOST_NEW}, self.LAZY)
+        before = [guard.Entry(
+            surface=f"Core UI in {self.HOST_OLD}", identity="FooToggle", guarded=False,
+            path=self.HOST_OLD, line=10, target="../LazyOverlay#LazyOverlay")]
+        after = before + [guard.Entry(
+            surface=f"Core UI in {self.HOST_NEW}", identity="SecretButton", guarded=False,
+            path=self.HOST_NEW, line=40)]
+        failures = guard.violations(before, after, canon=canon)
+        self.assertEqual(len(failures), 1)
+        self.assertIn("SecretButton", failures[0])
+        self.assertIn("new permanent", failures[0])
+
+    def test_removed_control_during_a_move_is_reported_as_migration_loss(self):
+        canon = self.canon({self.HOST_OLD: self.HOST_NEW}, self.LAZY)
+        old_control = guard.Entry(
+            surface=f"Core UI in {self.HOST_OLD}", identity="FooToggle", guarded=False,
+            path=self.HOST_OLD, line=10, target="../LazyOverlay#LazyOverlay")
+        before = [old_control, guard.Entry(
+            surface=f"Core UI in {self.HOST_OLD}", identity="BarButton", guarded=False,
+            path=self.HOST_OLD, line=11)]
+        after = [old_control]
+        failures = guard.violations(before, after, canon=canon)
+        self.assertTrue(any("migration loses BarButton" in line for line in failures), failures)
+
+    def test_without_a_canon_the_legacy_behavior_is_unchanged(self):
+        entry = guard.Entry("toolbar", "Foo", False, HOST, 3)
+        self.assertFalse(guard.violations([entry], [entry]))
+        self.assertEqual(len(guard.violations([entry], [entry, entry])), 1)
+
+
 @unittest.skipUnless(TYPESCRIPT.is_file(), "requires npm ci in web (the scripts-only lane has no Web install)")
 class WebHostTests(unittest.TestCase):
     @classmethod
@@ -84,7 +209,7 @@ class WebHostTests(unittest.TestCase):
             self.assertIn(name, "\n".join(failures))
 
     def test_unregistered_core_surfaces_and_action_changes(self):
-        path = CHAT + "Composer.tsx"
+        path = SHELL_CHAT + "Composer.tsx"
         for before, after in [
             ("", (ROOT / (CHAT + "FollowUpModeToggle.tsx")).read_text(encoding="utf-8")),
             ("", "const view = <FeatureToggle />"),
@@ -117,6 +242,31 @@ class WebHostTests(unittest.TestCase):
         old, filters = guard.page_entries(before, self.parse, owners, catalog)
         new, kept = guard.page_entries(after, self.parse, owners, catalog)
         return guard.violations(old, new) or filters - kept
+
+    def test_lazy_loader_filter_survives_a_specifier_move_but_not_deletion(self):
+        catalog = slots.local()
+        owners = guard.discovery.Ownership((ROOT / guard.discovery.CLASSIFICATION).read_text(encoding="utf-8"))
+        app = "web/src/App.tsx"
+        before = (
+            'import React from "react";\n'
+            "const SidebarPeek = React.lazy(() => import(\"./views/SidebarPeek\"));\n"
+            "function Shell() { return <SidebarPeek />; }\n"
+        )
+        after = before.replace("./views/SidebarPeek", "./views/shell/overlays/SidebarPeek")
+        old_entries, old_filters = guard.page_entries({app: before}, self.parse, owners, catalog)
+        new_entries, new_filters = guard.page_entries({app: after}, self.parse, owners, catalog)
+        renames = {"web/src/views/SidebarPeek.tsx":
+                   "web/src/views/shell/overlays/SidebarPeek.tsx"}
+        canon = guard.PathCanon(renames, set(renames) | {
+            "web/src/views/SidebarPeek.tsx",
+            "web/src/views/shell/overlays/SidebarPeek.tsx", app})
+        # A pure specifier rewrite normalizes both the entries and the embedded filter text.
+        self.assertEqual(guard.violations(old_entries, new_entries, canon=canon), [])
+        self.assertEqual(canon.filters(old_filters), canon.filters(new_filters))
+        deleted = before.replace(
+            'const SidebarPeek = React.lazy(() => import("./views/SidebarPeek"));\n', "")
+        _, deleted_filters = guard.page_entries({app: deleted}, self.parse, owners, catalog)
+        self.assertTrue(canon.filters(old_filters) - canon.filters(deleted_filters))
 
     def test_module_descriptors_cannot_grant_themselves_a_shell_slot(self):
         voice = "web/src/modules/voice/module.ts"
@@ -184,7 +334,7 @@ class WebHostTests(unittest.TestCase):
         for path, old, new in (
             ("App.tsx", 'narrow && <ShellLive place="top" />', "false"),
             ("App.tsx", "{ idle: true }", "{ idle: false }"),
-            ("views/side-panel-chunks.ts", 'import("./SidePanel")', 'import("./OtherPanel")'),
+            ("views/shell/overlays/side-panel-chunks.ts", 'import("./SidePanel")', 'import("./OtherPanel")'),
             ("views/UsageBars.tsx", "lazyDialog<", "eagerDialog<"),
             ("views/assistant/Tasks.tsx", "activeTray && (", "true && ("),
         ):
@@ -200,7 +350,7 @@ class WebHostTests(unittest.TestCase):
             'export * from "/src/views/./shell/root-overlays.ts";',
             'const load = () => import("../../views/shell/root-overlays");',
             'import { registerContextCommands as add } from "../../lib/palette"; add(commands);',
-            'import { IncomingCallHost as Call } from "../../views/assistant/IncomingCallHost"; const view = <Call />;',
+            'import { IncomingCallHost as Call } from "../../views/shell/overlays/IncomingCallHost"; const view = <Call />;',
             'const entry = { role: "root-overlay", region: "core/shell.side-panel" };',
             'ReactDOM.createPortal(<Reminder />, document.body)',
             'createRoot(document.body).render(<Reminder />)',
@@ -232,7 +382,7 @@ class WebHostTests(unittest.TestCase):
             ("ContextRestartNotice.tsx", "disabled={starting}", "disabled={hidden || starting}"),
         ):
             with self.subTest(file=file, old=old):
-                path = CHAT + file
+                path = chat_path(file)
                 source = (ROOT / path).read_text(encoding="utf-8")
                 self.assertIn(old, source)
                 self.assertTrue(self.page_diff({path: source}, {path: source.replace(old, new, 1)}))
@@ -244,7 +394,7 @@ class WebHostTests(unittest.TestCase):
             (CHAT + "ChatView.tsx", "main: isMain, leaderTimelineMode,", 'main: isMain, leaderTimelineMode: "full",'),
             (CHAT + "SegmentView.tsx", "useMessageProcessBlocks()", "DEFAULT_MESSAGE_PROCESS_BLOCKS"),
             (CHAT + "MessageActions.tsx", "showsTurnUsage(footerPlacements)", "true"),
-            (CHAT + "ReplyBar.tsx", "showsTurnUsage(placements)", "override || showsTurnUsage(placements)"),
+            (SHELL_CHAT + "ReplyBar.tsx", "showsTurnUsage(placements)", "override || showsTurnUsage(placements)"),
             (CHAT + "LeaderTimelineBar.tsx", "</Button>", "</Button><Button onClick={expand}>Extra</Button>"),
             ("web/src/lib/turns.ts", "mainFullFold || leaderFold", "true"),
         ):
@@ -282,7 +432,7 @@ class WebHostTests(unittest.TestCase):
             ("share-image.ts", "mountShareImage(source);", "mountShareImage(source); mountShareImage(source);"),
         ):
             with self.subTest(file=file):
-                path = CHAT + file
+                path = chat_path(file)
                 source = (ROOT / path).read_text(encoding="utf-8")
                 self.assertIn(old, source)
                 self.assertTrue(self.page_diff({path: source}, {path: source.replace(old, new, 1)}))
@@ -800,7 +950,7 @@ export function TypeSelect({ types, value, onChange }) {
             self.assertFalse(self.page_diff(before, {path: 'const Note = () => <em className="prose">New text</em>'}))
 
     def test_conversation_marks_keep_their_projection_and_multiplicity(self):
-        path = "web/src/views/ConversationRowDecorations.tsx"
+        path = "web/src/views/shell/navigation/ConversationRowDecorations.tsx"
         source = (ROOT / path).read_text(encoding="utf-8")
         icon = '<Icon name="target" size={11} stroke={1.9} />'
         self.assertEqual(source.count(icon), 1)
@@ -815,7 +965,7 @@ export function TypeSelect({ types, value, onChange }) {
         self.assertFalse(self.page_diff({path: source}, {path: restyled}))
 
     def test_conversation_row_callers_still_reject_bare_marks(self):
-        for path in ("web/src/views/SidebarRows.tsx", "web/src/views/assistant/AllChatsPopover.tsx"):
+        for path in ("web/src/views/shell/navigation/SidebarRows.tsx", "web/src/views/shell/navigation/AllChatsPopover.tsx"):
             source = (ROOT / path).read_text(encoding="utf-8")
             anchor = "{renderConversationRowDecorations("
             self.assertEqual(source.count(anchor), 1)
@@ -827,13 +977,13 @@ export function TypeSelect({ types, value, onChange }) {
             self.assertFalse(self.page_diff({path: source}, {path: restyled}))
 
     def test_search_and_button_artwork_are_outside_the_conversation_row(self):
-        path = "web/src/views/assistant/AllChatsPopover.tsx"
+        path = "web/src/views/shell/navigation/AllChatsPopover.tsx"
         source = (ROOT / path).read_text(encoding="utf-8")
         edited = source.replace('<Icon name="search"', '<Icon name="hint" /><Icon name="search"')
         edited = edited.replace('<Icon name="list"', '<Icon name="other" /><Icon name="list"')
         self.assertNotEqual(source, edited)
         self.assertFalse(self.page_diff({path: source}, {path: edited}))
-        path = "web/src/views/SidebarRows.tsx"
+        path = "web/src/views/shell/navigation/SidebarRows.tsx"
         row = '''function SessionRow() { return <a>{title}%s<button onClick={open}>%s</button></a> }
                  function NavRow() { const link = <a>%s{title}</a>; return link }'''
         icon = '<Icon name="sparkle" />'
@@ -841,7 +991,7 @@ export function TypeSelect({ types, value, onChange }) {
                                         {path: row % ("<span aria-hidden>" + icon + "</span>", icon, icon)}))
 
     def test_busy_follow_up_beside_stop_32579(self):
-        path = CHAT + "Composer.tsx"
+        path = SHELL_CHAT + "Composer.tsx"
         source = (ROOT / path).read_text(encoding="utf-8")
         stop = "{showStop && <StopButton stopping={stopping} onStop={onStop!} />}"
         self.assertEqual(source.count(stop), 1)
@@ -860,11 +1010,11 @@ export function TypeSelect({ types, value, onChange }) {
              "id === MESSAGE_ANSWER_BODY || id === MESSAGE_THINKING_BLOCK", "fullOrder.filter"),
             ("web/src/views/inbox/InboxBar.tsx", "onClick={menu.open}", "onClick={exportAll}", "page-toolbar"),
             ("web/src/views/inbox/InboxList.tsx", "markFromRow(it, !done)", "exportItem(it)", "row-actions"),
-            ("web/src/views/ConversationRowDecorations.tsx", "data-direction-indicator",
+            ("web/src/views/shell/navigation/ConversationRowDecorations.tsx", "data-direction-indicator",
              "onClick={openDirection} data-direction-indicator", "conversation-row/react/bindings/renderConversationRowDecorations"),
-            ("web/src/views/SidebarRows.tsx", "{renderConversationRowDecorations(",
+            ("web/src/views/shell/navigation/SidebarRows.tsx", "{renderConversationRowDecorations(",
              "<span onClick={openDirection} />{renderConversationRowDecorations(", "row-actions/react/bindings/link"),
-            ("web/src/views/assistant/AllChatsPopover.tsx", "{renderConversationRowDecorations(",
+            ("web/src/views/shell/navigation/AllChatsPopover.tsx", "{renderConversationRowDecorations(",
              "<span onClick={openDirection} />{renderConversationRowDecorations(", "row-actions/react/bindings/AllChatsPopover"),
             ("web/src/views/AgentRowMenu.tsx", "onSelect: () => onRename(s)", "onSelect: null", "context-menu"),
             ("web/src/views/extensions/ExtensionPlaces.tsx", "onLinkClick(e, to)", "exportCard(e, to)", "bindings/head"),
@@ -973,7 +1123,7 @@ export function TypeSelect({ types, value, onChange }) {
             ("web/src/views/agent-menu-layout.ts", "const top = ["),
             (CHAT + "SessionReviewMenuItem.tsx", "const items: ReviewItem[] = ["),
             (CHAT + "TimelineHighlightsMenuItem.tsx", "const items: HighlightsItem[] = ["),
-            (CHAT + "ComposerPanel.tsx", 'const actions: Extract<Entry, { kind: "action" }>[] = ['),
+            (SHELL_CHAT + "ComposerPanel.tsx", 'const actions: Extract<Entry, { kind: "action" }>[] = ['),
         ]:
             with self.subTest(path=path, marker=marker):
                 source = (ROOT / path).read_text(encoding="utf-8")
@@ -983,7 +1133,7 @@ export function TypeSelect({ types, value, onChange }) {
                 self.check({HOST: header(), path: added}, {path: added.replace('label: "Old"', 'label: "New"')})
 
     def test_real_composer_toolbar_rejects_an_extra_control(self):
-        path = CHAT + "Composer.tsx"
+        path = SHELL_CHAT + "Composer.tsx"
         source = (ROOT / path).read_text(encoding="utf-8")
         marker = "{composerPlacements.leadingPermission && leading}"
         self.assertEqual(source.count(marker), 1)
@@ -1126,7 +1276,7 @@ export function TypeSelect({ types, value, onChange }) {
             self.assertFalse((root / "web/src").exists())
             process = subprocess.Popen(
                 ["node", str(package_dir / "web_ast.mjs"), str(TYPESCRIPT), ""],
-                cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8")
             try:
                 process.stdin.write(json.dumps(request) + "\n")
                 process.stdin.flush()
@@ -1282,7 +1432,7 @@ export function TypeSelect({ types, value, onChange }) {
             self.assertFalse((root / "web/src").exists())
             process = subprocess.Popen(
                 ["node", str(package_dir / "web_ast.mjs"), str(TYPESCRIPT), ""],
-                cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8")
             try:
                 aliases = {}
                 for target in ("SeamBaseHost", "SeamMergedHost"):
@@ -1327,7 +1477,7 @@ export function TypeSelect({ types, value, onChange }) {
         self.assertEqual(merged["hookAliases"]["ChatView"], "web/src/views/chat/SeamMergedHost.tsx")
 
     def test_real_callers_remain_roots_when_only_the_supplied_child_changes(self):
-        caller = 'web/src/views/PersonaAssistant.tsx'
+        caller = 'web/src/views/shell/overlays/PersonaAssistant.tsx'
         child = 'web/src/views/StartSessionButton.tsx'
         before = {HOST: header(), caller: (ROOT / caller).read_text(encoding='utf-8'),
                   child: (ROOT / child).read_text(encoding='utf-8')}

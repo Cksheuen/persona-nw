@@ -18,7 +18,7 @@ import { setToken } from "../../lib/api";
 import { resetHighlightsCacheForTest, type AgentsHighlights, type HighlightsItem } from "../../lib/agent-highlights";
 import { setAgentGrouping } from "../../lib/sidebar-api";
 import { patchAssistant, refresh, reset } from "../../lib/store";
-import { resetHighlightsUnsupportedForTest, setHighlightsLoaderForTest, Sidebar } from "../Sidebar";
+import { resetHighlightsUnsupportedForTest, setHighlightsLoaderForTest, Sidebar } from "../shell/navigation/Sidebar";
 import { offeredGroupings } from "../sidebar-grouping.testkit";
 
 let host: HTMLDivElement;

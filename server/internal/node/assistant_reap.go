@@ -106,15 +106,14 @@ func (c *codexConn) finishInterrupt(err error) {
 		p.forgetTaskInventoryLocked()
 		if err != nil {
 			if kept {
-				keepLaunch(&n.keeper.launches, p) // for its replacement
-				delete(n.keeper.procs, p.id)
-				delete(n.keeper.recoveryOwners, p.id)
+				keepLaunch(&n.keeper().launches, p) // for its replacement
+				delete(n.keeper().procs, p.id)
 			} else if current {
 				n.takeAssistantLocked(p.id)
 			}
 		}
-		if _, known := n.state.get(p.id); n.keeper != nil && (kept || !known) {
-			n.keeper.rememberTaskStopLocked(p)
+		if _, known := n.state.get(p.id); n.keeper() != nil && (kept || !known) {
+			n.keeper().rememberTaskStopLocked(p)
 		}
 		return !kept || err != nil
 	})
@@ -370,7 +369,7 @@ func (n *Node) compactIdle(p *assistantProc) {
 	defer unlock()
 	subagentActive := p.agent == "claude" && n.hasRunningSubagent(p.id)
 	n.mu.Lock()
-	same := n.processes.Session(p.id) == p && n.recoveries[p.id] == nil && !n.hookFlights.active(p.id)
+	same := n.processes.Session(p.id) == p && n.recoveryReg().Lookup(p.id) == nil && !n.hookFlights.active(p.id)
 	n.mu.Unlock()
 	p.mu.Lock()
 	idle := !p.workingLocked() && !subagentActive && len(p.controls) == 0
@@ -405,7 +404,7 @@ func (n *Node) compactIdle(p *assistantProc) {
 		return
 	}
 	n.mu.Lock()
-	if n.processes.Session(p.id) != p || n.recoveries[p.id] != nil || n.hookFlights.active(p.id) {
+	if n.processes.Session(p.id) != p || n.recoveryReg().Lookup(p.id) != nil || n.hookFlights.active(p.id) {
 		n.mu.Unlock()
 		return
 	}
@@ -466,7 +465,7 @@ func (n *Node) reapAssistants(ctx context.Context) {
 			spare := n.spare
 			n.spare = nil
 			n.mu.Unlock()
-			if n.keeper != nil { // a resident node: the next connection takes them over (assistant_keep.go)
+			if n.keeper() != nil { // a resident node: the next connection takes them over (assistant_keep.go)
 				if spare != nil {
 					spare.stop()
 				}
@@ -514,7 +513,7 @@ func (n *Node) sweepAssistants() {
 	var timedOut []string
 	for id, p := range n.processes.Active() {
 		hookActive := n.hookFlights.active(id)
-		recovering := n.recoveries[id] != nil
+		recovering := n.recoveryReg().Lookup(id) != nil
 		p.mu.Lock()
 		p.release = release[id]
 		if p.manual && now.Sub(p.lastActive) > assistantCompactTimeout {
@@ -572,7 +571,7 @@ func (n *Node) reapIdleHeld(id string, p *assistantProc, skipped bool) {
 		return
 	}
 	hookActive := n.hookFlights.active(id)
-	recovering := n.recoveries[id] != nil
+	recovering := n.recoveryReg().Lookup(id) != nil
 	p.mu.Lock()
 	attributable := p.attributable()
 	reap := p.reapableWith(now, subActive) && (!attributable || (!recovering && !hookActive))

@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
+	"github.com/nwverse/persona/server/internal/assistant/inboxrun"
 	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -52,6 +53,7 @@ func (s *Service) inboxRoutes() {
 	s.inboxtranslate().Routes()
 	s.inboxScopeRoutes()
 	s.inboxSourceRoutes()
+	inboxrun.NewHTTP(s.Store(), inboxrun.NewCardStore(s.CreateAutomationCard, s.AutomationCardOutcome)).Register(s)
 	// Items of connectors (GitHub…) only go to apps that draw them (?sources=all): an older app would show a PR as
 	// a mail and send a reply as one. triage says how many new items wait for the model, and why (inbox_admit.go).
 	s.handle("GET /api/v1/inbox", func(w http.ResponseWriter, r *http.Request) {
@@ -92,19 +94,10 @@ func (s *Service) inboxRoutes() {
 		}
 		b := &s.inbox
 		b.mu.Lock()
-		it, ok := b.items[r.PathValue("id")]
-		if ok && it.MergedInto != "" { // a link or push naming a row merged into another opens that one
-			if sv := b.items[it.MergedInto]; sv != nil {
-				it = sv
-			}
-		}
-		var c InboxItem
-		if ok {
-			c = it.shown()
-			if it.Source == "larkx" {
-				cutoff := time.Now().Add(-inboxKeepDone)
-				b.larkDuplicates(cutoff, b.listedDoneCut(cutoff, true), true).link(&c)
-			}
+		c, ok := b.snapshotShownLocked(r.PathValue("id"))
+		if ok && c.Source == "larkx" {
+			cutoff := time.Now().Add(-inboxKeepDone)
+			b.larkDuplicates(cutoff, b.listedDoneCut(cutoff, true), true).link(&c)
 		}
 		b.mu.Unlock()
 		if !ok { // a done item of the history memory no longer holds (inbox_history.go)

@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 vi.hoisted(() => {
   window.matchMedia = (() => ({ matches: false, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
 });
-import { SessionRow } from "./SidebarRows";
+import { SessionRow } from "./shell/navigation/SidebarRows";
 import { putTodo, reset, upsertSession } from "../lib/store";
 import { t } from "../i18n";
 import type { Session } from "../lib/types";

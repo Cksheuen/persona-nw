@@ -1051,7 +1051,7 @@ func (s *Service) linkTaskFor(ctx context.Context, it *InboxItem, tasks []prompt
 	if linkStale() {
 		return false
 	}
-	delete(b.listMemo.kept, it.ID)
+	b.listMemo.forget(it.ID)
 	if preserved {
 		held := w != nil && b.holds(w)
 		it.Agent.TodoID, it.Agent.TaskMatchOf, it.Agent.TaskMatchHigh = id, "", false
@@ -1077,7 +1077,7 @@ func (s *Service) judgeInboxAssociation(ctx context.Context, it *InboxItem, task
 		return "", "", false, nil
 	}
 	sc := inboxScopeOf(it)
-	pr := inboxItemPR(it)
+	prs, _ := inboxItemPRs(it)
 	b.mu.Unlock()
 	if tasks = s.scopeInboxTasks(sc, tasks); len(tasks) == 0 {
 		return "", "", false, nil
@@ -1110,7 +1110,7 @@ func (s *Service) judgeInboxAssociation(ctx context.Context, it *InboxItem, task
 		return "", "", false, err
 	}
 	return inboxreconcile.MatchJudgedTask(tasks, func(t prompts.InboxTask) string { return t.ID },
-		out.TaskID, out.Evidence, out.Confidence, foldSpace(out.EventEvidence), eventText, pr, routing, judgeEvidenceMin,
+		out.TaskID, out.Evidence, out.Confidence, foldSpace(out.EventEvidence), eventText, prs, routing, judgeEvidenceMin,
 		judgeEvidence,
 		func(taskID, prKey string) bool { return s.inboxTaskDeliversPR(ctx, taskID, prKey) },
 		func(taskID string) {

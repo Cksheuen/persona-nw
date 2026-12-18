@@ -837,6 +837,12 @@ type RelayLaterItem struct {
 
 func RenderRelayLater(d RelayLater) string { return render("assistant/relay_later", d) }
 
+// RenderRelayLaterMore closes the index of quiet relays folded into one expandable event (#34743): how many more relays
+// the event holds than the index could list.
+func RenderRelayLaterMore(more int) string {
+	return render("assistant/relay_later_more", more)
+}
+
 // ChatReply tells a conversation that wrote into a Lark chat as the user that others wrote there since (#10777): the
 // chat's name (Group: a group, else a direct chat with that person), when the conversation last wrote there (local
 // "01-02 15:04"), how many new messages and who wrote the newest, whether Context also repeats messages it was told
@@ -952,6 +958,8 @@ type SuperviseEntry struct {
 	LeaderGone      bool                // decide: its task leader agent cannot be reached, so the supervisor takes the task over
 	SupervisorGone  bool                // decide: its assigned Assistant supervisor cannot receive the relay, so main takes over
 	Background      bool                // escalated: by the background supervisor, not a leader conversation (#4927)
+	Held            bool                // escalated: the decision is still held for the briefing (can_wait, no push or card yet) (#33596)
+	HeldTimeout     bool                // escalated with Held: told by the 2h no-briefing fallback, not because it blocked the only work
 	DoneWhen        []string            // what done means
 	Round           int                 // reworks so far
 	Machine         string              // where its agent runs (a name)
@@ -1072,6 +1080,9 @@ type SuperviseInbox struct {
 	// #7346), "unhandled" when its bounded retry failed, "" when only the supervisor is told.
 	URL, ToAgent    string
 	AfterAcceptance bool // new feedback on a still-open PR of an accepted task
+	// PRs is the pull or merge requests the item is about, as comparison keys, kept with the signal so a restart or the
+	// item leaving memory cannot lose whose they are; absent before they were kept.
+	PRs []string `json:",omitempty"`
 }
 
 // InboxToAgent is the note a task's agent gets when someone else writes on the task's GitHub thread (#7346): who,

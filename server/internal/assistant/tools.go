@@ -36,7 +36,9 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/northstar"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistant/ownerwords/source"
+	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/pushgrade"
+	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistant/rolepipeline"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/spacereview"
@@ -51,6 +53,7 @@ import (
 	"github.com/nwverse/persona/server/internal/healthhost"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/kb/kbrel"
 	"github.com/nwverse/persona/server/internal/knowledgeuihost"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -110,7 +113,7 @@ func (s *Service) Tools(ctx context.Context) []proto.Tool {
 	if ownerReplyApprovalOn(cfg) {
 		tools = append(tools, toolsNamed([]string{ownerActionPrepareTool})...)
 	}
-	tools = append(tools, toolsNamed([]string{"todo_split", "todo_merge", "todo_external_run", "todo_evidence_add", "bgjob_register", "bgjob_update", "bgjob_status", "bgjob_ack"})...)
+	tools = append(tools, toolsNamed([]string{"todo_split", "todo_merge", "todo_external_run", "todo_evidence_add", "bgjob_register", "bgjob_update", "bgjob_status", "bgjob_ack", "kb_graph", "kb_relations"})...)
 	tools = append(tools, toolsNamed(toolfold.TaskKernelToolNames)...)
 	if s.urgentcall().On(ctx) {
 		tools = append(tools, toolsNamed([]string{"urgent_call"})...)
@@ -170,7 +173,7 @@ func (s *Service) tool(ctx context.Context, call ToolCall) (ret proto.ToolResult
 	case "persona_settings":
 		return s.toolPersonaSettings(ctx, call, args) // settings_tool.go
 	case exttools.DiscoverTool:
-		if !s.extensionDiscoveryCaller(ctx, call.MachineID, call.SessionID) || s.callerRestrictions(ctx, s.canonical(call.MachineID), call.SessionID) != (callerRestrictions{}) {
+		if !s.ownerTurnCaller(ctx, call.MachineID, call.SessionID) {
 			return exttools.NotOfferedResult(call.Name)
 		}
 		reader, _ := s.ext.(exttools.TaskOfferReader)
@@ -235,7 +238,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 	// What is said in a space stays there (docs/assistant/health.md "How directories and memory are isolated"): a space
 	// whose policy says so writes nothing to the knowledge base, nor changes or starts what is imported into it
 	// (kb_history_status only reads).
-	if name == "kb_update" || strings.HasPrefix(name, "kb_history_") && name != "kb_history_status" {
+	if name == "kb_update" || name == "kb_relations" || strings.HasPrefix(name, "kb_history_") && name != "kb_history_status" {
 		if err := s.borrow().KBWrite(ctx, self); err != nil { // a turn that holds a private space's borrow (#29609)
 			return "", err
 		}
@@ -250,13 +253,18 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 	if slices.Contains(knowledgeuihost.Tools(s.moduleSwitch), name) {
 		return s.knowledge.HistoryTool(ctx, name, args)
 	}
+	if requestrole.MarksNotOwner(name) { // what a conversation not the owner's asks of these is not the owner's either
+		notOwner, known := s.notOwnerSession(ctx, machine, self)
+		if !known && name != "kb_update" { // unknown: what it opens or schedules could not be noted; kb_update is not the owner's
+			return "", i18n.Err("assistant-aside.source_unverified")
+		}
+		ctx = requestrole.WithNotOwner(ctx, notOwner || !known)
+	}
 	switch name {
 	case checkpointfork.ToolName:
 		return s.checkpointFork().Tool(ctx, machine, self, args)
 	case "decision_record", "decisions_query":
 		return s.toolEntries(ctx, machine, self, name, args)
-	case "rulebook_read":
-		return s.rulebooks().ToolRead(ctx, machine, self, args, time.Now()) // rulebooks/rulebook_tool.go
 	case spacereview.ToolName: // an isolated space's conversations only, opt-in (spacereview)
 		return spacereview.New(secondOpinionHost{s: s}).Call(ctx, machine, self, args)
 	case spaceStateTool: // a space track's conversations only (track_space_md.go)
@@ -347,10 +355,15 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			return "", errors.New("remote knowledge folders are only available in private sessions")
 		}
 		return s.knowledge.FolderTool(ctx, name, args)
-	case "kb_search", "kb_list", "kb_get", "kb_update":
+	case "kb_search", "kb_list", "kb_get", "kb_update", "kb_graph", "kb_relations":
+		space, spaceKnown := s.selfSpace(ctx, self)
+		_, guest, guestErr := s.guestOf(ctx, machine, self)
+		policy := s.trackPolicy(ctx, space)
+		ctx = kbrel.WithCaller(ctx, kbrel.Caller{Space: space, Known: spaceKnown && guestErr == nil, Guest: guest || guestErr != nil, NoKBWrite: policy.NoKBWrite,
+			SpaceDenyMainRead: func(target string) bool { return s.trackPolicy(ctx, target).DenyMainRead }})
 		// What kb_update writes carries its own categories (info_use.go exitPolicy): a sensitive text is not written
 		// either, judged once the update is valid and about to be written.
-		ctx = withKBWriteCheck(ctx, func(text string) error {
+		ctx = knowledge.WithKBWriteCheck(ctx, func(text string) error {
 			if space, _ := s.selfSpace(ctx, self); s.exitPolicy(ctx, text, self, space).NoKBWrite {
 				return errors.New("this isn't written to the knowledge base: it carries sensitive information, which stays in " +
 					"its conversation and memory. Nothing was saved")
@@ -700,9 +713,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		}
 		resume := ""
 		// A same-session resume onto the agent's own still-open to-do (#13192): non-empty only while the link is
-		var resumeUndo resumeTodoUndo
-		var pendingReopenTodo Todo
-		needsReopen := false
+		var resumeUndo, pendingReopenTodo, needsReopen = resumeTodoUndo{}, Todo{}, false
 		rollbackResume := func() {
 			if resumeUndo.todoID != "" {
 				s.rollbackResumeState(context.WithoutCancel(ctx), resumeUndo)
@@ -728,6 +739,9 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			}
 			if a.Task != nil && strings.TrimSpace(a.ResumeTodoID) != "" {
 				return "", errors.New("task and todo_id are alternatives: task adopts the agent as a new task, todo_id resumes it onto its existing to-do")
+			}
+			if _, err := s.placeStart(ctx, &PlanTask{Machine: am.ID, Cwd: c.Cwd, Launcher: c.Launcher, noRecommendation: true}, placementPreflight); err != nil {
+				return "", err
 			}
 			if strings.TrimSpace(a.ResumeTodoID) != "" {
 				todo, _, reopen, err := s.checkResumeTodo(ctx, self, am, c, a.ResumeTodoID)
@@ -877,6 +891,16 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 				rollbackResume()
 				return "", fmt.Errorf("%w; nothing was sent", err)
 			}
+		}
+		// Every check and the final address lookup passed; hold the fixed machine's memory only from here, so a
+		// rejected resume and its approval wait leave no startup reservation.
+		if resume != "" {
+			release, err := s.placeStart(ctx, &PlanTask{Machine: am.ID, Cwd: c.Cwd, Launcher: c.Launcher, noRecommendation: true}, placementReserve)
+			if err != nil {
+				rollbackResume()
+				return "", err
+			}
+			defer release()
 		}
 		var task *handedTask
 		if a.Task != nil {
@@ -1632,8 +1656,8 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 	if slices.Contains(toolfold.TaskKernelToolNames, name) {
 		return s.toolKernelTask(ctx, machine, self, name, args)
 	}
-	if s.kernel != nil { // the components' tools (kernel/seam): owner_messages, home_terminal_read (owner_agent_words.go)
-		if out, ok, err := s.kernel.RunTool(ctx, name, args); ok {
+	if s.kernel != nil { // the components' tools (kernel/seam): owner_messages, home_terminal_read, rulebook_read; tag the runTool caller tuple
+		if out, ok, err := s.kernel.RunTool(platform.WithToolCaller(ctx, machine, self), name, args); ok {
 			return out, err
 		}
 	}
@@ -2271,28 +2295,13 @@ func (s *Service) machineByName(ctx context.Context, id string) (Device, bool) {
 	return machineNamed(s.devices(ctx), id)
 }
 
-// machineNamed is machineByName in a machine list already read.
+// machineNamed is machineByName in a machine list already read. Empty and ambiguous queries match nothing.
 func machineNamed(devices []Device, id string) (Device, bool) {
-	for _, m := range devices {
-		if m.ID == id {
-			return m, true
-		}
-	}
-	for _, m := range devices {
-		if strings.EqualFold(m.Name, id) || strings.EqualFold(m.SSHHost, id) {
-			return m, true
-		}
-	}
-	return Device{}, false
+	return assistantwire.FindMachine(devices, id)
 }
 
 func (s *Service) machineIDs(ctx context.Context) string {
-	devices := s.devices(ctx)
-	ids := make([]string, 0, len(devices))
-	for _, m := range devices {
-		ids = append(ids, m.ID)
-	}
-	return strings.Join(ids, ", ")
+	return assistantwire.MachineIDs(s.devices(ctx))
 }
 
 // agentCallerSpace uses the calling conversation on its own machine. Calls without
@@ -2941,20 +2950,6 @@ func agentsListLabel(c proto.Session) string {
 		return "被停下了，没做完" // i18n-ignore: agents_list output for the model, as the lines around it
 	}
 	return "中断了，没做完" // i18n-ignore: agents_list output for the model, as the lines around it
-}
-
-// kbWriteCheckKey carries what a knowledge-base write from a conversation is checked against (withKBWriteCheck).
-type kbWriteCheckKey struct{}
-
-// withKBWriteCheck gives toolKB the check of the words a kb_update writes, for the conversation that calls it.
-func withKBWriteCheck(ctx context.Context, check func(text string) error) context.Context {
-	return context.WithValue(ctx, kbWriteCheckKey{}, check)
-}
-
-// kbWriteCheckOf is the check withKBWriteCheck gave ctx, nil for none.
-func kbWriteCheckOf(ctx context.Context) func(text string) error {
-	check, _ := ctx.Value(kbWriteCheckKey{}).(func(text string) error)
-	return check
 }
 
 var healthToolNames = []string{healthhost.Tool, healthhost.StrengthTool}

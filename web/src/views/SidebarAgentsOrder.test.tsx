@@ -16,7 +16,7 @@ import { seedAgentsDisplay } from "../lib/agents-display";
 import { DEFAULT_DIMENSION_FILTERS, filterAgentList, getAgentListFilters, resetAgentListFilters, setAgentListFilters } from "../lib/agent-list-filters";
 import { connect, refresh, reset, upsertSession } from "../lib/store";
 import type { Session } from "../lib/types";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
 import { chatListParts } from "./agents/AgentFilterEntry";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

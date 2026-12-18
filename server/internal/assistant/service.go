@@ -67,6 +67,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistant/reviews"
 	"github.com/nwverse/persona/server/internal/assistant/reworkescalation"
+	"github.com/nwverse/persona/server/internal/assistant/rulebooks"
 	"github.com/nwverse/persona/server/internal/assistant/saved"
 	"github.com/nwverse/persona/server/internal/assistant/savedplaces"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
@@ -99,6 +100,7 @@ import (
 	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/recordingwire"
 	"github.com/nwverse/persona/server/internal/remoteimage"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/secretkey"
@@ -609,9 +611,9 @@ type Service struct {
 	// rec is the recording module (recording.go, internal/recordinghost); nil without it. meetingModel stands in for
 	// the meeting.answer model in tests (nil: the configured one).
 	rec          recordingLayer
-	healthMod    healthhost.Layer   // the Health module, nil without it (health_layer.go)
-	execPools    execpoolhost.Layer // the execution pools module, nil without it (execpool_layer.go)
-	recOpts      recordingOptions   // Options' recording knobs, for the module's Host
+	healthMod    healthhost.Layer     // the Health module, nil without it (health_layer.go)
+	execPools    execpoolhost.Layer   // the execution pools module, nil without it (execpool_layer.go)
+	recOpts      *recordingwire.Knobs // Options' recording knobs, injected into the module
 	meetingModel kb.Model
 	// speakerTurnsImport is kb.speaker_turns_import read once at start (off by default); no app or PUT /api/v1/assistant
 	// can change it.
@@ -769,6 +771,7 @@ func New(o Options) *Service {
 	reg.Register(hometerm.NewModule(ownerWordsHost{s, s}))                                 // home_terminal_read (#24424; listed: homeTerminalTools)
 	reg.Register(savedplaces.NewModule(s.savedPlaces()))                                   // list_places (savedplaces/module.go)
 	reg.Register(captures.NewModule(s.quickCaptures()))                                    // capture-sort loop (captures/module.go)
+	reg.Register(rulebooks.NewModule(s.rulebooks()))                                       // rulebook_read tool and rulebook-views loop (rulebooks/module.go)
 	reg.Register(turnchanges.NewModule(s))                                                 // the Changed files card's switch (#23287)
 	reg.Register(promisecheck.NewModule(s, promiseCheckHost{s, s}, promisecheckadapt.IDs)) // untracked follow-up promises
 	registerAiSearch(reg, s)
@@ -796,8 +799,7 @@ func New(o Options) *Service {
 	webfonts.Routes(s.handle, func() webfonts.Store { return s.store() })
 	s.channelRoutes()
 	// The recording module's layer, before its routes (kbRoutes) and its hello capabilities (recording.go).
-	s.recOpts.timings, s.recOpts.lists = maps.Clone(o.RecordingTimings), maps.Clone(o.RecordingTimingLists)
-	s.recOpts.now, s.recOpts.after = o.RecordingFeedNow, o.RecordingFeedAfter
+	s.recOpts = recordingwire.NewKnobs(o.RecordingTimings, o.RecordingTimingLists, o.RecordingFeedNow, o.RecordingFeedAfter)
 	s.lark.timings, s.lark.lists = maps.Clone(o.LarkTimings), maps.Clone(o.LarkTimingLists)
 	s.loadRecording()
 	s.knowledge.LoadUI() // the knowledge history import's module (knowledge/knowledge_ui.go)
@@ -1129,7 +1131,7 @@ func (s *Service) call(ctx context.Context, device, method string, params, out a
 			s.putCacheKeepalive(ctx, device, id, cfg.Main == id && cfg.mainRouteMachine() == device, p)
 		}
 	}
-	if p, ok := params.(map[string]any); ok && (method == DeviceAssistantSend || method == DeviceAssistantWarm || sessionSend) {
+	if p, ok := params.(map[string]any); ok && (method == DeviceAssistantSend || method == DeviceAssistantWarm || sessionSend || method == assistantwire.DeviceAssistantResumeTurn) {
 		// The window the main conversation and each direction's lead are held to (main_compact_window.go), as sendModel
 		// puts it: a start, a relay, an internal message (a lead's supervision digest, #15318) and the spare warmed for
 		// the main conversation's next start carry it, or the node starts the conversation again on its launcher's
@@ -1146,9 +1148,8 @@ func (s *Service) call(ctx context.Context, device, method string, params, out a
 		} else {
 			delete(p, "is_leader")
 		}
-		// Interactive Claude Code (#10058) is part of what a process runs: every send and warm carries it, or the node
-		// restarts a conversation between the two kinds as messages without it come.
-		settings.PutInteractivePolicies(s.claudeInteractive(ctx), settings.SubmitConfirmOn(s.settings(ctx).TUISubmitConfirm), p)
+		// Interactive Claude Code (#10058) and follows_setting key the node's process (settings.PutSendProcessPolicies).
+		settings.PutSendProcessPolicies(id, s.claudeInteractive(ctx), settings.SubmitConfirmOn(s.settings(ctx).TUISubmitConfirm), s.supervisionPolicyOf().FollowsSetting(ctx, id), p)
 	}
 	if p, ok := params.(map[string]any); ok && models.StartScopeMethods[method] {
 		// A Persona-managed provider out of this computer's scope does not run there (models_launchers_scope.go).
@@ -1321,36 +1322,41 @@ func (s *Service) sessionsMuted(ctx context.Context, machine string) ([]proto.Se
 	return res.Sessions, muted, err
 }
 
-// session is one session as the hub currently caches it. Callers that act on absence
-// (returning "no agent", stopping/restarting, or declaring a session gone) must use
-// sessionState or findAgent* so a lagging cache is distinguished from confirmed absence.
-func (s *Service) session(ctx context.Context, machine, id string) (proto.Session, bool) {
+func fetchSession(ctx context.Context, s *Service, machine, id string) (proto.Session, bool, error) {
 	var res struct {
 		Session proto.Session `json:"session"`
 		OK      bool          `json:"ok"`
 	}
 	if err := s.call(ctx, machine, DeviceSessionGet, map[string]any{"session_id": id}, &res); err != nil {
-		return proto.Session{}, false
+		return proto.Session{}, false, err
 	}
-	return res.Session, res.OK
+	if res.OK {
+		decorateLimit(&res.Session)
+	}
+	return res.Session, res.OK, nil
+}
+
+// session is one session as the hub currently caches it. Callers that act on absence
+// (returning "no agent", stopping/restarting, or declaring a session gone) must use
+// sessionState or findAgent* so a lagging cache is distinguished from confirmed absence.
+func (s *Service) session(ctx context.Context, machine, id string) (proto.Session, bool) {
+	sess, ok, _ := fetchSession(ctx, s, machine, id)
+	return sess, ok
 }
 
 // sessionState resolves machine/id into a three-state presence result: present in the
 // hub cache, confirmed missing on a listed live node connection, or unknown (RPC error,
 // unlisted/offline connection, or live node contradicting the cache).
 func (s *Service) sessionState(ctx context.Context, machine, id string) (proto.Session, sessionPresence, error) {
-	var res struct {
-		Session proto.Session `json:"session"`
-		OK      bool          `json:"ok"`
-	}
-	if err := s.call(ctx, machine, DeviceSessionGet, map[string]any{"session_id": id}, &res); err != nil {
+	sess, ok, err := fetchSession(ctx, s, machine, id)
+	if err != nil {
 		if errors.Is(err, ErrNoDevice) {
 			return proto.Session{}, sessionPresenceMissing, err
 		}
 		return proto.Session{}, sessionPresenceUnknown, err
 	}
-	if res.OK {
-		return res.Session, sessionPresencePresent, nil
+	if ok {
+		return sess, sessionPresencePresent, nil
 	}
 	return proto.Session{}, s.probeUnlistedSession(ctx, machine, id, false), nil
 }
@@ -1383,6 +1389,7 @@ type startParams struct {
 	TaskExecution       bool
 	LegacyTaskExecution bool
 	PromptSelections    bool
+	Visitor             bool                 // not the owner's (StartParams.Visitor): a task a conversation not the owner's scheduled
 	Text                string               `json:"text"`
 	PermissionMode      string               `json:"permission_mode,omitempty"`
 	Purpose             string               `json:"purpose,omitempty"` // the model configuration's purpose; "" is the assistant's
@@ -1444,12 +1451,7 @@ func (s *Service) pushResult(ctx context.Context, n Notification) (NotifyResult,
 
 // callerRecordsNotification reports card sources whose pushResult caller writes its own richer notification record.
 func callerRecordsNotification(src string) bool {
-	switch src {
-	case cardKBHistory, cardScheduleFailed, cardScheduleRecovered, cardScheduleSkipped, cardScheduleStreak, cardScheduleLimitRetry:
-		return true
-	default:
-		return false
-	}
+	return slices.Contains([]string{cardKBHistory, cardScheduleFailed, cardScheduleRecovered, cardScheduleSkipped, cardScheduleStreak, cardScheduleLimitRetry}, src)
 }
 
 // event tells the apps what changed (ws.broadcast: the hub sends ev to them as it is).
@@ -1667,7 +1669,7 @@ func (s *Service) userSpokeMessage(ctx context.Context, r SessionRef, text, clie
 	s.availability().AvailOwnerSpoke(r, time.Now()) // before anything else: what the conversation is doing as the message comes (availability/availability.go)
 	s.noteMainAutoCompactInput(r.MachineID, r.SessionID)
 	if exitText(text) {
-		s.retireTodoWork([2]string{r.MachineID, r.SessionID}) // /exit or /quit starts no turn that could cancel the wake
+		s.retireTodoWork(false, [2]string{r.MachineID, r.SessionID}) // /exit or /quit starts no turn that could cancel the wake
 	}
 	s.agentDecisionSpoke(ctx, r, time.Now(), text)
 	// A supervisor / direction conversation is never a task's active worker session, so the
@@ -1722,7 +1724,7 @@ func (s *Service) turnStartedObserved(ctx context.Context, r SessionRef, newTurn
 // triaged; a new conversation is named after its first turn.
 func (s *Service) TurnEnded(ctx context.Context, r SessionRef) {
 	s.todoListResponses.sessions.Invalidate(r.MachineID)
-	s.deliveryFollowupTurnEnded(r.SessionID)
+	s.clearDeliveryFollowupTurn(r.SessionID)
 	s.a2aRecipientIdle(ctx, a2aRef{r.MachineID, r.SessionID})
 	if ctx.Value(approvalEndHandledKey{}) == nil {
 		s.approvalAnswerTurnEnded(r)

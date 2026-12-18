@@ -387,13 +387,20 @@ data class ExtensionNodeRuntime(
 
 /**
  * What the program on computers asks for there: hosts it reaches, files outside its data directory, macOS's privacy
- * permissions.
+ * permissions, or to register agents through the computer's runtime socket.
  */
 @Serializable
 data class ExtensionNodePermissions(
     val network: List<String>? = null,
     val files: Boolean? = null,
     @SerialName("macos_privacy") val macosPrivacy: Boolean? = null,
+    /**
+     * Its program is an agent runtime that connects to this computer's node: the node creates a private 0600 relay
+     * socket in the program's run directory and points PERSONA_RUNTIME_SOCKET at it, forwarding only to the node's
+     * runtime.sock. The program must have a legal node.command. Without a signed relay ticket it is confined to an
+     * extension-namespaced runtime id and cannot claim a built-in family.
+     */
+    @SerialName("agent_runtimes") val agentRuntimes: Boolean? = null,
 )
 
 @Serializable
@@ -574,6 +581,7 @@ data class ExtensionContributes(
     @SerialName("cloud_hosts") val cloudHosts: List<ExtensionCloudHostItem>? = null,
     @SerialName("code_intelligence") val codeIntelligence: List<ExtensionCodeIntelligenceItem>? = null,
     @SerialName("terminal_sessions") val terminalSessions: List<ExtensionTerminalSessionItem>? = null,
+    val outbound: List<ExtensionOutboundItem>? = null,
     val messaging: List<ExtensionMessagingItem>? = null,
     /** Extra keys stay at this object's level on the wire; declared fields always win. */
     val additionalProperties: Map<String, JsonElement> = emptyMap(),
@@ -628,12 +636,13 @@ private data class ExtensionContributesKnown(
     @SerialName("cloud_hosts") val cloudHosts: List<ExtensionCloudHostItem>? = null,
     @SerialName("code_intelligence") val codeIntelligence: List<ExtensionCodeIntelligenceItem>? = null,
     @SerialName("terminal_sessions") val terminalSessions: List<ExtensionTerminalSessionItem>? = null,
+    val outbound: List<ExtensionOutboundItem>? = null,
     val messaging: List<ExtensionMessagingItem>? = null,
 )
 
 object ExtensionContributesSerializer : KSerializer<ExtensionContributes> {
     private val known = ExtensionContributesKnown.serializer()
-    private val keys = setOf<String>("connectors", "voice", "transcription", "meeting_audio", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "mcp_tools", "prompt_sections", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "schedules", "notification_categories", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "lark_token_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "web_surfaces", "cloud_hosts", "code_intelligence", "terminal_sessions", "messaging")
+    private val keys = setOf<String>("connectors", "voice", "transcription", "meeting_audio", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "mcp_tools", "prompt_sections", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "schedules", "notification_categories", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "lark_token_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "web_surfaces", "cloud_hosts", "code_intelligence", "terminal_sessions", "outbound", "messaging")
     override val descriptor: SerialDescriptor = known.descriptor
 
     override fun deserialize(decoder: Decoder): ExtensionContributes {
@@ -689,6 +698,7 @@ object ExtensionContributesSerializer : KSerializer<ExtensionContributes> {
             cloudHosts = fields.cloudHosts,
             codeIntelligence = fields.codeIntelligence,
             terminalSessions = fields.terminalSessions,
+            outbound = fields.outbound,
             messaging = fields.messaging,
             additionalProperties = obj.filterKeys { it !in keys },
         )
@@ -744,6 +754,7 @@ object ExtensionContributesSerializer : KSerializer<ExtensionContributes> {
             cloudHosts = value.cloudHosts,
             codeIntelligence = value.codeIntelligence,
             terminalSessions = value.terminalSessions,
+            outbound = value.outbound,
             messaging = value.messaging,
         )
         val obj = output.json.encodeToJsonElement(known, fields) as JsonObject
@@ -1574,6 +1585,26 @@ data class ExtensionTerminalSessionItem(
      * Optional concurrent session cap (default and hard limit 4 per extension).
      */
     @SerialName("max_sessions") val maxSessions: Int? = null,
+)
+
+/**
+ * A domain-neutral outbound hook (outbound.prepare, outbound.observe; outbound.schema.json). The hub asks the program
+ * to prepare candidate outbound text for the surfaces this item declares and to observe delivery. The hook never
+ * sends or blocks: the hub keeps the visible-write airlock and fails open when the extension is absent, times out or
+ * returns invalid output. No permission scope is added; the owner installs and enables the extension as usual.
+ */
+@Serializable
+data class ExtensionOutboundItem(
+    val id: String = "",
+    /**
+     * Optional display name for the contribution; the extension id when absent.
+     */
+    val name: String? = null,
+    /**
+     * The outbound surfaces this hook handles: message and/or document. The authoritative wire enum is
+     * OutboundSurface in outbound.schema.json.
+     */
+    val surfaces: List<String> = emptyList(),
 )
 
 /**

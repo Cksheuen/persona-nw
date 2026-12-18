@@ -22,9 +22,9 @@ import { filterAgentList, resetAgentListFilters } from "../lib/agent-list-filter
 import { connect, getState, refresh, refreshTodos, reset, upsertSession } from "../lib/store";
 import type { Todo } from "../lib/todos";
 import type { Machine, Session } from "../lib/types";
+import { Sidebar } from "./shell/navigation/Sidebar";
 import { agentGrouping, type AgentGrouping } from "../lib/agent-groups";
 import { setAgentsFolded, setAgentGrouping } from "../lib/sidebar-api";
-import { Sidebar } from "./Sidebar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

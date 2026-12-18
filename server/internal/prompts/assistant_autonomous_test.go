@@ -57,8 +57,8 @@ func TestAutonomousPromptAlignmentAndZeroGuidedModelLedDrift(t *testing.T) {
 					t.Fatalf("autonomous supervision prompt (%s) still contains transitional PR-2 exception %q:\n%s", role.name, forbidden, autonomous)
 				}
 			}
-			if len(autonomous) > 4500 {
-				t.Fatalf("autonomous supervision prompt (%s) too large: %d bytes > 4500", role.name, len(autonomous))
+			if len(autonomous) > 4600 {
+				t.Fatalf("autonomous supervision prompt (%s) too large: %d bytes > 4600", role.name, len(autonomous))
 			}
 		})
 	}

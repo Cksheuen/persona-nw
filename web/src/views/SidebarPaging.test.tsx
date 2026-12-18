@@ -13,7 +13,7 @@ import { SESSIONS_AGENTS_ONLY_FEATURE, runtimeAgents, runtimeSessions } from "..
 import { filterAgentList, getAgentListFilters, resetAgentListFilters } from "../lib/agent-list-filters";
 import type { AgentPins } from "../lib/pins";
 import type { Session } from "../lib/types";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
 import { agentGrouping } from "../lib/agent-groups";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

@@ -15,10 +15,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/terminaldetectors"
 	"github.com/nwverse/persona/server/internal/clitext"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/node"
+	"github.com/nwverse/persona/server/internal/node/modelrunreg"
 	"github.com/nwverse/persona/server/internal/node/tailcatnode"
 	"github.com/nwverse/persona/server/internal/nodeupdate"
 	"github.com/nwverse/persona/server/internal/osproc"
@@ -258,6 +260,17 @@ func runResident(ctx context.Context, b Build, supervised, macService bool) erro
 			return
 		}
 	}()
+	// Process-level capability registry: register the claude/codex/agy model.run
+	// adapters once, before any connection is served. It is read-only afterwards and
+	// shared by every connection's Node; the adapters stay stateless and receive the
+	// per-connection Node on each request.
+	driverRegistry := modelrunreg.NewRegistry()
+	// The four built-in terminal family detectors share the same process-level
+	// registry. Registration is fixed and unique, so a failure is a programming
+	// error; the arbitrator reads this Detectors table at scan time.
+	if err := terminaldetectors.RegisterBuiltinTerminalDetectors(driverRegistry); err != nil {
+		return fmt.Errorf("register builtin terminal detectors: %w", err)
+	}
 	runtimeHost := node.NewRuntimeHost(b.Version, dataDir, local.RuntimePath)
 	configureResidentRuntimeHost(runtimeHost, handoverPipe)
 	runtimeHost.EnableAutoCompanions()
@@ -266,6 +279,7 @@ func runResident(ctx context.Context, b Build, supervised, macService bool) erro
 		if err == nil {
 			n.SetUpdater(updater)
 			n.SetResidentReload(reload)
+			n.SetDriverRegistry(driverRegistry)
 			n.Program = b.Program
 			n.Edition = b.Edition
 		}

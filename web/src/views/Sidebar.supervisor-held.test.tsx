@@ -16,7 +16,7 @@ import { SESSIONS_AGENTS_ONLY_FEATURE } from "../lib/runtime-list";
 import { STATE_LABEL } from "../lib/state-labels";
 import { connect, reset } from "../lib/store";
 import type { Interaction, Session } from "../lib/types";
-import { AgentsList, SessionRow } from "./Sidebar";
+import { AgentsList, SessionRow } from "./shell/navigation/Sidebar";
 import { SidebarRowHoverHost } from "./SidebarRowHover";
 // The complete list's state chips left the sidebar header; the full Agents page keeps them with the same
 // client-side count (heldAsWorking + filterCounts), so the complete-list count regression is asserted there.

@@ -114,7 +114,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 		case wasWorking && (sess.Status == proto.StatusDone || sess.Status == proto.StatusIdle):
 			// After its finished push is decided against the mark; held while its background work runs.
 			defer s.justMeEnded(machine, sess.SessionID, backgroundRunning(sess))
-			s.deliveryFollowupTurnEnded(sess.SessionID)
+			s.clearDeliveryFollowupTurn(sess.SessionID)
 			s.turnEndSeen(machine, sess, now)
 			s.noteAgentSendReplyObserved(machine, sess, now)
 		case (sess.Status == proto.StatusDone || sess.Status == proto.StatusIdle) &&
@@ -150,7 +150,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 				s.endSupervisionTurn(context.Background(), sess.SessionID, now, false)
 			}
 			// Stopped with no end seen (a restart, an interrupt, a card): a meeting turn there is over (meeting_turns.go).
-			s.deliveryFollowupTurnEnded(sess.SessionID)
+			s.clearDeliveryFollowupTurn(sess.SessionID)
 			s.meetingTurnStopped(machine, sess.SessionID, sess, prev == "")
 			if sess.Status == proto.StatusInterrupted || sess.Status == proto.StatusOffline {
 				s.clearAutopullQuietTurn(machine, sess.SessionID)
@@ -502,13 +502,13 @@ func (s *Service) publishListAtArchiveMark(machine string, fixed ...uint64) ([]p
 		s.tellArchived(machine, archived, hide)
 	}
 	// Whether told now or the same as told last: when its first Just finished row runs out (republishFinished), and the filtered awaiting-reply cache (shownList) in case hub deletion visibility changed while the wire payload did not.
-	s.noteFinishedDue(machine, finishedDue(list, justFinishedFor(s.triageCfg(context.Background()))))
+	s.noteFinishedDue(machine, fleetstate.FinishedDue(list, justFinishedFor(s.triageCfg(context.Background()))))
 	s.attachViews(machine, list) // Session.view (fleet_views.go)
 	f.shownMu.Lock()
 	if f.shown == nil {
 		f.shown = map[string][]proto.Session{}
 	}
-	f.shown[machine] = awaitingReply(s.withoutHubDeleted(machine, list))
+	f.shown[machine] = fleetstate.AwaitingReply(s.withoutHubDeleted(machine, list))
 	f.shownMu.Unlock()
 	event, payload := f.sent.Prepare(s.toldList(machine, list, &f.spaces), hello.SessionsPatch)
 	if event == "" {
@@ -602,22 +602,14 @@ func (s *Service) tellArchived(machine string, part archivedPart, hide map[[2]st
 	})
 }
 
-// awaitingReply are the rows of list the reply reminders can pick (replyWaits' first check), copied: only those are read of the list told last, and the whole decorated list is several KB a session. Never nil, even when none qualifies: a machine told once is not decorated again for the reminders (shownList).
-func awaitingReply(list []proto.Session) []proto.Session {
-	out := []proto.Session{}
-	for i := range list {
-		if list[i].AwaitsReply && list[i].State == proto.StateIdle {
-			out = append(out, list[i])
-		}
-	}
-	return out
-}
-
 // decoratedUnarchived returns a machine's sessions with the unified states, the pending interaction counts, what the assistant says of its conversations, the work and todos.
 func (s *Service) decoratedUnarchived(machine string, useLastGood bool, opts ...inventoryOption) ([]proto.Session, bool) {
-	list, known := s.nodeSessions(machine, nil, useLastGood)
+	list, known, listComplete := nodeSessionsSnapshot(s, machine, nil, useLastGood)
 	if !known {
 		return nil, false
+	}
+	if listComplete {
+		opts = append(slices.Clip(opts), completeSessionSnapshot)
 	}
 	return s.decorateInventory(machine, list, true, opts...), true
 }
@@ -667,11 +659,16 @@ func (s *Service) addHeldRows(machine string, list []proto.Session, held map[str
 	return list
 }
 
-type inventoryOption struct{ publish, spacesResolved bool }
+type inventoryOption struct {
+	publish, pruneComplete, spacesResolved bool
+	round                                  *liveInventory
+}
 
-var resolvedAssistantSpaces = inventoryOption{spacesResolved: true} // assistantSessions verified this snapshot
-
-var markPublishedStates = inventoryOption{publish: true} // used only by publishListAtArchiveMark
+var (
+	resolvedAssistantSpaces = inventoryOption{spacesResolved: true} // assistantSessions verified this snapshot
+	markPublishedStates     = inventoryOption{publish: true}        // used only by publishListAtArchiveMark
+	completeSessionSnapshot = inventoryOption{pruneComplete: true}  // list was read atomically as complete
+)
 
 // decorateInventory owns list. Both full and partial reads reuse the publisher's marks.
 func (s *Service) decorateInventory(machine string, list []proto.Session, complete bool, opts ...inventoryOption) []proto.Session {
@@ -686,7 +683,7 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 	} else {
 		mainSession, mainMachine = s.conversationAttention().MainRoute()
 	}
-	cutoffs := s.supersededCutoffs()
+	cutoffs := s.supersededCutoffs(opts...)
 	cutoffMachine := s.canonical(machine)
 	s.fleet.mu.Lock()
 	counts := map[string]int{}
@@ -702,9 +699,13 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 			continue
 		}
 		counts[p.ix.SessionID]++
-		if cutoff, superseded := cutoffs[[2]string{cutoffMachine, p.ix.SessionID}]; superseded &&
-			!fleetstate.StaleWait(cutoff, p.ix.CreatedAt) {
+		cutoff, superseded := cutoffs[[2]string{cutoffMachine, p.ix.SessionID}]
+		stale := superseded && fleetstate.StaleWait(cutoff, fleetstate.EffectiveWaitAt(p.ix.CreatedAt, p.receivedAt))
+		if superseded && !stale {
 			freshCounts[p.ix.SessionID]++
+		}
+		if stale {
+			continue // a settled wait must not drive Work wording or awaits_reply
 		}
 		if cur, ok := asking[p.ix.SessionID]; !ok || cur.ToolName == assistantwire.WorkCardTool {
 			asking[p.ix.SessionID] = p.ix
@@ -808,12 +809,16 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 			list[i].Status = proto.StatusDone
 		}
 		state := agentState(list[i], list[i].SeenAt)
+		staleBlockedTerminal := false
 		if supersededWait && freshCards == 0 && state == proto.StateNeedsYou {
 			// A blocked terminal the node reported after the close/release is new
 			// activity on the resumed old session, not the stale confirmation.
 			freshBlocked := list[i].Status == proto.StatusBlocked && fleetstate.FreshActivity(cutoff, list[i].UpdatedAt)
 			if !freshBlocked {
 				state = fleetstate.DowngradeState(list[i], list[i].SeenAt)
+				// The raw blocked status still feeds Work/Awaits below; mask it for
+				// that projection only so the settled terminal stops saying "wait user".
+				staleBlockedTerminal = list[i].Status == proto.StatusBlocked
 			}
 		}
 		list[i].State, list[i].BackgroundWorking = stateWithBackground(state, list[i])
@@ -844,11 +849,24 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 				list[i].TurnErrorKind = proto.TurnErrorUser
 			}
 		}
+		if staleBlockedTerminal {
+			list[i].Status = proto.StatusIdle // mask for workOf/decorateAwaits only; restored below
+		}
 		s.decorateWork(machine, &list[i], asking, finishedSince)
+		if staleBlockedTerminal {
+			list[i].Status = proto.StatusBlocked
+		}
 		if launcherFailure && list[i].Work != nil && list[i].Work.On == proto.WaitUser {
 			list[i].Work = nil
 		}
 		decorateAwaits(&list[i], asks)
+		if supersededWait && freshCards == 0 {
+			settledAt := time.Time{}
+			if e, ok := s.workEntry([2]string{cutoffMachine, list[i].SessionID}); ok {
+				settledAt = e.SettledTurnAt
+			}
+			fleetstate.ApplyStaleTurnSuppression(cutoff, &list[i], settledAt)
+		}
 		archiveread.Settle(&list[i])
 		if list[i].SessionID == mainSession && list[i].MachineID == mainMachine &&
 			(list[i].UnseenResult || convattention.Candidate(list[i].Assistant, list[i].Status, list[i].State, list[i].Starting, list[i].PendingInteractions)) {
@@ -868,7 +886,7 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 		// The todos' alone, stripped before push to client (#762).
 		list[i].SpawnFrom, list[i].Chat, list[i].Topic, list[i].Dispatched = "", "", "", nil
 	}
-	s.fillStateMarks(machine, list, time.Now(), complete && slices.Contains(opts, markPublishedStates))
+	s.fillStateMarks(machine, list, time.Now(), fleetstate.PublishMode(complete && slices.Contains(opts, markPublishedStates), slices.Contains(opts, completeSessionSnapshot)))
 	if !complete {
 		s.foldSubset(machine, list) // a complete list is folded once its archive is applied (archivedInventory)
 		s.decorateConversationWork(machine, list)
@@ -1035,26 +1053,8 @@ func (s *Service) supervisedSessionDigested(machine, session string) bool {
 	return true
 }
 
-// clearStoppedAgentFromAssistant strips terminal stopped-agent read-only capabilities that an older node mistakenly applied to a non-default manager's offline assistant conversation (when the node's ownPersona.assistantProject did not recognize assistant-m-<hex> / health-m-<hex> directories).
 func clearStoppedAgentFromAssistant(row *proto.Session) {
-	if row == nil || !row.Assistant || row.LogicalPlaceholder || row.PaneID != "" || row.SourceKind != "" {
-		return
-	}
-	if row.Status != proto.StatusOffline && row.Status != proto.StatusInterrupted {
-		return
-	}
-	c := row.Capabilities
-	if c == nil || !c.Read || c.Send || !c.Terminal {
-		return
-	}
-	caps := *c
-	caps.Send = true
-	caps.Interrupt = true
-	caps.Approve = true
-	caps.Terminal = false
-	caps.StopCause = ""
-	row.Capabilities = &caps
-	row.ReadOnlyReason = ""
+	fleetstate.ClearStoppedAgentFromAssistant(row)
 }
 
 // applySupervisedQuietUnread keeps opt-in supervisor-digested task sessions out of Unread while preserving Needs you escalations, awaiting-reply questions, and sessions the owner personally replied to.
