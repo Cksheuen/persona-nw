@@ -8,6 +8,8 @@ import { t } from "../../i18n";
 import { BASE } from "../../lib/base";
 import { settingsHref } from "./nav";
 import { integrationHref } from "../../lib/settings-href";
+import { githubAuthSettingsHref } from "../../lib/delivery-verification";
+import { useDeliveryGateAuthStatus } from "../../lib/useDeliveryGateAuthStatus";
 import { SUPERVISE_PURPOSE } from "../../lib/background-supervisor";
 import { api, credentialOwner, errorText, subscribeCredentialOwner } from "../../lib/api";
 import { applyAssistantDictationConfig, type DictationMode } from "../../lib/dictation-config";
@@ -22,7 +24,8 @@ import { ConfigurationManager } from "./ConfigurationManager";
 import { AgentAutoNaming, supportsAgentAutoNaming, type AgentAutoNamingState } from "./AgentAutoNaming";
 import { AutoCompactSettings, type AutoCompactProfile } from "./AutoCompactSettings";
 import { AutoFreshSegmentControl } from "./AutoFreshSegmentControl";
-import type { AutoFreshSegmentSettings, TodosV2AttentionPrefs } from "../../lib/types";
+import type { AutoFreshSegmentSettings, GitHubAuthStatus, TodosV2AttentionPrefs } from "../../lib/types";
+import { DeliveryGateAuthStatus } from "../../ui/DeliveryGateAuthStatus";
 import { aboutMeSaves } from "./about-me-saves";
 import { memoryEntries, type MemoryEntry, type MemoryFile } from "../../lib/memory";
 import { navigate } from "../../lib/router";
@@ -47,6 +50,7 @@ import { AutonomousConfirmDialog, OrchestrationPolicyRow, type OrchestrationPoli
 import { hasPromptSlim, PromptSlimRows, promptSlimOf, type PromptSlimField, type PromptSlimInfo } from "./PromptSlimSwitches";
 import { resolveWorkspaceCleanupRetention, WorkspaceCleanupRetentionRow } from "./WorkspaceCleanupRetention";
 import { ParkWatchAutoApprove } from "./ParkWatchAutoApprove";
+import { WatchStallSettings } from "./WatchStallSettings";
 import { SupervisionDigestRows, supportsSupervisionDigest, type SupervisionDigestPatch } from "./SupervisionDigestRows";
 
 const StandingAuthorizations = lazyPage(() => import("./StandingAuthorizations").then((m) => m.StandingAuthorizations));
@@ -126,6 +130,9 @@ interface AssistantState extends AgentAutoNamingState, AutoCompactProfile, Todos
   /** "Learn from finished tasks" (#12295, docs/assistant/todos.md "Lessons from accepted tasks"): off by default;
    *  unset from a hub before it. */
   task_lessons?: boolean;
+  accept_goal_landing_check?: boolean;
+  accept_unlanded_followup_required?: boolean;
+  handoff_requires_structure?: boolean;
   wait_until?: boolean;
   close_ended_terminals?: boolean;
   /** "Agents' cards come straight to me" as the older on/off switch (true when scope is "off"); a hub before
@@ -166,6 +173,8 @@ interface AssistantState extends AgentAutoNamingState, AutoCompactProfile, Todos
   stale_todo_owner_after_minutes?: number;
   /** Three-tier PR/Issue delivery closeout gate (#12034): "off", "merged" (default), or "live"; unset from a hub before it. */
   delivery_gate?: string;
+  /** Optional Hub GitHub authentication status for PR delivery checks (read-only; omitted on older hubs). */
+  github_auth_status?: GitHubAuthStatus;
   /** Task orchestration policy: "guided" (default) or "autonomous"; unset from a hub before it. */
   orchestration_policy?: string;
   /** "model_led_retired" when the hub moved the retired model_led tier to guided: tell the owner once. */
@@ -280,7 +289,7 @@ function AssistantSettingsForManager({ manager, owner, bare, revealAnchor }: { m
   const [outboundRevision, setOutboundRevision] = useState(0);
   const outboundChanged = useCallback(() => setOutboundRevision(n => n + 1), []);
   const [notesSaves] = useState(() => aboutMeSaves(manager, owner));
-  const scopedApi: typeof api = (path, init) => api(path, { ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), [MANAGER_HEADER]: manager } });
+  const scopedApi: typeof api = useCallback((path, init) => api(path, { ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), [MANAGER_HEADER]: manager } }), [manager]);
   const [directionNotes] = useState(() => directionNotesDeps(scopedApi));
   const persona = usePersona();
   const defaultId = useKnownDefault();
@@ -288,6 +297,7 @@ function AssistantSettingsForManager({ manager, owner, bare, revealAnchor }: { m
   const machines = useStore((s) => s.machines);
   const readOnlySession = useStore((s) => s.readOnlySession);
   const [info, setInfo] = useState<AssistantState | null>(null);
+  const githubAuthStatus = useDeliveryGateAuthStatus(manager, info, scopedApi);
   const workspaceSettingsInModule = info?.tasks_kernel === true && moduleOn("task-workspace", undefined, manager);
   const taskWorkspaceHref = integrationHref({ kind: "builtin_module", id: "task-workspace" }, manager);
   const [dictationBusy, setDictationBusy] = useState(false);
@@ -428,7 +438,7 @@ function AssistantSettingsForManager({ manager, owner, bare, revealAnchor }: { m
     try {
       const r = await scopedApi<AssistantState>("/assistant", { method: "PUT", json: { delivery_gate: gate } });
       if (r.manager !== manager || r.delivery_gate !== gate) throw new Error(t("settings-assistantsettings.delivery_gate_unconfirmed"));
-      setInfo((i) => i ? { ...i, delivery_gate: r.delivery_gate } : i);
+      setInfo((i) => i ? { ...i, delivery_gate: r.delivery_gate, ...(r.github_auth_status !== undefined ? { github_auth_status: r.github_auth_status } : {}) } : i);
     } catch (e) {
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
     } finally { setDeliveryBusy(false); }
@@ -876,6 +886,21 @@ function AssistantSettingsForManager({ manager, owner, bare, revealAnchor }: { m
     }
   };
 
+  const [landingGuardBusy, setLandingGuardBusy] = useState<string | null>(null);
+  const setLandingGuard = async (field: "accept_goal_landing_check" | "accept_unlanded_followup_required" | "handoff_requires_structure", on: boolean) => {
+    setLandingGuardBusy(field);
+    setInfo((i) => (i ? { ...i, [field]: on } : i));
+    try {
+      const r = await scopedApi<AssistantState>("/assistant", { method: "PUT", json: { [field]: on } });
+      setInfo((i) => (i ? { ...i, [field]: r[field] ?? on } : i));
+    } catch (e) {
+      setInfo((i) => (i ? { ...i, [field]: !on } : i));
+      toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
+    } finally {
+      setLandingGuardBusy(null);
+    }
+  };
+
   const [dreamingBusy, setDreamingBusy] = useState(false);
   const setMemoryDreaming = async (on: boolean) => {
     const before = info?.memory_dreaming;
@@ -1057,7 +1082,7 @@ function AssistantSettingsForManager({ manager, owner, bare, revealAnchor }: { m
         </Row>
       </Group>
 
-      {/* Follow-up messages while replying (#3278, #23266): Queue (false, default) or Send immediately (true); hidden on older hubs. */}
+      {/* Unified follow-up delivery mode across Assistant and Agents (#3278, #23266, #32511): Queue (false, default) or Steer (true); hidden on older hubs. */}
       {typeof info?.interject_background === "boolean" && (
         <Group footer={t("settings-assistantsettings.follow_up_behavior_footer")} anchor="follow-up-behavior">
           <Row label={t("settings-assistantsettings.follow_up_behavior")}>
@@ -1148,6 +1173,7 @@ function AssistantSettingsForManager({ manager, owner, bare, revealAnchor }: { m
 
       <SettingsChapter id="tasks-agents" title={t("settings-toc.assistant_tasks_agents")}>
       <ParkWatchAutoApprove manager={manager} profile={info} onSaved={(saved) => setInfo((current) => current ? { ...current, ...saved } : current)} />
+      <WatchStallSettings manager={manager} profile={info} onSaved={(saved) => setInfo((current) => current ? { ...current, ...saved } : current)} />
       <Group anchor="dispatch-tasks" title={t("settings-assistantsettings.start_title")} footer={t("settings-assistantsettings.start_footer")}>
         <Row label={t("settings-assistantsettings.start_requested")} anchor="start-requested">
           <Switch on={info?.start_requested_tasks ?? true} onChange={(on) => void setStartRequested(on)} disabled={!info || startBusy} label={t("settings-assistantsettings.start_requested")} />
@@ -1354,14 +1380,36 @@ function AssistantSettingsForManager({ manager, owner, bare, revealAnchor }: { m
                 );
               })}
               {typeof info.delivery_gate === "string" && (
-                <Row label={t("settings-assistantsettings.delivery_gate")} hint={t("settings-assistantsettings.delivery_gate_hint")} wrapHint stackOnNarrow anchor="delivery-gate">
-                  <select aria-label={t("settings-assistantsettings.delivery_gate")} value={info.delivery_gate}
-                    disabled={info.manager !== manager || deliveryBusy}
-                    className={settingsFieldClass}
-                    onChange={(e) => void setDeliveryGate(e.target.value)}>
-                    {!(DELIVERY_GATES as readonly string[]).includes(info.delivery_gate) && <option value={info.delivery_gate} disabled>{info.delivery_gate}</option>}
-                    {DELIVERY_GATES.map((gate) => <option key={gate} value={gate}>{t(`settings-assistantsettings.delivery_gate_${gate}`)}</option>)}
-                  </select>
+                <>
+                  <Row label={t("settings-assistantsettings.delivery_gate")} hint={t("settings-assistantsettings.delivery_gate_hint")} wrapHint stackOnNarrow anchor="delivery-gate">
+                    <select aria-label={t("settings-assistantsettings.delivery_gate")} value={info.delivery_gate}
+                      disabled={info.manager !== manager || deliveryBusy}
+                      className={settingsFieldClass}
+                      onChange={(e) => void setDeliveryGate(e.target.value)}>
+                      {!(DELIVERY_GATES as readonly string[]).includes(info.delivery_gate) && <option value={info.delivery_gate} disabled>{info.delivery_gate}</option>}
+                      {DELIVERY_GATES.map((gate) => <option key={gate} value={gate}>{t(`settings-assistantsettings.delivery_gate_${gate}`)}</option>)}
+                    </select>
+                  </Row>
+                  <DeliveryGateAuthStatus
+                    deliveryGate={info.delivery_gate}
+                    authStatus={githubAuthStatus}
+                    githubAuthHref={githubAuthSettingsHref(manager !== defaultId ? manager : undefined)}
+                  />
+                </>
+              )}
+              {typeof info.accept_goal_landing_check === "boolean" && (
+                <Row anchor="accept-goal-landing-check" label={t("settings-assistantsettings.accept_goal_landing_check")} hint={t("settings-assistantsettings.accept_goal_landing_check_hint")} wrapHint>
+                  <Switch on={info.accept_goal_landing_check} disabled={info.manager !== manager || landingGuardBusy === "accept_goal_landing_check"} onChange={(on) => void setLandingGuard("accept_goal_landing_check", on)} label={t("settings-assistantsettings.accept_goal_landing_check")} />
+                </Row>
+              )}
+              {typeof info.accept_unlanded_followup_required === "boolean" && (
+                <Row anchor="accept-unlanded-followup" label={t("settings-assistantsettings.accept_unlanded_followup_required")} hint={t("settings-assistantsettings.accept_unlanded_followup_required_hint")} wrapHint>
+                  <Switch on={info.accept_unlanded_followup_required} disabled={info.manager !== manager || landingGuardBusy === "accept_unlanded_followup_required"} onChange={(on) => void setLandingGuard("accept_unlanded_followup_required", on)} label={t("settings-assistantsettings.accept_unlanded_followup_required")} />
+                </Row>
+              )}
+              {typeof info.handoff_requires_structure === "boolean" && (
+                <Row anchor="handoff-requires-structure" label={t("settings-assistantsettings.handoff_requires_structure")} hint={t("settings-assistantsettings.handoff_requires_structure_hint")} wrapHint>
+                  <Switch on={info.handoff_requires_structure} disabled={info.manager !== manager || landingGuardBusy === "handoff_requires_structure"} onChange={(on) => void setLandingGuard("handoff_requires_structure", on)} label={t("settings-assistantsettings.handoff_requires_structure")} />
                 </Row>
               )}
               {typeof info.orchestration_policy === "string" && (

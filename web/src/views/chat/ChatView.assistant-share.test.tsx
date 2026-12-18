@@ -128,6 +128,7 @@ describe("assistant conversation Share menu entry", () => {
       expect(btn).toBeTruthy();
       return btn!;
     });
+    expect(host.querySelector(`header[data-chat-header] button[aria-label="${t("chat-chatview.share_button")}"]`)).toBeNull();
     act(() => moreBtn.click());
     await openShare(shareLabel);
 
@@ -159,12 +160,13 @@ describe("assistant conversation Share menu entry", () => {
     upsertSession(main);
     act(() => root.render(<ChatView mid="hub" sid="asst-main-1" assistant mainCache={{ scope: "test" }} onToggleSidebar={() => {}} />));
 
-    const titleMenu = await vi.waitFor(() => {
-      const btn = host.querySelector<HTMLButtonElement>("[data-assistant-name-menu]");
+    const moreBtn = await vi.waitFor(() => {
+      const btn = host.querySelector<HTMLButtonElement>(`header[data-chat-header] button[aria-label="${t("chat-chatview.more_actions")}"]`);
       expect(btn).toBeTruthy();
       return btn!;
     });
-    act(() => titleMenu.click());
+    expect(host.querySelector(`header[data-chat-header] button[aria-label="${t("chat-chatview.share_button")}"]`)).toBeNull();
+    act(() => moreBtn.click());
     await openShare(t("chat-chatview.share"));
 
     await vi.waitFor(() => {

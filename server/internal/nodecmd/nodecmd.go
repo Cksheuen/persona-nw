@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/extension/sandbox"
 	"github.com/nwverse/persona/server/internal/machineops"
 	"github.com/nwverse/persona/server/internal/mcpserver"
@@ -36,6 +37,13 @@ import (
 	"github.com/nwverse/persona/server/internal/toolcli"
 	"github.com/nwverse/persona/server/internal/writeboundary/ossandbox"
 )
+
+func init() {
+	assistantskills.BindBuiltinCommands(func(name string) bool {
+		_, ok := commandport.LookupCommand(name)
+		return ok
+	})
+}
 
 // Build is what the program was built as (its -X flags).
 type Build struct {
@@ -247,7 +255,7 @@ func runNode(ctx context.Context, args []string, b Build) error {
 	// Serving itself, it starts children: whatever a parent that exec'd into it left is reaped first, as the resident
 	// node does above. A relay starts none, so it skips the scan.
 	osproc.ReapInherited()
-	n, err := node.New(b.Version)
+	n, err := node.New(b.Version, bindMachineProbes)
 	if err != nil {
 		return err
 	}

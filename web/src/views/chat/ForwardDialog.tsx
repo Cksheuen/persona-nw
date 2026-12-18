@@ -11,6 +11,7 @@
 // one card, and each goes as a block of its own, in the chat's order, each cut at its share (forward-block.ts forwardLimit).
 import { useEffect, useMemo, useState } from "react";
 import { t } from "../../i18n";
+import { useCanPickMessages } from "./message-action-model";
 import { errorText, fullItem, imageURL } from "../../lib/api";
 import { fetchWithAuth } from "../../lib/url-sign";
 import { imagePayload, MAX_IMAGE } from "../../lib/attachments";
@@ -52,7 +53,7 @@ import { SearchField } from "../../ui/SearchField";
 import { StatusMark } from "../../ui/StatusMark";
 import { conversationTitle } from "../assistant/conversations";
 import { sidebarConversations } from "../SidebarDirections";
-import { personaChatOrder } from "../sidebar-persona-order";
+import { personaChatOrder, sidebarLeaders } from "../sidebar-persona-order";
 import { personaTargetGroups } from "./forward-persona-targets";
 import { projectSidebarConversations } from "../sidebar-placements";
 import { ForwardBar } from "./ForwardBar";
@@ -89,9 +90,11 @@ export function sidebarOrderNow() {
   );
   const machines = selectSidebarMachines(st);
   const rowOrder = agentRowOrder(currentAgentSort(), "machine", { structural: machineSessionOrder(machines), updated: byUpdated, priority: priorityOrder(), smart: smartAgentOrder({ pins: st.pins, mutes: st.mutes }) });
-  // a pinned chat by its direction's name, as the sidebar's row says it
+  // Only real directions use their direction name; ordinary and pinned chats keep their own titles.
   const names = directionNamesNow();
-  const conversationTitleOf = (s: Session) => directionLabel(names, s.session_id, conversationTitle(s));
+  const leaderIds = new Set(sidebarLeaders(a));
+  const conversationTitleOf = (s: Session) =>
+    leaderIds.has(s.session_id) ? directionLabel(names, s.session_id, conversationTitle(s)) : conversationTitle(s);
   return { persona, agents: sidebarAgentsOrder(), machines: machines.map((m) => ({ id: m.id, name: machineWithHub(m.id, st.machines) })), rowOrder, conversationTitle: conversationTitleOf };
 }
 
@@ -171,11 +174,12 @@ export function ForwardDialog(props: { batch: ForwardBatch; open: boolean; onClo
 
 /** The message menu's Select messages (#9469): picking starts with that message, the picker never shown. */
 function StartNow({ batch, onClose }: { batch: ForwardBatch; onClose: () => void }) {
+  const canPick = useCanPickMessages();
   useEffect(() => {
     const s = batch.select;
-    if (s) s.start(startPick(s.first));
+    if (canPick && s) s.start(startPick(s.first));
     onClose();
-  }, [batch, onClose]);
+  }, [batch, canPick, onClose]);
   return null;
 }
 
@@ -195,7 +199,8 @@ function ForwardPicker({ batch, open, onClose }: { batch: ForwardBatch; open: bo
     return forwardRuns(refs).map((run) => run.map((i) => refs[i]));
   }, [drafts]);
   // Select messages… (#3838): one message of a chat that can pick more
-  const select = drafts.length === 1 ? batch.select : undefined;
+  const canPick = useCanPickMessages();
+  const select = drafts.length === 1 && canPick ? batch.select : undefined;
   const blocks = useMemo(
     () =>
       forwardBlocks({
@@ -267,7 +272,7 @@ function ForwardPicker({ batch, open, onClose }: { batch: ForwardBatch; open: bo
                   <span aria-hidden className="flex size-7 shrink-0 items-center justify-center rounded-control bg-field text-ink-2 shadow-hairline">
                     <Icon name="check" size={14} />
                   </span>
-                  <span className="min-w-0 flex-1 truncate text-xs font-medium text-ink">{t("chat-forwardto.select_messages")}</span>
+                  <span className="min-w-0 flex-1 truncate text-meta font-medium text-ink">{t("chat-forwardto.select_messages")}</span>
                 </button>
               )}
               {select && <hr aria-hidden className="mx-2.5 my-1 border-line" />}
@@ -291,13 +296,13 @@ function ForwardPicker({ batch, open, onClose }: { batch: ForwardBatch; open: bo
             </Block>
           ))}
           {query.trim() && !blocks.length && (
-            <p className="px-2.5 py-6 text-center text-[12.5px] text-ink-3" data-forward-none>
+            <p className="px-2.5 py-6 text-center text-meta text-ink-3" data-forward-none>
               {t("chat-forwardto.no_match")}
             </p>
           )}
         </div>
         {error && (
-          <p role="alert" className="text-[12px] text-red">
+          <p role="alert" className="text-meta text-red">
             {error}
           </p>
         )}
@@ -343,8 +348,8 @@ export function FixedRow({ icon, title, detail, busy, disabled, onClick, id }: {
         <Icon name={icon} size={14} />
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-[13px] font-medium text-ink">{title}</span>
-        <span className="block truncate text-[11.5px] text-ink-3">{detail}</span>
+        <span className="block truncate text-meta font-medium text-ink">{title}</span>
+        <span className="block truncate text-submeta text-ink-3">{detail}</span>
       </span>
       {busy && <Spinner size={13} />}
     </button>
@@ -361,14 +366,14 @@ export function TargetRow({ s, title, machine, busy, disabled, onClick }: { s: S
         {s.assistant ? <Icon name="spark" size={14} /> : <SessionMark s={s} size={14} decorative />}
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-[13px] font-medium text-ink">{title ?? targetTitle(s, (x) => conversationTitle(x))}</span>
-        <span className="block truncate text-[11.5px] text-ink-3">{targetDetail(s, machine)}</span>
+        <span className="block truncate text-meta font-medium text-ink">{title ?? targetTitle(s, (x) => conversationTitle(x))}</span>
+        <span className="block truncate text-submeta text-ink-3">{targetDetail(s, machine)}</span>
       </span>
       {busy ? (
         <Spinner size={13} />
       ) : (
         !s.assistant && (
-          <span className="flex shrink-0 items-center gap-1.5 text-[11px] whitespace-nowrap text-ink-3">
+          <span className="flex shrink-0 items-center gap-1.5 text-submeta whitespace-nowrap text-ink-3">
             <StatusMark state={st} size="sm" label={false} />
             {STATE_LABEL[st]}
           </span>

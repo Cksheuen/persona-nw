@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"testing"
 
@@ -13,6 +14,31 @@ import (
 	"github.com/nwverse/persona/server/internal/imessagewire"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
+
+// Validate the packaged Manager and Node together against the host policy.
+func TestIMessageDarwinNodeManifest(t *testing.T) {
+	raw, err := os.ReadFile("../../extensions/imessage/manifest.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := extension.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !archivedReaderHandoff(m, json.RawMessage(`{"machines":["mac"]}`)) ||
+		archivedReaderHandoff(m, json.RawMessage(`{"machines":["mac","other"]}`)) {
+		t.Fatal("reader does not meet the single-Mac handoff policy")
+	}
+	n := m.NodeProgram()
+	if n.KeepRunning != extension.KeepLease || len(n.Env) != 0 || len(n.Args) != 0 {
+		t.Fatalf("unexpected reader launch settings: %+v", n)
+	}
+	for _, platform := range []string{"darwin-arm64", "darwin-amd64"} {
+		if cmd, ok := n.Command.For(platform); !ok || cmd != "node/imessage-node-"+platform {
+			t.Fatalf("%s command = %q", platform, cmd)
+		}
+	}
+}
 
 func TestBuiltinMarketUpgradeIMessageReaderContract(t *testing.T) {
 	needsIMessageModule(t)
@@ -61,6 +87,7 @@ func TestBuiltinMarketUpgradeIMessageReaderContract(t *testing.T) {
 		{"wrong picker OS", func(manifest *extension.Manifest) {
 			manifest.Configuration = bytes.Replace(manifest.Configuration, []byte(`"darwin"`), []byte(`"linux"`), 1)
 		}},
+		{"unleased reader", func(manifest *extension.Manifest) { manifest.Node.KeepRunning = "always" }},
 		{"hub HTTP", func(manifest *extension.Manifest) { manifest.Runtime.HTTP = true }},
 		{"full hub", func(manifest *extension.Manifest) { manifest.Permissions = extension.Permissions{HubAPI: true} }},
 		{"more scopes", func(manifest *extension.Manifest) {
@@ -179,6 +206,9 @@ func TestIMessageSelectedReaderScope(t *testing.T) {
 	if err := read("mac"); !permissionDenied(err) {
 		t.Fatalf("non-Darwin reader: %v", err)
 	}
+	if _, err := h.imessageSurface().ChatsPage(ctx, 10, ""); !errors.Is(err, errNotAMachine) {
+		t.Fatalf("non-Darwin owner read: %v", err)
+	}
 	mac.mu.Lock()
 	mac.info.OS, mac.online = "darwin", false
 	mac.mu.Unlock()
@@ -202,6 +232,100 @@ func TestIMessageSelectedReaderScope(t *testing.T) {
 	}
 }
 
+func TestIMessageArchiveFollowsSelectedReader(t *testing.T) {
+	for _, change := range []struct{ name, next string }{{"clear", ""}, {"switch", "other"}} {
+		t.Run(change.name, func(t *testing.T) {
+			next := change.next
+			ctx := t.Context()
+			h, _, _ := imessageAIHoldHub(t, imessageConnectorAnswer)
+			extensionNodeMachine(t, h, "other", "darwin", "arm64", false)
+			selectMac := func(machine string) {
+				t.Helper()
+				config := json.RawMessage(`{"machines":[]}`)
+				if machine != "" {
+					config = mustIMessageMachinesJSON(t, machine)
+				}
+				if err := h.extensions.reg.SetConfig(ctx, imessagewire.ID, config, "test"); err != nil {
+					t.Fatal(err)
+				}
+				if on, err := h.savedIMessageAI(ctx); err != nil || !on || !h.imessageRow().Record.Enabled {
+					t.Fatalf("selection changed an owner switch: %v", err)
+				}
+			}
+			before, err := h.imessageArchive.snapshot(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			admitted := randomHex(16)
+			if err := archiveReservation(t, h, assistantwire.ConnectorsArchiveBegin, before, admitted); err != nil {
+				t.Fatal(err)
+			}
+			config := json.RawMessage(`{"machines":[]}`)
+			if next != "" {
+				config = mustIMessageMachinesJSON(t, next)
+			}
+			switchWithIMessageCommit(t, h, before, admitted, func() error {
+				return h.extensions.reg.SetConfig(ctx, imessagewire.ID, config, "test")
+			})
+			reject := func(generation string) {
+				t.Helper()
+				token := randomHex(16)
+				if err := archiveReservation(t, h, assistantwire.ConnectorsArchiveBegin, generation, token); err == nil {
+					_ = archiveReservation(t, h, assistantwire.ConnectorsArchiveEnd, generation, token)
+					t.Error("archive_begin admitted the previous reader")
+				}
+			}
+			reject(before)
+			current, err := h.imessageArchive.snapshot(ctx)
+			if next == "" {
+				if !errors.Is(err, errIMessageArchiveRetired) || current != "" {
+					t.Errorf("deselection left a generation active: %v", err)
+				}
+				if _, err := h.kbArchive(ctx, imessagewire.ID); err == nil || h.connectors.Enabled(imessagewire.ID) {
+					t.Error("deselection exposed the generic archive")
+				}
+			} else {
+				reader := h.imessageSurface()
+				if err != nil || current == before || reader == nil || reader.Machine() != next {
+					t.Fatalf("replacement did not get its own generation: %v", err)
+				}
+				token := randomHex(16)
+				for _, method := range []string{assistantwire.ConnectorsArchiveBegin, assistantwire.ConnectorsArchiveEnd} {
+					if err := archiveReservation(t, h, method, current, token); err != nil {
+						t.Fatalf("replacement reader %s: %v", method, err)
+					}
+				}
+			}
+			selectMac("mac")
+			reject(before)
+			if next != "" {
+				reject(current)
+			}
+			resumed, err := h.imessageArchive.snapshot(ctx)
+			if err != nil || resumed == before || resumed == current {
+				t.Fatalf("reselection revived a retired generation: %v", err)
+			}
+			h.applyIMessage()
+			token := randomHex(16)
+			for _, method := range []string{assistantwire.ConnectorsArchiveBegin, assistantwire.ConnectorsArchiveEnd} {
+				if err := archiveReservation(t, h, method, resumed, token); err != nil {
+					t.Fatalf("reconciled current reader %s: %v", method, err)
+				}
+			}
+		})
+	}
+}
+
+func archiveReservation(t *testing.T, h *Manager, method, generation, token string) error {
+	t.Helper()
+	params, err := json.Marshal(assistantwire.ArchiveFence{ID: imessagewire.ID, Generation: generation, Token: token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = h.AppCall(t.Context(), assistantwire.AppCall{AppID: assistantwire.AppConnectors, Method: method, Params: params})
+	return err
+}
+
 func TestIMessageNoReaderAfterDeactivation(t *testing.T) {
 	ctx := t.Context()
 	h, _, _ := imessageAIHoldHub(t, imessageConnectorAnswer)
@@ -221,8 +345,7 @@ func TestIMessageNoReaderAfterDeactivation(t *testing.T) {
 		if _, err := h.kbArchive(ctx, imessagewire.ID); err == nil {
 			t.Error("archive still readable")
 		}
-		params, _ := json.Marshal(assistantwire.ArchiveFence{ID: imessagewire.ID, Generation: generation, Token: randomHex(16)})
-		if _, _, err := h.AppCall(ctx, assistantwire.AppCall{AppID: assistantwire.AppConnectors, Method: assistantwire.ConnectorsArchiveBegin, Params: params}); err == nil {
+		if err := archiveReservation(t, h, assistantwire.ConnectorsArchiveBegin, generation, randomHex(16)); err == nil {
 			t.Error("stale reader could commit")
 		}
 		read := json.RawMessage(`{"machine":"mac","method":"connector.older","params":{"id":"imessage","keep":"contacts"}}`)
@@ -242,6 +365,9 @@ func TestIMessageNoReaderAfterDeactivation(t *testing.T) {
 	}
 	if !h.imessageContentHanded() {
 		t.Fatal("re-enabling did not restore the reader")
+	}
+	if err := archiveReservation(t, h, assistantwire.ConnectorsArchiveBegin, generation, randomHex(16)); !errors.Is(err, errIMessageArchiveRetired) {
+		t.Fatalf("re-enabling revived a disabled reader: %v", err)
 	}
 	if err := reg.Uninstall(ctx, imessagewire.ID, false, "test"); err != nil {
 		t.Fatal(err)
@@ -266,6 +392,7 @@ func TestIMessageHandoffArchiveFence(t *testing.T) {
 	})
 	startTestExtensions(t, h)
 	setUpBuiltinIMessageRow(t, h, []string{"mac"}, true)
+	waitConnectorOK(t, h, imessagewire.ID)
 	read := func() (assistantwire.ChangesResult, error) {
 		params := json.RawMessage(`{"id":"imessage","cursor":"17","fence_version":1}`)
 		raw, _, err := h.AppCall(ctx, assistantwire.AppCall{AppID: assistantwire.AppConnectors, Method: assistantwire.ConnectorsChanges, Params: params})
@@ -292,12 +419,7 @@ func TestIMessageHandoffArchiveFence(t *testing.T) {
 		t.Fatalf("resume: %d %v", code, out)
 	}
 	token := randomHex(16)
-	fence := func(method, generation string) error {
-		params, _ := json.Marshal(assistantwire.ArchiveFence{ID: imessagewire.ID, Generation: generation, Token: token})
-		_, _, err := h.AppCall(ctx, assistantwire.AppCall{AppID: assistantwire.AppConnectors, Method: method, Params: params})
-		return err
-	}
-	if err := fence(assistantwire.ConnectorsArchiveBegin, before.Generation); !errors.Is(err, errIMessageArchiveRetired) {
+	if err := archiveReservation(t, h, assistantwire.ConnectorsArchiveBegin, before.Generation, token); !errors.Is(err, errIMessageArchiveRetired) {
 		t.Fatalf("pre-revocation page admitted after handoff: %v", err)
 	}
 	current, err := h.imessageArchive.snapshot(ctx)
@@ -305,7 +427,7 @@ func TestIMessageHandoffArchiveFence(t *testing.T) {
 		t.Fatalf("no new archive generation: %v", err)
 	}
 	for _, method := range []string{assistantwire.ConnectorsArchiveBegin, assistantwire.ConnectorsArchiveEnd} {
-		if err := fence(method, current); err != nil {
+		if err := archiveReservation(t, h, method, current, token); err != nil {
 			t.Fatalf("current reader %s: %v", method, err)
 		}
 	}

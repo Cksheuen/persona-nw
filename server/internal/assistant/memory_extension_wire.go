@@ -1,9 +1,6 @@
 package assistant
 
 import (
-	"cmp"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -31,56 +28,6 @@ const (
 // for memoryExtensionUses; standing/rank only order entries. The assembler reads oldest first and spends
 // newest-first, so the extension's important-first order is kept among alike entries and the whole reversed.
 func memoryExtensionBatchOf(pages []wire.MemoryEntriesResult) memoryExtensionBatch {
-	b, _ := memoryExtensionBatchOfReported(pages)
-	return b
-}
-
-// memoryExtensionBatchOfReported also returns one source's ignored-dimension counters.
-func memoryExtensionBatchOfReported(pages []wire.MemoryEntriesResult) (memoryExtensionBatch, map[string]int) {
-	b := memoryExtensionBatch{Tagged: len(pages) > 0}
-	var drops map[string]int
-	type ranked struct {
-		e        memoryExtensionEntry
-		standing bool
-		rank     int
-	}
-	var keep []ranked
-	seen := map[string]bool{}
-	for _, p := range pages {
-		b.Tagged = b.Tagged && p.Tagged
-		b.StandingBytes = max(b.StandingBytes, p.StandingBytes)
-		for _, w := range p.Entries {
-			e, ok, entryDrops := memoryExtensionEntryOfReported(w)
-			drops = memoryapp.MergeDrops(drops, entryDrops)
-			if !ok || seen[e.ID] {
-				continue
-			}
-			seen[e.ID] = true
-			keep = append(keep, ranked{e, w.Standing, w.Rank})
-		}
-	}
-	slices.SortStableFunc(keep, func(x, y ranked) int {
-		if x.standing != y.standing {
-			if x.standing {
-				return -1
-			}
-			return 1
-		}
-		return cmp.Compare(y.rank, x.rank)
-	})
-	slices.Reverse(keep)
-	for _, k := range keep {
-		b.Entries = append(b.Entries, k.e)
-	}
-	return b, drops
-}
-
-func memoryExtensionEntryOfReported(w wire.MemoryEntry) (memoryExtensionEntry, bool, map[string]int) {
-	where, who, when, ok, drops := memoryapp.ValidateReported(w)
-	if !ok {
-		return memoryExtensionEntry{}, false, drops
-	}
-	return memoryExtensionEntry{ID: w.ID, Text: strings.TrimSpace(w.Text), OriginSpace: w.OriginSpace,
-		Categories: slices.Clone(w.Categories), Tags: memoryapp.NormalizeSubjects(w.Subjects), Facet: w.Facet,
-		Standing: w.Standing, Rank: w.Rank, Where: where, Who: who, When: when}, true, drops
+	entries, tagged, budget, _ := memoryapp.BatchOf(pages)
+	return memoryExtensionBatch{Entries: entries, Tagged: tagged, StandingBytes: budget}
 }

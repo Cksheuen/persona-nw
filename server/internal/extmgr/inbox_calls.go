@@ -114,7 +114,8 @@ func (h *Manager) inboxAppCall(ctx context.Context, p assistantwire.AppCall) (js
 		h.kickInbox()
 		out = map[string]any{}
 	case assistantwire.AppInbox + " " + assistantwire.InboxConfigMethod:
-		out, err = h.inboxConfigView(ctx)
+		var options struct{ Cached bool }
+		out, err = h.readInboxConfig(ctx, json.Unmarshal(p.Params, &options) == nil && options.Cached)
 	case assistantwire.AppInbox + " " + assistantwire.InboxMailBody:
 		var ref assistantwire.InboxMailRef
 		if err = json.Unmarshal(p.Params, &ref); err == nil {
@@ -380,11 +381,32 @@ func (h *Manager) inboxThreadPage(ctx context.Context, a assistantwire.InboxThre
 // manager.json), the default Feishu account (the Feishu extension's, inboxLarkAccount), the
 // plugins' connectors, and the languages the devices want mail translated into.
 func (h *Manager) inboxConfigView(ctx context.Context) (assistantwire.InboxConfig, error) {
-	twin, err := h.inboxTwin(ctx)
+	return h.readInboxConfig(ctx, false)
+}
+
+func (h *Manager) readInboxConfig(ctx context.Context, cached bool) (assistantwire.InboxConfig, error) {
+	values, err := h.inbox.settings.Read(ctx, h.store, twinKeys, cached)
 	if err != nil {
 		return assistantwire.InboxConfig{}, err
 	}
-	out := assistantwire.InboxConfig{Rules: h.inboxRules(ctx), AgentRules: h.inboxAgentRules(ctx)}
+	twin, err := h.decodeTwin(values)
+	if err != nil {
+		return assistantwire.InboxConfig{}, err
+	}
+	var out assistantwire.InboxConfig
+	if h.cfg != nil {
+		out.Agent = h.cfg.Inbox.Agent
+		out.ReplyPolicy = cloneReplyPolicyConfig(h.cfg.Inbox.ReplyPolicy)
+		out.Visibility = h.cfg.Inbox.Visibility
+		out.Rules, out.AgentRules = h.cfg.Inbox.Rules, h.cfg.Inbox.Agent.Rules
+	}
+	for key, dst := range map[string]*string{"inbox.rules": &out.Rules, "inbox.agent_rules": &out.AgentRules} {
+		var text string
+		if json.Unmarshal(values[key], &text) == nil && strings.TrimSpace(text) != "" {
+			*dst = text
+		}
+		*dst = strings.TrimSpace(*dst)
+	}
 	extensionConnectors.Range(func(id, _ any) bool { // the plugins' connectors, before a round lists them
 		out.Extensions = append(out.Extensions, id.(string))
 		return true
@@ -395,11 +417,7 @@ func (h *Manager) inboxConfigView(ctx context.Context) (assistantwire.InboxConfi
 			out.SourceOptions = append(out.SourceOptions, assistantwire.InboxSourceChoice{Source: c.ID(), Name: c.Name()})
 		}
 	}
-	if h.cfg != nil {
-		out.Agent = h.cfg.Inbox.Agent
-		out.ReplyPolicy = cloneReplyPolicyConfig(h.cfg.Inbox.ReplyPolicy)
-		out.Visibility = h.cfg.Inbox.Visibility
-	}
+
 	out.Agent.Enabled = twin.Enabled
 	out.Agent.AutoStartAgent = twin.AutoStartAgent
 	delay := twin.AutoStartDelayMinutes
@@ -422,7 +440,7 @@ func (h *Manager) inboxConfigView(ctx context.Context) (assistantwire.InboxConfi
 	out.Agent.SessionReuseWindowMinutes = &reuseMins
 	out.LarkAccount = h.inboxLarkAccount(ctx)
 	out.AgentPrefixes, out.AgentPrefixesUnreadable = h.inboxAgentPrefixes()
-	if h.mail != nil {
+	if h.mailAvailable() {
 		out.Translate = h.mailTargets(ctx)
 	}
 	return out, nil
@@ -453,7 +471,7 @@ func cloneReplyPolicyConfig(in *assistantwire.InboxReplyPolicyConfig) *assistant
 // InboxMailFlagsMost of them; more is refused rather than read in part, which would look like mail gone).
 func (h *Manager) inboxMailFlags(ctx context.Context, ask assistantwire.InboxMailFlagsAsk) (assistantwire.InboxMailFlags, error) {
 	out := assistantwire.InboxMailFlags{Seen: []uint32{}, Unseen: []uint32{}}
-	if h.mail == nil {
+	if !h.mailAvailable() {
 		return out, i18n.ErrEnglish("inbox-errors.mail_unconfigured")
 	}
 	if len(ask.UIDs) > assistantwire.InboxMailFlagsMost {
@@ -479,7 +497,7 @@ func (h *Manager) inboxMailFlags(ctx context.Context, ask assistantwire.InboxMai
 // inboxMailBody is one mail read in full, peeking (it stays unread): its text part, else its HTML as plain text
 // (readable text, paragraphs and links kept, when the ref asks: translation).
 func (h *Manager) inboxMailBody(ctx context.Context, ref assistantwire.InboxMailRef) (assistantwire.InboxMailMessage, error) {
-	if h.mail == nil {
+	if !h.mailAvailable() {
 		return assistantwire.InboxMailMessage{}, i18n.ErrEnglish("inbox-errors.mail_unconfigured")
 	}
 	round := h.startMailSync(inboxMailPoll)
@@ -502,4 +520,31 @@ func (h *Manager) inboxMailBody(ctx context.Context, ref assistantwire.InboxMail
 	}
 	return assistantwire.InboxMailMessage{From: mailAddress(m.From), To: mailAddresses(m.To), Cc: mailAddresses(m.Cc), Date: m.Date,
 		Subject: m.Subject, Text: text}, nil
+}
+
+// errMailAttachmentUnavailable: mail_save_attachment is not offered to the caller (mail is off, not set up, or not
+// given to it), so neither are the bytes.
+var errMailAttachmentUnavailable = errors.New("mail is not available")
+
+// MailAttachment answers a node's mail.attachment (proto.MethodMailAttachment) for mail_save_attachment: one
+// attachment's bytes, at most proto.MaxMailAttachment, only while the mail connector offers the tool to that caller
+// (assistant: an assistant conversation, which the assistant has checked; an agent gets it only when mail's tools go to
+// the agents too). The machine and conversation checks of mcp.call are the assistant's (fleet_tools.go mailAttachment).
+func (h *Manager) MailAttachment(ctx context.Context, req proto.MailAttachmentRequest) (proto.MailAttachment, error) {
+	if !h.ready(ctx) || h.mail == nil || h.connectors == nil || !h.offersTool(ctx, mailwire.ToolSaveAttachment, req.Assistant) {
+		return proto.MailAttachment{}, errMailAttachmentUnavailable
+	}
+	a, data, err := h.mail.FetchAttachment(ctx, req.AccountID, req.UID, req.Mailbox, req.AttachmentID, proto.MaxMailAttachment)
+	if err != nil {
+		return proto.MailAttachment{}, err
+	}
+	return proto.MailAttachment{Filename: a.Filename, Mime: a.Mime, Size: a.Size, Data: data}, nil
+}
+
+// offersTool says whether a connector that is ok lists the tool name for this caller: the agents' tools to everyone,
+// the assistant-only ones to an assistant conversation (what AgentTools hands out).
+func (h *Manager) offersTool(ctx context.Context, name string, assistant bool) bool {
+	is := func(t proto.Tool) bool { return t.Name == name }
+	return slices.ContainsFunc(h.connectors.ToolsFor(ctx, true), is) ||
+		assistant && slices.ContainsFunc(h.connectors.ToolsFor(ctx, false), is)
 }

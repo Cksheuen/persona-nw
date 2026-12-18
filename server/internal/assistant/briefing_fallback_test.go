@@ -314,7 +314,7 @@ func TestBriefReportFactsAreFallbackOnly(t *testing.T) {
 	s := newStorelessService(t, f)
 	initBriefFallbackState(s)
 	task := schedule.Task{ID: "evening-report", Title: "Evening report", Repeat: schedule.RepeatDaily, Report: true}
-	if model := s.briefReportStart(ctx, task, time.Now().UTC()); model != "" {
+	if model := s.runFacts(ctx, task, time.Now().UTC()); model != "" {
 		t.Fatalf("Report without a north-star store got different model input: %q", model)
 	}
 	s.briefSent(schedule.ScheduleRun{RefID: task.ID, SessionID: "s-report", Due: time.Now()})
@@ -322,10 +322,10 @@ func TestBriefReportFactsAreFallbackOnly(t *testing.T) {
 	if run == nil || !run.FallbackOnly || run.Facts == nil {
 		t.Fatalf("Report has no retained fallback facts: %+v", run)
 	}
-	if got, claimed := s.briefClaim("s-report", "⏰ Evening report", "report-turn", false); got != nil || claimed {
+	if got, _, claimed := s.retainedBriefingRunner().ClaimMirror("s-report", "⏰ Evening report", "report-turn", false); got != nil || claimed {
 		t.Fatalf("a successful Report grew a Facts card: %+v (claimed %v)", got, claimed)
 	}
-	if got := s.briefPush("s-report", i18n.ZhHans, true); got != "" {
+	if got, _, _ := s.retainedBriefingRunner().ClaimPush("s-report", string(i18n.ZhHans), true); got != "" {
 		t.Fatalf("a successful Report grew a Facts push: %q", got)
 	}
 	if got := feedKinds(s, "s-report"); got != "" {
@@ -445,10 +445,12 @@ func briefRetryRun(t *testing.T, succeedRetry bool) (*Service, *fakeHub, *briefF
 			case <-time.After(5 * time.Second):
 				return
 			}
-			f.mu.Lock()
-			if step == 2 && succeedRetry { // the retry's prompt as sent, its answer and the turn's end
-				f.items = []proto.Item{f.items[0], {ID: "a2", Role: "assistant", Kind: proto.KindText, Text: briefSummary}, {ID: "e2", Role: "assistant", Kind: "turn_duration"}}
+			if step == 2 && succeedRetry {
+				retryPrompt, _ := f.lastSend(t)["text"].(string)
+				f.setItems(proto.Item{ID: "u2", Role: "user", Kind: proto.KindText, Text: retryPrompt},
+					proto.Item{ID: "a2", Role: "assistant", Kind: proto.KindText, Text: briefSummary}, turnDurationItem())
 			}
+			f.mu.Lock()
 			for i := range f.sessions["server"] {
 				if f.sessions["server"][i].SessionID == "s1" {
 					f.sessions["server"][i].Status, f.sessions["server"][i].State = proto.StatusIdle, proto.StateIdle

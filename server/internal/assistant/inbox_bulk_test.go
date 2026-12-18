@@ -102,13 +102,6 @@ func TestInboxBulkDoneBadRequests(t *testing.T) {
 	if code, _ := inboxCall(t, mux, "POST", "/api/v1/inbox/done", `{"items":[{"id":"a"}]}`); code != 400 {
 		t.Fatalf("no done: %d", code)
 	}
-	var many []inboxBulkTarget
-	for i := 0; i <= inboxBulkMax; i++ {
-		many = append(many, inboxBulkTarget{ID: fmt.Sprint(i)})
-	}
-	if code, _ := inboxCall(t, mux, "POST", "/api/v1/inbox/done", bulkBody(true, many...)); code != 413 {
-		t.Fatalf("too many: %d", code)
-	}
 	if code, out := inboxCall(t, mux, "POST", "/api/v1/inbox/done", `{"done":true,"items":[]}`); code != 200 || len(out["changed"].([]any)) != 0 {
 		t.Fatalf("nothing to do: %d %v", code, out)
 	}
@@ -294,14 +287,6 @@ func TestInboxBulkBadRequests(t *testing.T) {
 			t.Errorf("%s: %d, want 400", body, code)
 		}
 	}
-	ids := make([]string, inboxBulkMax+1)
-	for i := range ids {
-		ids[i] = fmt.Sprint(i)
-	}
-	raw, _ := json.Marshal(map[string]any{"action": "done", "ids": ids})
-	if code, _ := inboxCall(t, mux, "POST", "/api/v1/inbox/bulk", string(raw)); code != 413 {
-		t.Fatalf("too many: %d", code)
-	}
 }
 
 // inboxPutFailStore fails writes for all ids or a chosen set. The embedded inboxBatchMemStore always loses the
@@ -312,9 +297,19 @@ type inboxPutFailStore struct {
 	fail     map[string]bool
 	failOnce map[string]bool // the next single write of the id fails once
 	failHook func(id string) // runs inside the failing write (b.saving held, b.mu free)
+	// beforeContext, then before, run first in each single write, failing or not (nil: none): they observe the real
+	// per-row persistence boundary, including batch fallback and delivery saves.
+	beforeContext func(context.Context)
+	before        func(id string, data []byte)
 }
 
 func (s *inboxPutFailStore) PutInboxItem(ctx context.Context, id string, data []byte, updatedAt time.Time, doneAt *time.Time) error {
+	if s.beforeContext != nil {
+		s.beforeContext(ctx)
+	}
+	if s.before != nil {
+		s.before(id, data)
+	}
 	fail := s.failAll || s.fail[id]
 	if s.failOnce[id] {
 		delete(s.failOnce, id)

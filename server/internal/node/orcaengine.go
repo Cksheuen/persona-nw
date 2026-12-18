@@ -6,8 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/node/orcahost"
+	"github.com/nwverse/persona/server/internal/agentexec/termhost/orca"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -37,6 +36,13 @@ func (r *engineReport) said(list []proto.Engine) []proto.Engine {
 	defer r.mu.Unlock()
 	r.list = slices.Clone(list)
 	return list
+}
+
+// found is the engines as last told to the hub (nil before node.info).
+func (r *engineReport) found() []proto.Engine {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.list)
 }
 
 // replace updates rows by id and returns the engines when that changed them; nil when it did not,
@@ -121,16 +127,8 @@ const (
 // the default language's; the hub words it in the reader's by its data (engine, reason: apierr's engine_missing).
 // Orca's own error is the detail. Nothing was started or typed.
 func orcaMissing(err error) error {
-	reason := engineNotRunning
-	switch {
-	case orcahost.Incompatible(err):
-		reason = engineIncompatible
-	case !orcaFound():
-		reason = engineNotInstalled
-	}
-	name := proto.EngineNames[proto.EngineOrca]
-	return refusal(engineMissing, i18n.T(i18n.Default, "rpc-errors.engine_"+reason, i18n.Args{"engine": name}),
-		map[string]any{"engine": proto.EngineOrca, "reason": reason, "detail": err.Error()})
+	reason := orca.EngineMissingReason(err, orcaFound())
+	return orca.EngineMissingError(err, reason)
 }
 
 // orcaFound: Orca is installed on this machine (orcaInstalled).

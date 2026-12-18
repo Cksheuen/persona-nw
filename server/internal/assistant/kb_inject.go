@@ -177,7 +177,11 @@ func (s *Service) kbInjectStart(ctx context.Context, p ContextParams, cleanRound
 				if !mainSession {
 					skipPath = knowledge.DocSkipPath(e, knowledge.DocSensitive)
 				}
-				rep = e.SearchTiered(q, true, kbInjectSearchLimit, skipPath, profileSkip(cctx)...)
+				var skipLine []func(string) bool
+				if isOutwardReader(cctx) {
+					skipLine = []func(string) bool{kb.PrivateProfileLine}
+				}
+				rep = e.SearchTiered(q, true, kbInjectSearchLimit, skipPath, skipLine...)
 			}
 			line.Candidates = len(rep.Hits)
 			switch {

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { componentPage, connect, decodeState, encodeState, ExtError, Hub, image, isWidget, open, usageMachineID, values, type Program } from "./index.ts";
 import { View } from "./components.ts";
+import type { SpeechInfo, SpeechProvider, SpeechSpeakParams } from "./wire.ts";
 import { conversationScopeID, inboxScopeChannelID, inboxScopeLocalID, inboxScopeMachineID, inboxScopeSessionID, reviewTicket, workspaceObjectRef } from "./wire.ts";
 
 // A hub's end of connect(): send a request, wait for its answer.
@@ -69,6 +70,24 @@ test("review sends only the invocation ticket, instructions and token limit", as
   expect(result.text).toBe("Check rollback");
 });
 
+test("a speech provider receives the named secret separately from ordinary preferences", async () => {
+  const provider: SpeechProvider = { credential: "token", meeting_transcription: "listen" };
+  const request: SpeechSpeakParams = { text: "hello", lang: "en" };
+  const info: SpeechInfo = { protocol: 1, rate: 24000 };
+  const { call, sent } = harness({ ...prog(), init(init) {
+    expect(init.granted.hub).toEqual(["speech.provide"]);
+    expect(init.active?.transcription).toEqual([provider.meeting_transcription!]);
+    expect(init.secrets?.[provider.credential]).toBe("test-value");
+    expect(init.config).toEqual({ read_answers: true });
+    expect(init.hub.token).toBeUndefined();
+  } });
+  const reply = await call("initialize", { protocol: info.protocol, extension: { id: "example", version: "1.0.0" },
+    hub: { build: 1 }, granted: { hub: ["speech.provide"], network: ["speech.example.com"] }, active: { transcription: ["listen"] },
+    config: { read_answers: true }, secrets: { token: "test-value" } });
+  expect(reply.error).toBeUndefined();
+  expect(JSON.stringify([sent, request])).not.toContain("test-value");
+});
+
 test("the protocol", async () => {
   const { call } = harness(prog());
   expect((await call("ping")).error.code).toBe("not_initialized");
@@ -83,6 +102,32 @@ test("the protocol", async () => {
   expect((await call("ui.action", { contribution: "home", action: "toast" })).result).toEqual({ toast: "好" });
   expect((await call("other.method")).error.code).toBe("unknown_method");
   expect((await call("manifest")).error.code).toBe("unknown_method");
+});
+
+test("Web bundle queries and data-only actions never fall through to render", async () => {
+  const { call } = harness({ ...prog(), ui: { ...prog().ui, page: {
+    render: () => { throw new Error("unexpected render"); },
+    query: ({ query, params, platform }) => ({ data: { query, params, platform } }),
+    action: ({ params, values }) => ({ data: values ? [params, values] : params ?? null }),
+  } } });
+  await call("initialize", { protocol: 1, extension: { id: "example", version: "1.0.0" } });
+  const params = { ids: [1, 2], enabled: false };
+  const request = { contribution: "page", params, platform: "ios" };
+  expect((await call("ui.query", { ...request, query: "list" })).result).toEqual({ data: { query: "list", params, platform: "ios" } });
+  expect((await call("ui.query", { ...request, contribution: "home" })).error.code).toBe("unknown_method");
+  expect((await call("ui.query", { ...request, contribution: "missing" })).error.code).toBe("no_contribution");
+  expect((await call("ui.action", { ...request, action: "update", values: { name: "ok" } })).result).toEqual({ data: [params, { name: "ok" }] });
+  expect((await call("ui.action", { ...request, action: "update", params: false })).result).toEqual({ data: false });
+});
+
+test("a host-only protected copy does not render the page again", async () => {
+  const protected_copy = { value: "example", clear_after_seconds: 10, label: "Code", toast: "Copied" };
+  const { call } = harness({ ...prog(), ui: { page: {
+    render: () => { throw new Error("unexpected render"); },
+    action: () => ({ protected_copy }),
+  } } });
+  await call("initialize", { protocol: 1, extension: { id: "example", version: "1.0.0" } });
+  expect((await call("ui.action", { contribution: "page", action: "copy" })).result).toEqual({ protected_copy });
 });
 
 test("a conversation is an action result, not a request to render or navigate again", async () => {

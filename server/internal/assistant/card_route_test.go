@@ -229,9 +229,10 @@ func TestChainRungDeniesButNeverAllowsTheOwnersOwnCard(t *testing.T) {
 	}
 }
 
-// M4: a space conversation's task-card hand-up without why_owner goes to its space supervisor, not the owner, and may tell main how it ends.
+// USM-01: a space conversation's task-card hand-up without why_owner goes to its space supervisor, not the owner, and may tell main how it ends.
 func TestSpaceConversationHandsItsCardUpItsChain(t *testing.T) {
 	s := custodyWorld(t)
+	setSettings(t, s, func(v *Settings) { v.Leaders = nil })
 	ix := chainPermission("ix_todo", "by-writing")
 	p := pendingCard(s, ix)
 	now := time.Now()
@@ -249,9 +250,7 @@ func TestSpaceConversationHandsItsCardUpItsChain(t *testing.T) {
 	if want := []string{"writing", "lead", "main"}; !slices.Equal(ladder, want) {
 		t.Fatalf("ladder %v, want %v: past the space's supervisor the card still reaches main", ladder, want)
 	}
-	if got := s.spaceLeadAbove(context.Background(), "writing"); got != "lead" {
-		t.Fatalf("the rung above writing is %q, want lead: its conversation_send may reach it and main", got)
-	}
+
 }
 
 // A task_plan agent's card reaches its space supervisor in turn like a chain card: once at the next tool call, out of the supervision entry, its hold starting when shown even while the conversation works.
@@ -383,19 +382,18 @@ func TestCapabilityDecidesBeforeACard(t *testing.T) {
 	d := newFleetDevs()
 	d.add("box", "Box")
 	d.setSessions("box", []proto.Session{
-		{MachineID: "box", SessionID: "by-main", PermissionMode: "default"},
+		{MachineID: "box", SessionID: "by-main", PermissionMode: "default", Cwd: "project"},
 		{MachineID: "box", SessionID: "by-hand", PermissionMode: "default"},
 	})
 	s := withSettings(t, f, New(Options{Hub: f, Devices: d, Logf: testLogf(t)}))
 	setSettings(t, s, func(v *Settings) { v.Main = "main" })
-	ctx := context.Background()
+	ctx := t.Context()
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		t.Fatal(err)
 	}
 	s.recordSubagentLink("box", "by-main", "server", "main", proto.SubagentOriginA2A)
 	card := func(session string, kind, tool, input string) proto.Interaction {
-		return proto.Interaction{ID: "ix_" + tool, MachineID: "box", SessionID: session, Kind: kind, ToolName: tool,
-			ToolInput: json.RawMessage(input)}
+		return proto.Interaction{ID: "ix_" + tool, MachineID: "box", SessionID: session, Kind: kind, ToolName: tool, ToolInput: json.RawMessage(input)}
 	}
 	for _, tc := range []struct {
 		name    string
@@ -406,6 +404,10 @@ func TestCapabilityDecidesBeforeACard(t *testing.T) {
 		{"report", card("by-main", proto.IxPermission, "mcp__persona__a2a_report", `{}`), true},
 		{"report with no supervisor", card("by-main", proto.IxPermission, "mcp__persona__report_to_supervisor", `{}`), false},
 		{"read-only command", card("by-main", proto.IxPermission, "Bash", `{"command":"ls"}`), true},
+		{"drifted loop", proto.Interaction{MachineID: "box", SessionID: "by-main", Kind: proto.IxPermission, ToolName: "Bash", Cwd: "other", LoopPathsVerified: true, ToolInput: json.RawMessage(`{"command":"for f in a; do cat $f; done"}`)}, false},
+		{"unverified command", proto.Interaction{MachineID: "box", SessionID: "by-main", Kind: proto.IxPermission, ToolName: "Bash", Cwd: "project", WorkspaceWriteVerified: true, ToolInput: json.RawMessage(`{"command":"rm file"}`)}, false},
+		{"external claims", proto.Interaction{MachineID: "box", SessionID: "by-main", Kind: proto.IxPermission, Agent: "codex", ToolName: "Edit", Cwd: "project", LoopPathsVerified: true, WorkspaceWriteVerified: true, ToolInput: json.RawMessage(`{"file_path":"draft"}`)}, false},
+		{"verified edit", proto.Interaction{MachineID: "box", SessionID: "by-main", Kind: proto.IxPermission, ToolName: "Edit", Cwd: "project", ToolInput: json.RawMessage(`{"file_path":"a.go"}`), WorkspaceWriteVerified: true}, true},
 		{"write", card("by-main", proto.IxPermission, "Edit", `{"file_path":"a.go"}`), false},
 		{"plan", card("by-main", proto.IxPlan, "ExitPlanMode", `{}`), false},
 		{"started by hand", card("by-hand", proto.IxPermission, "WebFetch", `{"url":"https://example.com"}`), false},

@@ -181,11 +181,11 @@ func TestBriefItemCarriesTheQueue(t *testing.T) {
 
 // The push says how many can wait with the other counts.
 func TestBriefPushCountsQuestionsThatCanWait(t *testing.T) {
-	f := &briefFacts{Lang: string(i18n.ZhHans), Accept: make([]modapi.BriefBoardRow, 2), Later: make([]modapi.BriefBoardRow, 2), LaterTotal: 4}
+	f := &briefFacts{Lang: string(i18n.ZhHans), SummarySections: []string{"accept", "later"}, Accept: make([]modapi.BriefBoardRow, 2), Later: make([]modapi.BriefBoardRow, 2), LaterTotal: 4}
 	if got := briefRunnerForTest(t).CountsIn(f, string(i18n.ZhHans)); got != "待验收 2 · 可晚点答 4" {
 		t.Fatalf("counts: %q", got)
 	}
-	if got := briefRunnerForTest(t).CountsIn(&briefFacts{Lang: string(i18n.ZhHans), Later: make([]modapi.BriefBoardRow, 1), LaterTotal: 1}, string(i18n.ZhHans)); got != "可晚点答 1" {
+	if got := briefRunnerForTest(t).CountsIn(&briefFacts{Lang: string(i18n.ZhHans), SummarySections: []string{"later"}, Later: make([]modapi.BriefBoardRow, 1), LaterTotal: 1}, string(i18n.ZhHans)); got != "可晚点答 1" {
 		t.Fatalf("only a question that can wait: %q", got)
 	}
 }
@@ -319,7 +319,7 @@ func TestBriefRunPushSaysHowManyCanWait(t *testing.T) {
 		e.later("1", "todo_a", "新接口用 snake_case 还是 camelCase？", 30*time.Hour)
 		e.later("2", "todo_b", "图标要不要换？", time.Hour)
 	})
-	if got := e.s.briefPush(e.sess.SessionID, i18n.ZhHans, true); !strings.Contains(got, "可晚点答 2") {
+	if got, _, _ := e.s.retainedBriefingRunner().ClaimPush(e.sess.SessionID, string(i18n.ZhHans), true); !strings.Contains(got, "可晚点答 2") {
 		t.Fatalf("the push: %q", got)
 	}
 }

@@ -224,7 +224,7 @@ func TestBusHello(t *testing.T) {
 	want := busHelloReply{Name: "助手", Role: bus.RoleManager,
 		Managers:           []busManagerBrief{{ID: "assistant", Name: "助手", Role: bus.RoleManager, Online: true}, {ID: "desk", Name: "工作", Role: bus.RoleManager}},
 		ManagerStatusHello: assistantwire.ManagerStatusHello{LiveManagerStatus: true},
-		Hello: assistantwire.Hello{DoneDelayMS: taskSettleDelay(h.cfg.Notify).Milliseconds(), Locale: "zh-Hans", // the user's language
+		Hello: assistantwire.Hello{UIPlacementsOwner: h.publicUIPlacementOwner(), DoneDelayMS: taskSettleDelay(h.cfg.Notify).Milliseconds(), Locale: "zh-Hans", // the user's language
 			Mutes: &assistantwire.Mutes{Spaces: []string{}, Sessions: []string{}}, // the hub's mutes (none)
 			Pins:  &assistantwire.Pins{Spaces: []string{}, Sessions: []string{}},  // the hub's pins (none)
 			// the hub's session deletion notes of this manager's machines (none): an empty set, not nil, which is an older hub's (#21216)
@@ -232,15 +232,14 @@ func TestBusHello(t *testing.T) {
 			// the finished push's timings: the manager's to apply (fleet_push.go there)
 			Notify:      assistantwire.NotifyTimings{DoneDelayMS: 60000, LongTurnMS: 60000, BackgroundHoldMS: 7200000},
 			PersonaView: true, HTMLViews: true, // the cards, always on, for a manager from before #5509
-			SecretHandoffGate:        true, // this hub checks who approves a hand-off card (secret_handoff.go)
-			ArchivedApart:            true, // it takes a machine's archived rows apart from its list (fleet.archived, #6836)
-			SessionsPatch:            true,
-			ApprovalMirrors:          true, // display-only approval copies are capability-negotiated per client
-			WebBundleReviewSelection: true,
-			ContextViewPush:          true, // input notifications with visual evidence open the question for an answer (#24465)
-			QuestionBodyPush:         true,
-			TodoAnswerDelivery:       true, // a recorded answer is pending until its delivery settles (#25416)
-			ModelOverrideWrites:      true, ModelSwitchAll: true,
+			SecretHandoffGate:   true, // this hub checks who approves a hand-off card (secret_handoff.go)
+			ArchivedApart:       true, // it takes a machine's archived rows apart from its list (fleet.archived, #6836)
+			SessionsPatch:       true,
+			ApprovalMirrors:     true, // display-only approval copies are capability-negotiated per client
+			ContextViewPush:     true, // input notifications with visual evidence open the question for an answer (#24465)
+			QuestionBodyPush:    true,
+			TodoAnswerDelivery:  true, // a recorded answer is pending until its delivery settles (#25416)
+			ModelOverrideWrites: true, ModelSwitchAll: true,
 			NotifyOccurrences: true,
 		}}
 	// Push grading is on unless the owner switched it off (#22529): the hello carries the switch and effective rules.
@@ -306,7 +305,7 @@ func TestBusRejectsTokens(t *testing.T) {
 	}
 	tok := busToken(t, h, "assistant", "")
 	req, _ := http.NewRequest("GET", srv.URL+"/api/v1/machines", nil)
-	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header = http.Header{"Authorization": {"Bearer " + tok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	if resp, err := http.DefaultClient.Do(req); err != nil || resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("a bus token on the apps' API: %v %v", resp, err)
 	}

@@ -24,7 +24,7 @@ nonisolated enum TodoAnswerMark: Equatable, Sendable {
 }
 
 /// What a To-dos row offers at its foot for its most urgent ask (#10465; DESIGN_SYSTEM 3.4 "To-dos list", the row;
-/// `docs/design/DECISIONS.md` 11-21, "The To-dos list"): one prominent choice and Options ⌄, after line 3. Worked out
+/// `docs/design/DECISIONS.md` "11-21 The To-dos list"): one prominent choice and Options ⌄, after line 3. Worked out
 /// with the row's content in the list's model, never in a view's body (P4); the view picks the OK's words from `okWidth`
 /// and the text size alone (P6).
 nonisolated struct TodoRowAnswers: Equatable, Sendable {
@@ -247,7 +247,7 @@ final class AskCardModel {
         let answer = TodoOutbox.AskAnswer(ask: ask.id, kind: OwnerAskKind.decision, round: ask.round, option: option,
                                           label: String(localized: "You chose \(option) [To-dos Answers]"), step: ask.step)
         if let key = key(ask, todo.id) { later.remove(key) }
-        await deps.answers.answer(answer, todo: todo.id, group: group, arm: arm)
+        await deps.answers.answer(answer, todo: todo.id, group: group, arm: arm, manager: todo.manager)
     }
 
     /// Send again on a blocked round (#25490): its kept answer answers it once more (#25534), held as any answer.
@@ -256,7 +256,7 @@ final class AskCardModel {
         let answer = TodoOutbox.AskAnswer(ask: ask.id, kind: OwnerAskKind.decision, round: ask.round, option: option,
                                           label: String(localized: "You chose \(option) [To-dos Answers]"), step: ask.step)
         if let key = key(ask, todo.id) { later.remove(key) }
-        await deps.answers.answer(answer, todo: todo.id, group: group)
+        await deps.answers.answer(answer, todo: todo.id, group: group, manager: todo.manager)
     }
 
     /// Retry on a start that failed: started again once its Undo window ends.
@@ -265,7 +265,7 @@ final class AskCardModel {
         let answer = TodoOutbox.AskAnswer(ask: ask.id, kind: OwnerAskKind.retry, label: String(localized: "Starting again [To-dos Answers]"),
                                           step: ask.step)
         if let key = key(ask, todo.id) { later.remove(key) }
-        await deps.answers.answer(answer, todo: todo.id, group: group)
+        await deps.answers.answer(answer, todo: todo.id, group: group, manager: todo.manager)
     }
 
     /// Undo on the answer chosen for `ask`, while it is held: nothing is sent, and the ask counts again.

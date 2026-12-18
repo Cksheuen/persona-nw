@@ -9,8 +9,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -315,6 +317,8 @@ func callStatus(err error) int {
 				status = http.StatusBadGateway
 			case "node_reconnecting", proto.CodeTerminalNotReady: // the connection is reconnecting or the new tab would not take the start command; nothing ran
 				status = http.StatusServiceUnavailable
+			case "deadline":
+				status = http.StatusGatewayTimeout
 			default:
 				status = http.StatusConflict
 			}
@@ -600,7 +604,7 @@ func callUserMessage(l i18n.Lang, status int, code string, err error, body map[s
 		base = "apierr-apierr.computer_offline"
 	case code == "node_unreachable":
 		base = "apierr-apierr.computer_unreachable"
-	case code == "timeout":
+	case code == "timeout" || code == "deadline":
 		base = "apierr-apierr.computer_timeout"
 	case code == "delivery_unknown" || body["delivered"] == "unknown":
 		base = "apierr-apierr.computer_delivery_unknown"
@@ -665,7 +669,7 @@ func LocalizeErrorJSON(l i18n.Lang, body []byte) []byte {
 		case "dialog_open":
 			key, args = dialogOpenWords(m)
 		case "engine_missing":
-			key, args = engineMissingWords(m)
+			key, args = engineMissingWords(l, m)
 		case proto.MachineUnhealthy:
 			if p, ok := machineProblemOf(m); ok {
 				key, args = machineProblemWords(p)
@@ -769,8 +773,9 @@ var rpcFailureKeys = map[string]string{
 	proto.CodeAgyUpgrading:        "rpc-errors.agy_upgrading",
 	proto.CodeAgyColdStartTimeout: "rpc-errors.agy_cold_start_timeout",
 	// Post-dispatch registration timeout (#24107); the _reason template appends the bridge's deterministic last_error.
-	proto.CodeAgyStartTimeout: "rpc-errors.agy_start_timeout",
-	proto.CodeAgyIncompatible: "rpc-errors.agy_incompatible",
+	proto.CodeAgyStartTimeout:   "rpc-errors.agy_start_timeout",
+	proto.CodeAgyIncompatible:   "rpc-errors.agy_incompatible",
+	proto.CodeAgyMCPUnavailable: "rpc-errors.agy_mcp_unavailable",
 	// Exclusive task workspace concurrency refusals (#21106)
 	proto.CodeWorkspaceStartInFlight: "rpc-errors.workspace_start_in_flight",
 	proto.CodeWorkspaceSessionActive: "rpc-errors.workspace_session_active",
@@ -931,6 +936,8 @@ var rpcFailureKeys = map[string]string{
 // The data's detail, engine (an id, named by proto.EngineNames), seconds, program and max fill the words (reasonArgs).
 var reasonKeys = map[string]map[string]string{
 	"agent_busy": {"terminal_changed": "rpc-errors.agent_busy_terminal_changed"},
+	// an Antigravity send whose Persona tools did not load because agy could not reach Google (#31745)
+	proto.CodeAgyMCPUnavailable: {"google_unreachable": "rpc-errors.agy_google_unreachable"},
 	"codex_launch_preferences": {
 		"unreadable": "rpc-errors.codex_launch_preferences_unreadable",
 		"custom":     "rpc-errors.codex_launch_preferences_custom",
@@ -1056,9 +1063,18 @@ var engineMissingKeys = map[string]string{
 // noEngineRefusal): there is no engine to name.
 const engineNoneReason = "none"
 
-// engineMissingWords is the key and arguments of an engine_missing refusal whose data says which engine and why
-// (engineMissingKeys), or that there is none (engineNoneReason); "" for one that does not.
-func engineMissingWords(data map[string]any) (string, i18n.Args) {
+// engineSwitchKeys word an engine_missing refusal that also names the other engines the computer has (data
+// available, node/control.go workspaceFor, #31300): those engines and where to switch to one, instead of only
+// installing the missing one.
+var engineSwitchKeys = map[string]string{
+	"unavailable":  "rpc-errors.engine_unavailable_switch",
+	"start_failed": "rpc-errors.engine_start_failed_switch",
+}
+
+// engineMissingWords is the key and arguments, in l, of an engine_missing refusal whose data says which engine and
+// why (engineMissingKeys), and which other engines the computer has (engineSwitchKeys), or that there is none
+// (engineNoneReason); "" for one that does not.
+func engineMissingWords(l i18n.Lang, data map[string]any) (string, i18n.Args) {
 	engine, _ := data["engine"].(string)
 	reason, _ := data["reason"].(string)
 	if reason == engineNoneReason {
@@ -1068,7 +1084,25 @@ func engineMissingWords(data map[string]any) (string, i18n.Args) {
 	if name == "" || engineMissingKeys[reason] == "" {
 		return "", nil
 	}
+	if others := otherEngineNames(data["available"], engine); len(others) > 0 && engineSwitchKeys[reason] != "" {
+		return engineSwitchKeys[reason], i18n.Args{"engine": name,
+			"available": strings.Join(others, i18n.T(l, "rpc-errors.engine_list_separator"))}
+	}
 	return engineMissingKeys[reason], i18n.Args{"engine": name}
+}
+
+// otherEngineNames are the names of the engines an engine_missing refusal's data available lists, other than the
+// refused engine; ones this hub does not know are left out (a newer node).
+func otherEngineNames(available any, refused string) []string {
+	list, _ := available.([]any)
+	var names []string
+	for _, v := range list {
+		id, _ := v.(string)
+		if name := proto.EngineNames[id]; name != "" && id != refused && !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 // notDeliveredKeys word the node's generic not_delivered refusal by reason (node/sendsafe.go deliveryRefusal), and a
@@ -1166,8 +1200,9 @@ func localizeFailure(body map[string]any, status int, err error, l i18n.Lang) {
 		key = openElsewhereKeys[where]
 	}
 	if code == "engine_missing" {
-		if k, a := engineMissingWords(body); k != "" {
-			key, args["engine"] = k, a["engine"]
+		if k, a := engineMissingWords(l, body); k != "" {
+			key = k
+			maps.Copy(args, a) // the engine, and the other engines the computer has (#31300)
 		}
 	}
 	if code == "not_running" {
@@ -1399,6 +1434,12 @@ func Sentence(l i18n.Lang, code string, data map[string]any) string {
 			return i18n.T(l, key+"_reason", i18n.Args{"last_error": reason})
 		}
 		return i18n.T(l, key)
+	}
+	if code == proto.CodeAgyMCPUnavailable {
+		if k := reasonKey(code, data); k != "" {
+			return i18n.T(l, k)
+		}
+		return i18n.T(l, rpcFailureKeys[code])
 	}
 	if code == proto.CodeModelNotOffered {
 		model, _ := data["model"].(string)

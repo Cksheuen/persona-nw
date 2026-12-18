@@ -226,6 +226,9 @@ const subscribeDefault = (l: () => void) => onDefaultManager(() => l());
 
 /** The roster's default once known, "" before; re-renders when it becomes known or moves. A view about one manager's
  *  thing waits for it, so nothing it asks goes by the placeholder. */
+/** The default manager as known now (useKnownDefault's value, read outside a render). */
+export const knownDefaultManager = (): string => defaultSnapshot();
+
 export function useKnownDefault(): string {
   return useSyncExternalStore(subscribeDefault, defaultSnapshot, defaultSnapshot);
 }
@@ -419,6 +422,11 @@ export function parseOwnedSub(sub: string): { id: string; manager?: string } {
 /** Whether a and b (two things' `manager`; none: the default's) are the same manager's. */
 export function sameManager(a: string | undefined, b: string | undefined): boolean {
   return (a || rosterDefault) === (b || rosterDefault);
+}
+
+/** Whether a computer belongs to the selected manager; an omitted owner means only the default manager. */
+export function machineBelongsToManager(machine: { manager?: string }, manager: string | undefined): boolean {
+  return sameManager(machine.manager, manager);
 }
 
 export function onManagerChoice(l: () => void): () => void {

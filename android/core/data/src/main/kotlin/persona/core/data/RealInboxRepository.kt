@@ -4,6 +4,12 @@ import persona.core.contracts.CoreText
 import persona.core.contracts.CoreText.Key
 import persona.core.contracts.GroupKeys
 import persona.core.contracts.InboxEvent
+import persona.core.contracts.InboxExternalEntity
+import persona.core.contracts.InboxFolderMove
+import persona.core.contracts.InboxFolderSettingsPatch
+import persona.core.contracts.InboxFolderState
+import persona.core.contracts.InboxFolders
+import persona.core.contracts.Interaction
 import persona.core.contracts.InboxLinkedTask
 import persona.core.contracts.LarkEvent
 import persona.core.contracts.ManagersEvent
@@ -13,6 +19,7 @@ import persona.core.contracts.OutboundSendersResponse
 import persona.core.contracts.SessionKey
 import persona.core.contracts.api.*
 import persona.core.contracts.generated.InboxStoredSources
+import persona.core.domain.plainMarkdown
 import persona.core.domain.answer.OutboundSenderRules
 import persona.core.domain.inbox.InboxInteraction
 import persona.core.domain.inbox.InboxItem
@@ -34,6 +41,34 @@ import kotlin.time.TimeSource
 import persona.core.inbox.*
 
 enum class LarkWindowSyncState { Cached, Syncing, Complete, Incomplete, Failed }
+
+private val InboxAskWhitespace = Regex("\\s+")
+
+/**
+ * One-line ask for an Inbox waiting-agent row (#27823, web `interactionAskLine`):
+ * tool approvals (`permission`) and terminal prompts (`screen`) keep commands and globs verbatim with whitespace
+ * folded; questions, plans and forms are stripped of Markdown.
+ */
+internal fun inboxInteractionAskLine(interaction: Interaction): String? {
+    fun literal(text: String?) = text?.replace(InboxAskWhitespace, " ")?.trim()?.takeIf(String::isNotEmpty)
+    fun prose(text: String?) = literal(text?.let(::plainMarkdown))
+    fun jsonString(key: String) = ((interaction.toolInput as? JsonObject)?.get(key) as? JsonPrimitive)
+        ?.takeIf { it.isString }?.content?.takeIf(String::isNotBlank)
+    return when (interaction.kind) {
+        "permission" -> literal(
+            interaction.summary?.takeIf(String::isNotBlank)
+                ?: jsonString("command")
+                ?: jsonString("description")
+                ?: interaction.toolTitle?.takeIf(String::isNotBlank)
+                ?: interaction.toolName?.takeIf(String::isNotBlank),
+        )
+        "screen" -> literal(interaction.dialog?.question?.takeIf(String::isNotBlank) ?: interaction.summary)
+        "plan" -> prose((interaction.plan ?: interaction.summary)?.lineSequence()?.firstOrNull(String::isNotBlank))
+        "question" -> prose(interaction.questions?.firstOrNull()?.question?.takeIf(String::isNotBlank) ?: interaction.summary)
+        "elicitation" -> prose(interaction.elicitation?.message?.takeIf(String::isNotBlank) ?: interaction.summary)
+        else -> prose(interaction.summary)
+    }
+}
 
 /** How many of the done history's records [RealInboxRepository] keeps for changes to them (#2974). */
 private const val PAGED_BACK_KEPT = 2_000
@@ -333,14 +368,7 @@ class RealInboxRepository(
         scope.launch {
             combine(sessions.sessions, interactions.pending, sessions.listStatus) { agents, waiting, status ->
                 Triple(agents.map { AgentSession(it) }, waiting.filterNot { it.isDisplayMirror }.map {
-                    val askLine = when (it.kind) {
-                        "plan" -> (it.plan ?: it.summary)?.lineSequence()?.map { line -> line.trim().trimStart('#').trim() }
-                            ?.firstOrNull { line -> line.isNotEmpty() }
-                        "question" -> it.questions?.firstOrNull()?.question?.takeIf { q -> q.isNotBlank() } ?: it.summary
-                        "permission" -> ((it.toolInput as? JsonObject)?.get("command") as? kotlinx.serialization.json.JsonPrimitive)
-                            ?.takeIf { c -> c.isString }?.content?.takeIf { c -> c.isNotBlank() } ?: it.summary
-                        else -> it.summary
-                    }?.trimStart('#')?.trim()?.takeIf { s -> s.isNotEmpty() }
+                    val askLine = inboxInteractionAskLine(it)
                     InboxInteraction(it.id, it.machineId, it.sessionId, it.createdAt,
                         agents.firstOrNull { agent -> agent.key == it.sessionKey }?.displayTitle.orEmpty(), it.summary, it.headline.shown,
                         manager = it.manager, kind = it.kind, askLine = askLine)
@@ -691,6 +719,57 @@ class RealInboxRepository(
     override suspend fun removePolicy(id: String, manager: String?) {
         val transport = requireTransport()
         asStamped(manager) { transport.removeInboxPolicy(id) }
+    }
+
+    override suspend fun inboxFolders(manager: String?): InboxFolderState? {
+        val transport = requireTransport()
+        return try {
+            InboxFolders.parseFolderState(asStamped(manager) { transport.inboxFolders("all") })
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (e is UnsupportedOperationException || hubCodedFailure(e)?.status in setOf(404, 405)) null
+            else throw e
+        }
+    }
+
+    override suspend fun updateInboxFolders(patch: InboxFolderSettingsPatch, manager: String?): InboxFolderState {
+        val transport = requireTransport()
+        return InboxFolders.parseFolderState(asStamped(manager) { transport.updateInboxFolders(patch, "all") })
+    }
+
+    override suspend fun moveInboxItemFolder(record: InboxRecord, move: InboxFolderMove): InboxRecord {
+        val transport = requireTransport()
+        val result = asItem(record) { transport.moveInboxItemFolder(record.hubItemId, move) }
+        if (!owns(transport)) throw CancellationException("Pairing changed")
+        val data = result.obj("item") ?: result
+        return refreshLock.withLock {
+            if (!owns(transport)) throw CancellationException("Pairing changed")
+            val currentBase = current.value.records.firstOrNull { it.item.id == record.item.id } ?: record
+            val updated = if (data.optional("id") == record.hubItemId) {
+                record(data, transport, currentBase)
+            } else {
+                val nextFolder = when (move) {
+                    is InboxFolderMove.Set -> InboxFolders.normalizeFolder(move.path)
+                    InboxFolderMove.Unfiled -> ""
+                    InboxFolderMove.LetAiDecide -> null
+                }
+                val nextBy = when (move) {
+                    is InboxFolderMove.Set, InboxFolderMove.Unfiled -> persona.core.contracts.InboxFolderBy.USER
+                    InboxFolderMove.LetAiDecide -> null
+                }
+                currentBase.copy(
+                    item = currentBase.item.copy(folder = nextFolder, folderBy = nextBy),
+                    event = currentBase.event.copy(folder = nextFolder, folderBy = nextBy),
+                )
+            }
+            val normalized = updated.copy(
+                item = updated.item.copy(id = currentBase.item.id),
+                manager = updated.manager ?: currentBase.manager,
+            )
+            replaceRecord(normalized)
+            normalized
+        }
     }
 
     override suspend fun setDone(items: List<InboxDoneTarget>, done: Boolean): InboxBulkResult =
@@ -1364,6 +1443,144 @@ class RealInboxRepository(
         runTaskLinkGovernance(itemId, task) { act, hubItemId, manager ->
             act.rebindInboxTaskLink(task.id, hubItemId, toTaskId, manager)
         }
+
+    override suspend fun listActiveTasks(itemId: String): List<InboxTaskCandidate> {
+        val transport = requireTransport()
+        val act = checkNotNull(actions) { "Task inbox governance unavailable" }
+        val old = recordOf(itemId)
+        val hubItemId = old?.hubItemId ?: InboxItemKey.hubId(itemId)
+        val targetManager = taskLinkTargetManager(old, itemId, hubItemId)
+        if (!owns(transport)) throw CancellationException("Pairing changed")
+        return act.listActiveTasks(manager = targetManager)
+    }
+
+    override suspend fun linkTaskToItem(
+        itemId: String,
+        taskId: String,
+        markDone: Boolean,
+        forwardOnce: Boolean,
+        entity: InboxExternalEntity?,
+    ) {
+        val cleanTaskId = taskId.trim()
+        require(cleanTaskId.isNotEmpty()) { "Task id is blank" }
+        runInboxTaskWrite(itemId, reloadList = markDone) { act, old, hubItemId, manager ->
+            if (entity != null) {
+                act.bindInboxEntityToTask(
+                    taskId = cleanTaskId,
+                    request = InboxEntityBindingRequest(
+                        externalRef = entity.ref,
+                        label = entity.name?.trim()?.takeIf { it.isNotEmpty() },
+                        detail = entity.detail?.trim()?.takeIf { it.isNotEmpty() },
+                    ),
+                    manager = manager,
+                )
+            }
+            act.linkInboxItemToTask(
+                taskId = cleanTaskId,
+                request = InboxTaskLinkRequest(
+                    itemId = hubItemId,
+                    version = old?.item?.version,
+                    markDone = markDone,
+                    forwardOnce = if (entity != null) false else forwardOnce,
+                ),
+                manager = manager,
+            )
+        }
+    }
+
+    override suspend fun createTaskFromItem(
+        itemId: String,
+        title: String,
+        notes: String?,
+        directionId: String?,
+        partOf: String?,
+        markDone: Boolean,
+        bindEntity: ExternalRef?,
+    ): InboxCreatedTask = runInboxTaskWrite(itemId, reloadList = markDone) { act, old, hubItemId, manager ->
+        act.createTaskFromInbox(
+            request = InboxCreateTaskRequest(
+                itemId = hubItemId,
+                version = old?.item?.version,
+                title = title,
+                notes = notes,
+                directionId = directionId,
+                partOf = partOf,
+                markDone = markDone,
+                bindEntity = bindEntity,
+            ),
+            manager = manager,
+        )
+    }
+
+    override suspend fun createPersonalTodoFromItem(
+        itemId: String,
+        title: String?,
+        dueAt: String?,
+        dueDate: String?,
+        section: String?,
+    ): InboxPersonalTodoCreated? = runInboxTaskWrite(itemId, reloadList = true) { act, old, hubItemId, manager ->
+        act.createPersonalTodoFromInbox(
+            request = InboxPersonalTodoRequest(
+                itemId = hubItemId,
+                version = old?.item?.version,
+                title = title,
+                dueAt = dueAt,
+                dueDate = dueDate,
+                section = section,
+            ),
+            manager = manager,
+        )
+    }
+
+    override suspend fun listPersonalTodoSections(itemId: String): List<String> {
+        val transport = connection.current.value ?: return emptyList()
+        val act = actions ?: return emptyList()
+        val old = recordOf(itemId)
+        val hubItemId = old?.hubItemId ?: InboxItemKey.hubId(itemId)
+        val targetManager = taskLinkTargetManager(old, itemId, hubItemId)
+        if (!owns(transport)) throw CancellationException("Pairing changed")
+        return act.listPersonalTodoSections(manager = targetManager)
+    }
+
+    private suspend fun <T> runInboxTaskWrite(
+        itemId: String,
+        reloadList: Boolean,
+        action: suspend (InboxActionsTransport, InboxRecord?, hubItemId: String, manager: String?) -> T,
+    ): T {
+        val transport = requireTransport()
+        val act = checkNotNull(actions) { "Task inbox governance unavailable" }
+        val old = recordOf(itemId)
+        val appItemId = old?.item?.id ?: itemId
+        val hubItemId = old?.hubItemId ?: InboxItemKey.hubId(itemId)
+        val targetManager = taskLinkTargetManager(old, itemId, hubItemId)
+        if (!owns(transport)) throw CancellationException("Pairing changed")
+        var result: T? = null
+        var mutationFailure: Throwable? = null
+        try {
+            result = action(act, old, hubItemId, targetManager)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            mutationFailure = error
+        }
+        if (mutationFailure != null && isAuthFailure(mutationFailure)) {
+            throw mutationFailure
+        }
+        if (!owns(transport)) throw CancellationException("Pairing changed")
+        try {
+            refreshItemProjection(transport, appItemId, hubItemId, targetManager, old)
+            if (reloadList && mutationFailure == null) {
+                quietly { refresh() }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (refreshError: Exception) {
+            if (mutationFailure == null && isAuthFailure(refreshError)) throw refreshError
+        }
+        if (mutationFailure != null) throw mutationFailure
+        @Suppress("UNCHECKED_CAST")
+        return result as T
+    }
 
     /** A tree is one manager's line: raw hub ids become the same app ids as the merged list, never request targets. */
     private fun lineageRecord(data: JsonObject, transport: InboxAssistantTransport, owner: InboxRecord): InboxRecord {
@@ -2140,6 +2357,38 @@ class RealInboxRepository(
     }
 
     override suspend fun downloadFile(file: LarkPart.File): String = download(requireTransport(), file)
+
+    override suspend fun sendLarkAttachment(feedId: String, upload: LarkAttachmentUpload): LarkAttachmentReceipt {
+        require(feedId.isNotBlank() && upload.clientId.isNotBlank() && upload.name.isNotBlank() && upload.mime.isNotBlank())
+        val transport = requireTransport()
+        if (!online()) throw LarkAttachmentOfflineException()
+        val context = currentCoroutineContext()
+        val explicitContextManager = context[RequestManager]?.id
+        val pinnedManager = context[ManagerPins]?.manager(listOf("lark", "conversations", feedId))
+        val singleRecordManager = current.value.records.filter { it.feedId == feedId }.singleOrNull()?.manager
+        val opened = openedManager(feedId)
+        val rawManager = explicitContextManager ?: pinnedManager ?: singleRecordManager ?: opened
+        val resolvedManager = rawManager?.trim()?.takeIf { it.isNotEmpty() && it != ManagerRoster.ASSISTANT_MANAGER }
+        val response = when (upload.kind) {
+            LarkAttachmentKind.Image -> transport.sendLarkImage(feedId, upload, manager = resolvedManager)
+            LarkAttachmentKind.File -> transport.sendLarkFile(feedId, upload, manager = resolvedManager)
+        }
+        if (!owns(transport)) throw CancellationException("Pairing changed")
+        val rawId = response.optional("message_id")?.trim()
+            ?: response.obj("message")?.optional("message_id")?.trim()
+            ?: response.obj("message")?.optional("id")?.trim()
+        return when (upload.kind) {
+            LarkAttachmentKind.Image -> {
+                if (rawId.isNullOrBlank()) throw LarkAttachmentReceiptMissing()
+                LarkAttachmentReceipt(messageId = rawId)
+            }
+            LarkAttachmentKind.File -> {
+                val confirmedId = rawId?.takeIf { it.isNotBlank() && !it.startsWith("local:") }
+                LarkAttachmentReceipt(messageId = confirmedId)
+            }
+        }
+    }
+
     override suspend fun askPersona(itemId: String, action: InboxAiAction) = askPersona(InboxPersonaRequest(itemId, action))
 
     override suspend fun askPersona(request: InboxPersonaRequest) = personaLock.withLock {
@@ -2298,7 +2547,8 @@ class RealInboxRepository(
             InboxItem(data.string("id"), data.string("account"), data.string("kind"), data.string("title"),
                 data.optional("sender"), data.string("preview"), data.optional("summary"), data.optional("tier"),
                 data.optional("updated_at"), data.optional("done_at"), data.optional("version"),
-                notice = moment?.optional("notice"), status = event.status, urgent = event.urgent, where = event.where),
+                notice = moment?.optional("notice"), status = event.status, urgent = event.urgent, where = event.where,
+                folder = event.folder, folderBy = event.folderBy),
             sourceLabel = data.optional("account_name") ?: DataText.of(if (data.string("source") == "lark") Key.SourceLark else Key.SourceMail),
             feedId = lark?.optional("feed_id"), startPosition = lark?.number("start_position"), count = data.number("count")?.toInt() ?: 0,
             agent = agent?.let { InboxAgent(it.string("state"), it.string("draft"), it.optional("note") ?: it.string("reason"),

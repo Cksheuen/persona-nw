@@ -551,7 +551,7 @@ func SessionUsageLimited(sess proto.Session, now time.Time) bool {
 			return false
 		}
 		if reset.Sub(now) <= HealthLimitMax {
-			return true
+			return strings.TrimSpace(sess.Model) == "" || !assistantwire.GatewayQuotaText(sess.TurnError)
 		}
 		return WithinRecentWindow(sess.UpdatedAt, now, UsageLimitWindow)
 	}
@@ -590,11 +590,13 @@ func HealthUsageLimited(resetsAt *time.Time, limitResets map[string]time.Time, c
 
 // SessionInFlight reports whether sess holds an active execution slot.
 func SessionInFlight(sess proto.Session) bool {
+	if sess.Archived || sess.IsDeleted() {
+		return false
+	}
 	return sess.Status == proto.StatusWorking ||
-		sess.Status == proto.StatusBlocked ||
 		sess.Starting ||
 		sess.BackgroundWorking ||
-		len(sess.Background) > 0
+		sess.BlockingBackgroundCount() > 0
 }
 
 // SessionIdle reports whether a leader session is cleanly idle and eligible for wake.
@@ -602,7 +604,7 @@ func SessionIdle(c proto.Session) bool {
 	if !c.Assistant || c.Archived || c.IsDeleted() {
 		return false
 	}
-	if c.Starting || c.BackgroundWorking || len(c.Background) > 0 || c.PendingInteractions > 0 || c.AwaitsReply {
+	if c.Starting || c.BackgroundWorking || c.BlockingBackgroundCount() > 0 || c.PendingInteractions > 0 || c.AwaitsReply {
 		return false
 	}
 	if c.Status == proto.StatusWorking || c.Status == proto.StatusBlocked || c.Status == proto.StatusOffline {
@@ -641,7 +643,7 @@ func SessionWakeable(c proto.Session) bool {
 	if !c.Assistant || c.Archived || c.IsDeleted() || c.Status != proto.StatusOffline {
 		return false
 	}
-	if c.Starting || len(c.Queued) != 0 || c.BackgroundWorking || len(c.Background) > 0 || c.PendingInteractions > 0 || c.AwaitsReply {
+	if c.Starting || len(c.Queued) != 0 || c.BackgroundWorking || c.BlockingBackgroundCount() > 0 || c.PendingInteractions > 0 || c.AwaitsReply {
 		return false
 	}
 	if c.State == proto.StateWorking || c.State == proto.StateNeedsYou {

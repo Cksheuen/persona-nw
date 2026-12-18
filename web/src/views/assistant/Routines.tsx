@@ -12,6 +12,7 @@ import { namedLauncher, providerIdNote, useProviderNames } from "../../lib/provi
 import { machineLaunchers, type MachineLaunchers } from "../../lib/launcher-models";
 import { href, navigate, onLinkClick } from "../../lib/router";
 import { isAutoConversation } from "../../lib/conversation-origins";
+import { noteTaskChatSchedule } from "../../lib/task-chat-fallback";
 import {
   taskConversations, parseTime, historyRuns, type RunHistory,
   fromTemplate, hm, blankTask, dayLabel, lastRunText, nextText, ruleText, runDays, runsWith, splitTasks, taskBody, taskTitle, TEMPLATES,
@@ -27,6 +28,7 @@ import { contextMenuProps } from "../../ui/context-menu";
 import { NARROW, NO_HOVER, useMedia } from "../../ui/media-query";
 import type { MenuAt } from "../../ui/menu-model";
 import { Icon, type IconName } from "../../ui/icons";
+import { useRpgRoleIcons } from "../../ui/RpgRoleIcon";
 import { Pill } from "../settings/SettingsParts";
 import { Empty, IconTile, SectionTitle, Switch } from "./parts";
 import { lazyOverlay } from "../LazyOverlay";
@@ -80,6 +82,7 @@ export function Routines({ onToggleSidebar }: { onToggleSidebar: () => void }) {
 }
 
 function RoutinesPage({ scope, viewKey, onToggleSidebar }: { scope: number; viewKey: string; onToggleSidebar: () => void }) {
+  const rpgIcons = useRpgRoleIcons();
   const [origin] = useState(() => ({ manager: shownManager(), chosen: chosenManager(), token: getToken(), owner: credentialOwner() }));
   const alive = useRef(false);
   useLayoutEffect(() => {
@@ -147,6 +150,7 @@ function RoutinesPage({ scope, viewKey, onToggleSidebar }: { scope: number; view
       if (mine !== seq.current || !current()) return;
       const tasks = reply.tasks ?? [];
       taskViews.keep(viewKey, tasks);
+      noteTaskChatSchedule(origin.owner, origin.manager, { tasks });
       setTasks(tasks);
       setError("");
     }, (e) => {
@@ -156,6 +160,7 @@ function RoutinesPage({ scope, viewKey, onToggleSidebar }: { scope: number; view
       if (runRead !== runSeq.current || !current()) return;
       const runs = historyRuns(reply);
       runViews.keep(viewKey, runs);
+      noteTaskChatSchedule(origin.owner, origin.manager, { runs });
       setRuns(runs);
       setRunsError("");
     }, (e) => {
@@ -296,12 +301,12 @@ function RoutinesPage({ scope, viewKey, onToggleSidebar }: { scope: number; view
     for (const id of toolbarPlacement.routineRowMore) {
       if (id === SCHEDULES_RUN_ROUTINE) {
         out.push(
-          // ui-placement-ok: projected run-routine menu action
+          // projected run-routine menu action
           { key: "run", label: t("assistant-routines.menu_run"), icon: "play", onSelect: () => void runNow(task) },
         );
       } else if (id === SCHEDULES_SKIP_NEXT && target) {
         out.push(
-          // ui-placement-ok: projected skip-next menu action
+          // projected skip-next menu action
           {
             key: "skip-next",
             label: t(target.cancel ? "assistant-routines.menu_cancel_skip" : "assistant-routines.menu_skip_next"),
@@ -313,12 +318,12 @@ function RoutinesPage({ scope, viewKey, onToggleSidebar }: { scope: number; view
         );
       } else if (id === SCHEDULES_EDIT_ROUTINE) {
         out.push(
-          // ui-placement-ok: projected edit-routine menu action
+          // projected edit-routine menu action
           { key: "edit", label: t("assistant-routines.menu_edit"), icon: "pencil", onSelect: () => setEditing(task) },
         );
       } else if (id === SCHEDULES_DELETE_ROUTINE) {
         out.push(
-          // ui-placement-ok: projected delete-routine menu action
+          // projected delete-routine menu action
           { key: "delete", label: t("assistant-routines.menu_delete"), icon: "trash", danger: true, divider: out.length > 0, closes: true, confirm: t("assistant-routines.menu_delete_confirm"), onSelect: () => void remove(task) },
         );
       }
@@ -338,7 +343,7 @@ function RoutinesPage({ scope, viewKey, onToggleSidebar }: { scope: number; view
       onSelect: () => setScenario(template),
     })),
     ...TEMPLATES.map((tpl, index) => ({ key: tpl.key, label: tpl.title, icon: taskIcon(fromTemplate(tpl)), hint: tpl.repeat === "interval" ? t("assistant-routines.every_30_min") : undefined, divider: index === 0, onSelect: () => setEditing(fromTemplate(tpl)) })),
-    // ui-placement-ok: blank routine option inside the projected new-routine template menu
+    // blank routine option inside the projected new-routine template menu
     { key: "blank", label: t("assistant-routines.blank"), icon: "pencil" as IconName, onSelect: () => setEditing(blankTask()) },
   ];
 
@@ -360,30 +365,31 @@ function RoutinesPage({ scope, viewKey, onToggleSidebar }: { scope: number; view
   return (
     <div className="flex h-full flex-col">
       <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-3 sm:px-4">
-        {/* ui-placement-ok: host-owned sidebar navigation toggle */}
+        {/* host-owned sidebar navigation toggle */}
         <IconButton icon="sidebar" label={t("assistant-routines.sidebar")} onClick={onToggleSidebar} className="lg:hidden" />
+        {rpgIcons && <rpgIcons.RpgRoleIcon role="courier" size={24} decorative />}
         <h1 className="min-w-0 flex-1 truncate text-[14px] font-semibold text-ink">{t("assistant-routines.title")}</h1>
-        {/* ui-placement-ok: host-owned page refresh control */}
+        {/* host-owned page refresh control */}
         <IconButton icon="retry" label={t("assistant-routines.refresh")} onClick={() => { void load(); setWatchRefresh((n) => n + 1); }} />
         {newRoutineVis === "pinned" && (
           <span data-ui-placement={SCHEDULES_NEW_ROUTINE} className="inline-flex" onClick={menu.open}>
-            {/* ui-placement-ok: projected new-routine action */}
+            {/* projected new-routine action */}
             <Button tone="primary" icon="plus">{t("assistant-routines.new")}</Button>
           </span>
         )}
         {newRoutineVis === "more" && (
           <>
-            {/* ui-placement-ok: overflow menu trigger for tucked schedules header actions */}
+            {/* overflow menu trigger for tucked schedules header actions */}
             <IconButton icon="more" label={t("assistant-routines.new")} active={Boolean(headerMoreMenu.anchor)} onClick={headerMoreMenu.open} />
             {headerMoreMenu.anchor && (
-              /* ui-placement-ok: overflow menu hosting tucked new-routine template actions */
+              /* overflow menu hosting tucked new-routine template actions */
               <Menu
                 anchor={headerMoreMenu.anchor}
                 onClose={headerMoreMenu.close}
                 align="right"
                 width={220}
                 items={[
-                  // ui-placement-ok: overflow row for projected new-routine action
+                  // overflow row for projected new-routine action
                   { key: "new-routine", label: t("assistant-routines.new"), icon: "plus", children: items, onSelect: () => {} },
                 ]}
               />
@@ -391,7 +397,7 @@ function RoutinesPage({ scope, viewKey, onToggleSidebar }: { scope: number; view
           </>
         )}
         {newRoutineVis === "pinned" && menu.anchor && (
-          /* ui-placement-ok: template menu for projected new-routine action */
+          /* template menu for projected new-routine action */
           <Menu anchor={menu.anchor} onClose={menu.close} items={items} align="right" header={t("assistant-routines.from_template")} width={220} />
         )}
       </header>
@@ -410,7 +416,7 @@ function RoutinesPage({ scope, viewKey, onToggleSidebar }: { scope: number; view
             )}
             {skipError && <div className="mb-4 flex items-center gap-3 rounded-card bg-surface px-4 py-3 shadow-card">
               <p role="alert" className="min-w-0 flex-1 break-words text-meta text-red">{skipError}</p>
-              {/* ui-placement-ok: dismisses the inline skip-next error banner */}
+              {/* dismisses the inline skip-next error banner */}
               <Button tone="quiet" onClick={() => setSkipError("")}>{t("ui-atoms.close")}</Button>
             </div>}
             {tasks === null && !error && (
@@ -539,7 +545,7 @@ function RoutinesPage({ scope, viewKey, onToggleSidebar }: { scope: number; view
               {runsError && (
                 <div className="flex items-center gap-3 rounded-card bg-surface px-4 py-3 shadow-card">
                   <p role="alert" className="min-w-0 flex-1 text-[12.5px] break-words text-red">{t("assistant-routines.runs_load_failed", { error: runsError })}</p>
-                  {/* ui-placement-ok: retries failed routine run history load */}
+                  {/* retries failed routine run history load */}
                   <Button tone="secondary" icon="retry" onClick={() => void load()}>{t("settings-channels.retry")}</Button>
                 </div>
               )}
@@ -566,7 +572,7 @@ function RoutinesPage({ scope, viewKey, onToggleSidebar }: { scope: number; view
                     </div>
                   ))}
                   {!allRuns && runs.length > RUNS_SHOWN && (
-                    /* ui-placement-ok: expands the truncated routine run history list */
+                    /* expands the truncated routine run history list */
                     <Button tone="quiet" onClick={() => setAllRuns(true)}>{t("assistant-routines.show_all_runs", { count: runs.length })}</Button>
                   )}
                 </div>
@@ -577,7 +583,7 @@ function RoutinesPage({ scope, viewKey, onToggleSidebar }: { scope: number; view
       </div>
 
       {rowMenu && (
-        /* ui-placement-ok: projected routine row overflow/context menu */
+        /* projected routine row overflow/context menu */
         <Menu anchor={rowMenu.at.anchor ?? null} point={rowMenu.at.point} onClose={() => setRowMenu(null)} items={rowItems(rowMenu.task)} />
       )}
 
@@ -596,6 +602,7 @@ function RoutinesPage({ scope, viewKey, onToggleSidebar }: { scope: number; view
         <TaskEditor
           key={editing.id || "new"}
           task={editing}
+          sourceLaunchers={launcherNames[editing.execution?.machine_id ?? ""]}
           history={runs ?? undefined}
           latest={tasks?.find((row) => row.id === editing.id)}
           onClose={() => setEditing(null)}
@@ -699,7 +706,7 @@ function TaskRow({
             if (actionId === SCHEDULES_RUN_ROUTINE) {
               return (
                 <span key={actionId} data-ui-placement={actionId} className="inline-flex">
-                  {/* ui-placement-ok: projected inline run-routine action */}
+                  {/* projected inline run-routine action */}
                   <IconButton icon="play" label={t("assistant-routines.menu_run")} onClick={onRun} />
                 </span>
               );
@@ -708,7 +715,7 @@ function TaskRow({
               if (!skipTarget) return null;
               return (
                 <span key={actionId} data-ui-placement={actionId} className="inline-flex">
-                  {/* ui-placement-ok: projected inline skip-next action */}
+                  {/* projected inline skip-next action */}
                   <IconButton
                     icon={skipTarget.cancel ? "undo" : "minus"}
                     label={t(skipTarget.cancel ? "assistant-routines.menu_cancel_skip" : "assistant-routines.menu_skip_next")}
@@ -721,14 +728,14 @@ function TaskRow({
             if (actionId === SCHEDULES_EDIT_ROUTINE) {
               return (
                 <span key={actionId} data-ui-placement={actionId} className="inline-flex">
-                  {/* ui-placement-ok: projected inline edit-routine action */}
+                  {/* projected inline edit-routine action */}
                   <IconButton icon="pencil" label={t("assistant-routines.menu_edit")} onClick={onEdit} />
                 </span>
               );
             }
             return (
               <span key={actionId} data-ui-placement={actionId} className="inline-flex">
-                {/* ui-placement-ok: projected inline delete-routine action */}
+                {/* projected inline delete-routine action */}
                 <IconButton icon="trash" label={t("assistant-routines.menu_delete")} onClick={onDelete} />
               </span>
             );
@@ -739,7 +746,7 @@ function TaskRow({
         <Switch checked={task.enabled} label={task.enabled ? t("assistant-routines.turn_off", { title: taskTitle(task) }) : t("assistant-routines.turn_on", { title: taskTitle(task) })} onChange={onToggle} />
       </span>
       {skipTarget && hasMoreActions && (
-        /* ui-placement-ok: overflow menu trigger for projected routine row actions */
+        /* overflow menu trigger for projected routine row actions */
         <IconButton icon="more" label={t("assistant-routines.menu_actions", { title: taskTitle(task) })}
           onClick={(event) => onMenu({ anchor: event.currentTarget })} />
       )}

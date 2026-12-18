@@ -33,6 +33,37 @@ const (
 	FailureRefused
 )
 
+// CodedCarrier is the root package's bus-wrapped coded error; the root
+// implements RelayCode so code extraction can live in this leaf package.
+type CodedCarrier interface{ RelayCode() string }
+
+// ErrorCode returns err's node/hub code: a bus-wrapped coded error, else an
+// rpc.Error; coded is false for a manager-local error with neither.
+func ErrorCode(err error) (string, bool) {
+	var ce CodedCarrier
+	if errors.As(err, &ce) {
+		return ce.RelayCode(), true
+	}
+	var re *rpc.Error
+	if errors.As(err, &re) {
+		return re.Code, true
+	}
+	return "", false
+}
+
+// IsConversationBusy reports whether err is the conversation-busy refusal that
+// holds the whole conversation's queue rather than rotating around the gap.
+func IsConversationBusy(err error) bool {
+	code, _ := ErrorCode(err)
+	return code == assistantwire.CodeConversationBusy
+}
+
+// IsSteerTimeout reports whether err is the unsettled-interrupt refusal.
+func IsSteerTimeout(err error) bool {
+	code, _ := ErrorCode(err)
+	return code == CodeSteerTimeout
+}
+
 // Relay queue ranks returned by RelayRankIn / RelayRankInWith (lower goes first).
 const (
 	RankAnswer = iota
@@ -44,12 +75,23 @@ const (
 	RankOther
 )
 
+func isExplicitInDoubtCode(code string) bool {
+	return code == assistantwire.CodeAssistantInDoubt ||
+		code == assistantwire.CodeChannelSendInDoubt ||
+		code == "delivery_unknown"
+}
+
 // ReplyInDoubt reports whether a failed send may have landed without a clear answer.
 func ReplyInDoubt(err error) bool {
 	var re *rpc.Error
+	if errors.As(err, &re) && isExplicitInDoubtCode(re.Code) {
+		return true
+	}
+	if callerror.Delivered(err) == "none" {
+		return false
+	}
 	return errors.Is(err, rpc.ErrDropped) || errors.Is(err, context.DeadlineExceeded) ||
-		errors.As(err, &re) && (re.Code == assistantwire.CodeAssistantInDoubt ||
-			re.Code == assistantwire.CodeChannelSendInDoubt || re.Code == "delivery_unknown" || callerror.Delivered(err) == "unknown")
+		(re != nil && callerror.Delivered(err) == "unknown")
 }
 
 // RelayInDoubt reports whether a failed relay send may have landed in its destination conversation.
@@ -94,7 +136,7 @@ func ClassifyRelayFailure(err error, code string, coded bool, switchingReason, m
 		return FailureNotNow
 	case slices.Contains(RelayBusyCodes, code):
 		return FailureBusy
-	case slices.Contains(RelaySetupCodes, code):
+	case slices.Contains(RelaySetupCodes, code) || ToolSetupCode(code):
 		return FailureSetup
 	}
 	return FailureRefused
@@ -102,13 +144,16 @@ func ClassifyRelayFailure(err error, code string, coded bool, switchingReason, m
 
 // SendNotTaken reports whether a failed relay send provably did not reach its conversation.
 func SendNotTaken(err error, failure int, code, machineOfflineCode string) bool {
+	unwritten := errors.Is(err, rpc.ErrNotSent) || errors.Is(err, rpc.ErrNotWritten)
+	if failure == FailureInDoubt {
+		return unwritten
+	}
 	switch callerror.Delivered(err) {
 	case "none":
 		return true
 	case "unknown", "yes":
 		return false
 	}
-	unwritten := errors.Is(err, rpc.ErrNotSent) || errors.Is(err, rpc.ErrNotWritten)
 	switch failure {
 	case FailureSetup, FailureGone:
 		return true
@@ -116,8 +161,6 @@ func SendNotTaken(err error, failure int, code, machineOfflineCode string) bool 
 		return unwritten || errors.Is(err, apierr.ErrOffline) || code == machineOfflineCode || code == devicewire.CodeNodeReconnecting
 	case FailureLocal:
 		return unwritten || !errors.Is(err, context.Canceled)
-	case FailureInDoubt:
-		return unwritten
 	}
 	return false
 }
@@ -195,6 +238,13 @@ func DeliveryQueuedGap(elapsed, lookGap, maxWait time.Duration) time.Duration {
 		}
 	}
 	return gap
+}
+
+// HoldForSession keeps supervision out of a stalled context and avoids continuing
+// a request the runtime may still be holding. Recheck on the next session update.
+func HoldForSession(row *proto.Session, supervision, continuation bool) bool {
+	return supervision && row.TurnErrorCode == proto.TurnErrorContextStalled ||
+		continuation && row.Status == proto.StatusBlocked
 }
 
 // DecisionWaiting reports whether a queued relay waits on a decision.
@@ -626,4 +676,51 @@ func DeleteNested[V any](m map[string]map[string]V, outer, inner string) {
 			delete(m, outer)
 		}
 	}
+}
+
+// MissingSupervisors distinguishes an absent conversation from a failed inventory read.
+// A logical conversation may move between its home and its current execution node.
+func MissingSupervisors(ctx context.Context, primary string, machines, ids []string, sessions func(context.Context, string) ([]proto.Session, error), canonical func(string) string, resolve func(string) (string, string)) ([]proto.Session, map[string]bool) {
+	list, err := sessions(ctx, primary)
+	if err != nil {
+		return nil, nil
+	}
+	listed := map[string]bool{}
+	for _, row := range list {
+		listed[row.SessionID] = row.Status != proto.StatusOffline
+	}
+	homes := map[string][2]string{}
+	for _, id := range ids {
+		if _, ok := homes[id]; ok {
+			continue
+		}
+		home, execution := resolve(id)
+		homes[id] = [2]string{canonical(home), canonical(execution)}
+		machines = append(machines, home)
+		if home != execution {
+			machines = append(machines, execution)
+		}
+	}
+	seen := map[string]bool{canonical(primary): true}
+	unknown := map[string]bool{}
+	for _, mid := range machines {
+		key := canonical(mid)
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		rows, err := sessions(ctx, mid)
+		if err != nil {
+			unknown[key] = !errors.Is(err, apierr.ErrOffline)
+			continue
+		}
+		for _, row := range rows {
+			listed[row.SessionID] = listed[row.SessionID] || row.Status != proto.StatusOffline
+		}
+	}
+	missing := map[string]bool{}
+	for id, pair := range homes {
+		missing[id] = !listed[id] && !unknown[pair[0]] && !unknown[pair[1]]
+	}
+	return list, missing
 }

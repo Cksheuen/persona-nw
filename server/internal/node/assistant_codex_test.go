@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -617,7 +618,7 @@ func withFakeHub(t *testing.T, n *Node) *fakeHub {
 
 func codexTestNode(t testing.TB) *Node {
 	n, _ := testNode(t)
-	n.akeys = map[string]*assistantProc{}
+
 	n.modes = map[string]sessionModes{}
 	n.metas = map[string]quickMeta{}
 	n.bgScans = map[string]*bgScan{}
@@ -672,8 +673,8 @@ func TestCodexStartAndTurns(t *testing.T) {
 	if err := c.start(ctx, "", cwd, false); err != nil {
 		t.Fatal(err)
 	}
-	if p.id != testThread || n.transcriptPath(testThread) != rollout {
-		t.Fatalf("thread not adopted: id %q path %q", p.id, n.transcriptPath(testThread))
+	if p.id != testThread || n.transcriptPath(testThread) != rollout || c.title == nil {
+		t.Fatalf("thread not adopted: id %q path %q naming %t", p.id, n.transcriptPath(testThread), c.title != nil)
 	}
 	var start struct {
 		Params struct {
@@ -767,9 +768,7 @@ func TestCodexStartAndTurns(t *testing.T) {
 func TestCodexApprovals(t *testing.T) {
 	n := codexTestNode(t)
 	fh := withFakeHub(t, n)
-	n.mu.Lock()
-	n.larkCfg, n.larkCfgAt = olCfg(), time.Now().Add(time.Hour) // a plugin's gated command as the hub hands it over
-	n.mu.Unlock()
+	n.setPolicy(olCfg(), time.Now().Add(time.Hour)) // a plugin's gated command as the hub hands it over
 	cwd := t.TempDir()
 	p, c, f := newFakeCodex(t, n, cwd)
 	p.id = testThread
@@ -888,12 +887,9 @@ func TestUnwrapShell(t *testing.T) {
 }
 
 func TestCodexArgsAndShell(t *testing.T) {
-	args := strings.Join(codexArgs("/home/me/.persona/bin/personad", "proc-ab"), " ")
-	for _, want := range []string{`mcp_servers.persona.command="/home/me/.persona/bin/personad"`, `PERSONA_SESSION_ID="proc-ab"`,
-		"tool_timeout_sec=86400", "ignore_default_excludes=true"} {
-		if !strings.Contains(args, want) {
-			t.Errorf("args lack %s: %s", want, args)
-		}
+	args := codexTestNode(t).codexAssistantArgs("proc-ab", false)
+	if slices.Contains(args, "-c") || slices.Contains(args, "--config") {
+		t.Fatalf("unexpected process overrides: %q", args)
 	}
 	if sh := codexShell("cx_gpt"); !strings.Contains(sh, `codex "$@" app-server "${__persona_args[@]}"`) || !strings.HasSuffix(sh, "cx_gpt") {
 		t.Errorf("shell: %s", sh)
@@ -903,7 +899,7 @@ func TestCodexArgsAndShell(t *testing.T) {
 func TestResolveAssistantKey(t *testing.T) {
 	n := codexTestNode(t)
 	p := &assistantProc{id: testThread}
-	n.akeys["proc-1"] = p
+	n.processes.Register("", "proc-1", p)
 	if got := n.resolveAssistantKey("proc-1"); got != testThread {
 		t.Errorf("key → %s", got)
 	}
@@ -983,8 +979,10 @@ func TestCodexSharesTheAssistantMemory(t *testing.T) {
 		return d
 	}
 	n.noteModes(testThread, "default", "")
+	// The command is read as a POSIX shell line, which drops an unquoted backslash: the path goes in quoted and with
+	// forward slashes, as a shell on Windows takes it too, so the steps below run there as well (#32626).
 	res := f.request(9, "item/commandExecution/requestApproval", map[string]any{"kind": "command", "threadId": testThread,
-		"turnId": "turn-1", "itemId": "rd", "command": "/bin/zsh -lc 'timeout 20 head -n 50 " + filepath.Join(mem, "MEMORY.md") + "'", "cwd": cwd})
+		"turnId": "turn-1", "itemId": "rd", "command": "/bin/zsh -lc 'timeout 20 head -n 50 \"" + filepath.ToSlash(filepath.Join(mem, "MEMORY.md")) + "\"'", "cwd": cwd})
 	if res["decision"] != "accept" || len(fh.interactions()) != 0 {
 		t.Fatalf("reading the memory: %v, asked %d", res, len(fh.interactions()))
 	}
@@ -1001,41 +999,35 @@ func TestCodexSharesTheAssistantMemory(t *testing.T) {
 	if change(4, "fc4", filepath.Join(mem, "y.md")); len(fh.interactions()) != 3 {
 		t.Fatalf("plan mode writes nothing unasked: asked %d", len(fh.interactions()))
 	}
-	if !strings.Contains(strings.Join(codexArgs("/bin/personad", "k"), " "), "features.memories=false") {
-		t.Fatal("Codex's own memories not turned off")
+}
+
+func checkAssistantCodexFeatures(t *testing.T, args []string, want map[string]string) {
+	t.Helper()
+	got := make(map[string]string)
+	for index, arg := range args {
+		if strings.HasPrefix(arg, "features.") {
+			t.Errorf("legacy feature override: %q", arg)
+		}
+		if arg == "--enable" || arg == "--disable" {
+			got[args[index+1]] = arg
+		}
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("feature flags = %v, want %v", got, want)
 	}
 }
 
 func TestCodexAssistantInheritsAppsPolicy(t *testing.T) {
 	n := codexTestNode(t)
-	for _, tc := range []struct {
-		name    string
-		persona bool
-		window  int
-	}{
-		{name: "legacy MCP"},
-		{name: "Persona MCP with compaction limit", persona: true, window: 400000},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			n.hubPersonaContracts.Store(tc.persona)
-			args, _ := n.codexAssistantArgs("proc-test", n.dir, "", tc.window)
-			for _, arg := range args {
-				if strings.HasPrefix(arg, "features.apps=") {
-					t.Errorf("Assistant overrides Codex Apps with %q", arg)
-				}
-			}
-			for _, want := range []string{`mcp_servers.persona.args=["mcp"]`, "features.memories=false"} {
-				if !slices.Contains(args, want) {
-					t.Errorf("Assistant args lack %q: %q", want, args)
-				}
-			}
-		})
-	}
+	checkAssistantCodexFeatures(t, n.codexAssistantArgs("proc-test", false), map[string]string{"memories": "--disable", "mcp_tool_list_changed": "--enable"})
 }
 
 func TestReadsOnlyMemory(t *testing.T) {
-	const mem = "/home/me/.claude/projects/-home-me--persona-assistant/memory"
-	const cwd = "/home/me/.persona/assistant"
+	// Absolute on every system: on Windows the same folders sit on the temp directory's drive (C:/home/me/…), so a
+	// path that climbs out of the memory is measured with Windows separators (#32626).
+	root := filepath.VolumeName(os.TempDir())
+	mem := root + "/home/me/.claude/projects/-home-me--persona-assistant/memory"
+	cwd := root + "/home/me/.persona/assistant"
 	for cmd, want := range map[string]bool{
 		"cat " + mem + "/MEMORY.md":                                     true,
 		"timeout 20 head -n 100 " + mem + "/a.md " + mem + "/MEMORY.md": true,
@@ -1058,6 +1050,38 @@ func TestReadsOnlyMemory(t *testing.T) {
 	} {
 		if got := readsOnlyMemory(cmd, cwd, mem); got != want {
 			t.Errorf("readsOnlyMemory(%q) = %v, want %v", cmd, got, want)
+		}
+	}
+}
+
+// allUnder measures a path against the memory in the system's own separators: on Windows filepath.Rel answers ..\x
+// for a path outside it, which a "../" test let through, so Codex's edits anywhere on that drive went unasked (#32626).
+func TestAllUnderKeepsToTheMemory(t *testing.T) {
+	root := t.TempDir()
+	mem := filepath.Join(root, ".claude", "projects", "assistant", "memory")
+	cwd := filepath.Join(root, ".persona", "assistant")
+	for _, d := range []string{filepath.Join(mem, "sub"), cwd, filepath.Join(root, "project")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		paths []string
+		want  bool
+	}{
+		{[]string{filepath.Join(mem, "a.md")}, true},
+		{[]string{filepath.Join(mem, "sub", "b.md"), filepath.Join(mem, "MEMORY.md")}, true},
+		{[]string{filepath.Join(mem, "..", "memory", "a.md")}, true},
+		{[]string{mem}, false},
+		{[]string{filepath.Join(mem, "..", "evil.md")}, false},
+		{[]string{filepath.Join(root, "project", "main.go")}, false},
+		{[]string{filepath.Join(mem, "a.md"), filepath.Join(cwd, "notes.md")}, false},
+		{[]string{filepath.Join("..", "memory", "a.md")}, false}, // from cwd: the assistant's folder, not the memory
+		{[]string{filepath.Join("..", "..", ".claude", "projects", "assistant", "memory", "a.md")}, true},
+		{nil, false},
+	} {
+		if got := allUnder(tc.paths, cwd, mem); got != tc.want {
+			t.Errorf("allUnder(%q) = %v, want %v", tc.paths, got, tc.want)
 		}
 	}
 }
@@ -1119,7 +1143,8 @@ func TestCodexGetsRealWritableRoots(t *testing.T) {
 				t.Fatalf("memory %s, want %s", mem, want)
 			}
 			// A path written through the link (an older turn's) is still inside the memory, and nothing climbs out.
-			if !readsOnlyMemory("cat "+filepath.Join(shown, "MEMORY.md"), root, mem) || !allUnder([]string{filepath.Join(shown, "new.md")}, root, mem) ||
+			// The command is a POSIX shell line: the path goes in quoted and with forward slashes, as on Windows too (#32626).
+			if !readsOnlyMemory("cat \""+filepath.ToSlash(filepath.Join(shown, "MEMORY.md"))+"\"", root, mem) || !allUnder([]string{filepath.Join(shown, "new.md")}, root, mem) ||
 				allUnder([]string{filepath.Join(shown, "..", "evil.md")}, root, mem) {
 				t.Fatalf("memory paths through %s are not matched against %s", shown, mem)
 			}
@@ -1180,7 +1205,7 @@ func TestAssistantCodexTurnError(t *testing.T) {
 	p, c, f := newFakeCodex(t, n, cwd)
 	p.id = testThread
 	c.threadID = testThread
-	n.procs[testThread] = p
+	n.processes.Register(testThread, "", p)
 	n.state.put(testThread, sessionState{Launcher: "codex", Cwd: cwd, OriginKnown: true})
 
 	turn := func(id string) {
@@ -1324,8 +1349,8 @@ func TestAssistantCodexResumeUnarchivesArchivedThreadOnce(t *testing.T) {
 		}
 		f.mu.Unlock()
 
-		if err := c.start(t.Context(), testThread, cwd, true); err != nil {
-			t.Fatalf("resume after unarchive failed: %v", err)
+		if err := c.start(t.Context(), testThread, cwd, true); err != nil || c.title != nil {
+			t.Fatalf("resume after unarchive: %v, naming enabled = %t", err, c.title != nil)
 		}
 		if got := len(f.sent("thread/unarchive")); got != 1 {
 			t.Fatalf("thread/unarchive calls = %d, want 1", got)

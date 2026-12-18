@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/overviewdigest"
 	"github.com/nwverse/persona/server/internal/assistant/reconcile"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
+	"github.com/nwverse/persona/server/internal/assistant/todolist"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -124,7 +125,7 @@ func (s *Service) hydrateTodoReadRows(ctx context.Context, list []listedTodo, br
 	if err != nil {
 		return nil, err
 	}
-	_, cacheBuild := ctx.Value(todoListInputsKey{}).(*todoListInputs)
+	_, cacheBuild := todolist.InputsFromContext(ctx)
 	var reportIDs []string
 	var reports []*taskResultReport
 	for i := range list {
@@ -161,7 +162,7 @@ func (s *Service) hydrateTodoReadRows(ctx context.Context, list []listedTodo, br
 			list[i].Todo = s.withBriefFrom(list[i].Todo, links)
 		}
 		if a := piece.Ask; a != nil {
-			a.Card = projection.DecisionCard(projectionFacts(*piece, nil, loc), len(a.Questions) > 0)
+			a.Card = projection.DecisionCardWithDirection(projectionFacts(*piece, nil, loc), len(a.Questions) > 0, func(id string) bool { return s.supervisionRoleOf(ctx, id).IsLeader() })
 		}
 		if o, ok := s.orphanOf(list[i].ID); ok && list[i].DoneAt == nil {
 			list[i].Orphaned = &o
@@ -181,6 +182,9 @@ func (s *Service) hydrateTodoReadRows(ctx context.Context, list []listedTodo, br
 	slices.SortFunc(list, func(a, b listedTodo) int {
 		return cmp.Or(b.CreatedAt.Compare(a.CreatedAt), strings.Compare(a.ID, b.ID))
 	})
+	// The collaboration-role projection is one book read and at most one batch row read (zero while its Labs switch is
+	// off) and never one request per row.
+	s.hydrateTodoRolePipelines(ctx, list)
 	return list, nil
 }
 
@@ -278,15 +282,20 @@ type todoListSnapshot struct {
 	settings   Settings
 }
 
-// readTodoList collects and projects every to-do with one settings snapshot. Keep those settings with the rows for
-// the board and revision. What each row is filed under is held against what the apps were told (todoViewsSeen).
-func (s *Service) readTodoList(ctx context.Context, briefs bool) (todoListSnapshot, error) {
-	gen := s.todoViewGen() // before the to-dos are read: a push from then on makes these views old
+func (s *Service) todoListSettings(ctx context.Context) Settings {
 	cfg, _ := s.settingsLastGood(ctx)
 	observeTodoListInput(ctx, cfg, func(ctx context.Context) Settings {
 		current, _ := s.settingsLastGood(ctx)
 		return current
 	})
+	return cfg
+}
+
+// readTodoList collects and projects every to-do with one settings snapshot. Keep those settings with the rows for
+// the board and revision. What each row is filed under is held against what the apps were told (todoViewsSeen).
+func (s *Service) readTodoList(ctx context.Context, briefs bool) (todoListSnapshot, error) {
+	gen := s.todoViewGen() // before the to-dos are read: a push from then on makes these views old
+	cfg := s.todoListSettings(ctx)
 	list, err := s.collectTodoRows(ctx, briefs, nil, zoneOf(cfg.Timezone))
 	if err != nil {
 		return todoListSnapshot{}, err
@@ -324,7 +333,8 @@ func (s *Service) viewedTodoRuns(ctx context.Context, id string, extension, lega
 		return listedTodo{}, nil, false, err
 	}
 	cfg, _ := s.settingsLastGood(ctx)
-	ids, hierarchy := s.todoDetailNeighborhood(id, legacy)
+	// Always build the direction neighborhood: the Core task detail projects effective_direction_* too.
+	ids, hierarchy := s.todoDetailNeighborhood(id, true)
 	if ids == nil {
 		return listedTodo{}, nil, false, nil
 	}
@@ -461,7 +471,7 @@ func (s *Service) todoViewRoutes() {
 		}
 	})
 	// GET /api/v1/todos/places: the To-dos sidebar's places with the list's counts (assistantwire.TodoPlaces).
-	s.handle("GET /api/v1/todos/places", func(w http.ResponseWriter, r *http.Request) {
+	taskRoutesOf(s).HandleWorkspaceWave0("GET /api/v1/todos/places", func(w http.ResponseWriter, r *http.Request) {
 		_, p, err := s.todosViewed(r.Context(), false)
 		if err != nil {
 			apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
@@ -480,7 +490,7 @@ func (s *Service) todoReconcileRoutes() {
 		_, err := s.saveTodoDecision(ctx, todoStore, decision)
 		return err
 	}
-	reconcile.RegisterRoutes(s.handle, s.reconciler(), fullRole, record, s.ownerDoneTodo)
+	reconcile.RegisterRoutes(taskRoutesOf(s).HandleWave0, s.reconciler(), fullRole, record, s.ownerDoneTodo)
 }
 
 // overviewDigestRoutes registers the Overview's manager-owned read pair. Scoring/clustering and

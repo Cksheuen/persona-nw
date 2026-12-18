@@ -139,7 +139,8 @@ type Spec struct {
 	// supervising goroutine: return quickly.
 	OnPaused func(RestartHealth)
 
-	Logf func(string, ...any)
+	Logf          func(string, ...any)
+	PrivateOutput bool
 	// Observe, when set, is told what the host sees of the plugin (docs/extensions/extensions.md "Runtime status"): every call, every
 	// run, every line of its log and of the host's own about it.
 	Observe Observer
@@ -226,9 +227,10 @@ func (r refused) Unwrap() error { return r.error }
 
 // session is one run's protocol connection.
 type session struct {
-	run    string // host-minted identity of callbacks from this exact process attempt
-	peer   *rpc.Peer
-	result extension.InitializeResult
+	lifetime context.Context
+	run      string // host-minted identity of callbacks from this exact process attempt
+	peer     *rpc.Peer
+	result   extension.InitializeResult
 }
 
 // RestartHealth summarizes recent crash / SIGKILL / suspected OOM supervision state for a managed process.
@@ -340,6 +342,19 @@ func (p *Proc) OwnsInvocation(ctx context.Context) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return run != "" && ctx.Err() == nil && p.ready && p.sess != nil && p.sess.run == run
+}
+
+// BindRun cancels host work when this exact initialized process exits,
+// including a restart of the same installation.
+func (p *Proc) BindRun(ctx context.Context) (context.Context, context.CancelFunc, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.ready || p.sess == nil || p.sess.lifetime.Err() != nil {
+		return nil, nil, false
+	}
+	work, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(p.sess.lifetime, cancel)
+	return work, func() { stop(); cancel() }, true
 }
 
 // Generation identifies the active initialized process run, never a source claim.
@@ -476,11 +491,16 @@ func (p *Proc) busyLocked() int64 {
 	return p.busy
 }
 
+// busyParams is host.busy's params (extension.EventBusy): how many sessions the program serves now (0: none).
+type busyParams struct {
+	Sessions *int64 `json:"sessions"`
+}
+
 // reportBusy takes a host.busy from the run of runCtx: the latest count replaces the one before. A report from a run
 // that already ended is dropped (the end cleared the count), and one without a count of zero or more is logged and
 // dropped, keeping the count before it.
 func (p *Proc) reportBusy(runCtx context.Context, params json.RawMessage) {
-	var b extension.BusyParams
+	var b busyParams
 	if err := json.Unmarshal(params, &b); err != nil || b.Sessions == nil || *b.Sessions < 0 {
 		p.note("%s ignored: sessions must be a whole number of zero or more", extension.EventBusy)
 		return
@@ -1091,7 +1111,7 @@ func (p *Proc) runOnce(ctx context.Context, onReset func()) (wasUp bool, _ error
 		// dying run as ready or dial its closing peer.
 		stopRun()
 		p.mu.Lock()
-		wasUp = p.ready
+		wasUp = wasUp || p.ready
 		changed := p.sess != nil || p.ready
 		p.sess, p.ready, p.kill, p.strikes = nil, false, nil, 0
 		p.busy, p.busyUntil = 0, time.Time{} // what this run served ended with it
@@ -1124,6 +1144,7 @@ func (p *Proc) runOnce(ctx context.Context, onReset func()) (wasUp bool, _ error
 	}
 	if p.spec.RPC {
 		peer := rpc.New("h", writerOf(ch))
+		peer.Cancels = cancelableMethods(false)
 		peer.Limits = p.spec.RPCBounds
 		if p.spec.Handle != nil {
 			peer.OnRequest = func(ctx context.Context, method string, params json.RawMessage) (any, error) {
@@ -1159,7 +1180,7 @@ func (p *Proc) runOnce(ctx context.Context, onReset func()) (wasUp bool, _ error
 		} else {
 			go func() { _ = peer.Serve(context.Background(), out) }()
 		}
-		s = &session{peer: peer, run: InvocationRun(runCtx)}
+		s = &session{peer: peer, run: InvocationRun(runCtx), lifetime: runCtx}
 		if err := p.initialize(runCtx, s); err != nil {
 			wasCanceled := runCtx.Err() != nil
 			stopRun()
@@ -1223,17 +1244,33 @@ func (p *Proc) runOnce(ctx context.Context, onReset func()) (wasUp bool, _ error
 		case <-p.kick:
 			p.mu.Lock()
 			wanted := p.wantedLocked()
-			p.mu.Unlock()
 			if !wanted {
-				return false, nil
+				ready := p.ready
+				if p.sess != nil || p.ready {
+					p.sess, p.ready, p.kill, p.strikes = nil, false, nil, 0
+					p.busy, p.busyUntil = 0, time.Time{}
+					close(p.change)
+					p.change = make(chan struct{})
+				}
+				p.mu.Unlock()
+				return ready, nil
 			}
+			p.mu.Unlock()
 		case <-health.C:
 			p.mu.Lock()
 			wanted := p.wantedLocked()
-			p.mu.Unlock()
 			if !wanted {
-				return false, nil
+				ready := p.ready
+				if p.sess != nil || p.ready {
+					p.sess, p.ready, p.kill, p.strikes = nil, false, nil, 0
+					p.busy, p.busyUntil = 0, time.Time{}
+					close(p.change)
+					p.change = make(chan struct{})
+				}
+				p.mu.Unlock()
+				return ready, nil
 			}
+			p.mu.Unlock()
 			if !p.spec.HTTP {
 				continue
 			}
@@ -1367,6 +1404,9 @@ func (p *Proc) initialize(ctx context.Context, s *session) error {
 	defer cancel()
 	var res extension.InitializeResult
 	if err := s.peer.Call(ictx, extension.MInitialize, params, &res); err != nil {
+		if p.spec.PrivateOutput {
+			return ErrNotRunning
+		}
 		var re *rpc.Error
 		if errors.As(err, &re) && re.Code == extension.CodeWrongProtocol {
 			return refused{i18n.Err("extension-status.wrong_protocol", i18n.Args{"err": re.Message})}
@@ -1396,10 +1436,25 @@ func (p *Proc) initialize(ctx context.Context, s *session) error {
 	}
 	s.result = res
 	if res.UIPageCancellation == 1 {
-		// Negotiate before readiness; older installed SDKs never receive rpc.cancel.
-		s.peer.Cancels = map[string]bool{"ui.page.mount": true, "ui.page.event": true, "ui.page.resume": true}
+		s.peer.Cancels = cancelableMethods(true)
 	}
 	return nil
+}
+
+// Keep archive reads enabled when a program also negotiates page cancellation.
+// A timed-out archive mutation may already have taken effect.
+func cancelableMethods(pages bool) map[string]bool {
+	methods := map[string]bool{
+		"connector.archive.changes": true,
+		"connector.archive.history": true,
+		"connector.archive.media":   true,
+	}
+	if pages {
+		methods["ui.page.mount"] = true
+		methods["ui.page.event"] = true
+		methods["ui.page.resume"] = true
+	}
+	return methods
 }
 
 // sameProgram asks an attached plugin which program it is (manifest) before initialize hands it anything: one that
@@ -1701,6 +1756,9 @@ func (p *Proc) logLines(r io.ReadCloser) {
 
 // logLine passes on one line of the program's log; dropped means some of it was not kept.
 func (p *Proc) logLine(raw []byte, dropped bool) {
+	if p.spec.PrivateOutput {
+		return
+	}
 	line := strings.TrimSpace(string(raw))
 	if line == "" {
 		return

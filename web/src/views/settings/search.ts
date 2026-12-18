@@ -1,7 +1,8 @@
 import { mailReading } from "../../lib/mail";
 import { t } from "../../i18n";
 import { LOCAL_SHORTCUTS, SHORTCUTS } from "../../lib/shortcut-catalog";
-import { enabledSettingsSearch, registeredModules } from "../../core/module-host";
+import { enabledSettingsSearch } from "../../core/module-settings";
+import { registeredModules } from "../../core/module-host";
 import { integrationSearchGroups, integrationSearchKeywords } from "./integrations-registration";
 import { isLegacyIntegrationTab } from "../../lib/deep-links";
 import { tabInfo, TABS, type Tab } from "./nav";
@@ -61,12 +62,28 @@ const SHARED_INDEX: SearchGroup[] = [
   { tab: "appearance", group: t("ui-extensionthemepicker.label"), anchor: "extension-theme" },
   { tab: "appearance", group: t("ui-look.typography"), anchor: "typography" },
   { tab: "appearance", group: t("ui-look.text_size"), anchor: "text-size" },
+  { tab: "appearance", group: t("ui-look.chat_width"), anchor: "chat-width" },
+  { tab: "appearance", group: t("ui-look.chat_composer_width"), anchor: "chat-composer-width" },
   { tab: "appearance", group: t("ui-look.tray_height"), anchor: "tray-height" },
   { tab: "appearance", group: t("ui-look.font"), hint: words(t("ui-look.font_sans"), t("ui-look.font_mono"), t("ui-look.font_browser")), anchor: "font" },
   { tab: "appearance", group: t("ui-look.icons_and_nav"), anchor: "icons-nav" },
   { tab: "appearance", group: t("ui-look.agent_icon_backdrop"), hint: words(t("ui-look.agent_icon_backdrop_none"), t("ui-look.agent_icon_backdrop_circle")), anchor: "agent-icon-backdrop" },
   { tab: "appearance", group: t("ui-look.agent_engine_badge"), hint: t("ui-look.agent_engine_badge_hint"), anchor: "agent-engine-badge" },
   { tab: "appearance", group: t("ui-look.sidebar_icons"), hint: words(t("ui-look.sidebar_icons_monochrome"), t("ui-look.sidebar_icons_colored")), anchor: "sidebar-icons" },
+  { tab: "appearance", group: t("ui-look.directions_max_visible"), hint: words(t("ui-look.directions_unlimited"), t("ui-look.directions_max_visible_hint")), anchor: "directions-max-visible" },
+  { tab: "appearance", group: t("ui-look.directions_order"), hint: words(t("ui-look.directions_order_manual"), t("ui-look.directions_order_recent"), t("ui-look.directions_order_hint")), anchor: "directions-order" },
+  {
+    tab: "appearance",
+    group: t("ui-look.sidebar_time_sort"),
+    hint: words(
+      t("ui-look.sidebar_time_sort_hint"),
+      t("ui-look.sidebar_time_sort_off"),
+      t("ui-look.sidebar_time_sort_minute"),
+      t("ui-look.sidebar_time_sort_hour"),
+      t("ui-look.sidebar_time_sort_day"),
+    ),
+    anchor: "sidebar-time-sort",
+  },
   { tab: "appearance", group: t("ui-look.phone_nav"), hint: words(t("ui-look.phone_nav_switch"), t("ui-look.phone_nav_tabs")), anchor: "phone-nav" },
   { tab: "appearance", group: t("ui-look.turn_loading"), anchor: "turn-loading" },
   { tab: "appearance", group: t("ui-look.turn_loading_icon"), hint: words(t("ui-look.turn_loading_icon_auto"), t("ui-look.turn_loading_icon_persona"), t("ui-look.turn_loading_icon_arc"), t("ui-look.turn_loading_icon_ring"), t("ui-look.turn_loading_icon_grid"), t("ui-look.turn_loading_icon_pulse")), anchor: "turn-loading-icon" },
@@ -215,6 +232,9 @@ const SHARED_INDEX: SearchGroup[] = [
     ["stale_todo_brief", "stale-todo-brief-after-minutes"],
     ["stale_todo_owner", "stale-todo-owner-after-minutes"],
     ["delivery_gate", "delivery-gate"],
+    ["accept_goal_landing_check", "accept-goal-landing-check"],
+    ["accept_unlanded_followup_required", "accept-unlanded-followup"],
+    ["handoff_requires_structure", "handoff-requires-structure"],
     ["claude_interactive", "claude-interactive"],
   ] as const).map(([key, anchor]): SearchGroup => ({
     tab: "persona", group: path(t("settings-assistantsettings.advanced_automation"), t(`settings-assistantsettings.${key}`)), anchor,
@@ -315,7 +335,7 @@ const SHARED_INDEX: SearchGroup[] = [
   // Messages (independent device-local Messages settings)
   { tab: "messaging", group: t("settings-messages.entry_group"), hint: t("settings-messages.show_label"), anchor: "messages-entry" },
   { tab: "messaging", group: t("settings-messages.sources_group"), anchor: "messages-sources" },
-  { tab: "messaging", group: t("settings-messages.collab_group"), hint: words(t("settings-messages.collab_label"), t("settings-messages.collab_lark_label"), t("settings-messages.collab_lark_template")), anchor: "messages-collab" },
+  { tab: "messaging", group: t("settings-messages.collab_group"), hint: words(t("settings-messages.collab_label"), t("settings-messages.collab_keywords"), t("settings-messages.collab_lark_label"), t("settings-messages.collab_lark_template"), t("settings-messages.collab_lark_access")), anchor: "messages-collab" },
   { tab: "messaging", group: t("settings-messages.agents_group"), hint: words(t("settings-messages.mix_label"), t("settings-messages.coding_mix_label")), anchor: "messages-agents" },
   // Notifications
   { tab: "notifications", group: t("settings-notifications.system_title"), anchor: "system" },
@@ -329,6 +349,7 @@ const SHARED_INDEX: SearchGroup[] = [
   { tab: "notifications", group: t("settings-notifications.quiet"), hint: words(t("settings-notifications.quiet_start"), t("settings-notifications.quiet_end")), anchor: "notify-quiet" },
   // the hub's switch (#8157), by its group, which it draws on any hub and while it loads (LowDistractionSettings.tsx)
   { tab: "notifications", group: t("settings-notifications.low_distraction"), hint: t("settings-notifications.low_distraction_hint"), anchor: "low-distraction" },
+  { tab: "notifications", group: t("settings-notifications.decay_title"), hint: words(t("settings-notifications.decay_toggle"), t("settings-notifications.decay_toggle_hint")), anchor: "attention-decay" },
   { tab: "notifications", group: t("settings-notifications.extension_alerts_title"), hint: t("settings-notifications.extension_alerts_footer"), anchor: "extension-alerts" },
   // Shortcuts: each command by its name
   { tab: "shortcuts", group: t("settings-shortcutsettings.enable_all"), anchor: "shortcuts-all" },
@@ -338,21 +359,27 @@ const SHARED_INDEX: SearchGroup[] = [
   // Labs: each module's settings by their names and choices (Labs.tsx; the form marks a field's row
   // configuration-<document>-<field>)
   { tab: "labs", group: t("settings-nav.tab_labs"), hint: t("settings-labs.trial"), anchor: "labs" },
+  { tab: "labs", group: path(t("settings-labs.health_workspace_area"), t("settings-labs.health_main_chat_title")), hint: t("settings-labs.health_main_chat_hint"), anchor: "health-main-chat-lab" },
   { tab: "labs", group: path(t("settings-labs.health_workspace_area"), t("settings-labs.health_workspace_title")), anchor: "health-workspace-lab" },
+  { tab: "labs", group: path(t("settings-labs.health_workspace_area"), t("settings-labs.health_dashboard_title")), anchor: "health-dashboard-lab" },
+  { tab: "labs", group: path(t("tasks-core.title"), t("settings-labs.task_tabs_title")), hint: t("settings-labs.task_tabs_hint"), anchor: "task-detail-tabs-lab" },
   { tab: "labs", group: path(t("settings-labs.todo_detail_area"), t("settings-labs.todo_detail_title")), anchor: "todo-detail-layout-lab" },
   { tab: "labs", group: path(t("settings-labs.work_area"), t("settings-labs.verify_drawer_title")), anchor: "verify-drawer-lab" },
   { tab: "labs", group: path(t("settings-labs.area_task_reviews"), t("settings-labs.review_report_title")), anchor: "review-report-lab" },
   { tab: "labs", group: path(t("settings-labs.work_area"), t("settings-labs.session_insights_title")), hint: t("settings-labs.session_insights_hint"), anchor: "session-insights-lab" },
   { tab: "labs", group: path(t("settings-labs.work_area"), t("settings-labs.timeline_highlights_title")), anchor: "configuration-assistant-timeline-highlights-timeline_highlights" },
+  { tab: "labs", group: path(t("settings-labs.work_area"), t("settings-labs.main_context_menu_title")), hint: t("settings-labs.main_context_menu_hint"), anchor: "configuration-assistant-main-context-menu-main_context_menu" },
+  { tab: "labs", group: path(t("settings-labs.work_area"), t("settings-labs.hide_leader_view_bar_title")), hint: t("settings-labs.hide_leader_view_bar_hint"), anchor: "configuration-hide-leader-view-bar-hide_leader_view_bar" },
   { tab: "labs", group: path(t("settings-labs.work_area"), t("settings-labs.readable_work_rows_title")), hint: t("settings-labs.readable_work_rows_hint"), anchor: "readable-work-rows-lab" },
-  { tab: "labs", group: path(t("settings-labs.work_area"), t("settings-labs.collaboration_roles_title")), anchor: "configuration-assistant-collaboration-roles-collaboration_roles" },
+  { tab: "labs", group: path(t("settings-labs.work_area"), t("settings-labs.collaboration_workspace_title")), hint: words(t("settings-labs.collaboration_roles_title"), t("settings-labs.checkpoint_rewind_title"), t("settings-labs.worktree_build_cache_title")), anchor: "collaboration-workspace-lab" },
   { tab: "labs", group: path(t("settings-labs.area_agents"), t("settings-labs.agents_highlights_title")), anchor: "configuration-assistant-agents-highlights-agents_highlights" },
   { tab: "labs", group: path(t("settings-labs.area_knowledge"), t("settings-labs.kb_topic_tree_title")), hint: t("settings-labs.kb_topic_tree_hint"), anchor: "configuration-kb-topic-tree-topic_tree" },
   { tab: "labs", group: path(t("settings-labs.health_workspace_area"), t("settings-labs.health_strength_atlas_title")), hint: t("settings-labs.health_strength_atlas_hint"), anchor: "configuration-assistant-health-strength-atlas-health_strength_atlas" },
-  { tab: "labs", group: path(t("settings-labs.area_agents"), t("settings-labs.worktree_build_cache_title")), hint: t("settings-labs.worktree_build_cache_hint"), anchor: "configuration-assistant-worktree-build-cache-worktree_build_cache" },
   { tab: "labs", group: path(t("settings-labs.area_agents"), t("settings-labs.terminal_renderer")), hint: words(t("settings-labs.terminal_renderer_standard"), t("settings-labs.terminal_renderer_webgl")), anchor: "configuration-terminal-renderer" },
   { tab: "labs", group: path(t("settings-labs.area_agents"), t("settings-labs.terminal_local_output_title")), hint: t("settings-labs.terminal_local_output_hint"), anchor: "configuration-terminal-local-output-local_output" },
   { tab: "labs", group: path(t("settings-labs.area_sidebar"), t("settings-labs.sidebar_derived_nav_title")), hint: t("settings-labs.sidebar_derived_nav_hint"), anchor: "configuration-sidebar-derived-nav-derived_nav" },
+  { tab: "labs", group: path(t("settings-labs.leader_timeline_area"), t("settings-labs.leader_timeline_title")), hint: t("settings-labs.leader_timeline_hint"), anchor: "leader-timeline-lab" },
+  { tab: "labs", group: path(t("settings-labs.meeting_auto_join_area"), t("settings-labs.meeting_auto_join_title")), hint: t("settings-labs.meeting_auto_join_hint"), anchor: "meeting-auto-join-lab" },
   // This hub
   { tab: "hub", group: t("settings-hubsettings.sharing_title"), hint: words(t("settings-hubsettings.sharing_address"), t("settings-hubsettings.sharing_address_hint")), anchor: "hub-sharing-site" },
   { tab: "hub", group: t("settings-recovery.title"), hint: t("settings-recovery.entry_hint"), anchor: "hub-recovery" },
@@ -382,6 +409,12 @@ const SHARED_INDEX: SearchGroup[] = [
     group: t("settings-park-watch.auto_approve"),
     hint: t("settings-park-watch.hint"),
     anchor: "park-watch-auto-approve",
+  },
+  {
+    tab: "persona",
+    group: t("settings-watch-stall.enable"),
+    hint: t("settings-watch-stall.hint"),
+    anchor: "watch-stall-guard",
   },
 ];
 

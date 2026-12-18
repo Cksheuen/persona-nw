@@ -17,6 +17,7 @@ import { ResourceRow, Wire, ChatMessage, Decision, DecisionField, SessionLaunche
 import { LocalStore } from '../platform/LocalStore';
 import { MutationStore, MutationRecord } from './MutationStore';
 import type { PersonalTodoRequest } from '../core/PersonalTodos';
+import type { CallFirstStartOptions } from '../core/StarterCallCoordinator';
 import type { UIPlacementPatch } from './UIPlacementsWire';
 
 const REPO_FEED_FULL_FEATURE: string = 'feed_full';
@@ -336,11 +337,28 @@ export class HubRepository {
     rows.forEach((row: ResourceRow) => row.path = kind); return rows;
   }
   async conversations(): Promise<ResourceRow[]> { return this.list('/api/v1/assistant', 'conversations', 'conversation'); }
-  async newConversation(main: boolean, op: string, machineId: string = ''): Promise<ResourceRow> {
+  async newConversation(
+    main: boolean,
+    op: string,
+    machineId: string = '',
+    options?: CallFirstStartOptions
+  ): Promise<ResourceRow> {
+    const cleanMachine = (options?.machineId || machineId || '').trim();
     const body = Wire.payload(['main', 'prompt'], [main, '']);
-    const cleanMachine = (machineId || '').trim();
     if (cleanMachine) body['machine_id'] = cleanMachine;
-    const data = await this.call('/api/v1/assistant/conversations', 'POST', body, op);
+    const launcher = (options?.launcher || '').trim();
+    if (launcher) body['launcher'] = launcher;
+    const modelName = (options?.model || '').trim();
+    if (modelName) body['model'] = modelName;
+    const effort = (options?.effort || '').trim();
+    if (effort) body['effort'] = effort;
+    const tier = (options?.serviceTier || '').trim();
+    if (tier) body['service_tier'] = tier;
+    const defer = (options?.deferStartId || '').trim();
+    const path = defer
+      ? '/api/v1/assistant/conversations?defer_start=' + segment(defer)
+      : '/api/v1/assistant/conversations';
+    const data = await this.call(path, 'POST', body, op);
     const row = ResourceRow.from(Wire.object(data, 'session'), 'conversation');
     if (cleanMachine && !row.machine) row.machine = cleanMachine;
     row.session = row.id; row.manager = this.owner; return row;
@@ -411,7 +429,7 @@ export class HubRepository {
     return this.call(path, 'GET', {}, '', admit);
   }
   async send(row: ResourceRow, text: string, op: string, context: string, images: Object[] = [], admit?: () => boolean, messageRequestBytes?: number,
-    editGroupId: string = '', reuseImagesFromItemId: string = '', clearDraft: string = '', applySwitch: boolean = false): Promise<Record<string, Object>> {
+    editGroupId: string = '', reuseImagesFromItemId: string = '', clearDraft: string = '', applySwitch: boolean = false, steer?: boolean): Promise<Record<string, Object>> {
     const sid = row.session || row.id;
     if (sid.includes('@') || Wire.bool(row.data(), 'is_subagent') || Wire.text(row.data(), 'source_kind') === 'subagent_transcript') {
       throw new HttpFailure(409, 'subagent_read_only');
@@ -422,6 +440,7 @@ export class HubRepository {
     if (reuseImagesFromItemId) body['reuse_images_from_item_id'] = reuseImagesFromItemId;
     if (clearDraft) body['clear_draft'] = clearDraft;
     if (applySwitch) body['apply_switch'] = true;
+    if (typeof steer === 'boolean') body['steer'] = steer;
     return this.call('/api/v1/sessions/' + segment(row.machine) + '/' + segment(sid) + '/messages', 'POST', body, op, admit, true, undefined, false, messageRequestBytes, undefined, applySwitch ? HUB_SWITCH_SEND_WAIT_MS : undefined);
   }
   async gitReview(machine: string, cwd: string, paths: readonly string[] = [], admit?: () => boolean): Promise<Record<string, Object>> {
@@ -729,6 +748,50 @@ export class HubRepository {
     } finally {
       this.deliveringRelays.delete(session);
     }
+  }
+
+  private assistantManagerHeaders(manager: string = ''): Record<string, string> | undefined {
+    const clean = (manager || this.owner || '').trim();
+    if (!clean) return undefined;
+    const headers: Record<string, string> = {};
+    headers['X-Persona-Manager'] = clean;
+    return headers;
+  }
+
+  async pinConversation(conversationId: string, manager: string = '', admit?: () => boolean): Promise<Record<string, Object>> {
+    const cleanId = (conversationId || '').trim();
+    if (!cleanId) throw new Error('invalid_conversation');
+    const path = '/api/v1/assistant/conversations/' + segment(cleanId) + '/pin';
+    return this.call(path, 'POST', {}, '', admit, false, undefined, true, undefined, this.assistantManagerHeaders(manager));
+  }
+
+  async unpinConversation(conversationId: string, manager: string = '', admit?: () => boolean): Promise<Record<string, Object>> {
+    const cleanId = (conversationId || '').trim();
+    if (!cleanId) throw new Error('invalid_conversation');
+    const path = '/api/v1/assistant/conversations/' + segment(cleanId) + '/pin';
+    return this.call(path, 'DELETE', {}, '', admit, false, undefined, true, undefined, this.assistantManagerHeaders(manager));
+  }
+
+  async makeDirection(conversationId: string, manager: string = '', admit?: () => boolean): Promise<Record<string, Object>> {
+    const cleanId = (conversationId || '').trim();
+    if (!cleanId) throw new Error('invalid_conversation');
+    const path = '/api/v1/assistant/directions/' + segment(cleanId) + '/make';
+    return this.call(path, 'POST', {}, '', admit, false, undefined, true, undefined, this.assistantManagerHeaders(manager));
+  }
+
+  async endDirection(conversationId: string, manager: string = '', admit?: () => boolean): Promise<Record<string, Object>> {
+    const cleanId = (conversationId || '').trim();
+    if (!cleanId) throw new Error('invalid_conversation');
+    const path = '/api/v1/assistant/directions/' + segment(cleanId) + '/end';
+    return this.call(path, 'POST', {}, '', admit, false, undefined, true, undefined, this.assistantManagerHeaders(manager));
+  }
+
+  // Never falls back to /end: an older hub or manager must reject this path rather than ending the direction unpinned.
+  async endDirectionAndPin(conversationId: string, manager: string = '', admit?: () => boolean): Promise<Record<string, Object>> {
+    const cleanId = (conversationId || '').trim();
+    if (!cleanId) throw new Error('invalid_conversation');
+    const path = '/api/v1/assistant/directions/' + segment(cleanId) + '/end-and-pin';
+    return this.call(path, 'POST', {}, '', admit, false, undefined, true, undefined, this.assistantManagerHeaders(manager));
   }
 
   async deleteAssistantConversation(conversationId: string, machineId: string = '', manager: string = ''): Promise<Record<string, Object>> {

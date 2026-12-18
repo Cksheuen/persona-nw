@@ -93,7 +93,7 @@ func (n *Node) knownSession(id string) bool {
 // message (#11388, #11450).
 func (n *Node) startingSession(id string) bool {
 	n.mu.Lock()
-	_, proc := n.procs[id]
+	proc := n.processes.Has(id)
 	n.mu.Unlock()
 	if proc || n.externalStarts.has(id) || n.codexLoaded(id) {
 		return true
@@ -215,7 +215,7 @@ func (n *Node) findTranscriptPath(id string, pass *codexListPass) string {
 }
 
 func (n *Node) findOwnTranscriptPath(id string, pass *codexListPass) string {
-	if n.codexBlocked(id) {
+	if n.codexBlockedIn(id, pass) {
 		return ""
 	}
 	if src, ok := n.codexSource(id); ok && !n.ownedAssistantSource(id) {
@@ -261,7 +261,7 @@ func (n *Node) findOwnTranscriptPath(id string, pass *codexListPass) string {
 		return p
 	}
 	if _, ok := n.traexThreadIn(id, pass); ok {
-		if p := n.traexPath(id); p != "" {
+		if p := n.traexPathIn(id, pass); p != "" {
 			n.setPath(id, p)
 			return p
 		}
@@ -286,13 +286,13 @@ func (n *Node) findOwnTranscriptPath(id string, pass *codexListPass) string {
 	if kind != "" {
 		found := ""
 		if kind == traexAgent {
-			found = n.traexPath(id)
+			found = n.traexPathIn(id, pass)
 		}
 		if found == "" {
 			found = n.codexPathIn(id, pass)
 		}
 		if found == "" && kind != traexAgent {
-			found = n.traexPath(id)
+			found = n.traexPathIn(id, pass)
 		}
 		if found != "" {
 			n.setPath(id, found)
@@ -315,7 +315,7 @@ func (n *Node) findOwnTranscriptPath(id string, pass *codexListPass) string {
 	if len(matches) == 0 {
 		if p := n.codexPathIn(id, pass); p != "" {
 			matches = []string{p}
-		} else if p := n.traexPath(id); p != "" {
+		} else if p := n.traexPathIn(id, pass); p != "" {
 			matches = []string{p}
 		} else {
 			return ""
@@ -518,7 +518,7 @@ func (n *Node) evictFiles() {
 			if _, live := n.agents[id]; live {
 				continue
 			}
-			if p := n.procs[id]; p != nil && p.alive() {
+			if p := n.processes.Session(id); p != nil && p.alive() {
 				continue
 			}
 			if t := n.fileUse[id]; oldest == "" || t < at {

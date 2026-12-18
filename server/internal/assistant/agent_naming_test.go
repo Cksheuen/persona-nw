@@ -18,6 +18,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/assistant/agentnaming"
+	"github.com/nwverse/persona/server/internal/assistant/agentprefs"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -93,23 +94,6 @@ func TestAgentNameLedgerPersists(t *testing.T) {
 	}
 }
 
-type failingAgentNameStore struct{ Store }
-
-func (f failingAgentNameStore) Setting(ctx context.Context, key string, v any) (bool, error) {
-	if f.Store == nil {
-		return false, nil
-	}
-	return f.Store.Setting(ctx, key, v)
-}
-func (f failingAgentNameStore) PutSetting(ctx context.Context, key string, v any) error {
-	if key == agentnaming.LedgerKey {
-		return errors.New("synthetic ledger write failure")
-	}
-	if f.Store == nil {
-		return nil
-	}
-	return f.Store.PutSetting(ctx, key, v)
-}
 func TestAgentNameManualAndSettingsRace(t *testing.T) {
 	for _, manual := range []bool{true, false} {
 		t.Run(map[bool]string{true: "manual", false: "disabled"}[manual], func(t *testing.T) {
@@ -582,7 +566,14 @@ func TestRequestedAgentNameRefusals(t *testing.T) {
 		}, status: http.StatusBadGateway, code: "dialogue_unavailable", retryable: true},
 		{name: "ledger write", role: roleFull, sid: "s1", prepare: func(t *testing.T, s *Service, f *fakeHub) {
 			base := s.store()
-			s.setStore(func() Store { return failingAgentNameStore{base} })
+			s.setStore(func() Store {
+				return &storeOver{Store: base, putSetting: func(ctx context.Context, key string, v any) error {
+					if key == agentnaming.LedgerKey {
+						return errors.New("synthetic ledger write failure")
+					}
+					return base.PutSetting(ctx, key, v)
+				}}
+			})
 		}, status: http.StatusInternalServerError, code: "save_failed", retryable: true, modelRuns: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -780,7 +771,7 @@ func TestAgentNameUsesHerdrTabAndProtectsManualRename(t *testing.T) {
 	c := f.sessions["server"][0]
 	c.SpaceKind, c.SlotID, c.SlotName = "herdr", "w1:t1", "agent-1"
 	f.sessions["server"][0] = c
-	if err := s.store().PutSetting(ctx, agentsUseHerdrTabNameKey, true); err != nil {
+	if err := s.store().PutSetting(ctx, agentprefs.AgentsUseHerdrTabNameKeyForTest, true); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now()
@@ -817,7 +808,7 @@ func TestAgentNameTabRenameDoesNotHoldTheNamingLock(t *testing.T) {
 	c := f.sessions["server"][0]
 	c.SpaceKind, c.SlotID, c.SlotName = "herdr", "w1:t1", "agent-1"
 	f.sessions["server"][0] = c
-	if err := s.store().PutSetting(ctx, agentsUseHerdrTabNameKey, true); err != nil {
+	if err := s.store().PutSetting(ctx, agentprefs.AgentsUseHerdrTabNameKeyForTest, true); err != nil {
 		t.Fatal(err)
 	}
 	held := false
@@ -843,7 +834,7 @@ func TestAgentNameDoesNotOverwriteTabRenamedDuringNaming(t *testing.T) {
 		namingReply(w, "Fix export")
 	})
 	ctx := context.Background()
-	if err := s.store().PutSetting(ctx, agentsUseHerdrTabNameKey, true); err != nil {
+	if err := s.store().PutSetting(ctx, agentprefs.AgentsUseHerdrTabNameKeyForTest, true); err != nil {
 		t.Fatal(err)
 	}
 	c := f.sessions["server"][0]
@@ -887,7 +878,7 @@ func TestFeishuAgentsCardHerdrSessionNames(t *testing.T) {
 		{"no tab", row.Title, "", row.Title, "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := s.store().PutSetting(ctx, agentsUseHerdrTabNameKey, tc.on); err != nil {
+			if err := s.store().PutSetting(ctx, agentprefs.AgentsUseHerdrTabNameKeyForTest, tc.on); err != nil {
 				t.Fatal(err)
 			}
 			c := row

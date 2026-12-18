@@ -2,10 +2,10 @@ package assistant
 
 import (
 	"context"
-	"slices"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/modelhttp"
 )
 
@@ -22,7 +22,7 @@ func (s *Service) startModelSource(ctx context.Context, p StartParams, main bool
 	source := modelhttp.Source{Role: "main"}
 	switch {
 	case main:
-	case p.Origin == OriginTask && p.OriginRef != "":
+	case p.Origin == OriginTask && p.OriginRef != "" && p.OriginRef != assistantwire.PurposeOwnerWordsProgress:
 		source.Role, source.Routine = "routine", p.OriginRef
 		if task, ok := s.schedule().ScheduledTask(ctx, p.OriginRef); ok {
 			source.Todo = task.TodoID
@@ -43,7 +43,7 @@ func (s *Service) conversationModelSource(ctx context.Context, machine, id strin
 	switch {
 	case id == cfg.Main && machine == cfg.mainRouteMachine():
 		return source
-	case slices.Contains(cfg.Leaders, id) && s.sameMachine(machine, s.directionMachine(ctx, cfg, id)):
+	case s.supervisionRoleOf(ctx, id).IsLeader() && s.sameMachine(machine, s.directionMachine(ctx, cfg, id)):
 		source.Role = "leader"
 		return source
 	case s.isBackgroundCallerOn(ctx, machine, id):
@@ -64,7 +64,7 @@ func (s *Service) conversationModelSource(ctx context.Context, machine, id strin
 		return source.Safe()
 	}
 	switch {
-	case origin == OriginTask && ref != "":
+	case origin == OriginTask && ref != "" && ref != assistantwire.PurposeOwnerWordsProgress:
 		source.Role, source.Routine = "routine", ref
 		if task, ok := s.schedule().ScheduledTask(ctx, ref); ok {
 			source.Todo = task.TodoID

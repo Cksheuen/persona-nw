@@ -1,6 +1,7 @@
 package schedule
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"time"
@@ -79,6 +80,7 @@ type ScheduledRunWatch struct {
 	token    string
 	rebuilt  bool
 	Timeout  time.Duration `json:"-"`
+	deadline time.Time
 	baseline scheduledrun.Baseline
 }
 
@@ -101,8 +103,8 @@ type scheduledDispatchTracker struct {
 	// busyDeferrable marks the DelayedScheduledDispatch path (dispatchClaimedScheduledRun); the usage-limit retry
 	// tracker has its own recovery and must not take the busy-defer branch.
 	busyDeferrable bool
-	// busyDeferred is set when the send ended in a confirmed-undelivered busy refusal; the remaining fields carry
-	// the refusal and its target for the durable release/re-arm.
+	// busyDeferred is set for a confirmed unsent occurrence. The remaining fields
+	// carry the busy reason and its target for the durable release and retry.
 	busyDeferred bool
 	busyErr      error
 	busyMachine  string
@@ -212,7 +214,7 @@ func (s *Component) scheduledDispatchDecision(ctx context.Context, w DelayedWait
 	}
 	switch cur.Repeat {
 	case RepeatDaily, RepeatCron:
-		if now.Sub(d.Due) >= dailyCatchUp {
+		if !cur.withinCatchUp(d.Due, now) {
 			return scheduledDispatchPlan{skip: true, skipReason: i18n.T(s.lang(ctx), "assistant-schedule.missed"), task: cur}, nil
 		}
 		if next := cur.Next(d.StartedAt, loc); !next.IsZero() && !next.After(now) {
@@ -387,17 +389,18 @@ func (s *Component) recordScheduledDispatchSkip(ctx context.Context, cur Task, w
 		due = cur.Until.UTC()
 	}
 	run := ScheduleRun{
-		ID:     "run_" + w.ID,
-		Kind:   cur.Kind(),
-		RefID:  cur.ID,
-		Title:  cur.Label(),
-		Due:    due,
-		Manual: d.RunManual,
-		At:     at,
-		Status: RunSkipped,
-		Error:  reason,
-		Ended:  ended,
-		Of:     d.StartedAt,
+		ID:         "run_" + w.ID,
+		Kind:       cur.Kind(),
+		RefID:      cur.ID,
+		Title:      cur.Label(),
+		SpaceAtRun: new(cur.Space),
+		Due:        due,
+		Manual:     d.RunManual,
+		At:         at,
+		Status:     RunSkipped,
+		Error:      reason,
+		Ended:      ended,
+		Of:         d.StartedAt,
 	}
 	_, err := s.recordRecoveredDispatchRun(ctx, run, ended)
 	return err
@@ -559,7 +562,7 @@ func (s *Component) recoverUnknownScheduledDispatch(ctx context.Context, w Delay
 		return false
 	}
 	if task.PageID != "" {
-		s.host.PageStatusChanged(task.PageID)
+		s.pages.StatusChanged(task.PageID)
 	} else if !streak {
 		s.NotifyScheduleFailed(ctx, task, run, nil, body)
 	}
@@ -647,11 +650,10 @@ func (s *Component) recoverScheduledDispatchWatch(ctx context.Context, w Delayed
 	if m, ok := s.host.Device(ctx, run.MachineID); ok {
 		dev = m
 	}
-	remaining := RunWatchTimeout
-	if !run.At.IsZero() {
-		remaining = RunWatchTimeout - s.scheduleNow().Sub(run.At)
-	}
-	if remaining <= 0 || run.MachineID == "" || run.SessionID == "" {
+	now := s.scheduleNow()
+	run.At = cmp.Or(run.At, d.RunAt, d.StartedAt, w.At)
+	capAt := s.runWatchCapAt(run.At, now)
+	if !now.Before(capAt) || run.MachineID == "" || run.SessionID == "" {
 		if err := s.recordScheduledWatchUnknown(ctx, task, run, &dev); err != nil {
 			s.logf("record expired scheduled watcher %s: %v", w.ID, err)
 			return false
@@ -663,22 +665,24 @@ func (s *Component) recoverScheduledDispatchWatch(ctx context.Context, w Delayed
 		}
 		return true
 	}
-	openedAt := run.At
-	if openedAt.IsZero() {
-		openedAt = s.scheduleNow()
-	}
+	openedAt := cmp.Or(run.At, now)
+	// Allow time to sample progress even if the manager restarts just before the first deadline.
+	remaining := max(openedAt.Add(RunWatchTimeout).Sub(now), cmp.Or(s.watchStep, runWatchStep))
+	deadline := earlierWatchDeadline(now.Add(remaining), capAt)
 	// Restore the in-memory live round with an empty grant basis so schedule_run_quiet and owner-subscribed
 	// notify_user recognize the surviving turn across a restart while task_plan still asks for approval.
-	s.NoteRound(run.MachineID, run.SessionID, task.ID, "", openedAt)
+	s.noteRunRound(run.MachineID, run.SessionID, task.ID, "", run.ID, openedAt)
+	// Keep the run key as prompt/terminal identity even when an externally advanced revision makes its old draft
+	// ineligible. ToolScheduleStateSet still refuses the absent draft; FinishTaskState recognizes the advanced revision.
+	task.StateRunKey = d.StateRunKey
 	if d.StateRunKey != "" && task.Repeat != RepeatOnce && task.StateNote.Rev() == d.StateRevision {
-		s.restoreTaskStateDraft(d.StateRunKey, openedAt)
-		task.StateRunKey = d.StateRunKey
+		s.restoreTaskStateDraft(d.StateRunKey, capAt)
 	}
 	go s.WatchScheduledRun(run, task, dev, ScheduledRunWatch{
 		waitID:   w.ID,
 		token:    w.Claim,
 		rebuilt:  true,
-		Timeout:  remaining,
+		deadline: deadline,
 		baseline: scheduledrun.NewRebuiltBaseline(d.BaselineTurnErrorHash),
 	})
 	return true

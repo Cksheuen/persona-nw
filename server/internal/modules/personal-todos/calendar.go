@@ -57,12 +57,14 @@ func (s service) calendar(w http.ResponseWriter, r *http.Request) {
 }
 
 // Calendar days are civil dates. A date-only due belongs to that date in every zone, while a timed due belongs
-// to the day containing that instant in the owner's zone. An undated item has no calendar entry.
+// to the day containing that instant in the owner's zone. An undated item has no calendar entry, and neither has a
+// task with a schedule (schedule_only): the calendar holds the personal to-dos the list holds, so a task's
+// supervision deadline is not moved from here.
 func calendarEntries(items []modapi.PersonalTodo, loc *time.Location, from, to string, showDone bool) []calendarEntry {
 	out := []calendarEntry{}
 	for _, item := range items {
 		done := !item.DoneAt.IsZero()
-		if done && !showDone {
+		if item.ScheduleOnly || done && !showDone {
 			continue
 		}
 		day := item.DueDate

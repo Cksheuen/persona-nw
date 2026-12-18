@@ -65,9 +65,10 @@ func TestRelayFailureClassification(t *testing.T) {
 		{"conversation_deleted", coded("conversation_deleted"), FailureRefused},
 		{"an unknown code", coded("unheard_of"), FailureRefused},
 	}
-	// The codes the review of #11393 found missing are named here, not only reached through the lists.
+	// The busy codes are written as explicit literals, not generated from RelayBusyCodes: removing a code from the
+	// list must not silently remove its classification assertion (#33479 steer_timeout is pinned here too).
 	for _, code := range []string{"busy", "adapter_busy", "compacting", "runtime_away", "assistant_control_failed", "adapter_timeout",
-		"adapter_unavailable", "adapter_revision_mismatch", "handover", "node_restarting", "deadline"} {
+		"adapter_unavailable", "adapter_revision_mismatch", "handover", "node_restarting", "deadline", "steer_timeout"} {
 		cases = append(cases, row{code, coded(code), FailureBusy})
 	}
 	for _, code := range []string{proto.CodeClaudeMissing, proto.CodeLauncherMissing, proto.CodeNodeOutdated, "no_device",
@@ -75,12 +76,19 @@ func TestRelayFailureClassification(t *testing.T) {
 		"launcher_other_kind", "assistant_launcher_profile_switch", "assistant_model_unresolved"} {
 		cases = append(cases, row{code, coded(code), FailureSetup})
 	}
-	for _, code := range RelayBusyCodes {
-		cases = append(cases, row{code, coded(code), FailureBusy})
-	}
 	for _, code := range RelaySetupCodes {
 		cases = append(cases, row{code, coded(code), FailureSetup})
 	}
+	for _, code := range RelayToolSetupCodes {
+		cases = append(cases, row{code, coded(code), FailureSetup})
+	}
+	// Antigravity's answer when Persona's tools did not load: no prompt was taken, and it is not refused for good (#31628).
+	cases = append(cases, row{"agy_mcp_unavailable", &rpc.Error{Code: "agy_mcp_unavailable",
+		Message: "Antigravity could not load Persona tools. Try again.", Data: json.RawMessage(`{"delivered":"none","retryable":true}`)}, FailureSetup})
+	// The same refusal when agy could not reach Google to load them (#31745): its reason changes the words, not the retry.
+	cases = append(cases, row{"agy_mcp_unavailable google_unreachable", &rpc.Error{Code: "agy_mcp_unavailable",
+		Message: "Antigravity can’t reach Google right now. Check the network connection, then try again.",
+		Data:    json.RawMessage(`{"delivered":"none","retryable":true,"reason":"google_unreachable"}`)}, FailureSetup})
 	for _, tc := range cases {
 		if got := classifyRelayTestError(tc.err); got != tc.want {
 			t.Errorf("%s (%v): %d, want %d", tc.name, tc.err, got, tc.want)
@@ -116,6 +124,36 @@ func TestStartupRefusalKeepsRelayForRetry(t *testing.T) {
 				t.Fatalf("conflicting delivery evidence allowed replay: %s %s", code, data)
 			}
 		}
+	}
+}
+
+// A runtime whose Persona tools did not load took no prompt (#31628): the relay may try the same message again without
+// replaying it, the retry is not counted as a permanent RPC failure, and the owner's notice says the tools did not load
+// rather than that the launcher is missing.
+func TestToolSetupRefusalRetriesWithoutReplay(t *testing.T) {
+	for _, code := range RelayToolSetupCodes {
+		err := &rpc.Error{Code: code, Message: "Antigravity could not load Persona tools. Try again.",
+			Data: json.RawMessage(`{"delivered":"none","retryable":true}`)}
+		failure := classifyRelayTestError(err)
+		if failure != FailureSetup || !SendNotTaken(err, failure, code, assistantwire.CodeMachineOffline) {
+			t.Fatalf("%s: class %d, not taken %v: want a setup failure that provably took nothing", code, failure,
+				SendNotTaken(err, failure, code, assistantwire.CodeMachineOffline))
+		}
+		if _, permanent := PermanentRPCError(err); permanent {
+			t.Fatalf("%s counted as a permanent RPC error", code)
+		}
+		for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
+			n := SetupHeldNotice(lang, "box", "conv1", "Research", code, "Antigravity")
+			if want := i18n.T(lang, "assistant-conversations.relay_tools_held_title"); n.Title != want {
+				t.Errorf("%s %s: title %q, want %q", code, lang, n.Title, want)
+			}
+			if want := i18n.T(lang, "assistant-conversations.relay_tools_held", i18n.Args{"conversation": "Research"}); n.Body != want {
+				t.Errorf("%s %s: body %q, want %q", code, lang, n.Body, want)
+			}
+		}
+	}
+	if ToolSetupCode(proto.CodeLauncherMissing) {
+		t.Fatal("a missing launcher is not a tool-setup failure: its owner has something to fix")
 	}
 }
 
@@ -216,10 +254,15 @@ func TestRelayRefusalIsNotLookedFor(t *testing.T) {
 		rpc.NotSent(rpc.ErrClosed),
 		errors.Join(rpc.ErrNotWritten, context.DeadlineExceeded),
 		fmt.Errorf("send: %w", rpc.NotSent(rpc.ErrClosed)),
+		&rpc.Error{Code: devicewire.CodeDeadline, Message: "prep", Data: json.RawMessage(`{"delivered":"none","retryable":true,"stage":"preparation_timeout"}`)},
+		errors.Join(&rpc.Error{Code: devicewire.CodeDeadline, Message: "prep", Data: json.RawMessage(`{"delivered":"none","retryable":true,"stage":"preparation_timeout"}`)}, context.DeadlineExceeded),
 	} {
 		if RelayInDoubt(err) {
 			t.Fatalf("expected RelayInDoubt(%v) = false", err)
 		}
+	}
+	if f := classifyRelayTestError(&rpc.Error{Code: devicewire.CodeDeadline, Message: "prep", Data: json.RawMessage(`{"delivered":"none","retryable":true,"stage":"preparation_timeout"}`)}); f != FailureBusy {
+		t.Fatalf("CodeDeadline delivered=none = %d, want FailureBusy (%d)", f, FailureBusy)
 	}
 	for _, err := range []error{
 		context.DeadlineExceeded,
@@ -229,6 +272,69 @@ func TestRelayRefusalIsNotLookedFor(t *testing.T) {
 	} {
 		if !RelayInDoubt(err) {
 			t.Fatalf("expected RelayInDoubt(%v) = true", err)
+		}
+	}
+}
+
+func TestExplicitInDoubtCodesOverrideDeliveredNone(t *testing.T) {
+	for _, code := range []string{
+		assistantwire.CodeAssistantInDoubt,
+		assistantwire.CodeChannelSendInDoubt,
+		"delivery_unknown",
+	} {
+		for _, err := range []error{
+			&rpc.Error{Code: code, Message: "uncertain", Data: json.RawMessage(`{"delivered":"none"}`)},
+			fmt.Errorf("send: %w", &rpc.Error{Code: code, Message: "uncertain", Data: json.RawMessage(`{"delivered":"none"}`)}),
+		} {
+			if !ReplyInDoubt(err) {
+				t.Fatalf("expected ReplyInDoubt(%v) = true", err)
+			}
+			if !RelayInDoubt(err) {
+				t.Fatalf("expected RelayInDoubt(%v) = true", err)
+			}
+			failure := classifyRelayTestError(err)
+			if failure != FailureInDoubt {
+				t.Fatalf("ClassifyRelayFailure(%v) = %d, want FailureInDoubt (%d)", err, failure, FailureInDoubt)
+			}
+			if SendNotTaken(err, failure, code, assistantwire.CodeMachineOffline) {
+				t.Fatalf("SendNotTaken(%v, FailureInDoubt) = true, want false", err)
+			}
+		}
+	}
+
+	// Pre-start CodeDeadline with delivered:"none" stays a confirmed non-delivery (#32922).
+	prepTimeout := &rpc.Error{
+		Code:    devicewire.CodeDeadline,
+		Message: "prep",
+		Data:    json.RawMessage(`{"delivered":"none","retryable":true,"stage":"preparation_timeout"}`),
+	}
+	if ReplyInDoubt(prepTimeout) || RelayInDoubt(prepTimeout) {
+		t.Fatalf("expected CodeDeadline delivered=none not to be in doubt")
+	}
+	if failure := classifyRelayTestError(prepTimeout); failure != FailureBusy || !SendNotTaken(prepTimeout, failure, devicewire.CodeDeadline, assistantwire.CodeMachineOffline) {
+		t.Fatalf("CodeDeadline delivered=none: failure=%d notTaken=%v, want FailureBusy + true", failure, SendNotTaken(prepTimeout, failure, devicewire.CodeDeadline, assistantwire.CodeMachineOffline))
+	}
+}
+
+// Which relay failures are permanent: they back off and are retired at the cap (assistant's
+// TestRelayPermanentRPCErrorBackoffAndCap). A node's code-less invalid session id is one (#33164); with a code it is not.
+func TestPermanentRPCError(t *testing.T) {
+	for _, tc := range []struct {
+		err      error
+		wantCode string
+		wantPerm bool
+	}{
+		{errors.New("codex: session abc is archived. Run `codex unarchive abc` to unarchive it first. (-32600)"), "conversation_archived", true},
+		{errors.New("codex: no rollout found for thread id 019d (-32600)"), "rollout_missing", true},
+		{errors.New("codex: Invalid Request (-32600)"), "permanent_rpc_error", true},
+		{errors.New("temporary network reset"), "", false},
+		{&rpc.Error{Message: `invalid session id "agy-1a2b3c4d"`}, "session_invalid", true},
+		{fmt.Errorf("relay: %w", &rpc.Error{Message: `invalid session id "agy-1a2b3c4d"`}), "session_invalid", true},
+		{&rpc.Error{Code: "bad_request", Message: `invalid session id "agy-1a2b3c4d"`}, "", false},
+		{errors.New(`invalid session id "agy-1a2b3c4d"`), "", false}, // the manager's own error, not the node's answer
+	} {
+		if code, perm := PermanentRPCError(tc.err); code != tc.wantCode || perm != tc.wantPerm {
+			t.Errorf("PermanentRPCError(%q) = (%q, %v), want (%q, %v)", tc.err, code, perm, tc.wantCode, tc.wantPerm)
 		}
 	}
 }

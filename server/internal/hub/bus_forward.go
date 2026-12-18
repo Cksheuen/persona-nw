@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/memtrim"
 	"github.com/nwverse/persona/server/internal/nodeproto"
@@ -43,7 +44,8 @@ var strippedRelayHeaders = []string{
 	"Authorization", "Cookie", "X-Persona-Csrf", compat.HeaderName("X-Persona-CSRF"),
 	assistantwire.RoleHeader, assistantwire.ExtensionHeader, assistantwire.AdminHeader,
 	assistantwire.DeviceNameHeader, assistantwire.DeviceIDHeader, assistantwire.ClientHeader, assistantwire.PersonHeader,
-	assistantwire.UIPlacementHubHeader, assistantwire.HealthCatalogHeader,
+	assistantwire.UIPlacementHubHeader, assistantwire.HealthCatalogHeader, assistantwire.ConversationPinsHeader,
+	extwire.HeaderVoiceOriginDevice,
 }
 
 // forwardHTTP passes r on to manager id as http.request and writes its answer.
@@ -239,7 +241,7 @@ var smallRelayBodies = sync.Pool{New: func() any { return new([4096]byte) }}
 
 func relayHTTPTimeout(pattern string) time.Duration {
 	switch pattern {
-	case assistantwire.RouteBackendWorkspacePrepare:
+	case assistantwire.RouteBackendWorkspacePrepare, assistantwire.RouteTaskBackendWorkspacePrepare:
 		return assistantwire.BackendWorkspacePrepareTimeout(nodeproto.TaskWorkspaceMaxRepositories)
 	case assistantwire.RouteRepoMirrorSync:
 		return nodeproto.RepoMirrorEnsureSeconds*time.Second + time.Minute
@@ -361,6 +363,9 @@ func (h *Hub) relayHTTP(w http.ResponseWriter, r *http.Request, id string, send,
 	if isUIPlacementsRoute(r.Pattern) {
 		hdr.Set(assistantwire.UIPlacementHubHeader, h.hubID())
 	}
+	if r.Method == http.MethodPost && r.URL.Path == "/api/v1/assistant/conversations" {
+		r = h.withVerifiedVoiceOrigin(r)
+	}
 	ctx := r.Context()
 	p := principalOf(ctx)
 	set := func(key, value string) {
@@ -369,6 +374,9 @@ func (h *Hub) relayHTTP(w http.ResponseWriter, r *http.Request, id string, send,
 		}
 	}
 	hdr.Set(assistantwire.RoleHeader, p.Role)
+	if r.URL.Path == "/api/v1/assistant" && p.Role == roleFull && p.Extension == "" {
+		hdr.Set(assistantwire.ConversationPinsHeader, "1") // The manager derives both pin capabilities from these routes.
+	}
 	if (r.Pattern == assistantwire.RouteHealthIntakeUI || r.Pattern == assistantwire.RouteHealthCatalogMedia) && p.Role == roleFull && p.Extension == "" {
 		if owner, err := h.defaultOwnerOrErr(ctx); err == nil && owner == id {
 			hdr.Set(assistantwire.HealthCatalogHeader, "1")
@@ -402,8 +410,11 @@ func (h *Hub) relayHTTP(w http.ResponseWriter, r *http.Request, id string, send,
 	req.OwnerAnswer = devicewire.IsOwnerAnswer(ctx)
 	req.ClarificationProof = clarificationRequestProof(ctx)
 	req.HandoffApprover = handoffApproverOf(ctx) // only the resolve route's gate sets it (secret_handoff.go)
-	req.Human = humanStartOf(ctx)                // only a new conversation's start sets it (assistant_link.go)
-	req.ReplyInput = assistantwire.ReplyInputOf(ctx)
+	req.SessionHandoff = assistantwire.SessionHandoffOf(ctx)
+	if req.SessionHandoff == nil {
+		req.Human = humanStartOf(ctx)
+		req.ReplyInput = assistantwire.ReplyInputOf(ctx)
+	}
 	req.ShareTurnStartProof = shareTurnStartProofOf(ctx)
 	req.SharePlanStartProof = sharePlanStartProofOf(ctx)
 	if _, ok := ctx.Deadline(); !ok && !direct {

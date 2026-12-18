@@ -5,10 +5,18 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable @SerialName("persona.core.navigation.AssistantRoute") data object AssistantRoute : NavKey
+/** Global Overview Home route opened from the sidebar's top-level Overview (`home`) entry (`/overview`). */
+@Serializable @SerialName("persona.core.navigation.OverviewRoute") data object OverviewRoute : NavKey
+/** Hub-wide Workspace Board route (`/workspace-board`). */
+@Serializable @SerialName("persona.core.navigation.WorkspaceBoardRoute") data object WorkspaceBoardRoute : NavKey
+/** Scheduled Tasks / Routines screen (`/routines`). */
+@Serializable @SerialName("persona.core.navigation.SidebarScheduleRoute") data object SidebarScheduleRoute : NavKey
 @Serializable @SerialName("persona.core.navigation.StarredMessagesRoute") data object StarredMessagesRoute : NavKey
 @Serializable @SerialName("persona.core.navigation.UsageCalendarRoute") data object UsageCalendarRoute : NavKey
 @Serializable @SerialName("persona.core.navigation.AgentsRoute") data object AgentsRoute : NavKey
 @Serializable @SerialName("persona.core.navigation.InboxRoute") data object InboxRoute : NavKey
+/** Deep-link entry for Inbox › History (`/notifications`, `/notifications/<id>`, `/inbox?view=history[&focus=<id>]`). */
+@Serializable @SerialName("persona.core.navigation.InboxHistoryRoute") data class InboxHistoryRoute(val focus: String? = null) : NavKey
 @Serializable @SerialName("persona.core.navigation.LarkMessagesRoute") data object LarkMessagesRoute : NavKey
 @Serializable @SerialName("persona.core.navigation.SettingsRoute") data object SettingsRoute : NavKey
 @Serializable @SerialName("persona.core.navigation.ConnectionSettingsRoute") data object ConnectionSettingsRoute : NavKey
@@ -84,7 +92,20 @@ data class InboxItemUiRoute(val itemId: String, val extensionId: String, val uiI
     val manager: String,
     val todoId: String,
 ) : NavKey
-@Serializable enum class SettingsPage { Diagnostics, Readiness, Notifications, PhoneData, Appearance, Devices, About, Pairing, ClaudeCode, ModelConfig, Hubs, Persona, Extensions, Mail, Feishu, Channels, HubUpdate, Translation, Triage, Capsule, Language, Codex, Agy, Providers, Storage, Desktops, Managers, FeishuBot, Sent, Connectors, AgentSettings, NotificationBackground, KnowledgeSelection, StandingAuthorizations, DigitalAssistant, SidebarPages, General, Advanced, Integrations, Labs, InterfaceLayout }
+/** Tokenless `/file?...` file-open handoff copied from web conversations (`web/src/views/FileOpenPage.tsx`). */
+@Serializable @SerialName("persona.core.navigation.HubFileRoute") data class HubFileRoute(
+    val machineId: String? = null,
+    val path: String? = null,
+    val cwd: String? = null,
+    val targetApiPath: String? = null,
+    val download: Boolean = false,
+    val inline: Boolean = false,
+    val fileName: String? = null,
+) : NavKey {
+    val isMachineFile: Boolean get() = !machineId.isNullOrBlank() && !path.isNullOrBlank()
+    val isValid: Boolean get() = isMachineFile || !targetApiPath.isNullOrBlank()
+}
+@Serializable enum class SettingsPage { Diagnostics, Readiness, Notifications, PhoneData, Appearance, Devices, About, Pairing, ClaudeCode, ModelConfig, Hubs, Persona, Extensions, Mail, Feishu, Channels, HubUpdate, SharingLinks, Translation, Triage, Capsule, Language, Codex, Agy, Providers, Storage, Desktops, Managers, FeishuBot, Sent, Connectors, AgentSettings, NotificationBackground, KnowledgeSelection, StandingAuthorizations, DigitalAssistant, SidebarPages, General, Advanced, Integrations, Labs, InterfaceLayout }
 @Serializable @SerialName("persona.core.navigation.SettingsPageRoute") data class SettingsPageRoute(val page: SettingsPage) : NavKey
 
 enum class AppTab { Persona, Agents }

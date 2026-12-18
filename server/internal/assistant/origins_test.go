@@ -15,8 +15,8 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/webpublishadapt"
+	"github.com/nwverse/persona/server/internal/assistant/webpublishadapt/integration"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -462,27 +462,22 @@ func TestOriginsSkipAndPruneAgentIntroducedSessionsInAssistantDir(t *testing.T) 
 	}
 }
 
-type originFailStore struct {
-	Store
-	err error
-}
-
-func (st *originFailStore) PutSetting(ctx context.Context, key string, val any) error {
-	if key == originsKey && st.err != nil {
-		return st.err
-	}
-	return st.Store.PutSetting(ctx, key, val)
-}
-
 func TestBackfillOriginsRollsBackOnSaveError(t *testing.T) {
-	st := &originFailStore{Store: &memStore{}}
+	var saveErr error
+	base := &memStore{}
+	st := &storeOver{Store: base, putSetting: func(ctx context.Context, key string, val any) error {
+		if key == originsKey && saveErr != nil {
+			return saveErr
+		}
+		return base.PutSetting(ctx, key, val)
+	}}
 	s, f := originBackfillFixture(t, st, "sub")
 	rows := []proto.Session{{SessionID: "sub"}, {SessionID: "real", Assistant: true, Title: "Ordinary chat"}}
 	rows[0].SetAgentIntroduced(true)
-	st.err = errors.New("db write failed")
+	saveErr = errors.New("db write failed")
 	for _, list := range [][]proto.Session{rows[:1], rows} {
-		if _, err := s.backfillOrigins(t.Context(), "server", list, false); !errors.Is(err, st.err) {
-			t.Fatalf("backfill error = %v, want %v", err, st.err)
+		if _, err := s.backfillOrigins(t.Context(), "server", list, false); !errors.Is(err, saveErr) {
+			t.Fatalf("backfill error = %v, want %v", err, saveErr)
 		}
 		s.publish(t.Context())
 		sub, _ := originOf(f, "sub")
@@ -491,7 +486,7 @@ func TestBackfillOriginsRollsBackOnSaveError(t *testing.T) {
 			t.Fatalf("after failed save: sub = %q, real = %q", sub, real)
 		}
 	}
-	st.err = nil
+	saveErr = nil
 	if res, err := s.backfillOrigins(t.Context(), "server", rows, false); err != nil || res.Filled[OriginUser] != 1 {
 		t.Fatalf("retry after save failure: %+v, %v", res, err)
 	}
@@ -601,34 +596,12 @@ func (h *webPublishTestHub) ArtifactsConversationList(context.Context, assistant
 	return assistantwire.ArtifactConversationListResult{}, nil
 }
 
-type testWebPublishModule struct{}
-
-func (testWebPublishModule) Info() modapi.Info {
-	return modapi.Info{ID: "web-publishing", API: modapi.API, Origin: "builtin", Title: "Web publishing", MCPTools: []string{modapi.WebPublishToolName}}
-}
-func (testWebPublishModule) Register(h modapi.Host) error {
-	port := h.WebPublish()
-	return h.AddMCPTool(modapi.MCPTool{
-		Name: modapi.WebPublishToolName, Description: "test", InputSchema: modapi.ToolSchema(`{"type":"object"}`),
-		Available: func(ctx context.Context) bool { return port != nil && port.Available(ctx) },
-		Run: func(ctx context.Context, call modapi.ToolCall) (modapi.ToolResult, error) {
-			var args struct{ Action modapi.WebPublishAction }
-			_ = json.Unmarshal(call.Args, &args)
-			res, err := port.Execute(ctx, modapi.WebPublishCaller{MachineID: call.Machine, SessionID: call.Session}, modapi.WebPublishRequest{Action: args.Action})
-			if err != nil {
-				return modapi.ToolResult{}, err
-			}
-			raw, _ := json.Marshal(res)
-			return modapi.ToolResult{Text: string(raw)}, nil
-		},
-	})
-}
-
 func TestAgentWebPublishDiscoveryAndExternalOriginRefusal(t *testing.T) {
 	ctx := context.Background()
 	st, fh := &memStore{}, newFakeHub().withMachine()
 	hub := &webPublishTestHub{Hub: fh, cfg: assistantwire.ArtifactBusConfig{Enabled: true, PublicOrigin: "https://pages.example.com"}}
-	s := New(Options{Hub: hub, Store: func() Store { return st }, Logf: testLogf(t), Modules: []modapi.Module{testWebPublishModule{}}})
+	s := New(Options{Hub: hub, Store: func() Store { return st }, Logf: testLogf(t)})
+	s.SetExtensions(integration.Manager(t))
 	fh.setSessions("server",
 		proto.Session{MachineID: "server", SessionID: "ag-owner", Title: "Build page"},
 		proto.Session{MachineID: "server", SessionID: "ag-ext", Title: "Ext worker"},
@@ -649,10 +622,10 @@ func TestAgentWebPublishDiscoveryAndExternalOriginRefusal(t *testing.T) {
 	s.todos.mu.Unlock()
 
 	listHas := func(sid string) bool {
-		return toolListed(s.sessionMCPTools(ctx, "server", sid, false, false), modapi.WebPublishToolName)
+		return toolListed(s.sessionMCPTools(ctx, "server", sid, false, false), assistantwire.ArtifactToolName)
 	}
 	call := func(sid, orig string) proto.ToolResult {
-		return s.mcpCallWithOrigin(ctx, "server", sid, modapi.WebPublishToolName, json.RawMessage(`{"action":"list"}`), false, orig)
+		return s.mcpCallWithOrigin(ctx, "server", sid, assistantwire.ArtifactToolName, json.RawMessage(`{"action":"list"}`), false, orig)
 	}
 	if !listHas("ag-owner") || call("ag-owner", "").IsError {
 		t.Fatal("owner Agent must discover and call web_publish")

@@ -61,10 +61,7 @@ func (s *Service) conclusionQuestion(ctx context.Context, ev *botcard.MessageEve
 	}
 	cfg := s.settings(ctx)
 	target := botTarget{Kind: targetMain, TodoID: id}
-	supervisor := cfg.Main
-	if todo.Supervision != nil && todo.Supervision.Supervisor != "" {
-		supervisor = todo.Supervision.Supervisor
-	}
+	supervisor := cmp.Or(supervisorOf(todo), cfg.Main)
 	if supervisor == cfg.Main {
 		supervisor = s.ownSupervisor(cfg)
 	}
@@ -244,7 +241,7 @@ func (s *Service) acceptReply(ctx context.Context, messageID, text string, media
 	switch {
 	case decideAsk(&ask):
 		question = cmp.Or(ask.Reason, i18n.T(l, "assistant-reports.verdict_decide"))
-		msg = i18n.T(l, "assistant-reports.verdict_decided_to_agent", i18n.Args{"decision": text})
+		msg = i18n.T(l, "assistant-reports.verdict_decided_to_agent", i18n.Args{"question": cmp.Or(ask.Headline, ask.Reason), "decision": text})
 	case ask.Conclusion:
 		msg = i18n.T(l, "assistant-reports.verdict_to_agent", i18n.Args{"feedback": text})
 	}
@@ -607,7 +604,10 @@ func (s *Service) applyAcceptanceLocked(ctx context.Context, id, card string, as
 					return acceptResult{}, fmt.Errorf("%w: %w", errAcceptStore, err)
 				}
 				if closed || changed {
-					s.taskReviewed(ctx, v.Supervisor, id, reviewAccepted, v)
+					s.taskReviewed(ctx, v.Supervisor, id, reviewAccepted, "", v)
+					if cur, ok := s.todoNow(id); ok {
+						s.syncRolePipelineTaskReview(ctx, cur, reviewAccepted, "", time.Now())
+					}
 					// The owner's Pass is the acceptance task_review(user_check) deferred: the terminal cleanup the owner
 					// opted into at Start follows it, under the same checks as a direct acceptance (#16948).
 					s.goFinishTaskTerminal(ctx, t)

@@ -19,6 +19,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import coil3.compose.AsyncImagePainter
+import persona.core.moduleapi.SecondaryAction.FilePreviewShare
 import persona.core.moduleapi.SecondaryAction.FileReload
 import persona.core.moduleapi.SecondaryAction.FileViewMode
 import persona.core.moduleapi.SecondaryPlacementRegion
@@ -46,6 +47,8 @@ internal fun FilePreview(
     insert: (String) -> Unit,
     back: () -> Unit,
     downloads: FileDownloadHandle = rememberFileDownloadHandle(controller),
+    onShowInFiles: ((String) -> Unit)? = null,
+    onShowInfo: ((String) -> Unit)? = null,
 ) {
     val selection = state.selection ?: return
     val resources = LocalResources.current
@@ -66,10 +69,25 @@ internal fun FilePreview(
     // Opened at a line (a message's `path:12`): the source, where lines are (iOS `goTo(line)`); ⋯ still switches back.
     val line = (selection as? FileSelection.File)?.line
     var source by rememberSaveable(selection.toString()) { mutableStateOf(line != null) }
+    var editing by rememberSaveable(selection.toString()) { mutableStateOf((selection as? FileSelection.File)?.startEditing == true) }
     val path = when (selection) {
         is FileSelection.File -> file?.path?.ifEmpty { null } ?: selection.path
         is FileSelection.Diff -> joinRemotePath(state.git?.root ?: controller.cwd, selection.file.path)
         else -> null
+    }
+    val editLimit = if (selection is FileSelection.File && file != null) fileEditProblem(file) else FileEditProblem.NotText
+    val canEditText = selection is FileSelection.File && file != null && controller.writesTextFiles && editLimit == null
+    if (editing && canEditText && file != null && path != null) {
+        FileTextEditor(
+            file = file,
+            path = path,
+            controller = controller,
+            onDone = { changed ->
+                editing = false
+                if (changed) controller.reloadAfterEdit()
+            },
+        )
+        return
     }
     val downloadTarget = if (selection is FileSelection.File && file != null && !file.isDir) {
         FileDownloadTarget.from(file, path ?: selection.path)
@@ -80,6 +98,14 @@ internal fun FilePreview(
     }
     val placement = rememberSecondaryPlacement(SecondaryPlacementRegion.FilePreview)
     val options = placement.menu(buildList {
+        if (selection is FileSelection.File && file != null && controller.writesTextFiles) {
+            add(null to JAction(
+                label = stringResource(R.string.files_editor_edit),
+                icon = PersonaIcons.editFile,
+                enabled = editLimit == null,
+                subtitle = editLimit?.let { fileEditProblemText(resources, it) },
+            ) { editing = true })
+        }
         if (markdown) add(FileViewMode to JAction(if (source) stringResource(R.string.files_render_markdown) else stringResource(R.string.files_view_source), if (source) PhIcons.FileText else PhIcons.Code) { source = !source })
         if (delimited) add(FileViewMode to JAction(if (source) stringResource(R.string.files_view_table) else stringResource(R.string.files_view_source), if (source) PhIcons.SquaresFour else PhIcons.Code) { source = !source })
         if (notebook) add(FileViewMode to JAction(if (source) stringResource(R.string.files_view_notebook) else stringResource(R.string.files_view_source), if (source) PhIcons.BookOpen else PhIcons.Code) { source = !source })
@@ -90,7 +116,16 @@ internal fun FilePreview(
                 add(null to JAction(stringResource(R.string.files_allow_network), PhIcons.WifiHigh, checked = policy.network) { policy = policy.copy(network = !policy.network) })
             }
         }
+        if (path != null && canEditText) {
+            add(null to JAction(stringResource(R.string.files_insert_path), PersonaIcons.insert) { insert(path) })
+        }
         if (path != null) add(null to JAction(stringResource(R.string.files_copy_path), PhIcons.Copy) { copy(path, resources.getString(R.string.files_path_copied)) })
+        if (selection is FileSelection.File && path != null && onShowInFiles != null) {
+            add(null to JAction(stringResource(R.string.files_show_in_files), PersonaIcons.folder) { onShowInFiles(path) })
+        }
+        if (selection is FileSelection.File && path != null && onShowInfo != null) {
+            add(null to JAction(stringResource(R.string.files_info), PersonaIcons.info) { onShowInfo(path) })
+        }
         file?.text?.let { text -> add(null to JAction(stringResource(R.string.files_copy_content), PhIcons.Copy) { copy(text, resources.getString(R.string.files_content_copied)) }) }
         state.diff?.diff?.takeIf { it.isNotEmpty() }?.let { text -> add(null to JAction(stringResource(R.string.files_copy_diff), PhIcons.Copy) { copy(text, resources.getString(R.string.files_diff_copied)) }) }
         if (downloadTarget != null) {
@@ -107,11 +142,11 @@ internal fun FilePreview(
                 enabled = !downloadBusy,
             ) { downloads.saveAs(downloadTarget) })
             if (file != null && FileShare.canShare(file)) {
-                add(null to JAction(
+                add(placement.bind(FilePreviewShare, JAction(
                     stringResource(R.string.files_share),
                     PersonaIcons.share,
                     enabled = !downloadBusy,
-                ) { downloads.share(downloadTarget) })
+                ) { downloads.share(downloadTarget) }))
             }
         }
         add(FileReload to JAction(stringResource(R.string.files_refresh), PhIcons.ArrowClockwise, separatorBefore = true) { controller.reload() })
@@ -121,14 +156,22 @@ internal fun FilePreview(
         subtitle = path,
         onBack = back,
         actions = {
-            if (path != null) JTextButton(stringResource(R.string.files_insert_path), { insert(path) })
+            if (path != null && !canEditText) JTextButton(stringResource(R.string.files_insert_path), { insert(path) })
+            if (canEditText) {
+                JIconButton(
+                    icon = PersonaIcons.editFile,
+                    contentDescription = stringResource(R.string.files_editor_edit),
+                    onClick = { editing = true },
+                    modifier = Modifier.testTag("files-preview-edit"),
+                )
+            }
             if (selection is FileSelection.File) {
                 FilePreviewDownloadAction(
                     target = downloadTarget,
                     busy = downloadBusy,
                     onSaveDefault = downloads.saveDefault,
                     onSaveAs = downloads.saveAs,
-                    onShare = downloads.share,
+                    onShare = downloads.share.takeIf { placement.shown(FilePreviewShare) },
                 )
             }
             if (options.isNotEmpty()) JIconButton(PhIcons.DotsThree, stringResource(R.string.files_preview_options), { menu = true })
@@ -288,7 +331,7 @@ internal fun fetchedWhole(file: SessionFileContent): Boolean =
 
 /** A picture to zoom: the preview's bytes, or [whole] (the file fetched whole). */
 @Composable
-private fun FileImage(file: SessionFileContent, modifier: Modifier, whole: java.io.File? = null) {
+internal fun FileImage(file: SessionFileContent, modifier: Modifier, whole: java.io.File? = null) {
     // A file fetched whole goes to Coil as a file, never read whole onto the heap. Static requests decode one
     // downsampled frame; animated formats opt into ImageDecoder only when motion is allowed.
     val bytes by produceState<ByteArray?>(null, file.data, whole) {

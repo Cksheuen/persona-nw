@@ -10,7 +10,7 @@ import { ReadOnlyFileContext } from "../../lib/panel";
 import { useStore } from "../../lib/store";
 import { emptyTaskIndex } from "../../lib/tasks";
 import { chatLines } from "../../lib/turns";
-import { NO_WORKFLOW_CALLS } from "../../lib/workflows";
+import { NO_WORKFLOW_CALLS } from "../../lib/workflow-reads";
 import { Button, Loading, toast } from "../../ui/atoms";
 import { conversationTitle } from "../assistant/conversations";
 import { Empty } from "../assistant/parts";
@@ -118,7 +118,7 @@ export function ReadOnlyChatView({ mid, sid, landAt, onToggleSidebar, headerActi
     <div className="flex h-full min-w-0 flex-col" data-testid="health-readonly-chat">
       <ReadOnlyHeader title={session ? conversationTitle(session) : "Health"} actions={headerActions} onToggleSidebar={onToggleSidebar} onSearch={() => setSearch((s) => ({ ...s, open: true }))} />
       <div ref={scroller} data-chat-scroll className="min-h-0 flex-1 overflow-y-auto">
-        <div data-chat-content className="mx-auto flex w-full max-w-[880px] flex-col gap-3.5 px-5 pt-7 pb-10 sm:px-8">
+        <div data-chat-content className="mx-auto flex w-full max-w-(--chat-stream-max) flex-col gap-3.5 px-5 pt-7 pb-10 sm:px-8">
           {tr.hasMore && (
             <div className="flex justify-center">
               <Button tone="quiet" busy={tr.loadingEarlier} onClick={() => void tr.loadEarlier()}>{t("spaces.load_earlier")}</Button>

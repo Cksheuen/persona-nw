@@ -1,5 +1,6 @@
 package persona.core.contracts
 
+import persona.core.contracts.generated.PendingCard
 import persona.core.contracts.generated.TodoCardLink
 import java.time.Instant
 import java.time.LocalDate
@@ -339,6 +340,8 @@ data class Todo(
     @SerialName("parent_title") val parentTitle: String? = null,
     /** Server-computed direct child summary under `todos_v2` (`child_summary` on GET /api/v1/todos); null on older hubs. */
     @SerialName("child_summary") val childSummary: TodoChildSummary? = null,
+    /** Server-classified item kind (`"task"` or `"personal"` on GET /api/v1/todos, #26743); null on older hubs. */
+    @SerialName("item_type") val itemType: String? = null,
     val prerequisites: List<TaskPrerequisite>? = null,
 ) {
     val isDone: Boolean get() = doneAt != null
@@ -435,6 +438,17 @@ data class TodoAsk(
     val links: List<TodoCardLink>? = null,
     val headline: String? = null,
     val detail: String? = null,
+    /**
+     * `blocked`: the owner answered this round and the answer is recorded, but the Agent's computer refused it before
+     * anything was typed (a dialog in its terminal). Absent otherwise (#25490).
+     */
+    val delivery: String? = null,
+    /** With `delivery == "blocked"`: the recorded answer verbatim (an option's label, or the owner's words). */
+    val chosen: String? = null,
+    @SerialName("resume_terminal") val resumeTerminal: persona.core.contracts.generated.TodoDecisionTerminal? = null,
+    @SerialName("terminal_option") val terminalOption: String? = null,
+    /** The hub-declared secondary actions (#24104, schema/wire/card-actions); the menu reads ask_in_direction's target. */
+    val card: PendingCard? = null,
 )
 
 /** Fresh observed facts for one PR of a task (#7935); older hubs omit them. */
@@ -713,6 +727,8 @@ data class FeedResponse(
     @SerialName("task_cards") val taskCards: List<AssistantTaskCard>? = null,
     /** Stable pagination: null on older hubs, empty at EOF, otherwise an opaque continuation cursor. */
     @SerialName("next_cursor") val nextCursor: String? = null,
+    /** The conversation's server-sorted tray (#25810); null from an older hub or manager without it. */
+    val tray: persona.core.contracts.generated.ConversationTray? = null,
 ) {
     companion object {
         /**
@@ -731,6 +747,15 @@ class TodosEvent : ServerEvent
 @KeepGeneratedSerializer
 @Serializable(with = AssistantFeedEventSerializer::class)
 data class AssistantFeedEvent(val conversation: String = "", val item: FeedItem, val manager: String? = null) : ServerEvent
+
+/** The conversation's server-sorted tray changed (`{"type":"assistant_tray","conversation":"<id>","tray":{...}}`, #25810). */
+@KeepGeneratedSerializer
+@Serializable(with = AssistantTrayEventSerializer::class)
+data class AssistantTrayEvent(
+    val conversation: String = "",
+    val tray: persona.core.contracts.generated.ConversationTray? = null,
+    val manager: String? = null,
+) : ServerEvent
 
 @KeepGeneratedSerializer
 @Serializable(with = TaskPlanEventSerializer::class)
@@ -782,6 +807,7 @@ object TodosResponseSerializer : WireSerializer<TodosResponse>(TodosResponse.gen
 object FeedResponseSerializer : WireSerializer<FeedResponse>(FeedResponse.generatedSerializer())
 object TodosEventSerializer : WireSerializer<TodosEvent>(TodosEvent.generatedSerializer())
 object AssistantFeedEventSerializer : WireSerializer<AssistantFeedEvent>(AssistantFeedEvent.generatedSerializer())
+object AssistantTrayEventSerializer : WireSerializer<AssistantTrayEvent>(AssistantTrayEvent.generatedSerializer())
 object TaskPlanEventSerializer : WireSerializer<TaskPlanEvent>(TaskPlanEvent.generatedSerializer())
 object AssistantViewEventSerializer : WireSerializer<AssistantViewEvent>(AssistantViewEvent.generatedSerializer())
 object AssistantViewActionEventSerializer : WireSerializer<AssistantViewActionEvent>(AssistantViewActionEvent.generatedSerializer())

@@ -7,7 +7,7 @@ Each computer's OS, current load and curves for the past 24 hours. The node coll
 | Collection (parsing /proc, vm_stat, iostat, sw_vers, Win32 responses, etc.) | `server/internal/sysmon/` (`sysmon.go`, `winparse.go` pure parsing; `linux.go` / `darwin.go` / `windows.go` read the OS) |
 | Node sending | `server/internal/node/metrics.go` |
 | Manager storage, downsampling, cleanup, API (hub forwards `devicewire.MetricsRoutes`) | `server/internal/devices/metrics.go`, `server/internal/db/metrics.go`, migration `0051_machine_metrics.sql` |
-| Token usage: node metering, manager storage, API (see "Token usage" below) | `server/internal/tokenuse/`, `server/internal/node/usage.go`, `server/internal/node/usage_adapters.go`, `server/internal/devices/usage.go`, `server/internal/devices/usage_projects.go`, `server/internal/db/usage.go`, migration `manager/0421_machine_usage.sql` |
+| Token usage: node metering, manager storage, API (see "Token usage" below) | `server/internal/tokenuse/`, `server/internal/node/usage.go`, `server/internal/node/usage_adapters.go`, `server/internal/usagemeter/local/`, `server/internal/devices/usage.go`, `server/internal/devices/usage_projects.go`, `server/internal/db/usage.go`, migration `manager/0421_machine_usage.sql` |
 | App | `apple/Persona/Views/Machines/` (`MachinesView`, `MachineDetailView`, `MetricCharts`, `OSBadge`), model `apple/Packages/PersonaWire/Sources/PersonaWire/MachineMetrics.swift` |
 | Inspect local samples / overhead | `personad sysmon [n]`: prints system info and n+1 samples (one every 10 seconds, n ≤ 8640, one day); final line gives actual sample count, collection duration and personad CPU (Ctrl-C stops immediately); each sample also carries its machine problems ("Health problems" below), read every sample here, and a last line gives that read's own time |
 
@@ -261,8 +261,8 @@ reports **machine problems**: what keeps the computer from running Agents now.
   the same line ([launcher-health.md](launcher-health.md) "Execution-agent admission gate"), so a plan task waits or moves instead.
 - **Free space**: the same read also lists each writable disk it looked at with its free and total bytes (`disks` in the sample,
   `proto.DiskSpace`; read-only filesystems are left out, as above). It costs no read of its own, is not stored (the latest sample only)
-  and is what the admission gate's optional free-disk line compares (`min_free_disk_bytes`,
-  [launcher-health.md](launcher-health.md) "Execution-agent admission gate"). Older nodes send none.
+  and is what the admission gate's optional free-disk line compares strictly (`min_free_disk_bytes`,
+  [launcher-health.md](launcher-health.md) "Execution-agent admission gate"). Older nodes that omit `disks` are refused when a positive line applies to them unless opted out with `0`.
 - **Code**: thresholds and readers `server/internal/sysmon/health*.go`; the node's reading, refusal and log `server/internal/node/machine_health.go`;
   the words `server/internal/apierr/machine_problem.go`.
 
@@ -296,7 +296,10 @@ Measured row data is 116 bytes (`pg_column_size`), roughly 200 bytes including h
 
 How many tokens each machine runs, for the Machines page's cards and charts (the Dynamic Island's totals come from the same data, `docs/apple/live-activity.md` ("Usage")).
 
-- **Metering** (`node/usage.go`): every 10 seconds the node reads what its agents' records gained. An adapter per agent (`node/usage_adapters.go`, #9923) says which files hold its usage,
+- **Local readings for extensions** use `usagemeter/local.PrepareLocalUsage` on the manager's computer. It snapshots excluded directories and their resolved
+  paths before a scan or cache lookup. A session-scoped process cannot prepare a machine-wide reading. The live node supplies its registered homes, session
+  scope and rollout index to the same file readers. Both readers preserve source and file order because the first copy of a request determines its attribution.
+- **Metering** (`node/usage.go`): every 10 seconds the node reads what its agents' records gained. An adapter per agent (`usagemeter/local/sources.go`, #9923) says which files hold its usage,
   which session a file belongs to and which parser reads it: Claude Code's main and subagent transcripts in every config directory, and the agents of its workflow runs
   (`<session>/subagents/workflows/<run>/agent-*.jsonl`, which it missed until #9255); the rollouts of Codex (every Codex home: the default and the registered ones) and of TRAE CLI, each segment of a
   continued thread (the session list follows a thread's newest), and for a backfill reaching further back than two weeks every rollout on disk, archived ones too (#10002); the sessions of pi and omp
@@ -365,6 +368,34 @@ same sum as that day in **Days** above) and each machine's and each model's part
   in its quota (`GET /api/v1/launchers/{name}/quota`'s `usage[].cost_usd`, today, this week or this month as the
   quota extension reads it, kept a minute), which is by key, not by machine or model, and not kept by day. A day's
   cost would have to be recorded from such reports first; it is never worked out from a price list.
+
+### Token usage by direction
+
+An owner comparing work across directions can call `GET /api/v1/usage/directions?range=8h|24h|7d` (#24058).
+The default is `24h`. The response covers `[from, to)` in Unix seconds, including the current minute for 8 and 24 hours
+or the current ten minutes for a week. As in the calendar, a row counts where it starts, including hourly backfill.
+The hub relays the request to the manager. Extension tokens and read-only sessions cannot use it.
+
+- Each direction has `total` and separate breakdowns by `roles`, `models`, `launchers` and `agents`, largest first.
+  Each breakdown sums to the same five counts (`in`, `out`, `cache_read`, `cache_write`, `req`). A model key is the
+  ID reported by the transcript. A share is the fraction of that direction's tokens across all four kinds, excluding requests.
+- With `usage.features.sessions`, a live node partitions each bucket by local session after request deduplication.
+  The manager resolves the reporting computer and session to a logical conversation. A registered leader takes priority,
+  including a separate `main` bucket for the main chat. A worker follows its task during the recorded assignment, then
+  the owner's filing if no task applies. A conflicting minute or an unknown owner counts once under `unassigned`
+  with role `unknown`. A shared repository or temporary folder gives no evidence of direction ownership.
+- The manager stores counts per direction and role in `machine_usage.directions` and discards local session keys.
+  Replaying the 26-hour file window replaces the original totals but preserves credited counts on the same key.
+  Moving a worker to another direction cannot move its past usage. One session accounting for a whole bucket can
+  fill an unclaimed balance or attribute new usage. Mixed sessions, a changed key or decreasing counts can leave
+  an ambiguous balance. The manager marks it `unassigned` permanently. If the original claims exceed any corrected
+  counter, the whole corrected bucket is ambiguous. The manager never prorates a claim.
+- Runtime deltas and the regular ten-minute and hourly rollups sum each owner and role.
+  The project view keeps its existing directory key. Pruning a row removes its partition too.
+- `not_split` is the **part of** `unassigned` with missing session evidence, including old nodes, historical backfill
+  and incomplete partitions. Never add it again. Without Postgres, `stored: false` means only the last 26 hours
+  in memory are available and all counts are `not_split`. A node sends no session breakdown to older managers
+  or to a memory-only manager.
 
 ### Token usage by project
 
@@ -499,6 +530,7 @@ The history starts the day the manager began keeping it; the days before are onl
   backfill listed only the rollouts written in the last two weeks, so their older history is read again, and fills the hours that held none of it. A request names the
   agents it read; only their buckets are stored and only their records move on. An older node names none (the first record, as before); an older manager answers its one
   range, which the node then reads for every agent.
+- **Compressed rollouts (`.jsonl.zst`)** (#32513): live metering, backfill head probing, weekly backfill scans and directory re-split stream `.jsonl.zst` rollouts through the pooled bounded zstd decoder (`usagezst.NewReader`, shared with `codexRolloutReader`), never loading whole files into memory. Live metering skips unchanged compressed files by `(size, mtime)` and deduplicates replies across `.jsonl` ↔ `.jsonl.zst` transitions; weekly backfill streams each `.jsonl.zst` file once per run and stashes future-week token records under a bounded memory budget to avoid cross-week re-decompression, aborting without marking a week done if a stream hits the decompression safety cap. A node advertising `zst: true` in `usage.backfill.status` / `usage.backfill` advances `<agent>:zst` progress records (`codex:zst`, `traex:zst`) while also keeping the legacy `<agent>` records in sync, so existing databases that finished before zst decompression automatically repair missing hours without touching legacy `''` rows or existing same-hour `codex`/`traex` rows (mixed hours that already hold partial aggregated rows are preserved as-is rather than merged, because `machine_usage` has no per-session keys), and older nodes never mark the zst pass done prematurely.
 
 ## Gaps
 
@@ -791,30 +823,33 @@ runs (#10671).
 
 | Part | Code |
 | --- | --- |
-| Read-only local facade over the five diagnostic domains | `server/internal/node/machine_ops.go` |
+| Local read-only diagnostics shared by the CLI, MCP and node | `server/internal/machineops/probe/` |
+| Node RPC bindings and method-specific decoding | `server/internal/nodecmd/machine_probe.go` |
 | Read-only ops CLI and on-demand stdio MCP server (`personad ops` / `persona-node ops`) | `server/internal/machineops/` (`ops.go`, `cli.go`, `mcp.go`) |
 | Opt-in built-in skill (`persona-machine-ops`) and managed installer | `server/internal/assistantskills/builtin/persona-machine-ops/` (`SKILL.md`, `references/*.md`; its entry script is `server/internal/assistantskills/builtin/persona-machine-ops/scripts/ops.sh`), `server/internal/assistantskills/embed.go` |
 
 ### Read-only domains covered (#12349–#12353)
 
-Both `personad ops <subcommand>` (also available on `persona-node ops`) and the on-demand stdio MCP server `personad ops mcp` expose strictly the same eight read-only operations:
+The node, `personad ops` (also available on `persona-node ops`) and the on-demand stdio MCP server `personad ops mcp`
+use the same eight typed probes. Each node retains its own toolchain cache and supplies its logger so the storage
+scan can exclude open logs. Local CLI and MCP calls need no node or hub connection.
 
 | Domain | CLI subcommand | MCP tool (`personad ops mcp`) | Underlying collector |
 | --- | --- | --- | --- |
-| Storage mounts (#12349) | `ops storage` | `machine_ops_storage` | `server/internal/node/machine_storage.go` (`statfs` only) |
-| Storage hotspots (#12349) | `ops hotspots [--timeout-ms N] [--max-depth N]` | `machine_ops_storage_hotspots` | `server/internal/node/machine_storage.go` (allowlisted categories, bounded walk) |
-| Toolchain profile (#12350) | `ops toolchain [--refresh]` | `machine_ops_toolchain` | `server/internal/node/machine_toolchain.go` (redacted env, 60 s cache) |
-| Network and proxy (#12351) | `ops network` | `machine_ops_network` | `server/internal/node/machine_network.go` (fixed targets, redacted proxy credentials) |
-| Listening ports (#12352) | `ops ports [--protocol tcp\|udp]` | `machine_ops_ports` | `server/internal/node/machine_procs.go` (redacted command lines) |
-| Running processes (#12352) | `ops processes [--sort cpu\|memory\|uptime] [--query TEXT] [--orphan-only] [--limit N]` | `machine_ops_processes` | `server/internal/node/machine_procs.go` (orphan heuristics, protection flags) |
-| Services and containers (#12353) | `ops services` | `machine_ops_services` | `server/internal/node/machine_services.go` (user systemd/launchd + Docker) |
-| Bounded service logs (#12353) | `ops service-logs --kind systemd\|launchd\|docker --id <id> [--lines N]` | `machine_ops_service_logs` | `server/internal/node/machine_services.go` (validated ID, `[1, 500]` lines, 64 KiB cap) |
+| Storage mounts (#12349) | `ops storage` | `machine_ops_storage` | `server/internal/machineops/probe/storage.go` (`statfs` only) |
+| Storage hotspots (#12349) | `ops hotspots [--timeout-ms N] [--max-depth N]` | `machine_ops_storage_hotspots` | `server/internal/machineops/probe/storage.go` (allowlisted categories, bounded walk) |
+| Toolchain profile (#12350) | `ops toolchain [--refresh]` | `machine_ops_toolchain` | `server/internal/machineops/probe/toolchain.go` (redacted env, 60 s cache) |
+| Network and proxy (#12351) | `ops network` | `machine_ops_network` | `server/internal/machineops/probe/network.go` (fixed targets, redacted proxy credentials) |
+| Listening ports (#12352) | `ops ports [--protocol tcp\|udp]` | `machine_ops_ports` | `server/internal/machineops/probe/procs.go` (redacted command lines) |
+| Running processes (#12352) | `ops processes [--sort cpu\|memory\|uptime] [--query TEXT] [--orphan-only] [--limit N]` | `machine_ops_processes` | `server/internal/machineops/probe/procs.go` (orphan heuristics, protection flags) |
+| Services and containers (#12353) | `ops services` | `machine_ops_services` | `server/internal/machineops/probe/services.go` (user systemd/launchd + Docker) |
+| Bounded service logs (#12353) | `ops service-logs --kind systemd\|launchd\|docker --id <id> [--lines N]` | `machine_ops_service_logs` | `server/internal/machineops/probe/services.go` (validated ID, `[1, 500]` lines, 64 KiB cap) |
 
 ### Opt-in and safety boundaries
 
 - **Opt-in skill installation:** `persona-machine-ops` is off by default (`Selection{MachineOps: false}`, omitted from `ForAgents`). Install or inspect it explicitly with `personad ops skill install [--dir <skills-dir>]`, `personad ops skill status`, and `personad ops skill uninstall`. By default it installs into `~/.persona/skills/persona-machine-ops` (visible in Settings › Skills) and tracks a managed digest so user-authored or locally edited skills are never overwritten or removed.
 - **Zero default prompt overhead:** `personad ops mcp` is a standalone stdio MCP server (`serverInfo.name = "persona-machine-ops"`) started only on demand by sessions that explicitly attach it. Default `personad mcp` and `CLAUDE.md` / `AGENTS.md` add zero tools and zero prompt bytes.
-- **Read-only boundary:** Mutating machine operations (`machine.storage.cleanup`, `machine.process.kill`, `machine.service_action`) and human-only Web UI file management (`#12354` / `#12403`) are never exposed on `node.MachineOps`, `personad ops`, or `personad ops mcp`.
+- **Read-only boundary:** Mutating machine operations (`machine.storage.cleanup`, `machine.process.kill`, `machine.service_action`) and human-only Web UI file management (`#12354` / `#12403`) are never exposed on `probe.Local`, `personad ops`, or `personad ops mcp`.
 
 ## API
 

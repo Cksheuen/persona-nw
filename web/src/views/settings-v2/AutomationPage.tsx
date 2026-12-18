@@ -13,6 +13,8 @@ import { MANAGER_HEADER, useKnownDefault } from "../../lib/manager-choice";
 import { navigate } from "../../lib/router";
 import { momentLabel, upcoming, type Task } from "../../lib/routines";
 import { integrationHref } from "../../lib/settings-href";
+import { githubAuthSettingsHref } from "../../lib/delivery-verification";
+import { useDeliveryGateAuthStatus } from "../../lib/useDeliveryGateAuthStatus";
 import { refreshAssistant, useStore } from "../../lib/store";
 import { useInboxSourcesShown } from "../../lib/subscriptions";
 import { WORKSPACE_NAMING_VERSION } from "../../lib/workspace-naming";
@@ -21,8 +23,9 @@ import { PageBoundary } from "../PageBoundary";
 import { AgentAutoNaming, supportsAgentAutoNaming, type AgentAutoNamingState } from "../settings/AgentAutoNaming";
 import type { AutoCompactProfile } from "../settings/AutoCompactSettings";
 import { AutoFreshSegmentControl } from "../settings/AutoFreshSegmentControl";
-import type { AutoFreshSegmentSettings, TodosV2AttentionPrefs } from "../../lib/types";
+import type { AutoFreshSegmentSettings, GitHubAuthStatus, TodosV2AttentionPrefs } from "../../lib/types";
 import { ConfigurationManager } from "../settings/ConfigurationManager";
+import { DeliveryGateAuthStatus } from "../../ui/DeliveryGateAuthStatus";
 import { Group, Row, settingsFieldClass, SettingsHint, settingsInputClass, Switch } from "../settings/SettingsParts";
 import { TaskAttentionSettingsCard } from "../settings/TaskAttentionSettingsCard";
 import { TaskTrust } from "../settings/TaskTrust";
@@ -31,6 +34,8 @@ import { AutonomousConfirmDialog, OrchestrationPolicyRow, type OrchestrationPoli
 import { hasPromptSlim, PromptSlimRows, type PromptSlimInfo } from "../settings/PromptSlimSwitches";
 import { resolveWorkspaceCleanupRetention, WorkspaceCleanupRetentionRow } from "../settings/WorkspaceCleanupRetention";
 import { ParkWatchAutoApprove } from "../settings/ParkWatchAutoApprove";
+import { WatchStallSettings } from "../settings/WatchStallSettings";
+import { ReworkEscalationCard } from "../settings/ReworkEscalationCard";
 import {
   SupervisionDigestRows,
   supportsSupervisionDigest,
@@ -77,11 +82,15 @@ interface AutomationProfile extends AgentAutoNamingState, AutoCompactProfile, To
   stale_todo_brief_after_minutes?: number;
   stale_todo_owner_after_minutes?: number;
   delivery_gate?: string;
+  github_auth_status?: GitHubAuthStatus;
   orchestration_policy?: string;
   /** "model_led_retired" when the hub moved the retired model_led tier to guided. */
   orchestration_policy_notice?: string;
   task_lessons?: boolean;
   wait_until?: boolean;
+  accept_goal_landing_check?: boolean;
+  accept_unlanded_followup_required?: boolean;
+  handoff_requires_structure?: boolean;
   autopull_idle_directions?: boolean;
   supervision_batch_minutes?: number;
   claude_interactive?: boolean;
@@ -193,6 +202,7 @@ function AutomationPageInner({
     (path, init) => api(path, { ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), [MANAGER_HEADER]: manager } }),
     [manager],
   );
+  const githubAuthStatus = useDeliveryGateAuthStatus(manager, info, scopedApi);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -458,6 +468,7 @@ function AutomationPageInner({
       </Group>
 
       <ParkWatchAutoApprove manager={manager} profile={info} onSaved={(saved) => setInfo((current) => current ? { ...current, ...saved } : current)} />
+      <WatchStallSettings manager={manager} profile={info} onSaved={(saved) => setInfo((current) => current ? { ...current, ...saved } : current)} />
 
       {/* 2. Conversation & follow-up flow: consolidates legacy single-switch cards & footers */}
       {!info && !error ? (
@@ -520,6 +531,7 @@ function AutomationPageInner({
               />
             </Row>
           )}
+          {/* Unified follow-up delivery mode across Assistant and Agents (#32511): false = Queue (default), true = Steer. */}
           {typeof info.interject_background === "boolean" && (
             <Row
               anchor="follow-up-behavior"
@@ -1058,35 +1070,87 @@ function AutomationPageInner({
             );
           })}
           {typeof info.delivery_gate === "string" && (
-            <Row
-              anchor="delivery-gate"
-              label={t("settings-assistantsettings.delivery_gate")}
-              hint={t("settings-assistantsettings.delivery_gate_hint")}
-              wrapHint
-              stackOnNarrow
-            >
-              <select
-                aria-label={t("settings-assistantsettings.delivery_gate")}
-                value={info.delivery_gate}
-                disabled={readOnly || busyField === "delivery_gate"}
-                className={settingsFieldClass}
-                onChange={(e) => {
-                  const gate = e.target.value;
-                  void patchConfirmed(
-                    "delivery_gate",
-                    { delivery_gate: gate },
-                    (r) => r.delivery_gate === gate,
-                    "settings-assistantsettings.delivery_gate_unconfirmed",
-                  );
-                }}
+            <>
+              <Row
+                anchor="delivery-gate"
+                label={t("settings-assistantsettings.delivery_gate")}
+                hint={t("settings-assistantsettings.delivery_gate_hint")}
+                wrapHint
+                stackOnNarrow
               >
-                {!(DELIVERY_GATES as readonly string[]).includes(info.delivery_gate) && (
-                  <option value={info.delivery_gate} disabled>{info.delivery_gate}</option>
-                )}
-                {DELIVERY_GATES.map((gate) => (
-                  <option key={gate} value={gate}>{t(`settings-assistantsettings.delivery_gate_${gate}`)}</option>
-                ))}
-              </select>
+                <select
+                  aria-label={t("settings-assistantsettings.delivery_gate")}
+                  value={info.delivery_gate}
+                  disabled={readOnly || busyField === "delivery_gate"}
+                  className={settingsFieldClass}
+                  onChange={(e) => {
+                    const gate = e.target.value;
+                    void patchConfirmed(
+                      "delivery_gate",
+                      { delivery_gate: gate },
+                      (r) => r.delivery_gate === gate,
+                      "settings-assistantsettings.delivery_gate_unconfirmed",
+                    );
+                  }}
+                >
+                  {!(DELIVERY_GATES as readonly string[]).includes(info.delivery_gate) && (
+                    <option value={info.delivery_gate} disabled>{info.delivery_gate}</option>
+                  )}
+                  {DELIVERY_GATES.map((gate) => (
+                    <option key={gate} value={gate}>{t(`settings-assistantsettings.delivery_gate_${gate}`)}</option>
+                  ))}
+                </select>
+              </Row>
+              <DeliveryGateAuthStatus
+                deliveryGate={info.delivery_gate}
+                authStatus={githubAuthStatus}
+                githubAuthHref={githubAuthSettingsHref(manager !== defaultId ? manager : undefined)}
+              />
+            </>
+          )}
+          {typeof info.accept_goal_landing_check === "boolean" && (
+            <Row
+              anchor="accept-goal-landing-check"
+              label={t("settings-assistantsettings.accept_goal_landing_check")}
+              hint={t("settings-assistantsettings.accept_goal_landing_check_hint")}
+              wrapHint
+            >
+              <Switch
+                on={info.accept_goal_landing_check}
+                disabled={readOnly || busyField === "accept_goal_landing_check"}
+                onChange={(on) => void patchOptimistic("accept_goal_landing_check", { accept_goal_landing_check: on }, { confirmKey: "accept_goal_landing_check" })}
+                label={t("settings-assistantsettings.accept_goal_landing_check")}
+              />
+            </Row>
+          )}
+          {typeof info.accept_unlanded_followup_required === "boolean" && (
+            <Row
+              anchor="accept-unlanded-followup"
+              label={t("settings-assistantsettings.accept_unlanded_followup_required")}
+              hint={t("settings-assistantsettings.accept_unlanded_followup_required_hint")}
+              wrapHint
+            >
+              <Switch
+                on={info.accept_unlanded_followup_required}
+                disabled={readOnly || busyField === "accept_unlanded_followup_required"}
+                onChange={(on) => void patchOptimistic("accept_unlanded_followup_required", { accept_unlanded_followup_required: on }, { confirmKey: "accept_unlanded_followup_required" })}
+                label={t("settings-assistantsettings.accept_unlanded_followup_required")}
+              />
+            </Row>
+          )}
+          {typeof info.handoff_requires_structure === "boolean" && (
+            <Row
+              anchor="handoff-requires-structure"
+              label={t("settings-assistantsettings.handoff_requires_structure")}
+              hint={t("settings-assistantsettings.handoff_requires_structure_hint")}
+              wrapHint
+            >
+              <Switch
+                on={info.handoff_requires_structure}
+                disabled={readOnly || busyField === "handoff_requires_structure"}
+                onChange={(on) => void patchOptimistic("handoff_requires_structure", { handoff_requires_structure: on }, { confirmKey: "handoff_requires_structure" })}
+                label={t("settings-assistantsettings.handoff_requires_structure")}
+              />
             </Row>
           )}
           {typeof info.orchestration_policy === "string" && (
@@ -1108,6 +1172,8 @@ function AutomationPageInner({
               unconfirmedKey: "settings-assistantsettings.prompt_slim_unconfirmed",
             })}
           />
+          {/* Opt-in per-tier rework escalation ladder: its own manager-scoped JSON document and save lifecycle (#31963). */}
+          <ReworkEscalationCard disabled={readOnly} requester={scopedApi} />
           {typeof info.claude_interactive === "boolean" && (
             <Row
               anchor="claude-interactive"

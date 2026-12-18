@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/buswire"
+	"github.com/nwverse/persona/server/internal/linkwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -282,6 +283,9 @@ type Config struct {
 	// Endpoints are the hub's https addresses and MeshHubs how many hubs its mesh has: what Persona Link is told.
 	Endpoints []LinkEndpoint `json:"endpoints,omitempty"`
 	MeshHubs  int            `json:"mesh_hubs,omitempty"`
+	// LinkVia are the entry hubs Persona Link may tunnel through to this hub (link.Message.Via): empty when there are
+	// none now, nil from a hub that predates them, which the manager then leaves out of what it tells the links.
+	LinkVia *[]linkwire.Entry `json:"link_via,omitempty"`
 	// WebURL is where people open the web app: hub.json's public_url when it is https, its sub-path included (no
 	// trailing slash); "" without one. Persona Link's "Needs you" summary carries it (link.Attention.WebURL).
 	WebURL string `json:"web_url,omitempty"`
@@ -666,6 +670,7 @@ var MetricsRoutes = []string{
 	"GET /api/v1/usage/days",
 	"GET /api/v1/usage/day", // one day by machine and by model (usage_day.go)
 	"GET /api/v1/usage/hours",
+	"GET /api/v1/usage/directions",
 	"GET /api/v1/usage/projects",
 	"GET /api/v1/usage/projects/detail",
 }

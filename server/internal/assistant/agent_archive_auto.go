@@ -25,7 +25,8 @@ import (
 //
 // A closed Codex thread (codex_history, the Codex App's too, #25286) or runtime session is archived like the rest. Every
 // automatic archive is Persona's alone (personaOnly): the tool that owns it is not asked to archive it (#25036,
-// agent_archive_native.go), nor to restore it when the archive is lifted. Only the user's archive changes another tool.
+// internal/assistant/nativearchive), nor to restore it when the archive is lifted. Only the user's archive changes
+// another tool.
 
 const (
 	// defaultArchiveClosedDays is archive_closed_days when unset; 0 turns the pass off.
@@ -170,11 +171,8 @@ func autoArchiveSource(kind string) bool {
 	return kind == "" || kind == "codex_history" || kind == proto.SourceRuntime
 }
 
-// personaOnly: an automatic archive (this pass's, or a finished task's automatic close, custody_release.go), which the
-// tool that owns the session is never asked to follow (#25036). The user's archive of it, or any later change, is an
-// ordinary one.
 func (a agentArchive) personaOnly() bool {
-	return a.Archived && a.Source != nil && a.Source.Kind == proto.ArchiveSourceAutoClosed
+	return a.Archived && (a.ReadOnlyCodex || a.Source != nil && a.Source.Kind == proto.ArchiveSourceAutoClosed)
 }
 
 // autoArchiveCandidates are the sessions on reachable machines that may be archived now (autoArchivable), by machine

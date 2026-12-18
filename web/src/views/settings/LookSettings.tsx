@@ -9,14 +9,28 @@ import { setTone, TONES, toneToken, useTone, type Scheme, type Tone } from "../.
 import { useActiveExtensionTheme } from "../../ui/ExtensionThemePicker";
 import { Icon } from "../../ui/icons";
 import {
-  ACCENT_PRESETS, accentTokens, PRESET_COLORS, setAccentChoice, setGlassTranslucency, setSurfaceStyle, setTextSize,
+  ACCENT_PRESETS, accentTokens, PRESET_COLORS, setTextSize,
   SURFACE_STYLES, TEXT_SIZES, useAccentChoice, useGlassTranslucency, usePersonaAccent, useSurfaceStyle, useTextSize,
   type AccentChoice, type Pair, type SurfaceStyle, type TextSize,
-  TRAY_HEIGHTS, setTrayHeight, useTrayHeight, type TrayHeight,
+  TRAY_HEIGHTS, useTrayHeight, type TrayHeight,
+  setAccentChoice, setGlassTranslucency, setSurfaceStyle, setTrayHeight,
+  CHAT_WIDTHS, CHAT_COMPOSER_WIDTHS, type ChatWidth, type ChatComposerWidth,
 } from "../../ui/look";
 import { saveDisplayEdits, useDisplayLayout, useRecentChatsSetting, useTopicsBarSetting, visibilityEdit } from "../display-placement-edits";
 import { NAV_SIDEBAR_USAGE, projectSidebarFooter, SIDEBAR_FOOTER_REGION } from "../sidebar-placements";
+import { setChatComposerWidth, setChatWidth, useChatComposerWidth, useChatWidth } from "../../ui/look-chat";
 import { useSidebarConversationTreeEnabled, writeSidebarConversationTreeEnabled } from "../../lib/sidebar-conversation-tree";
+import { DIRECTIONS_MAX_VISIBLE_PRESETS, setDirectionsMaxVisible, useDirectionsMaxVisible } from "../../lib/sidebar-directions";
+import {
+  DIRECTIONS_ORDER_OPTIONS,
+  setDirectionsOrder,
+  setSidebarTimeSort,
+  TIME_SORT_MODES,
+  useDirectionsOrder,
+  useSidebarTimeSort,
+  type DirectionsOrder,
+  type SidebarTimeSortMode,
+} from "../../lib/sidebar-time-sort";
 import { USAGE_ALERT_MAX, USAGE_ALERT_MIN, useSidebarUsageMode, useUsageAlertAt, type SidebarUsageMode } from "../../lib/sidebar-usage";
 import { setSidebarUsageMode, setUsageAlertAt, SIDEBAR_USAGE_MODES, USAGE_ALERT_STEP } from "../../lib/sidebar-usage-settings";
 import { setSidebarIconMode, useSidebarIconMode } from "../../lib/sidebar-icons";
@@ -46,7 +60,7 @@ import { usePersona } from "../assistant/Persona";
 import { Segmented } from "../assistant/parts";
 import { SegmentedTrack } from "../../ui/Segmented";
 import { Slider } from "../../ui/Slider";
-import { AgentIconPreview, PhoneNavPreviews, SidebarConversationTreePreview, SidebarIconPreviews, TrayHeightPreview, WindowMaterialPreview } from "./AppearanceVisualPreviews";
+import { AgentIconPreview, ChatWidthPreview, PhoneNavPreviews, SidebarConversationTreePreview, SidebarIconPreviews, TrayHeightPreview, WindowMaterialPreview } from "./AppearanceVisualPreviews";
 import { CompactRowHints, Row, settingsFieldClass, Switch } from "./SettingsParts";
 import { FONT_FALLBACKS, FONT_PRESETS, FONT_SERIF, fontFamily, quoteFont, setBrowserFonts, useFontSettings, validFontFamily, type FontChoice, type FontKind, type FontPreference } from "../../ui/font-preference";
 import { useFontAvailability } from "../../ui/font-availability";
@@ -59,11 +73,16 @@ function subscribeScheme(l: () => void) {
 }
 const darkNow = () => document.documentElement.classList.contains("dark");
 
-/** The accent a theme color gives a scheme in one of its tones: the same contrast floor as accentTokens; "Default"'s is styles.css's own. */
-function accentIn(c: AccentChoice, personaAccent: Pair | null, scheme: Scheme, tone: Tone): string {
-  const pair = c === "default" ? null : c === "persona" ? personaAccent : PRESET_COLORS[c].accent;
-  return pair ? accentTokens(pair, undefined, { [scheme]: tone })[scheme]["--accent"] : pageToken("accent", scheme, tone);
+/** Resolve each miniature against its own surface, even when the page uses the opposite scheme. */
+function previewColors(c: AccentChoice, personaAccent: Pair | null, scheme: Scheme, tone: Tone) {
+  const preset = c === "default" || c === "persona" ? undefined : PRESET_COLORS[c];
+  const pair = c === "persona" ? personaAccent : preset?.accent;
+  if (!pair) return { accent: pageToken("accent", scheme, tone), bubble: pageToken("user-bubble", scheme, tone) };
+  const tokens = accentTokens(pair, preset?.bubble, { [scheme]: tone })[scheme];
+  return { accent: tokens["--accent"], bubble: tokens["--user-bubble"].replace("var(--surface)", pageToken("surface", scheme, tone)) };
 }
+
+const checkColor = (scheme: Scheme) => pageToken(scheme === "dark" ? "ink" : "surface", "light");
 
 /**
  * "Theme color": "Default" (the page's own blue), "Match avatar" when the persona brings colors (or it is the choice already, so it stays in
@@ -77,7 +96,7 @@ export function ThemeColorPicker() {
   const extension = useActiveExtensionTheme();
   const scheme = useSyncExternalStore(subscribeScheme, darkNow) ? "dark" : "light";
   const options: AccentChoice[] = ["default", ...(personaAccent || choice === "persona" ? (["persona"] as const) : []), ...ACCENT_PRESETS];
-  const disc = (c: AccentChoice) => accentIn(c, personaAccent, scheme, tones[scheme]);
+  const disc = (c: AccentChoice) => previewColors(c, personaAccent, scheme, tones[scheme]).accent;
   const sub = (c: AccentChoice) => (c === "persona" ? (personaAccent ? persona.name : t("ui-look.persona_none")) : t(`ui-look.${c}_sub`));
   return (
     <div className="px-4 py-3" data-settings-row="theme-color">
@@ -102,7 +121,7 @@ export function ThemeColorPicker() {
                 style={selected ? { boxShadow: `inset 0 0 0 2px ${color}` } : undefined}
               >
                 {/* the disc is data (a color to choose), like the persona picker's swatches */}
-                <span className="flex size-full items-center justify-center rounded-full text-white shadow-hairline" style={{ background: color }}>
+                <span className="flex size-full items-center justify-center rounded-full shadow-hairline" style={{ background: color, color: checkColor(scheme) }}>
                   {selected && <Icon name="check" size={14} stroke={2.6} />}
                 </span>
               </span>
@@ -128,6 +147,26 @@ export function TextSizeRow() {
   );
 }
 
+/** "Chat width" and "Message box width": how wide the conversation reads, and whether the message box matches it or
+ *  overhangs it by 64 px (ui/look.ts, styles.css). One live sketch below both controls. */
+export function ChatWidthRows() {
+  const width = useChatWidth();
+  const composer = useChatComposerWidth();
+  const widthLabel = t("ui-look.chat_width");
+  const composerLabel = t("ui-look.chat_composer_width");
+  return (
+    <CompactRowHints.Provider value={false}>
+      <Row label={widthLabel} hint={t("ui-look.chat_width_hint")} wrapHint wrapLabel stackOnNarrow anchor="chat-width">
+        <Segmented<ChatWidth> label={widthLabel} value={width} options={CHAT_WIDTHS.map((v) => ({ v, label: t(`ui-look.chat_width_${v}`) }))} onChange={setChatWidth} />
+      </Row>
+      <Row label={composerLabel} hint={t("ui-look.chat_composer_hint")} wrapHint wrapLabel stackOnNarrow anchor="chat-composer-width">
+        <Segmented<ChatComposerWidth> label={composerLabel} value={composer} options={CHAT_COMPOSER_WIDTHS.map((v) => ({ v, label: t(`ui-look.chat_composer_${v}`) }))} onChange={setChatComposerWidth} />
+      </Row>
+      <ChatWidthPreview width={width} composer={composer} />
+    </CompactRowHints.Provider>
+  );
+}
+
 export function TrayHeightRow() {
   const label = t("ui-look.tray_height");
   const height = useTrayHeight();
@@ -138,6 +177,53 @@ export function TrayHeightRow() {
       </Row>
       <TrayHeightPreview value={height} onChange={setTrayHeight} />
     </CompactRowHints.Provider>
+  );
+}
+
+/** "Directions in the sidebar": how many pinned directions show before folding overflow (lib/sidebar-directions.ts).
+ *  Defaults to 0 (No limit) so untouched profiles show every pinned direction unchanged. */
+export function DirectionsCountRow() {
+  const count = useDirectionsMaxVisible();
+  const options: readonly number[] = (DIRECTIONS_MAX_VISIBLE_PRESETS as readonly number[]).includes(count)
+    ? DIRECTIONS_MAX_VISIBLE_PRESETS
+    : [...DIRECTIONS_MAX_VISIBLE_PRESETS, count].sort((left, right) => left - right);
+  const label = (value: number) => (value === 0 ? t("ui-look.directions_unlimited") : String(value));
+  return (
+    <Row label={t("ui-look.directions_max_visible")} hint={t("ui-look.directions_max_visible_hint")} wrapHint stackOnNarrow anchor="directions-max-visible">
+      <Segmented label={t("ui-look.directions_max_visible")} value={String(count)} options={options.map((value) => ({ v: String(value), label: label(value) }))} onChange={(value) => setDirectionsMaxVisible(Number(value))} />
+    </Row>
+  );
+}
+
+/** "Directions order": default manual drag-and-drop order, or opt-in sorting by recent activity (lib/sidebar-time-sort.ts). */
+export function DirectionsOrderRow() {
+  const order = useDirectionsOrder();
+  const label = t("ui-look.directions_order");
+  return (
+    <Row label={label} hint={t("ui-look.directions_order_hint")} wrapHint stackOnNarrow anchor="directions-order">
+      <Segmented<DirectionsOrder>
+        label={label}
+        value={order}
+        options={DIRECTIONS_ORDER_OPTIONS.map((v) => ({ v, label: t(`ui-look.directions_order_${v}`) }))}
+        onChange={setDirectionsOrder}
+      />
+    </Row>
+  );
+}
+
+/** "Steady time sorting": single-tier 4-way opt-in time-bucketed sorting (lib/sidebar-time-sort.ts). */
+export function SidebarTimeSortRow() {
+  const mode = useSidebarTimeSort();
+  const label = t("ui-look.sidebar_time_sort");
+  return (
+    <Row label={label} hint={t("ui-look.sidebar_time_sort_hint")} wrapHint stackOnNarrow anchor="sidebar-time-sort">
+      <Segmented<SidebarTimeSortMode>
+        label={label}
+        value={mode}
+        options={TIME_SORT_MODES.map((v) => ({ v, label: t(`ui-look.sidebar_time_sort_${v}`) }))}
+        onChange={setSidebarTimeSort}
+      />
+    </Row>
   );
 }
 
@@ -385,7 +471,7 @@ function TonePicker({ scheme, inUse }: { scheme: Scheme; inUse: boolean }) {
               onClick={() => !selected && setTone(scheme, v)}
               className="group flex min-w-0 flex-col gap-1.5 rounded-[12px] text-left"
             >
-              <TonePreview scheme={scheme} tone={v} accent={accentIn(choice, personaAccent, scheme, v)} selected={selected} />
+              <TonePreview scheme={scheme} tone={v} {...previewColors(choice, personaAccent, scheme, v)} selected={selected} />
               <span className={cx("max-w-full truncate px-0.5 text-label", selected ? "font-medium text-ink" : "text-ink-2 group-hover:text-ink")}>{t(`ui-look.tone_${v}`)}</span>
             </button>
           );
@@ -400,7 +486,7 @@ function TonePicker({ scheme, inUse }: { scheme: Scheme; inUse: boolean }) {
  * with its open row, the main card with a reply, a code block, my bubble and the composer. Its colors are data (the
  * choice itself), like the theme color's discs, so they are inline.
  */
-function TonePreview({ scheme, tone, accent, selected }: { scheme: Scheme; tone: Tone; accent: string; selected: boolean }) {
+function TonePreview({ scheme, tone, accent, bubble, selected }: { scheme: Scheme; tone: Tone; accent: string; bubble: string; selected: boolean }) {
   const c = (role: string) => toneToken(scheme, tone, role);
   const bar = (background: string, width: string, opacity = 1) => <span className="block rounded-full" style={{ height: 3, background, width, opacity }} />;
   return (
@@ -435,13 +521,13 @@ function TonePreview({ scheme, tone, accent, selected }: { scheme: Scheme; tone:
           {bar(accent, "38%", 0.9)}
           {bar(c("ink-3"), "58%")}
         </span>
-        <span className="ml-auto shrink-0" style={{ height: "11%", width: "52%", borderRadius: 4, background: `color-mix(in srgb, ${accent} ${scheme === "light" ? 16 : 28}%, ${c("surface")})` }} />
+        <span className="ml-auto shrink-0" style={{ height: "11%", width: "52%", borderRadius: 4, background: bubble }} />
         <span className="mt-auto flex shrink-0 items-center justify-end" style={{ height: "15%", borderRadius: 5, paddingInline: "4%", background: c("surface"), boxShadow: `0 0 0 1px ${c("line-strong")}` }}>
           <span className="aspect-square rounded-full" style={{ height: "55%", background: accent }} />
         </span>
       </span>
       {selected && (
-        <span className="absolute flex items-center justify-center rounded-full text-white shadow-hairline" style={{ bottom: "6%", left: "6%", width: 18, height: 18, background: accent }}>
+        <span className="absolute flex items-center justify-center rounded-full shadow-hairline" style={{ bottom: "6%", left: "6%", width: 18, height: 18, background: accent, color: checkColor(scheme) }}>
           <Icon name="check" size={11} stroke={3} />
         </span>
       )}

@@ -68,7 +68,7 @@ func TestDispatchReadScope(t *testing.T) {
 		check(root, cmd, true, true)
 	}
 	for _, cmd := range []string{"find . '(' -name '*.go' -o -name '*.md' ')'", "find . ! -name '*.env'", "find . 2>/dev/null"} {
-		check(root, cmd, true, false)
+		check(root, cmd, true, true)
 	}
 	for _, cmd := range []string{
 		"git status --help",
@@ -107,7 +107,7 @@ func TestDispatchReadScope(t *testing.T) {
 		} {
 			check(root, strings.ReplaceAll(cmd, "DIR", dir), true, false)
 		}
-		check(root, "git -C '"+dir+"' status", false, false)
+		check(root, "git -C '"+dir+"' status", true, false)
 		check(root, "cat '"+dir+"/.env'", false, false)
 	}
 	for _, arg := range []string{"hidden", "loop", "../shared/.env"} {
@@ -245,7 +245,10 @@ func TestDispatchProtectedPaths(t *testing.T) {
 		} else if err := os.WriteFile(target, nil, 0600); err != nil {
 			t.Fatal(err)
 		}
-		for _, cmd := range []string{"grep -rn needle ", "grep -d recurse needle ", "rg -n needle ", "find ", "ls -laR "} {
+		if file == "safe.txt" {
+			deny(root, "cat '"+target+"/config'")
+		}
+		for _, cmd := range []string{"grep -rS needle ", "grep -rn needle ", "grep -d recurse needle ", "rg -n needle ", "find ", "ls -laR "} {
 			deny(root, cmd+"'"+dir+"'")
 		}
 	}
@@ -296,4 +299,232 @@ func TestDispatchCustomSpaces(t *testing.T) {
 		check(a, cmd, false)
 	}
 	check(a, "cat notes", true)
+}
+
+func TestReadonlyPersonaToolCLI(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "workspace")
+	shared := filepath.Join(base, "shared")
+	for _, dir := range []string{root, shared} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "report.json"), []byte(`{"kind":"done","text":"ok"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".env"), []byte("SECRET=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(shared, "outside.json"), []byte(`{"kind":"done","text":"out"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, ".env"), filepath.Join(root, "hidden.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(shared, "outside.json"), filepath.Join(root, "escape.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	check := func(cmd string, want bool) {
+		t.Helper()
+		raw, _ := json.Marshal(map[string]string{"command": cmd})
+		if got := SafeForDispatch(raw, root); got != want {
+			t.Errorf("SafeForDispatch(%q) = %v, want %v", cmd, got, want)
+		}
+		if got := Safe(raw, root); got != want {
+			t.Errorf("Safe(%q) = %v, want %v", cmd, got, want)
+		}
+	}
+
+	for _, cmd := range []string{
+		`personad tool report_to_supervisor '{"kind":"done","text":"Audit complete"}'`,
+		`personad tool report_to_supervisor "{\"kind\":\"progress\",\"text\":\"Checking logs\"}"`,
+		`personad tool report_to_supervisor -`,
+		`echo '{"kind":"done","text":"Audit complete"}' | personad tool report_to_supervisor -`,
+		`printf '%s' '{"kind":"done","text":"Audit complete"}' | personad tool report_to_supervisor -`,
+		`personad tool report_to_supervisor --schema`,
+		`personad tool --schema report_to_supervisor`,
+		`personad tool report_to_supervisor --example`,
+		`personad tool --example report_to_supervisor`,
+		`personad tool report_to_supervisor`,
+		`personad tool report_to_supervisor --json-file -`,
+		`personad tool report_to_supervisor --json-file=-`,
+		`personad tool report_to_supervisor --json-file report.json`,
+		`personad tool report_to_supervisor --json-file=report.json`,
+		`personad tool a2a_report '{"text":"summary"}'`,
+		`personad tool a2a_get '{"id":"msg_1"}'`,
+		`personad tool expand_event '{"id":"ev_1"}'`,
+		`personad tool report_to_supervisor '{"kind":"done","text":"ok"}' 2>/dev/null`,
+	} {
+		check(cmd, true)
+	}
+
+	for _, cmd := range []string{
+		`personad`,
+		`personad node`,
+		`personad manager`,
+		`personad mcp`,
+		`personad tool`,
+		`personad tool task_plan '{"tasks":[]}'`,
+		`personad tool agent_start '{"prompt":"edit"}'`,
+		`personad tool agent_send '{"text":"edit"}'`,
+		`personad tool todo_decision_add '{"choice":"approve"}'`,
+		`personad tool mail_send '{"to":"a@example.com"}'`,
+		`personad tool secret_store --from-file -`,
+		`personad tool --cli telegram send hi`,
+		`personad tool --schema task_plan`,
+		`personad tool --example agent_start`,
+		`/tmp/personad tool report_to_supervisor '{"kind":"done","text":"ok"}'`,
+		`./personad tool report_to_supervisor '{"kind":"done","text":"ok"}'`,
+		`PATH=/tmp personad tool report_to_supervisor '{"kind":"done","text":"ok"}'`,
+		`env personad tool report_to_supervisor '{"kind":"done","text":"ok"}'`,
+		`personad tool report_to_supervisor "$(cat .env)"`,
+		`personad tool report_to_supervisor "$PAYLOAD"`,
+		`personad tool report_to_supervisor '{"kind":"done","text":"ok"}' > out.txt`,
+		`personad tool report_to_supervisor - < /etc/passwd`,
+		`personad tool report_to_supervisor '{"kind":"done","text":"ok"}' ; touch pwned`,
+		`personad tool report_to_supervisor --json-file /etc/passwd`,
+		`personad tool report_to_supervisor --json-file .env`,
+		`personad tool report_to_supervisor --json-file ../shared/outside.json`,
+		`personad tool report_to_supervisor --json-file=~/.ssh/id_rsa`,
+		`personad tool report_to_supervisor 'not-json'`,
+		`personad tool report_to_supervisor '[]'`,
+		`personad tool report_to_supervisor 'null'`,
+		`personad tool report_to_supervisor --tag work '{"kind":"done"}'`,
+		`personad tool report_to_supervisor '{"kind":"done"}' extra`,
+		`personad tool report_to_supervisor --json-file`,
+	} {
+		check(cmd, false)
+	}
+
+	// Symlinks to credentials or outside workspace must fail SafeForDispatch even when named *.json inside workspace.
+	for _, cmd := range []string{
+		`personad tool report_to_supervisor --json-file hidden.json`,
+		`personad tool report_to_supervisor --json-file escape.json`,
+	} {
+		raw, _ := json.Marshal(map[string]string{"command": cmd})
+		if SafeForDispatch(raw, root) {
+			t.Errorf("SafeForDispatch(%q) = true, want false for symlink escape", cmd)
+		}
+	}
+}
+
+func TestReadonlyFindFalsePositives(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "workspace")
+	outside := filepath.Join(base, "outside")
+	for _, dir := range []string{root, outside} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "ref.txt"), []byte("ok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".env"), []byte("SECRET=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "ext.txt"), []byte("ext\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, ".env"), filepath.Join(root, "env-link.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "ext.txt"), filepath.Join(root, "ext-link.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	check := func(cmd string, want bool) {
+		t.Helper()
+		raw, _ := json.Marshal(map[string]string{"command": cmd})
+		if got := Safe(raw, root); got != want {
+			t.Errorf("Safe(%q) = %v, want %v", cmd, got, want)
+		}
+		if got := SafeForDispatch(raw, root); got != want {
+			t.Errorf("SafeForDispatch(%q) = %v, want %v", cmd, got, want)
+		}
+	}
+
+	for _, cmd := range []string{
+		`find . -mtime -7 -type f`,
+		`find . -mmin -30 -and -not -path '*/vendor/*'`,
+		`find . -atime +30 -or -ctime -1`,
+		`find . -amin -15 -cmin +5`,
+		`find . -size +1M -size -100M`,
+		`find . -size -10k -ls`,
+		`find . -perm -0111 -type f`,
+		`find . -perm /u+x -type f`,
+		`find . -perm u=rw,go=r`,
+		`find . -perm -o= -type f`,
+		`find . -perm u=,go=`,
+		`find . -perm =`,
+		`find . -newermt '2026-01-01' -type f`,
+		`find . -newermt '-1 hour' -type f`,
+		`find . -newerat '-2 days' -newerct '-30 minutes' -newerBt '-1 day'`,
+		`find . -newerat '2026-01-01' -newerct '2026-01-01'`,
+		`find . -newer ref.txt -type f`,
+		`find . -anewer ref.txt -cnewer ref.txt -samefile ref.txt`,
+		`find . -wholename '*src*' -iwholename '*GO*'`,
+		`find . -regex '.*\.go' -iregex '.*\.md'`,
+		`find . -regextype posix-extended -regex '.*\.(go|ts)'`,
+		`find . -lname '*.go' -ilname '*.md' -xtype f`,
+		`find . -links +1 -inum 12345 -uid 0 -gid 0 -used -7`,
+		`find . -user root -group wheel -fstype apfs`,
+		`find . -maxdepth 2 -depth -xdev -mount -readable -writable -executable`,
+		`find . -nogroup -or -nouser`,
+		`find . -daystart -noleaf -nowarn -ignore_readdir_race -true -print -quit`,
+		`find . -printf '%T+ %p\n'`,
+		`find -P . -name '*.go'`,
+		`find -E . -regex '.*\.(go|ts)'`,
+		`find -O2 . -name '*.go'`,
+		`find -P -maxdepth 1 -type f`,
+	} {
+		check(cmd, true)
+	}
+
+	for _, cmd := range []string{
+		`find -L . -name '*.go'`,
+		`find -H . -name '*.go'`,
+		`find -O9 . -name '*.go'`,
+		`find . -P -name '*.go'`,
+		`find . -mtime -exec`,
+		`find . -size -exec`,
+		`find . -perm -exec`,
+		`find . -perm -`,
+		`find . -maxdepth -1`,
+		`find . -newermt`,
+		`find . -newermt ""`,
+		`find . -newermt '-1 hour' -delete`,
+		`find . -printf -exec`,
+		`find . -newer .env`,
+		`find . -newer ../.env`,
+		`find . -samefile /etc/passwd`,
+		`find . -anewer ~/.ssh/id_rsa`,
+		`find . -fprintf out.txt '%p\n'`,
+		`find . -fls out.txt`,
+		`find . -files0-from list.txt`,
+		`find . -mtime -7 -delete`,
+		`find . -mtime -7 -exec rm {} ';'`,
+	} {
+		check(cmd, false)
+	}
+
+	for _, cmd := range []string{
+		`find . -newer env-link.txt`,
+		`find . -samefile env-link.txt`,
+	} {
+		raw, _ := json.Marshal(map[string]string{"command": cmd})
+		if SafeForDispatch(raw, root) {
+			t.Errorf("SafeForDispatch(%q) = true, want false for credential symlink", cmd)
+		}
+	}
+	sshDir := filepath.Join(root, ".ssh")
+	if err := os.Mkdir(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rawImplicit, _ := json.Marshal(map[string]string{"command": `find -P -maxdepth 1 -type f`})
+	if Safe(rawImplicit, sshDir) || SafeForDispatch(rawImplicit, sshDir) {
+		t.Error("expected find -P without explicit path inside guarded .ssh dir to be blocked")
+	}
 }

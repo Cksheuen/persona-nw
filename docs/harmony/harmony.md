@@ -8,7 +8,7 @@ Persona's HarmonyOS client uses ArkTS and native ArkUI on HarmonyOS 7 / API 26. 
 
 Persona and Agents are the two peer conversation views. Each keeps its own native navigation stack within the active Hub and manager scope. On compact phones, the header switches peers and opens the navigation drawer. Inbox and Settings are destinations in that drawer. Wide layouts retain the Spaces sheet.
 
-- Persona contains the unique main chat, recent conversations and explicit new-chat flow, as well as Todos, Knowledge and the separate Health space. Recent lists the assistant’s five most recently active open conversations after its main chat and pinned directions are separated. All Chats’ Display Options menu and Assistant Profile share the Hub’s Show Scheduled Task Chats setting. Turning it on includes scheduled chats and the background supervisor in Recent.
+- Persona contains the unique main chat, recent conversations and explicit new-chat flow, as well as Todos, Knowledge and the separate Health space. The drawer and Spaces show **Directions** and then **Pinned** after Main (#31269). Ordinary pins keep the manager's order without repeating in tag groups or taking one of Recent's five places. All Chats’ Display Options menu and Assistant Profile share the Hub’s Show Scheduled Task Chats setting. Turning it on includes scheduled chats and the background supervisor in Recent.
 - Agents uses the shared Rust core's iOS projection. By Status is the default; the existing grouping control also offers By Machine and By Project. Rows show friendly Hub/computer names and plain state words. On a phone, tapping the Agent chat title opens Session Info for that machine and session. The folder button beside its sibling tabs opens the workspace. The Agents menu opens Projects, where repositories and worktrees are grouped by computer. Search and the session workspace also retain repository and worktree identity. Search, state, computer, unread and history filters are explicit user actions; BackgroundWaiting is a separate quick filter. By Status shows the five phases of `Session.view` (Error, Needs you, Done, Working, Idle; docs/protocol/agent-states.md "Five phases"), ordered by its `rank`; rows, the session title, the Agents badge and the Projects search's Needs you count read the same view, and a session from an older manager gets the core's fallback, never an ArkTS derivation. Pinned, quiet and folded groups, state/idle expansion and offline/history membership follow the core. Reading freezes membership and order while live status can update in place.
 - The navigation drawer and Spaces sheet provide access to recent conversations and open Inbox, Todos, Knowledge, Health, Apps when available, Devices, full Settings and the active Hub. Settings separates device preferences from Hub/manager configuration.
 
@@ -90,10 +90,31 @@ Persistent sidebar and Spaces labels resolve their translation inside the render
 
 ## Conversation and operation lifecycle
 
+People who want to know what fills a conversation can open **Inspect context** from the usage meter (#31280,
+[shared scope](../cross-client-tracking.md)). A token count without a known window opens the same overview directly.
+The four categories lead to sources and then a plain-text preview. The five largest loaded messages or tool calls
+are also available from the overview. The source action scrolls to an existing message, work row or collapsed process
+header. It leaves work collapsed and never loads another page.
+
+The inspector uses a snapshot of the current chat. It distinguishes omitted counts from zero and labels allocations
+as estimates, including when the Hub reports exact totals. Tools seen in the chat only supply their names. Private
+runtime prompts and tool definitions remain unavailable. Previews stop at 6,000 characters and structured inputs
+at 256 values or eight levels. Each category lists up to 80 entries and groups the remainder. Changing the chat,
+connection or transcript revision retires the snapshot and its jump targets.
+
 The Topics item in the conversation's More menu uses the Hub's read-only UI placements when the accepted layout
 binds it to HarmonyOS. Compact and regular follow the native shell's layout mode. Both visible placements use the
 existing More item. Older Hubs and cold offline starts use the bundled menu immediately. During the session the
 client can reuse a cached layout for the same Hub and public placement owner while reconnecting.
+
+Message and attachment menus check placement both when listing choices and when handling a tap. Side questions,
+sending a reply to the main chat, context sources and mentions keep their existing menu positions until the Hub
+accepts a binding. The new recommendations start hidden. Read Aloud, text recognition and document scanning
+use per-device switches in the layout editor. Send and Stop remain available independently of this layout.
+
+Live View requires a saved opt-in on this device. The same switch covers session updates, recordings and quick
+previews. Turning it off ends both kinds of active view. Home screen cards and floating windows still require
+a separate action to add or open them.
 
 The same layout editor groups the optional actions for Inbox, Tasks, Agents, Terminal, and Files. It writes only the
 active HarmonyOS window class. A first edit can accept a missing binding and its native default in the same transaction.
@@ -196,6 +217,12 @@ Scheduled task templates populate an editable draft and do not create a task unt
 - **External Claude takeover and fork fallback** (`harmony/entry/src/main/ets/core/ClaudeTakeover.ts`, `harmony/entry/src/main/ets/models/ClientModel.ets`, `harmony/entry/src/main/ets/components/Conversation.ets`): Reads `Session.capabilities.claude_takeover`, executes prepare (`GET /api/v1/machines/{mid}/claude/{sid}/takeover`) and confirmed commit (`POST /api/v1/machines/{mid}/claude/{sid}/takeover` with `{ token, confirm_stop }`), classifies refusal codes (`claude_takeover_fork_only`, `claude_takeover_expired`, `claude_takeover_changed`, `claude_takeover_confirmation_required`, `claude_takeover_unsupported`), and offers one-tap fallback to `POST /api/v1/sessions/{mid}/{sid}/fork` when `can_resume` is false or `claude_takeover_fork_only` is returned and `can_fork` is true.
 - **Code intelligence providers** (`harmony/entry/src/main/ets/core/CodeIntelligence.ts`, `harmony/entry/src/main/ets/components/SessionTools.ets`, `harmony/entry/src/main/ets/components/IntegrationsV2Page.ets`, `harmony/entry/src/main/ets/components/SettingsPage.ets`): Surfaces extensions declaring `contributes.code_intelligence`, listens for `code_intelligence_changed`, queries `GET /api/v1/machines/{mid}/code-intel/status` for the active computer's Files workbench header pill, and supports symbol outline lookup via `POST /api/v1/machines/{mid}/code-intel/symbols`.
 - **Cross-client parity surfaces (Waves 26–29)**: Also ships authoritative `counts_view` (`harmony/entry/src/main/ets/core/CountsView.ts`), `todos_v2` projections and Task Workspace Kanban (`harmony/entry/src/main/ets/components/TodoKanbanBoard.ets`), bidirectional `/api/v1/navigation` sync (`harmony/entry/src/main/ets/core/SidebarNavigation.ts`), per-question read sync (`harmony/entry/src/main/ets/core/QuestionReads.ts`), `include_archived=1` cold-start deep links and search (`harmony/entry/src/main/ets/core/AssistantSearch.ts`), CAS-checked remote file edits and `/files/zip` downloads (`harmony/entry/src/main/ets/core/RemoteFileEdit.ts`), Claude Code ↔ Codex `apply_switch` and `engine_history` stitching (`harmony/entry/src/main/ets/core/EngineSwitch.ts`), `persona://compose` draft handoff (`harmony/entry/src/main/ets/core/ExtensionLinks.ts`), `text_lang` reply-translation visibility (`harmony/entry/src/main/ets/core/ReplyTranslation.ts`), confirmed Accept all verifications (`harmony/entry/src/main/ets/core/AcceptVerifications.ts`), Linux VNC / PhoneScreen / storage reclaim, urgent & weekly review calls, workstation splitters / batch selection, and Token Pace analytics. See [docs/cross-client-tracking.md](../cross-client-tracking.md) for current platform status.
+
+### Updating a published page
+
+On an active page, choose **Upload new version**. The form starts with the current title and summary. Pick an HTML file or a ZIP site, or paste HTML. Review the draft and choose an expiry. **Keep current** leaves the existing expiry unchanged. The inline preview is isolated and does not run scripts. A full preview is available on the configured publishing origin. Publication remains available even if the inline preview cannot load.
+
+The client checks the returned target before offering publication. Going back to edit reuses the pending upload. After publication, check the owner entry in version history at the same link. Restoring a previous version requires confirmation and creates another version. A page that expires or goes offline needs to be republished before it can receive a version or a restore. See the [draft and version contract](../server/web-publishing.md#new-versions-and-update-drafts).
 
 ## Architecture
 
@@ -331,6 +358,12 @@ Shared native Select controls retain a 48vp minimum target and leave their heigh
 The Agent quick filter uses the existing native Select when the actual pane cannot fit every shown full localized segment label, counts included. Native text measurement and the explicit segment padding determine fit; a font scale of 1.5× or above also uses Select. Search and filter keep their compact row at ordinary text sizes. This content-filter fallback is independent of the two-icon Persona/Agents peer control. At accessibility sizes a narrow native selector may ellipsize its displayed value; its complete localized value and menu options remain available.
 
 ## Native data updates
+
+**Conversation pins (#31269).** `ClientModel` refreshes the active manager's `pinned_conversations` on
+`assistant_settings`. Offline snapshots keep the list for display but strip `conversation_pins_supported`.
+Only a live `true` enables Pin, Unpin and conversion. `AllChatActions` keeps making and ending directions
+separate and never retries a failed conversion as an ordinary end. `SidebarNavigation` excludes both profile
+fields from navigation writes.
 
 When a different worktree has an unresolved rename, the phone can check its original request and the current host inventory. If the original workspace has been removed and the current workspace is uniquely identified, the rename form offers to close the old local record. Confirming rechecks both identities and preserves the old request. The current name is submitted only when the user confirms the new form.
 

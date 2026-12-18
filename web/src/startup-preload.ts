@@ -741,16 +741,28 @@ export function earlyCatalogBytes(dir: string, catalogs: [string, string][]): Pr
 // eager UI or startup i18n strings; origin/main left 15 B under 488,227 B, and the new lazy chunk preload entry in App's
 // `__vite__mapDeps` plus brotli chunk-hash shifts measure en 485,943 B, ja 488,295 B, zh-Hans 486,930 B. Raise the budget
 // by 68 B to the measured ja size plus 10 B of room.
-// cksheuen-1211 (local fork, task-r5-budget after merging upstream dd518ca0a1): the round-5 merge shifted the shared
-// chunks and the owner's eager first-screen additions now measure en 486,915 B, ja 488,916 B, zh-Hans 487,577 B, so ja
-// sits 304 B over the previous 488,612 B. The only large ours-only lever is the duplicate-to-do source title
-// (lib/task-source-name, pulled into the app chunk by SidebarRows): moving it behind a lazy boundary saves 210 B but
-// defers a title the row renders on first paint and SidebarRows.source.test.tsx pins synchronously, i.e. a behaviour
-// change. Extracting markInboxRead into a lazy module was already measured 18 B larger, and startup-namespaces.json has
-// no surplus entry to drop (the whole "sidebar"/"lib-inbox" namespaces are read at startup). Closing the gap with an
-// ours-only, behaviour-preserving move is therefore not feasible; the budget takes the measured ja size plus 10 B of
-// room (a 314 B raise, under the 1 KB fallback).
-export const FIRST_SCREEN_BUDGET = 488_926;
+// On the 2026-12-13 main (ja 488,267 B, 38 B room), the chat reading-width pair adds 232 B of first-screen code
+// and CSS (ja 488,499 B); rebase to 488,528 B with 29 B of room.
+// #31235 follow-up measurement at b37bf869a0 (after #31234 merged): the
+// late-evening Labs/indent-grid ja catalog additions (#31173/#31175) and the
+// three-family balanced-routing wave shift the fullest language again. Two
+// identical local production builds reproduce en 486,539 B, ja 488,573 B
+// (45 B over 488,528), zh-Hans 487,239 B; the earlier e6d7b1ec11 measurement
+// (en 486,367 / ja 488,401 / zh-Hans 487,067) was also reproduced twice and
+// matches the failing cli-web-release run 49122669020. Move the ceiling to
+// measured ja plus the standard 10 B room: 488,528 -> 488,583 (+55).
+// Accounting only; the counting rule/generator are unchanged and #18108
+// still owns first-screen reclamation.
+// 2026-12-17 paired measurement at the same baseline 704dde913 (Node 24.24.0,
+// after the last merge): clean main builds en 487,103 B, ja 489,190 B,
+// zh-Hans 487,858 B, already 607 B over 488,583 from upstream growth; the
+// internal card-review aggregation branch builds en 487,577 B, ja 489,660 B,
+// zh-Hans 488,344 B. Move the ceiling to the branch's measured ja plus the
+// standard 10 B room: 488,583 -> 489,670 (+1,087). Accounting only; the
+// counting rule/generator are unchanged and #18108 still owns reclamation.
+// cksheuen-1211 (local fork after merging v0.21.0): owner's eager first-screen additions on top of v0.21.0 measure
+// en 488,228 B, ja 490,311 B, zh-Hans 488,980 B (+641 B over upstream 489,670 B). Match measured ja plus 10 B room.
+export const FIRST_SCREEN_BUDGET = 490_321;
 // The hash in a built file's name: the 8 characters of Rollup's [hash] (url-safe base64) between "-" and the
 // extension, as vite.config.ts names every chunk and asset ("assets/[name]-[hash].js", "[name]-[hash][extname]").
 const NAME_HASH = /-([A-Za-z0-9_-]{8})\.[^./]+$/;
@@ -1006,23 +1018,19 @@ export function firstScreenOverBudget(bytes: [string, number][], budget = FIRST_
 // copy live strictly in intent-loaded AssistantPlanCard/PlanEdit and lazy assistant-tasks locales), while lazy chunk
 // updates shifted shared chunk hashes imported by idle chunks, measuring 46,415 B (normal) and 46,565 B (core-only);
 // 31 B of room on top of the measured 46,565 B.
-// And +426 B of Windows-hosted minify/gzip drift (#24868): at the identical source a51c291197 with Node v24.22.3 and
-// the same 4,720 transformed modules, the Linux build measures 46,463 B (133 B room, rc 0) and the ubuntu full-CI
-// build at the pre-#24853 commit 4bffca94ab measured 46,508 B, while the windows-latest desktop release run 47728108382
-// measures 46,991 B and fails the old 46,596 ceiling; 742 of 804 shared chunk base names carry different content
-// hashes across the two platforms, so the excess is platform output drift, not idle-tier growth (#24853's CardReplyNote
-// lives in the first-screen/intent chat closure and the Linux idle count did not rise). Raise to the measured Windows
-// maximum plus the standard 31 B room: 46,991 + 31 = 47,022.
-// And +43 B of recurring Windows chunk-hash gzip drift (#25001): between the
-// #24873 merge (583c20f) and the v0.11.0-beta.1 source fef5ada the idle closure
-// sources (Palette, the extensions ViewBody/ViewSections/ExtensionChart,
-// ImageViewer/ImageEditor, this file, vite.config, lazy-page) had zero commits
-// and no new idle sites, yet the windows-latest beta.1 run 47753890678 measures
-// 47,034 B and fails 47,022 by 12 B as shared chunk hashes shifted across the
-// ~37 intervening main commits. Raise to the measured Windows maximum plus the
-// standard 31 B room: 47,034 + 31 = 47,065. The repeated same-day Windows-only
-// trips are tracked for a platform-aware budget in #25001.
-export const IDLE_TIER_BUDGET = 47_065;
+// And +426 B (#24868), then +43 B (#25001), for what looked like Windows-only gzip drift: the windows-latest desktop
+// release runs measured 46,991 B and 47,034 B where Linux measured about 46,500 B, so the budget went to the Windows
+// figure plus 31 B, 47,022 and then 47,065. It was not drift: vite.config.ts `src()` named the chunk plan's roots with
+// backslashes on Windows, which module ids never match, so manualChunks did not form modules-standalone there (#25293,
+// fixed by #25311). No platform-aware budget is needed.
+// And +155 B (163 B of idle growth) for extension side panel pages (#29519): the idle Palette's Go to lists each `side_panel` page as "<title>
+// in side panel" and opens it beside the current page (panel kind `extension`, lib/panel.ts). Main 8a96db733 sends
+// 47,026 B at idle and the same tree with #29519 47,189 B, in one Linux environment. 31 B of room on top: 47,189 + 31 = 47,220.
+// Then -69 B once a Windows build confirmed #25311 (#25313): main cfde5bee48 sends 47,120 B at idle on Windows 11 and
+// on Linux, both with Node v24.11.1, first screen identical too (main c5fb8c922f: 47,099 B on both, core-only 47,032 /
+// 47,042 B). Since #25311 the windows-desktop-release and Linux release runs on the same commit differ by at most 15 B
+// either way. 31 B of room on top: 47,120 + 31 = 47,151.
+export const IDLE_TIER_BUDGET = 47_151;
 
 const gzip = promisify(gzipCompress);
 

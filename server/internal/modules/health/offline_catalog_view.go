@@ -54,14 +54,14 @@ func catalogText(l i18n.Lang, key string, args ...i18n.Args) wire.Component {
 	return wire.Component{Type: wire.ComponentText, Text: strengthText(l, "offline_"+key, args...)}
 }
 
-func (c *offlineCatalog) controls(l i18n.Lang, pack *installedCatalog, phase catalogPhase, lowDisk bool) wire.Section {
+func (c *offlineCatalog) controls(l i18n.Lang, pack *installedCatalog, phase string, lowDisk bool) wire.Section {
 	size := i18n.Args{"size": fmt.Sprintf("%.2f", float64(c.release.downloadBytes)/1e6)}
 	items := []wire.Component{catalogText(l, "storage")}
 	switch phase {
 	case catalogMissing:
 		items = append(items, catalogButton(l, "download", "install", size))
 	case catalogDownloading, catalogVerifying:
-		items = append(items, catalogText(l, string(phase)), catalogButton(l, "cancel", "cancel"))
+		items = append(items, catalogText(l, phase), catalogButton(l, "cancel", "cancel"))
 	case catalogInstalled:
 		items = append(items, catalogText(l, "installed"))
 	case catalogUpdate:
@@ -96,7 +96,7 @@ func (c *offlineCatalog) addDetail(view *wire.View, p strengthPageState, l i18n.
 	if !matched {
 		return
 	}
-	items := c.demonstration(view, l, version, pack, entry.Images)
+	items := c.demonstration(view, l, version, pack, entry)
 	if equipment := entry.Equipment; equipment != "" {
 		switch equipment {
 		case "barbell", "cable", "dumbbell", "machine":
@@ -137,13 +137,19 @@ func catalogPills(l i18n.Lang, bind, label, first, second, firstValue, secondVal
 	}
 }
 
-func (c *offlineCatalog) demonstration(view *wire.View, l i18n.Lang, version int, pack *installedCatalog, refs []string) []wire.Component {
+func (c *offlineCatalog) demonstration(view *wire.View, l i18n.Lang, version int, pack *installedCatalog, entry catalogExercise) []wire.Component {
 	if version < 15 {
 		return nil
 	}
 	view.Model = &wire.DataModel{AdditionalProperties: wire.ExtraJSON{}}
-	if len(refs) != 2 {
+	if len(entry.Images) != 2 {
 		return nil
+	}
+	refs := [2]string{entry.Images[0], entry.Images[1]}
+	switch entry.ID {
+	case "Standing_Low-Pulley_Deltoid_Raise", "Butterfly", "V-Bar_Pulldown", "Close-Grip_Barbell_Bench_Press":
+		// These entries put the written starting position in the second photo.
+		refs[0], refs[1] = refs[1], refs[0]
 	}
 	items := []wire.Component{catalogPills(l, "offline_frame", "position", "start", "finish", "0", "1")}
 	for i, name := range []string{"start", "finish"} {

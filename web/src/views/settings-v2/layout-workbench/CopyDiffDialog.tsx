@@ -1,11 +1,14 @@
 // Lazy-loaded Cross-Scope Copy Diff Confirmation Dialog (#28869 Phase 12-5).
 // Loaded on demand only when the user chooses a target in "Copy to…" so the initial chunk budget stays untouched.
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { t } from "../../../i18n";
 import { DisclosureButton } from "../../../ui/Disclosure";
 import { Icon } from "../../../ui/icons";
+import { useEscapeClose, useModalFocus } from "../../../ui/overlay";
+import { useModalBackground } from "../../../ui/modal-background";
 import { entryVariantLabelFor } from "./EntryPresentationControls";
+import { indentAnchorLabel } from "./RegionIndentControls";
 import { MAX_ATOMIC_PATCH_OPS, type CopyDiffItem, type CopyScopeDiffPlan } from "./scope-diff";
 import { scopeLabelFor } from "./useWorkbenchNavigation";
 
@@ -39,6 +42,16 @@ function formatLeafValue(leaf: CopyDiffItem["leaf"], value: string | undefined, 
       ? t("settings-ui-layout.limit_unlimited")
       : t("settings-ui-layout.limit_unit", { count: Number(value) });
   }
+  if (leaf === "indent") {
+    const [heading, row, anchor] = value.split(":");
+    if (heading !== undefined && row !== undefined && (anchor === "disclosure" || anchor === "dot")) {
+      return t("settings-ui-layout.indent_summary", {
+        heading,
+        row,
+        anchor: indentAnchorLabel(anchor),
+      });
+    }
+  }
   return value;
 }
 
@@ -55,6 +68,11 @@ function describeDiffItem(item: CopyDiffItem): string {
   if (item.leaf === "limit") {
     return t("settings-ui-layout.copy_diff_item_limit", {
       value: formatLeafValue("limit", item.toValue),
+    });
+  }
+  if (item.leaf === "indent") {
+    return t("settings-ui-layout.copy_diff_item_indent", {
+      value: formatLeafValue("indent", item.toValue),
     });
   }
   if (item.leaf === "slot") {
@@ -80,6 +98,11 @@ function describeDiffItem(item: CopyDiffItem): string {
 export function CopyDiffDialog({ plan, busy, onConfirm, onCancel }: CopyDiffDialogProps) {
   const [showDetails, setShowDetails] = useState(false);
   const detailsId = useId();
+  const dialog = useRef<HTMLDivElement>(null);
+  const backdrop = useRef<HTMLDivElement>(null);
+  useEscapeClose(true, onCancel);
+  useModalFocus(dialog);
+  useModalBackground(backdrop, dialog);
 
   if (typeof document === "undefined") return null;
 
@@ -123,6 +146,7 @@ export function CopyDiffDialog({ plan, busy, onConfirm, onCancel }: CopyDiffDial
 
   return createPortal(
     <div
+      ref={backdrop}
       className="uil-copy-dialog-backdrop"
       data-testid="uil-copy-diff-backdrop"
       onClick={(e) => {
@@ -130,9 +154,11 @@ export function CopyDiffDialog({ plan, busy, onConfirm, onCancel }: CopyDiffDial
       }}
     >
       <div
-        className="uil-copy-dialog"
+        ref={dialog}
+        className="uil-copy-dialog outline-none"
         role="dialog"
         aria-modal="true"
+        tabIndex={-1}
         data-testid="uil-copy-diff-dialog"
         data-source-scope={plan.sourceScope}
         data-target-scope={plan.targetScope}

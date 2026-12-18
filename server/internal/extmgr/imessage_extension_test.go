@@ -31,14 +31,14 @@ func imessageHub(t *testing.T, store *extensionStore, fromHubJSON string) *Manag
 }
 
 func imessageMacOf(h *Manager) string {
-	if c := h.imessage(); c != nil {
+	if c := h.imessageSurface(); c != nil {
 		return c.Machine()
 	}
 	return ""
 }
 
 // hub.json's imessage.machine moves into Settings › Extensions › Messages once (the name becomes the Mac's id, the
-// extension on), and is not put back after the user turns it off; turned off, Messages reads hub.json's again.
+// extension on), and is not put back after the user turns it off.
 func TestIMessageMigratesOnce(t *testing.T) {
 	needsIMessageModule(t)
 	ctx := context.Background()
@@ -54,19 +54,18 @@ func TestIMessageMigratesOnce(t *testing.T) {
 	if ok, _ := store.Setting(ctx, imessageMigratedKey, &done); !ok || !done {
 		t.Fatal("not marked")
 	}
-	// The user turns it off: Messages goes back to hub.json's.
 	if err := h.extensions.reg.SetEnabled(ctx, imessageExtensionID, false, "app"); err != nil {
 		t.Fatal(err)
 	}
-	if got := imessageMacOf(h); got != "示例 Mac" {
-		t.Fatalf("off: reads %q, want hub.json's", got)
+	if got := imessageMacOf(h); got != "" {
+		t.Fatalf("disabled reader fell back to %q", got)
 	}
 	// Started again on the same store: not moved again, still off.
 	h2 := imessageHub(t, store, "示例 Mac")
 	if p := h2.extensions.reg.Get(imessageExtensionID); p.Record.Enabled {
 		t.Fatal("turned on again by the move")
 	}
-	if got := imessageMacOf(h2); got != "示例 Mac" {
+	if got := imessageMacOf(h2); got != "" {
 		t.Fatalf("again: reads %q", got)
 	}
 }
@@ -100,7 +99,7 @@ func TestIMessageMigrationThatFailsKeepsHubJSON(t *testing.T) {
 	}
 	// Nothing anywhere: no connector, and the app is told where to pick a Mac.
 	h = imessageHub(t, newExtensionStore(), "")
-	if h.imessage() != nil {
+	if h.imessageSurface() != nil {
 		t.Fatal("a connector with no Mac")
 	}
 	if code, out := call(t, h.routes(), "GET", "/api/v1/imessage", h.cfg.Token, ""); code != 404 || out["code"] != "not_configured" ||
@@ -130,6 +129,7 @@ func TestIMessageExtensionPicksTheMac(t *testing.T) {
 	if code, _ := put(`{"machines":["mac"]}`); code != 200 || imessageMacOf(h) != "mac" {
 		t.Fatalf("mac: %d %q", code, imessageMacOf(h))
 	}
+	waitLong(t, "the selected Messages program", func() bool { return viewOf(h, imessageExtensionID).Status == "running" })
 	if v := viewOf(h, imessageExtensionID); v.Status != "running" || len(v.NeedsSetup) != 0 {
 		t.Fatalf("a Mac picked: %+v", v)
 	}
@@ -141,8 +141,8 @@ func TestIMessageExtensionPicksTheMac(t *testing.T) {
 	if imessageMacOf(h) != "mac" {
 		t.Fatal("the refused one changed it")
 	}
-	if code, _ := put(`{"machines":[]}`); code != 200 || h.imessage() != nil {
-		t.Fatalf("none: %d %v", code, h.imessage() != nil)
+	if code, _ := put(`{"machines":[]}`); code != 200 || h.imessageSurface() != nil {
+		t.Fatalf("none: %d %v", code, h.imessageSurface() != nil)
 	}
 	if code, _ := put(`{"machines":["mac2"]}`); code != 200 || imessageMacOf(h) != "mac2" {
 		t.Fatalf("mac2: %d %q", code, imessageMacOf(h))
@@ -156,7 +156,7 @@ func TestIMessageExtensionPicksTheMac(t *testing.T) {
 func TestIMessageManifestAvoidsLegacyConnectorPath(t *testing.T) {
 	needsIMessageModule(t)
 	h := imessageHub(t, newExtensionStore(), "")
-	m := imessageManifest(h)
+	m := h.imessageRow().Full
 	if m == nil {
 		t.Fatal("expected imessage manifest")
 	}

@@ -6,12 +6,15 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/nwverse/persona/server/internal/assistant/briefingadapt"
 	"github.com/nwverse/persona/server/internal/assistant/channelroute"
 	"github.com/nwverse/persona/server/internal/assistant/kernel"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/reviews"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/tooltelemetry"
+	"github.com/nwverse/persona/server/internal/assistant/webpublishadapt"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/knowledgeuihost"
 	"github.com/nwverse/persona/server/internal/larkhost"
@@ -62,7 +65,10 @@ func (host settingsHost) CurrentModuleSnapshot() settings.ModuleSnapshot {
 
 // loadModules seals the Core route bindings and supplies the ports once per Manager.
 func (s *Service) loadModules(mods []modapi.Module, off []string) {
-	s.moduleChanges = settings.NewModuleChanges(func(_ context.Context, sw ModuleSwitch) error {
+	s.backgroundComponents.briefing = s.newBriefing(briefingadapt.Installed(func() any { return s.ext }))
+	s.origins.publishing = webpublishadapt.Bind(webPublishHost{viewsHost{s, s, s, s}}, func() any { return s.ext }, s.appCall)
+	s.moduleChanges = settings.NewModuleChanges(func(ctx context.Context, sw ModuleSwitch) error {
+		before := s.moduleRuntime.Current()
 		return s.moduleRuntime.Publish(sw, func(toolsChanged bool) {
 			if ext, ok := s.ext.(interface{ SyncModules(moduleswitch.Set) }); ok {
 				ext.SyncModules(s.moduleRuntime.Current().Switch())
@@ -70,7 +76,10 @@ func (s *Service) loadModules(mods []modapi.Module, off []string) {
 			if toolsChanged {
 				s.mcpChanges.Notify()
 			}
-			if hub, ok := s.hub.(interface{ PublishManagerStatus() }); ok {
+			if !slices.Equal(before.Kernel().Modules(), s.moduleRuntime.Current().Kernel().Modules()) {
+				broadcastSettingsChanged(ctx, s)
+			}
+			if hub, ok := s.currentHub().(interface{ PublishManagerStatus() }); ok {
 				hub.PublishManagerStatus()
 			}
 		})
@@ -96,12 +105,10 @@ func reservedCoreToolNames() map[string]bool {
 		out[name] = true
 	}
 	for _, name := range append(slices.Clone(toolNames), ownerActionPrepareTool, "todo_split", "todo_merge", "todo_external_run", "todo_evidence_add", "health_intake", "health_strength", "urgent_call", knowledge.FolderSearchTool, knowledge.FolderReadTool, spaceStateTool, externalSourcesReadTool, externalSourcesWriteTool,
-		"resource_acquire", "resource_get", "resource_renew", "resource_release", "resource_cancel", expandEventTool, channelroute.ReplyTool) {
+		"resource_acquire", "resource_get", "resource_renew", "resource_release", "resource_cancel", assistantwire.ResourceLaneTool, assistantwire.ResourceLaneControlTool, expandEventTool, channelroute.ReplyTool) {
 		out[name] = true
 	}
-	// Names a provider seam serves are not a kernel module's to take: the knowledge-history module's four
-	// kb_history_* tools are declared in its module.json mcp_tools and listed through knowledgeuihost.Tools. In a
-	// build without the seam the list is empty.
+	// Reserve the original history tools before installation discovery.
 	for _, name := range knowledgeuihost.Tools(moduleswitch.Set{}) {
 		out[name] = true
 	}
@@ -124,7 +131,11 @@ func (weekly weeklySettings) PrepareChange(ctx context.Context, raw json.RawMess
 }
 
 func (s *Service) moduleFeatures() []string {
-	return s.moduleChanges.Features(s.runCtx(), s.moduleRuntime.Current().Features())
+	features := s.moduleRuntime.Current().Features()
+	if s.ext == nil && knowledgeuihost.InBuild(s.moduleSwitch) {
+		return append(features, "module."+knowledgeuihost.ModuleID)
+	}
+	return s.moduleChanges.Features(s.runCtx(), features)
 }
 
 // moduleTools are the loaded modules' MCP definitions. Off modules and unavailable tools contribute none.
@@ -136,21 +147,21 @@ func (s *Service) moduleTools(ctx context.Context) []proto.Tool {
 		}
 		out = append(out, proto.Tool{Name: tool.Name, Description: tool.Description, InputSchema: json.RawMessage(tool.InputSchema)})
 	}
-	return out
-}
-
-func (s *Service) moduleToolIfAvailable(ctx context.Context, name string) (proto.Tool, bool) {
-	tool, ok := s.moduleKernel(ctx).MCPTool(name)
-	if !ok || (tool.Available != nil && !tool.Available(ctx)) {
-		return proto.Tool{}, false
-	}
-	return proto.Tool{Name: tool.Name, Description: tool.Description, InputSchema: json.RawMessage(tool.InputSchema)}, true
+	return append(out, s.origins.publishing.Tools(ctx)...)
 }
 
 // runModuleTool dispatches a loaded module's tool; ok is false for an off, unavailable, or unknown tool. The caller's bare machine
 // and session strings become the contract's ID types here, once, and the module's result becomes the text every
 // tool returns.
 func (s *Service) runModuleTool(ctx context.Context, machine, self, name string, args json.RawMessage) (out string, err error, ok bool) {
+	if webpublishadapt.IsTool(name) {
+		if _, ok := s.origins.publishing.Tool(ctx, name); !ok {
+			return "", nil, false
+		}
+		tooltelemetry.RecognizeTool(ctx, name)
+		out, err := s.origins.publishing.Call(ctx, machine, self, name, args)
+		return out, err, true
+	}
 	tool, ok := s.moduleKernel(ctx).MCPTool(name)
 	if !ok || (tool.Available != nil && !tool.Available(ctx)) {
 		return "", nil, false
@@ -161,6 +172,10 @@ func (s *Service) runModuleTool(ctx context.Context, machine, self, name string,
 }
 
 type moduleValue = settings.ModuleValue
+
+func (host settingsHost) BriefingSetting(ctx context.Context) (modapi.Setting, bool) {
+	return briefingadapt.Setting(briefPromptPort{}), host.s.backgroundComponents.briefing.Enabled(ctx)
+}
 
 // moduleField locates the stored value shared by reads and writes, including while its module is off.
 func moduleField(v *Settings, key string) *moduleValue {
@@ -184,6 +199,10 @@ func moduleStored(v Settings, key string) json.RawMessage {
 	return nil
 }
 
+func (host settingsHost) ReversibleSettingsEnabled(ctx context.Context) bool {
+	return host.s.reversibleSettingsEnabled(ctx)
+}
+
 func (host settingsHost) ReadModuleValue(ctx context.Context, key string) json.RawMessage {
 	return moduleStored(host.s.settings(ctx), key)
 }
@@ -201,27 +220,24 @@ func (host settingsHost) UpdateModuleValue(ctx context.Context, key string, assi
 func unavailableModuleSetting(key string) error { return settings.UnavailableModuleSetting(key) }
 
 // briefingWaits are the wait rules of the routine facts' module for the settings v; false when no module gives the
-// routine facts (the briefing is off or not compiled in).
-func (s *Service) briefingWaits(ctx context.Context, v Settings) (modapi.WaitRules, bool) {
-	f, ok := s.moduleKernel(ctx).ScheduleFacts()
-	if !ok {
+// routine facts (no verified provider is enabled).
+func (s *Service) briefingWaits(ctx context.Context, v Settings) (briefingadapt.WaitRules, bool) {
+	if !s.backgroundComponents.briefing.Enabled(ctx) {
 		return nil, false
 	}
-	return f.Waits(moduleStored(v, f.Setting)), true
+	return briefingadapt.WaitsOf(moduleStored(v, briefingadapt.SettingKey)), true
 }
 
-// briefingOn says whether a module gives the routine facts: without one a routine with facts on opens with none, and
+// briefingOn says whether the program supplies routine facts: without one a routine with facts on opens with none, and
 // a daily report with the north star's lines alone.
 func (s *Service) briefingOn() bool {
-	_, ok := s.moduleRuntime.Current().Kernel().ScheduleFacts()
-	return ok
+	return s.backgroundComponents.briefing.Enabled(s.runCtx())
 }
 
-// briefingRunner returns the loaded briefing module's runtime runner, or false when the module is off or built out.
-func (s *Service) briefingRunner(ctx context.Context) (modapi.ScheduleFactsRunner, bool) {
-	f, ok := s.moduleKernel(ctx).ScheduleFacts()
-	if !ok || f.Runner == nil {
+// briefingRunner admits new work only while the installed program is enabled.
+func (s *Service) briefingRunner(ctx context.Context) (*briefingadapt.Runner, bool) {
+	if !s.backgroundComponents.briefing.Enabled(ctx) {
 		return nil, false
 	}
-	return f.Runner, true
+	return s.backgroundComponents.briefing, true
 }

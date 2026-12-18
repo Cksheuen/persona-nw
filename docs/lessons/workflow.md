@@ -2,6 +2,10 @@
 
 Pitfalls, odd behavior and the trade-offs made at the time (formerly in `CLAUDE.md`; index in `docs/lessons/README.md`). Put new lessons in the matching section; if none fits, start a new one.
 
+- A host-wide union of placement IDs missed a phone-only binding moving to tablet and could not detect a changed
+  menu default (#28869). Compare each device scope after overlaying binding and visibility independently. Check
+  the same projection against the current target branch even when clients and the recommendation change together.
+
 - Permission-mode audits must observe each actual writer (#10308): assistant calls can bypass the hub, and plan
   hooks return `setMode` directly with a recorded `plan_then` fallback. Preserve authenticated actor metadata outside
   client bodies, and distinguish a returned hook decision from runtime confirmation.
@@ -250,6 +254,11 @@ tag's ref, which PRs cannot read. Without a recent `workflow_dispatch` run on
 Dockerfile change if PR build time matters. Re-runs of the same PR also no
 longer reuse that PR's previous build.
 
+When `server/go.mod` replaces a dependency with a local module, copy that module's `go.mod` into the image
+before `go mod download` (#31852). Go reads it even when the module uses only the standard library.
+Copying `server/extensions/` covers new local replacements without maintaining a second list in the Dockerfile.
+Changes to that directory invalidate the download layer, while edits under `server/internal/` still reuse it.
+
 Capture short `docker compose exec` output before checking it with `grep -q`.
 An early-closing grep can make Docker's output forwarding fail with exit 255
 under pipefail even when the expected text was printed. Command substitution
@@ -497,3 +506,19 @@ above the merge base's, so it took the failure for `main`'s own, though `main` p
 ratchet count the base alone and refuses a failure the base does not have. Lower a baseline as the last commit, on the
 current `main`; when `main` moves before the merge, drop the lowering commit, rebase and run
 `python3 scripts/ci/lower_baselines.py --only assistant-root` again.
+
+## Check changes to controls across Core UI (#28869)
+
+A new Web component could once exempt its own controls with a comment (#31234). The same check mistook
+a conditional link to a related task for a permanent toolbar action (#31265). Compare the actual actions
+and visibility in both Git trees, including controls outside declared slots. Before removing an obsolete
+inventory, run the [trusted base checker](../architecture/core-ui-governance.md#incremental-enforcement)
+against the proposed deletion. The PR workflow uses the base revision of that checker.
+
+A host move changes the source path in both the catalog and the action comparison. Pair the old and
+new blobs under each catalog's path. Otherwise an existing button looks new at the destination and
+a removed binding can go unnoticed at the source. Test a real control in both directions (#33394).
+
+A filename check once dropped callers after a Web host rename. Resolve the JSX import in each
+tree before comparing supplied actions. Test the rename, a lost action and a new caller after
+the move. A same-name move between folders misses this failure.

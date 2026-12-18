@@ -128,7 +128,7 @@ func (s *switchAllPlan) planTiers() error {
 		return nil
 	}
 	profile := profiles.Profiles[i]
-	s.out.ActiveProfileID, s.out.ActiveProfileName = profile.ID, profile.Name
+	s.out.ActiveProfileID, s.out.ActiveProfileName = assistantwire.ModelSwitchProfileID(profile.ID), profile.Name
 	launcher, ok := strings.CutPrefix(s.provider.ID, "launcher.")
 	if !ok || s.provider.Kind != "launcher" {
 		for _, name := range slices.Sorted(maps.Keys(profile.Tiers)) {
@@ -190,7 +190,7 @@ func (s *switchAllPlan) planTiers() error {
 		}
 		before[name], tiers[name] = t, next
 		s.out.Changes = append(s.out.Changes, assistantwire.ModelSwitchChange{
-			Kind: kind, ID: name, Name: label,
+			Kind: kind, ID: assistantwire.ModelSwitchTargetID(name), Name: label,
 			Before: s.summary(assistantwire.ModelBinding{Provider: LauncherProvider(t.Launcher), Model: t.Model, Effort: t.Effort}),
 			After:  s.summary(assistantwire.ModelBinding{Provider: LauncherProvider(next.Launcher), Model: next.Model, Effort: next.Effort}),
 		})
@@ -360,7 +360,7 @@ func (s *switchAllPlan) planBalancedTiers() error {
 		profile = ModelProfile{ID: createID, Name: createName, Description: createDesc, Tiers: map[string]ModelTier{}}
 	} else {
 		profile = profiles.Profiles[idx]
-		s.out.ActiveProfileID, s.out.ActiveProfileName = profile.ID, profile.Name
+		s.out.ActiveProfileID, s.out.ActiveProfileName = assistantwire.ModelSwitchProfileID(profile.ID), profile.Name
 		tierNames = slices.Sorted(maps.Keys(profile.Tiers))
 	}
 	tiers := maps.Clone(profile.Tiers)
@@ -372,6 +372,10 @@ func (s *switchAllPlan) planBalancedTiers() error {
 	for _, name := range tierNames {
 		t := profile.Tiers[name]
 		label := cmp.Or(t.DisplayName, name)
+		if len(s.in.BalancedTiers) > 0 && !slices.Contains(s.in.BalancedTiers, name) {
+			s.skip(kind, name, label, assistantwire.ModelSwitchSkipCodeReadOnly, Mc(s.lang, "switch_skip_not_selected"))
+			continue
+		}
 		var cands []TierCandidate
 		var candSummaries []assistantwire.ModelSwitchBinding
 		var lastCode assistantwire.ModelSwitchSkipCode
@@ -450,7 +454,7 @@ func (s *switchAllPlan) planBalancedTiers() error {
 			prevBinding = assistantwire.ModelBinding{Provider: LauncherProvider(t.Launcher), Model: t.Model, Effort: t.Effort}
 		}
 		s.out.Changes = append(s.out.Changes, assistantwire.ModelSwitchChange{
-			Kind: kind, ID: name, Name: label,
+			Kind: kind, ID: assistantwire.ModelSwitchTargetID(name), Name: label,
 			Before:          s.summary(prevBinding),
 			After:           candSummaries[0],
 			AfterCandidates: candSummaries,
@@ -463,7 +467,7 @@ func (s *switchAllPlan) planBalancedTiers() error {
 	now := time.Now().UTC()
 	if willCreate {
 		s.out.WillCreateProfile = true
-		s.out.ActiveProfileID, s.out.ActiveProfileName = createID, createName
+		s.out.ActiveProfileID, s.out.ActiveProfileName = assistantwire.ModelSwitchProfileID(createID), createName
 		if s.in.DryRun {
 			return nil
 		}

@@ -19,6 +19,9 @@ func (s *Service) Run(ctx context.Context) {
 	// Everything below is the assistant's own work, not a request: it borrows from the background pool, so a stuck
 	// loop cannot take the connections requests need (#18578). s.running stays unmarked for the work requests start.
 	ctx = db.Background(ctx)
+	migration, cancelMigration := context.WithTimeout(ctx, 30*time.Second)
+	s.migrateSupervisors(migration)
+	cancelMigration()
 	s.retireModelLedPolicy(ctx) // before any loop reads the tier (orchestration_policy.go)
 	recovered := make(chan struct{})
 	defer s.moduleRuntime.StartJobs(ctx, recovered, s.remindLoop)()
@@ -49,6 +52,7 @@ func (s *Service) Run(ctx context.Context) {
 	go s.runWorkLoop(ctx)                  // immediate startup sweep, then periodic workLoop (agents_work_tick.go)
 	go s.clubAgentRunLoop(ctx)             // personal Agent runs followed on to-dos (club_agent_runs.go)
 	go s.replyLoop(ctx)                    // questions the user looked at and left unanswered (agents_reply.go)
+	go s.turnResumeComponent().Loop(ctx)   // owner turns killed with the previous manager/node (turnresume)
 	go s.nudgeLoop(ctx)                    // the Lark bot's cards left unanswered (the lark module's nudge.go)
 	go s.sourceReportLoop(ctx)             // the reports back to where a todo was asked (todo_source.go)
 	close(recovered)                       // the Core reminder loop can now start
@@ -77,16 +81,23 @@ func (s *Service) Run(ctx context.Context) {
 	go s.machineHandoffsLoop(ctx)
 	go s.interactiveTurnsLoop(ctx) // accepted app starts and Inbox handoffs
 	go s.keptMessages().Loop(ctx)  // the owner's messages that could not go in (assistant/undelivered)
-	go s.captureLoop(ctx)          // sorting and filing quick captures (capture_sort.go)
 	go s.healthTell().Loop(ctx)
 	go s.schedule().FailureNoticeLoop(ctx) // retrying scheduled failure/recovery notices (schedule_failure_notices.go)
 	go s.schedule().WakeOnLoop(ctx)        // follow-ups that wait for a reply in a chat (schedule_wake_on.go)
 	go s.commandGate.Run(ctx)
-	s.kernel.StartLoops(ctx) // the loops the modules registered through the kernel (kernel/seam: the knowledge base's)
+	s.kernel.StartLoops(ctx) // the loops the modules registered through the kernel (kernel/seam: knowledge, capture sort)
 	s.schedule().ScheduleLoop(ctx)
 	s.todoViewsStop() // the To-dos view's timers (todo_view_push.go)
 	s.stopIdleArchiveAuditRetry()
 	s.drainInflight(s.shutdownDrainBudget())
+}
+
+// Close stops background timers and drains in-flight work for callers/tests that did not drive Run.
+func (s *Service) Close() {
+	s.stopReceiptRechecks()
+	s.todoViewsStop()
+	s.stopIdleArchiveAuditRetry()
+	s.drainInflight(2 * time.Second)
 }
 
 // runSuperviseLoop executes one catch-up sweep immediately on startup so a newly promoted slot does not wait a full

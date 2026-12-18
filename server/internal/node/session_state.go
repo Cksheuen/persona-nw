@@ -1,19 +1,19 @@
 package node
 
 import (
-	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
-	"os"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/compaction"
+	"github.com/nwverse/persona/server/internal/compaction/discussion"
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessionexec/assistant"
 )
 
 // stateFile remembers which sessions Persona started and with which launcher. It lives in the hub's Postgres:
@@ -33,7 +33,12 @@ type stateFile struct {
 	provisionalGuestRooms map[string]string
 	revokedGuests         map[string]revokedGuest
 	revokedGuestRooms     map[string]revokedGuest
-	persist               func(id string, v sessionState)
+	// guestRooms indexes Sessions by non-empty GuestRoomID (room id -> session id) for hasGuestRoomID, which the session
+	// list and the runtime host's events ask once per session: a scan of every record per call made those O(records x
+	// sessions) under mu (#31687). Built by the first lookup; storeLocked and dropLocked set it to nil (rebuild) when a
+	// write changes or removes a record's GuestRoomID, which only meeting rooms have.
+	guestRooms map[string]string
+	persist    func(id string, v sessionState)
 	// loading: the hub's copy has yet to come (Serve opens it before loadState runs, which closes it). Until then a
 	// session missing from Sessions may still be Persona's. Nil once loaded.
 	loading chan struct{}
@@ -81,12 +86,16 @@ type sessionState struct {
 	Cwd               string `json:"cwd"`
 	// MCPPolicy is the third-party MCP exposure this Agent started with. Nil on a row written before the policy keeps
 	// the legacy inheritance behavior on resume; a non-nil policy is retained across restarts and launcher switches.
-	MCPPolicy               *agentMCPPolicy               `json:"mcp_policy,omitempty"`
-	TaskID                  string                        `json:"task_id,omitempty"`
-	WorkspaceID             string                        `json:"workspace_id,omitempty"`
-	WorkspaceHost           string                        `json:"workspace_host,omitempty"`
-	WorkspaceLabel          string                        `json:"workspace_label,omitempty"`
-	IsMain                  bool                          `json:"is_main,omitempty"`
+	MCPPolicy      *agentMCPPolicy `json:"mcp_policy,omitempty"`
+	TaskID         string          `json:"task_id,omitempty"`
+	WorkspaceID    string          `json:"workspace_id,omitempty"`
+	WorkspaceHost  string          `json:"workspace_host,omitempty"`
+	WorkspaceLabel string          `json:"workspace_label,omitempty"`
+	IsMain         bool            `json:"is_main,omitempty"`
+	// IsLeader attests the conversation is a current direction lead (assistant.leaders) as the
+	// manager decides, symmetric with IsMain. It gates the manager's idle/turn-end compaction
+	// state on the node; a request that merely carries an idle_compaction policy cannot set it.
+	IsLeader                bool                          `json:"is_leader,omitempty"`
 	SupervisionInstructions string                        `json:"supervision_instructions,omitempty"`
 	SupervisionRole         assistantwire.SupervisionRole `json:"supervision_role,omitempty"`
 	StyleInstructions       string                        `json:"style_instructions,omitempty"` // the tone card it runs with; never a guest's
@@ -152,9 +161,11 @@ type sessionState struct {
 	// Emit null when cleared; omission belongs to older nodes and preserves persisted provenance.
 	AutomaticCompacts []automaticCompact `json:"automatic_compacts"`
 	// RecoveryPending survives restarts until an input carrying this checkpoint is delivered.
-	RecoveryPending     string `json:"recovery_pending,omitempty"`
-	RecoveryHookPending bool   `json:"recovery_hook_pending,omitempty"`
-	CompactInstructions string `json:"compact_instructions,omitempty"`
+	RecoveryPending     string                       `json:"recovery_pending,omitempty"`
+	RecoveryHookPending bool                         `json:"recovery_hook_pending,omitempty"`
+	DiscussionLedger    string                       `json:"discussion_ledger,omitempty"`
+	CompactProfile      compaction.CompactionProfile `json:"compact_profile,omitzero"`
+	CompactInstructions string                       `json:"compact_instructions,omitempty"`
 	// IdleCompaction is the main chat's user-idle clock and unattended compaction latch.
 	IdleCompaction *idleCompactionState `json:"idle_compaction,omitempty"`
 	// AgyIdleUncompactable marks an Antigravity session whose idle auto-compaction hit a permanent unreadable/missing
@@ -233,30 +244,6 @@ type sessionState struct {
 
 func newState() *stateFile { return &stateFile{Sessions: map[string]sessionState{}} }
 
-// legacyState reads the pre-Postgres ~/.persona/sessions.json, if any.
-// A corrupt legacy file is quarantined to path.corrupt and logged.
-func legacyState(path string, logf func(string, ...any)) map[string]sessionState {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil
-	}
-	if len(bytes.TrimSpace(b)) == 0 {
-		return nil
-	}
-	var f struct {
-		Sessions map[string]sessionState `json:"sessions"`
-	}
-	if err := json.Unmarshal(b, &f); err != nil {
-		corruptPath := path + ".corrupt"
-		_ = os.Rename(path, corruptPath)
-		if logf != nil {
-			logf("legacy sessions file %s is corrupt (quarantined to %s): %v", path, corruptPath, err)
-		}
-		return nil
-	}
-	return f.Sessions
-}
-
 // merge adds sessions loaded from the hub without overwriting ones touched since the node started.
 func (s *stateFile) merge(m map[string]sessionState) {
 	s.mu.Lock()
@@ -290,7 +277,7 @@ func (s *stateFile) merge(m map[string]sessionState) {
 		}
 		if cur, ok := s.Sessions[id]; !ok {
 			if len(v.SegmentInputs) > 0 {
-				v.SegmentInputs = mergeSegmentInputs(nil, v.SegmentInputs)
+				v.SegmentInputs = assistant.Merge(nil, v.SegmentInputs)
 			}
 			if v.Guest != nil && len(v.Guest) == 0 {
 				revRoomID := cmp.Or(strings.TrimSpace(v.RevokedGuestRoomID), strings.TrimSpace(v.GuestRoomID))
@@ -311,9 +298,10 @@ func (s *stateFile) merge(m map[string]sessionState) {
 					s.revokedGuestRooms[revRoomID] = revokedGuest{kind: cmp.Or(specificGuestKind(prevRoom.kind, effKind), guestMeeting), cwd: cmp.Or(prevRoom.cwd, strings.TrimSpace(v.Cwd))}
 				}
 			}
-			s.Sessions[id] = v
+			s.storeLocked(id, v)
 		} else {
 			cur.keepLaunchMetadata(v)
+			cur.DiscussionLedger = discussion.Reconcile(id, v.DiscussionLedger, cur.DiscussionLedger)
 			cur.SidePromoted = cur.SidePromoted || v.SidePromoted
 			if cur.SidePromoted {
 				cur.SideOf = ""
@@ -325,7 +313,7 @@ func (s *stateFile) merge(m map[string]sessionState) {
 			}
 			cur.SegmentOperation = cmp.Or(cur.SegmentOperation, v.SegmentOperation)
 			if len(v.SegmentInputs) > 0 {
-				cur.SegmentInputs = mergeSegmentInputs(v.SegmentInputs, cur.SegmentInputs)
+				cur.SegmentInputs = assistant.Merge(v.SegmentInputs, cur.SegmentInputs)
 			}
 			if cur.LaunchTranscript == "" {
 				cur.LaunchTranscript = v.LaunchTranscript
@@ -365,13 +353,16 @@ func (s *stateFile) merge(m map[string]sessionState) {
 				cur.RevokedGuestRoomID = cmp.Or(cur.RevokedGuestRoomID, v.RevokedGuestRoomID)
 			}
 			cur.RemoteAgent = cur.RemoteAgent || v.RemoteAgent
-			s.Sessions[id] = cur
+			s.storeLocked(id, cur)
 		}
 		s.indexStartAlias(id, s.Sessions[id].LaunchTranscript)
 	}
 }
 
 func (v *sessionState) keepLaunchMetadata(previous sessionState) {
+	if !v.CompactProfile.Known() {
+		v.CompactProfile, v.CompactInstructions = previous.CompactProfile, previous.CompactInstructions
+	}
 	v.Cwd = cmp.Or(v.Cwd, previous.Cwd)
 	v.Launcher = cmp.Or(v.Launcher, previous.Launcher)
 	v.InheritedTitle = cmp.Or(v.InheritedTitle, previous.InheritedTitle)
@@ -464,7 +455,7 @@ func (s *stateFile) setUltracode(id string, rec ultracodeRecord) bool {
 		return false
 	}
 	v.Ultracode = &rec
-	s.Sessions[id] = v
+	s.storeLocked(id, v)
 	persist := s.persist
 	s.mu.Unlock()
 	if persist != nil {
@@ -514,7 +505,7 @@ func (s *stateFile) restoreLaunch(id string, prev sessionState, had bool, launch
 		v.Launcher, v.Model, v.ModelFingerprint = launcher, "", ""
 	}
 	v.PendingSwitch = nil
-	s.Sessions[id] = v
+	s.storeLocked(id, v)
 	persist := s.persist
 	s.mu.Unlock()
 	if persist != nil {
@@ -546,11 +537,11 @@ func (s *stateFile) adoptSwitch(id string, v sessionState) {
 		cur.EngineRuntime = v.EngineRuntime
 		cur.RemoteAgent = cur.RemoteAgent || v.RemoteAgent
 		if len(v.SegmentInputs) > 0 {
-			cur.SegmentInputs = mergeSegmentInputs(cur.SegmentInputs, v.SegmentInputs)
+			cur.SegmentInputs = assistant.Merge(cur.SegmentInputs, v.SegmentInputs)
 		}
 		v = cur
 	}
-	s.Sessions[id] = v
+	s.storeLocked(id, v)
 	persist := s.persist
 	s.mu.Unlock()
 	if persist != nil {
@@ -603,7 +594,7 @@ func (s *stateFile) updateRecordLocked(id string, initial *sessionState, change 
 	if !change(&v) {
 		return sessionState{}, nil, true
 	}
-	s.Sessions[id] = v
+	s.storeLocked(id, v)
 	return v, s.persist, true
 }
 
@@ -749,10 +740,18 @@ func (s *stateFile) hasGuestRoomID(roomID string) (sessionState, bool) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, v := range s.Sessions {
-		if v.GuestRoomID == roomID {
-			return v, true
+	if s.guestRooms == nil {
+		rooms := map[string]string{}
+		for id := range s.Sessions {
+			rid := s.Sessions[id].GuestRoomID
+			if cur, seen := rooms[rid]; rid != "" && (!seen || id < cur) {
+				rooms[rid] = id
+			}
 		}
+		s.guestRooms = rooms
+	}
+	if id, ok := s.guestRooms[roomID]; ok {
+		return s.Sessions[id], true
 	}
 	for _, rid := range s.provisionalGuestRooms {
 		if rid == roomID {
@@ -763,6 +762,22 @@ func (s *stateFile) hasGuestRoomID(roomID string) (sessionState, bool) {
 		return sessionState{Guest: []string{}, GuestKind: cmp.Or(rev.kind, guestMeeting), Cwd: rev.cwd, GuestRoomID: roomID}, true
 	}
 	return sessionState{}, false
+}
+
+// storeLocked writes v as session id's record (mu held), keeping guestRooms right.
+func (s *stateFile) storeLocked(id string, v sessionState) {
+	if s.Sessions[id].GuestRoomID != v.GuestRoomID {
+		s.guestRooms = nil
+	}
+	s.Sessions[id] = v
+}
+
+// dropLocked removes session id's record (mu held), keeping guestRooms right.
+func (s *stateFile) dropLocked(id string) {
+	if s.Sessions[id].GuestRoomID != "" {
+		s.guestRooms = nil
+	}
+	delete(s.Sessions, id)
 }
 
 // revokedGuestKind reports whether id was revoked/aborted/deleted as a guest session in this node process.
@@ -873,12 +888,13 @@ func (s *stateFile) put(id string, v sessionState) bool {
 		if len(old.SegmentInputs) > 0 {
 			v.SegmentInputs = old.SegmentInputs
 		} else if len(v.SegmentInputs) > 0 {
-			v.SegmentInputs = mergeSegmentInputs(nil, v.SegmentInputs)
+			v.SegmentInputs = assistant.Merge(nil, v.SegmentInputs)
 		}
 		// Owned by state.update: older process snapshots cannot replace the
 		// idle clock, the latest compaction result, or the compaction latches.
 		v.IdleCompaction, v.Compaction = old.IdleCompaction, old.Compaction
 		v.AutomaticCompacts = old.AutomaticCompacts
+		v.DiscussionLedger = old.DiscussionLedger
 		v.CodexGoalPause = old.CodexGoalPause
 		v.AgyIdleUncompactable = old.AgyIdleUncompactable
 		v.AgyIdleCompacted = old.AgyIdleCompacted
@@ -935,10 +951,10 @@ func (s *stateFile) put(id string, v sessionState) bool {
 			v.RevokedGuestRoomID = old.RevokedGuestRoomID
 		}
 	} else if len(v.SegmentInputs) > 0 {
-		v.SegmentInputs = mergeSegmentInputs(nil, v.SegmentInputs)
+		v.SegmentInputs = assistant.Merge(nil, v.SegmentInputs)
 	}
 	s.indexStartAlias(id, v.LaunchTranscript)
-	s.Sessions[id] = v
+	s.storeLocked(id, v)
 	persist := s.persist
 	s.mu.Unlock()
 	if persist != nil {
@@ -994,7 +1010,7 @@ func (s *stateFile) revokeGuestWithCwd(id, kind, cwd string) {
 	old := s.Sessions[id]
 	prevRev := s.revokedGuests[id]
 	roomID := cmp.Or(strings.TrimSpace(old.GuestRoomID), strings.TrimSpace(s.provisionalGuestRooms[id]))
-	delete(s.Sessions, id)
+	s.dropLocked(id)
 	delete(s.provisionalGuestRooms, id)
 	effectiveKind := specificGuestKind(kind, old.GuestKind, prevRev.kind)
 	tombstoneKind := cmp.Or(effectiveKind, "revoked")
@@ -1040,7 +1056,7 @@ func (s *stateFile) delete(id string) {
 	old, had := s.Sessions[id]
 	prevRev := s.revokedGuests[id]
 	roomID := cmp.Or(strings.TrimSpace(old.GuestRoomID), strings.TrimSpace(s.provisionalGuestRooms[id]))
-	delete(s.Sessions, id)
+	s.dropLocked(id)
 	delete(s.provisionalGuestRooms, id)
 	wasGuest := (had && (old.Guest != nil || old.GuestKind != "" || old.GuestRoomID != "")) || roomID != ""
 	effKind := specificGuestKind(old.GuestKind, prevRev.kind)

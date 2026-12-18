@@ -2,7 +2,6 @@ package node
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -13,55 +12,17 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/noderunner"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// codexArgs are app-server's own flags: the persona MCP server (its session is the conversation's key until the
-// thread exists) with a timeout long enough for ask_user, nothing else; sandbox and approvals go with each thread
-// and turn.
-func codexArgs(bin, key string, windows ...int) []string {
-	return codexArgsForHome(bin, key, "", true, windows...)
-}
-
-func (n *Node) codexAssistantArgs(key, home, cwd string, windows ...int) ([]string, bool) {
-	personaMCPOnly := n.hubSupportsPersonaContracts()
-	args := codexArgsForHome(n.bin, key, home, !personaMCPOnly, windows...)
-	return append(args, "-c", "features.mcp_tool_list_changed=true"), personaMCPOnly
-}
-
-// codexArgsForHome: windows[0] is a compact limit to pass (a managed launcher's declared one, #3066, capped for the
-// main conversation, #7314); none or 0 passes none, and Codex compacts by its config or its model's default.
-func codexArgsForHome(bin, key, home string, legacyMCP bool, windows ...int) []string {
-	q := func(s string) string { b, _ := json.Marshal(s); return string(b) } // a JSON string is a TOML basic string
-	mcpEnv := "{PERSONA_ASSISTANT=" + q("1") + ",PERSONA_SESSION_ID=" + q(key)
-	if home != "" {
-		mcpEnv += ",PERSONA_HOME=" + q(home)
-	}
-	mcpEnv += "}"
-	args := []string{
-		"-c", "mcp_servers.persona.command=" + q(bin),
-		"-c", `mcp_servers.persona.args=["mcp"]`,
-		"-c", "mcp_servers.persona.env=" + mcpEnv,
-		"-c", fmt.Sprintf("mcp_servers.persona.tool_timeout_sec=%d", codexToolTimeout),
-		"-c", "mcp_servers.persona.startup_timeout_sec=30",
-		// Commands get the process's environment like Claude's Bash does: the default excludes (*KEY*, *TOKEN*…)
-		// would strip the credentials of a gate that still puts them there (auth env, gateproxy.go), and its command
-		// would fail.
-		"-c", "shell_environment_policy.inherit=" + q("all"),
-		"-c", "shell_environment_policy.ignore_default_excludes=true",
-		// The assistant's memory is the one the app's "Memory" page shows, shared with Claude (codexMemoryPrompt); Codex's
-		// own (~/.codex/memories) is one store for every Codex on the machine, so it stays off here.
-		"-c", "features.memories=false",
-	}
-	if len(windows) > 0 && windows[0] > 0 {
-		args = append(args, "-c", fmt.Sprintf("model_auto_compact_token_limit=%d", windows[0]))
-	}
-	if legacyMCP {
-		return compat.CodexMCPAliases(args)
+func (n *Node) codexAssistantArgs(key string, boundary bool) []string {
+	args := []string{"--disable", "memories", "--enable", "mcp_tool_list_changed"}
+	if boundary {
+		args = append(args, n.codexBoundaryArgs(key)...)
 	}
 	return args
 }
@@ -78,36 +39,7 @@ func (n *Node) codexAppServerScript(name string) string {
 // codexShell runs the launcher with `codex` turned into `codex <its flags> app-server <ours>`: the launcher's
 // function sets what it sets (env, -c model_provider, -m …) exactly as when it starts the TUI.
 // Use alias-safe definitions and calls: zsh expands aliases while parsing the script.
-func codexShell(launcher string) string { return codexShellWith(launcher, "app-server") }
-
-// codexShellWith is codexShell for another subcommand of the launcher's codex (`debug models`,
-// assistant_fallback_window.go).
-func codexShellWith(launcher, sub string) string {
-	if runtime.GOOS == "windows" {
-		if sub != "" {
-			return powerShellCodexPrelude + launcher + " " + sub
-		}
-		return powerShellCodexPrelude + launcher
-	}
-	return `__persona_args=("$@")
-function __persona_codex {
-  if [[ -n "${PERSONA_MODEL_SOURCE_BIN-}" && -n "${PERSONA_MODEL_SOURCE_HOSTS-}" ]]; then
-    "${PERSONA_MODEL_SOURCE_BIN}" model-source codex "$@" ` + sub + ` "${__persona_args[@]}"
-  else
-    builtin command codex "$@" ` + sub + ` "${__persona_args[@]}"
-  fi
-}
-if [[ -n "${ZSH_VERSION-}" ]] && (( $+functions[codex] )); then
-  # Keep a user-defined codex() launcher intact while routing its final command through the app-server wrapper.
-  # Copy it through the functions table: functions -c needs zsh 5.8, and a subscript never expands aliases.
-  functions[__persona_user_codex]=$functions[codex]
-  function codex { __persona_user_codex "$@"; }
-else
-  function codex { __persona_codex "$@"; }
-fi
-function command { if [[ "$1" == codex ]]; then shift; __persona_codex "$@"; else builtin command "$@"; fi; }
-` + launcher
-}
+func codexShell(launcher string) string { return nodekit.CodexShell(launcher, "app-server") }
 
 func (n *Node) spawnCodex(id, cwd, launcher string, resume, spare bool, options ...modelExecution) (*assistantProc, error) {
 	return n.spawnCodexWithMode(id, cwd, launcher, resume, spare, "", options...)
@@ -143,7 +75,7 @@ func (n *Node) codexAssistantCommand(shell, launcher string, args []string) *exe
 		catalog, _ := n.codexCatalogFor(provider)
 		managed := managedEnv(provider)
 		prefix := launchArgv("codex", nil, provider.Args, launcherDefaultEffort(provider), provider.Model, managed, catalog)
-		// Keep the assistant's MCP and provider flags before app-server. Running
+		// Keep the assistant's process and provider flags before app-server. Running
 		// personad launch here bypasses the shell's codex wrapper and starts a TUI.
 		args = append(append(prefix[1:], args...), "app-server")
 		script = `if [[ -n "${PERSONA_MODEL_SOURCE_BIN-}" && -n "${PERSONA_MODEL_SOURCE_HOSTS-}" ]]; then "${PERSONA_MODEL_SOURCE_BIN}" model-source codex "$@"; else builtin command codex "$@"; fi`
@@ -221,24 +153,22 @@ func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, 
 	if err != nil {
 		return nil, err
 	}
-	compaction := n.assistantCompactionPolicy(launcher, cwd, "", execution)
-	args, personaMCPOnly := n.codexAssistantArgs(key, n.dir, cwd, compaction.codexLimit())
+	startup := codexThreadOptions{mode: mode}
 	var writePolicy proto.AssistantWriteBoundary
-	if agent == "codex" && procOrigin != originInbox {
-		writePolicy = n.launchWritePolicy(context.Background(), id, execution)
-		if !writePolicy.IsZero() {
-			args = append(args, n.codexBoundaryArgs(key)...)
-		}
-	}
-	if instructions := n.assistantCompactInstructions(id); instructions != "" {
-		args = append(args, codexCompactPromptArgs(instructions)...)
-	}
+	var personaMCPOnly bool
 	var cmd *exec.Cmd
 	if agent == traexAgent {
-		args, personaMCPOnly = n.traexAssistantArgs(key, execution.Effort)
+		var args []string
+		args, personaMCPOnly = n.traexAssistantArgs(key)
 		cmd = n.traexAssistantCommand(shell, launcher, args)
 	} else {
-		cmd = n.codexAssistantCommand(shell, launcher, args)
+		personaMCPOnly = n.hubSupportsPersonaContracts()
+		startup.compactLimit = n.assistantCompactionPolicy(launcher, cwd, "", execution).codexLimit()
+		startup.compactPrompt = n.assistantCompactInstructions(id)
+		if procOrigin != originInbox {
+			writePolicy = n.launchWritePolicy(context.Background(), id, execution)
+		}
+		cmd = n.codexAssistantCommand(shell, launcher, n.codexAssistantArgs(key, !writePolicy.IsZero()))
 		if source.home != "" {
 			cmd.Env = identity.Environment(cmd.Env, "CODEX_HOME="+source.home)
 		}
@@ -285,9 +215,11 @@ func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, 
 	stdin, stdout, stderr = runner, runner.stdout, runner.stderr
 	cmd.Process, _ = os.FindProcess(runner.childPID)
 	started = true
+	processExecution := execution
+	processExecution.StartupContext = nil // a live or resident process must never keep the completed RPC's context
 	p := &assistantProc{runner: runner, id: id, agent: agent, launcher: launcher, cwd: cwd, cmd: cmd, stdin: stdin, exited: make(chan struct{}), exitDone: make(chan struct{}),
 		stderrDone: make(chan struct{}),
-		born:       time.Now(), lastActive: time.Now(), model: execution, fingerprint: n.executionFingerprint(launcher, execution), procKey: n.processKey(launcher, execution),
+		born:       time.Now(), lastActive: time.Now(), model: processExecution, fingerprint: n.executionFingerprint(launcher, processExecution), procKey: n.processKey(launcher, processExecution),
 		catalogDigest: catalog, instructions: instructions, personaMCPOnly: personaMCPOnly, categories: categories, origin: procOrigin,
 		pidStart: assistantPIDStart(cmd), writeLaunchPolicy: writePolicy}
 	proc.Store(p)
@@ -296,17 +228,17 @@ func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, 
 	p.cx = c
 	trackCodexProtocol(c)
 	n.mu.Lock()
-	n.akeys[key] = p
+	n.processes.Register("", key, p)
 	n.mu.Unlock()
 	go n.watchCodexStderr(p, agent, key, stderr)
-	p.owner.Store(n)
+	p.owner.Bind(n)
 	liveAssistants.Store(p, struct{}{})
 	go c.read(stdout)
 	go n.watchCodexExit(p, c, key, wait, releaseGates)
 
 	ctx, cancel := context.WithTimeout(context.Background(), codexStartTimeout)
 	defer cancel()
-	if err := c.start(ctx, id, root, resume, mode); err != nil {
+	if err := c.start(ctx, id, root, resume, startup); err != nil {
 		p.stop()
 		return nil, fmt.Errorf("%s（%s app-server）没有启动起来: %w", launcher, agent, err)
 	}
@@ -319,8 +251,11 @@ func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, 
 	}
 	if !spare {
 		n.mu.Lock()
-		n.procs[p.id] = p
+		n.processes.Register(p.id, "", p)
 		n.mu.Unlock()
+		if agent == "codex" { // with its thread id, a new thread's too (write_boundary_starts.go)
+			n.recordWriteBoundaryStart(p.id, execution.IsMain, procOrigin == originInbox, writePolicy)
+		}
 	}
 	return p, nil
 }
@@ -403,8 +338,17 @@ func (n *Node) realDir(dir string) string {
 	return real
 }
 
-// Codex uses this prompt for both manual and automatic compaction; JSON strings are valid TOML basic strings.
-func codexCompactPromptArgs(instructions string) []string {
-	raw, _ := json.Marshal(instructions)
-	return []string{"-c", "compact_prompt=" + string(raw)}
+// codexSparePort is one send's access to the node primitives codexspare needs
+// to reconcile a fresh Codex cold start after a recycled adopted spare.
+type codexSparePort struct{ n *Node }
+
+func (p codexSparePort) AbandonFreshStart(id string) {
+	p.n.state.delete(id)
+	p.n.mu.Lock()
+	delete(p.n.paths, id)
+	delete(p.n.pathsAt, id)
+	delete(p.n.modes, id)
+	p.n.mu.Unlock()
 }
+
+func (p codexSparePort) Lock(id string) func() { return p.n.assistantExec().Life().Take(id) }

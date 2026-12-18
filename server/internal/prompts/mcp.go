@@ -32,7 +32,11 @@ type MCPData struct {
 	Lang                 string
 	InheritSpawnDefaults bool
 	CollaborationRoles   bool
+	ExecutionPools       bool
 	Sota                 bool
+	// CoveredByTask renders the covered_by_todo_id argument into task_review (#31238). Default false keeps the
+	// historical schema byte-for-byte; the assistant passes the owner's covered_by_task setting.
+	CoveredByTask bool
 }
 
 // SOTATool returns the compact Assistant version of a tool with a distinct SOTA surface.
@@ -232,6 +236,44 @@ func sameMCPDefinition(a, b MCPTool) bool {
 	return a.Description == b.Description && bytes.Equal(a.InputSchema, b.InputSchema)
 }
 
+// TaskPlanWithPools includes the pool argument only for a hub with execution pools enabled.
+func TaskPlanWithPools(lang string, roles bool) MCPTool {
+	if lang == "zh-Hans" {
+		lang = "" // Match the canonical Chinese catalog, including shared schema fragments.
+	}
+	tool, err := renderMCPTool("task_plan", roleTools["task_plan"], MCPData{Lang: lang, CollaborationRoles: roles, ExecutionPools: true})
+	if err != nil {
+		panic(err)
+	}
+	return tool
+}
+
+// TaskReviewTool renders the task_review definition with the covered_by_todo_id argument included only when the
+// hub's covered_by_task setting is on (#31238). The default render stays the historical schema.
+func TaskReviewTool(lang string, coveredByTask bool) MCPTool {
+	name := "task_review"
+	if coveredByTask {
+		tool, err := renderMCPTool(name, "mcp/agents/task_review", MCPData{Lang: lang, CoveredByTask: true})
+		if err != nil {
+			panic(err)
+		}
+		return tool
+	}
+	return Tool(name, lang)
+}
+
+// LeaderTaskReviewTool renders the leader-scoped task_review definition with the covered-by argument gated.
+func LeaderTaskReviewTool(lang string, coveredByTask bool) MCPTool {
+	if !coveredByTask {
+		return Tool("leader_task_review", lang)
+	}
+	tool, err := renderMCPTool("leader_task_review", "mcp/leader/leader_task_review", MCPData{Lang: lang, CoveredByTask: true})
+	if err != nil {
+		panic(err)
+	}
+	return tool
+}
+
 // WireTools renders built-in definitions in their canonical language for a tool registry.
 func WireTools(names []string, roles bool) []proto.Tool {
 	out := make([]proto.Tool, 0, len(names))
@@ -247,10 +289,31 @@ func WireTools(names []string, roles bool) []proto.Tool {
 	return out
 }
 
+// WireToolsWithWorkspaceFork is WireTools plus the workspace_fork tool only while the workspace_checkpoint_rewind
+// Labs switch is on. With the switch off it returns exactly WireTools' bytes in the same order.
+func WireToolsWithWorkspaceFork(names []string, roles, workspaceFork bool) []proto.Tool {
+	out := WireTools(names, roles)
+	if workspaceFork {
+		tool := Tool("workspace_fork")
+		out = append(out, proto.Tool{Name: tool.Name, Description: tool.Description, InputSchema: tool.InputSchema})
+	}
+	return out
+}
+
 // LeaderWireTools exposes the restricted leader tools under the names used in conversation.
 func LeaderWireTools(roles bool, lang string) []proto.Tool {
+	return LeaderWireToolsGated(roles, lang, false)
+}
+
+// LeaderWireToolsGated is LeaderWireTools with the covered_by_todo_id argument rendered into task_review only when
+// the owner enabled covered_by_task (#31238).
+func LeaderWireToolsGated(roles bool, lang string, coveredByTask bool) []proto.Tool {
 	tools := WireTools([]string{"leader_task_plan", "leader_task_review"}, roles)
 	tools[0].Name, tools[1].Name = "task_plan", "task_review"
+	if coveredByTask {
+		review := LeaderTaskReviewTool(lang, true)
+		tools[1] = proto.Tool{Name: "task_review", Description: review.Description, InputSchema: review.InputSchema}
+	}
 	return LocalizeWireTools(tools, lang)
 }
 

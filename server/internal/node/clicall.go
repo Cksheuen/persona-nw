@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/nodecmd/localrpc"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -34,7 +35,10 @@ import (
 const ancestorsMost = 64
 
 // errNoPeer: this system does not tell the process at the other end of a socket (peer_other.go).
-var errNoPeer = errors.New("the process at the other end of a socket is not known on this system")
+var errNoPeer = localrpc.ErrNoPeer
+
+func peerPID(c net.Conn) (int, error) { return localrpc.PeerPID(c) }
+func peerSameUser(c net.Conn) bool    { return localrpc.SameUser(c) }
 
 // assistantCaller is the assistant conversation whose process is c's peer or an ancestor of it.
 func (n *Node) assistantCaller(c net.Conn) (string, bool) {
@@ -179,10 +183,10 @@ func (n *Node) localAssistantRoots() map[int]string {
 		}
 	}
 	n.mu.Lock()
-	for id, p := range n.procs {
+	for id, p := range n.processes.Active() {
 		add(id, p)
 	}
-	for _, p := range n.akeys {
+	for _, p := range n.processes.Keys() {
 		add(p.id, p)
 	}
 	if n.spare != nil {
@@ -567,6 +571,8 @@ type assistantPrepareState struct {
 	// said them (assistant.prepare categories): its processes' PERSONA_CATEGORIES when categoriesKnown is true.
 	categories      string
 	categoriesKnown bool
+	// guidedReference is set only by a manager preparing slim guided instructions.
+	guidedReference string
 	// direct: the manager's direct prompt profile for this directory (assistant.prepare prompt_profile, direct_prompt.go).
 	direct bool
 }
@@ -677,7 +683,7 @@ func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.T
 					line := lineage(pid, parentPID)
 					var inRuntime bool
 					if session, inRuntime = n.runtimeAgentCaller(line, req, ""); !inRuntime {
-						session = n.runtimeClaudeCaller(line)
+						session = n.runtimeClaudeCaller(line, req.Name == "report_to_supervisor" && req.CodexThreadID == "" && req.SessionID == "")
 					}
 				}
 			}
@@ -701,6 +707,9 @@ func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.T
 			}
 			params := map[string]any{"name": req.Name, "args": req.Args, "session_id": mcpSID,
 				"assistant": assistant, "guest": isGuest}
+			if assistantwire.IsResourceLaneTool(req.Name) {
+				params["verified_lane_caller"] = true
+			}
 			if req.Name == assistantwire.ExpandEventTool {
 				params["verified_event_caller"] = true
 			}
@@ -734,7 +743,7 @@ func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.T
 	}
 	n.mu.Lock()
 	cwd := ""
-	p := n.procs[session]
+	p := n.processes.Session(session)
 	if p != nil {
 		cwd = p.cwd
 	}
@@ -776,7 +785,7 @@ func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.T
 func (n *Node) a2aCaller(ctx context.Context, c net.Conn, req sockRequest, claimed string) (string, bool) {
 	if id, ok := n.assistantCaller(c); ok {
 		n.mu.Lock()
-		p := n.procs[id]
+		p := n.processes.Session(id)
 		round := p != nil && p.toolSet == roundToolSet
 		n.mu.Unlock()
 		if round && req.Name != assistantwire.ExpandEventTool {
@@ -872,12 +881,12 @@ func (n *Node) claudeCallerSession(c claudeProc, parent func(int) (int, error)) 
 	return c.SessionID, true
 }
 
-// runtimeClaudeCaller is the T3 Code thread whose claude is the nearest one above an Agent tool's caller in line; ""
-// otherwise: the Agent tools need a session Persona lists, and a Claude session alone is none.
-func (n *Node) runtimeClaudeCaller(line []int) string {
+// runtimeClaudeCaller resolves the nearest live Claude ancestor in line: its T3 Code thread, or when allowOutside
+// is true (only report_to_supervisor with no claimed session/Codex thread), its verified outside Claude session.
+func (n *Node) runtimeClaudeCaller(line []int, allowOutside bool) string {
 	for _, pid := range line {
 		if c, ok := n.liveClaudeForPID(pid); ok {
-			if id, ok := n.claudeCallerSession(c, parentPID); ok && id != c.SessionID {
+			if id, ok := n.claudeCallerSession(c, parentPID); ok && (allowOutside || id != c.SessionID) {
 				return id
 			}
 			return ""

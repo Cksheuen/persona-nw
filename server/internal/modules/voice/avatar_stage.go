@@ -122,10 +122,14 @@ type avatarStage struct {
 	ctlOff  bool
 	ctlSent []time.Time
 	asked   time.Time
+	// listenSent: when the hybrid listener's motions of the last second went, on a quota of their own
+	// (listenMotionsPerSecond, avatar_listen.go), so they never take the replies'.
+	listenSent []time.Time
 	// upLead is the opening of the upstream's reply under way, as its caption says it (a call without TTS whose
-	// service marks its replies), read for its expression (avatar_expression.go); upLeadDone: enough of it came.
-	upLead     string
-	upLeadDone bool
+	// service marks its replies), and upTag the expression tag its caption opened with ("" none), read for its
+	// expression (avatar_expression.go); upLeadDone: enough of it came.
+	upLead, upTag string
+	upLeadDone    bool
 }
 
 // avatarTurn is one reply pushed to the avatar.
@@ -254,7 +258,7 @@ var avatarUpGap = 1500 * time.Millisecond
 func (c *conversation) avatarUpReply(now time.Time) {
 	a := c.av
 	c.avatarEnd(0)
-	a.upLead, a.upLeadDone = "", false
+	a.upLead, a.upTag, a.upLeadDone = "", "", false
 	if c.avatarRoutes() {
 		a.upRoute = avatarRouteAvatar
 		return
@@ -414,6 +418,7 @@ func (c *conversation) avatarJoined(s int, began time.Time, link avatarLink, ev 
 	}
 	c.logf("avatar: session %d joined in %v%s", s, took, sends)
 	c.avatarCtlJoined(s, link)
+	c.listenMaybeOpenLocked("the avatar's session is up") // hybrid listening, when the call may have it (avatar_listen.go)
 	if c.started && a.expected() != a.video {
 		c.sendApp(c.avatarFrame()) // the size the app lays out by, before the session's first frame: the state is unchanged
 	}
@@ -446,6 +451,8 @@ func (c *conversation) avatarStopLocked(reason string, flush bool) {
 	if a == nil {
 		return
 	}
+	// Nothing would show a listener's motions (avatar_listen.go).
+	c.listenCloseLocked("the avatar's session ended")
 	a.session++ // its callbacks are stale from now
 	a.dialing, a.video1, a.cancel = false, false, nil
 	if a.first != nil {
@@ -463,7 +470,7 @@ func (c *conversation) avatarStopLocked(reason string, flush bool) {
 	a.clearing, a.clearTimer, a.tail, a.tailUntil, a.clearAt = 0, nil, 0, time.Time{}, time.Time{}
 	a.keyOwed, a.lastKey = false, time.Time{}
 	// The next session declares its own controls.
-	a.ctl, a.ctlOff, a.ctlSent, a.asked = avatarControls{}, false, nil, time.Time{}
+	a.ctl, a.ctlOff, a.ctlSent, a.listenSent, a.asked = avatarControls{}, false, nil, nil, time.Time{}
 	outcome := "dropped" // the call pauses or ends
 	if flush {
 		outcome = "the avatar went away"
@@ -1064,6 +1071,11 @@ func (c *conversation) avatarView(on bool) {
 		case a.out != nil:
 			a.out.restart() // what waits for the socket is not sent once the app stops showing the video
 		}
+	}
+	if on {
+		c.listenMaybeOpenLocked("the app shows the avatar") // hybrid listening (avatar_listen.go)
+	} else {
+		c.listenCloseLocked("the app stopped showing the avatar")
 	}
 	switch hidden := c.avatarHidden(); {
 	case hidden && !was:

@@ -11,6 +11,38 @@ import (
 	"github.com/nwverse/persona/server/internal/repositorywire"
 )
 
+func TestDaemonDoesNotHoldLeader(t *testing.T) {
+	s := proto.Session{Assistant: true, Status: proto.StatusIdle, Background: []proto.BackgroundTask{{Kind: "monitor", Daemon: true}}}
+	if SessionInFlight(s) || !SessionIdle(s) || !SessionWakeable(s) {
+		t.Fatal("daemon prevented a leader wake")
+	}
+}
+
+func TestSessionInFlight(t *testing.T) {
+	deleted := proto.Session{Status: proto.StatusWorking}
+	deleted.SetDeleted(true)
+	for _, test := range []struct {
+		name string
+		sess proto.Session
+		want bool
+	}{
+		{"working", proto.Session{Status: proto.StatusWorking}, true},
+		{"blocked", proto.Session{Status: proto.StatusBlocked}, false},
+		{"needs_you", proto.Session{Status: proto.StatusIdle, State: proto.StateNeedsYou}, false},
+		{"blocked_starting", proto.Session{Status: proto.StatusBlocked, Starting: true}, true},
+		{"blocked_background", proto.Session{Status: proto.StatusBlocked, BackgroundWorking: true}, true},
+		{"archived_working", proto.Session{Status: proto.StatusWorking, Archived: true}, false},
+		{"archived_background", proto.Session{Archived: true, BackgroundWorking: true}, false},
+		{"deleted", deleted, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := SessionInFlight(test.sess); got != test.want {
+				t.Fatalf("SessionInFlight = %t, want %t", got, test.want)
+			}
+		})
+	}
+}
+
 func TestParseProjectDirHardening(t *testing.T) {
 	invalid := []string{
 		"", "   ", "/", "//", "///", "~", "~/", ".", "..",
@@ -159,6 +191,9 @@ func TestQuotaClockSkewAGYAndThroughputBounds(t *testing.T) {
 	}
 
 	future := now.Add(time.Hour)
+	if SessionUsageLimited(proto.Session{Model: "opus", TurnErrorKind: proto.TurnErrorUsageLimit, TurnError: "Request rejected (429) · upstream account quota usage limit has been reached; an account becomes available again at 13:00 UTC (in 1h)", TurnErrorResetsAt: &future}, now) {
+		t.Fatal("one gateway model locked all directions")
+	}
 	delSess := proto.Session{SessionID: "del", Status: proto.StatusIdle, Launcher: "claude", TurnErrorKind: proto.TurnErrorUsageLimit, UpdatedAt: now}
 	delSess.SetDeleted(true)
 	if SessionUsageLimited(delSess, now) ||

@@ -32,7 +32,7 @@ func publicRecommendation() assistantwire.UIPlacementRecommendation {
 		globalSecondaryPageBuckets(),
 		globalLinkPreviewBuckets(),
 
-		compactHeaderDefaults(),
+		scopedHeaderDefaults(),
 		// The Agents directory and Inbox detail move these buttons into menus at phone widths.
 		webCompactAgentDefaults(),
 		webCompactInboxDefaults(),
@@ -99,4 +99,18 @@ func sortedChoices[Choice ~string](values []Choice) []Choice {
 	result := slices.Clone(values)
 	slices.Sort(result)
 	return result
+}
+
+// UpgradeBaseline freezes the last known default for the migrated Web conversation action. Start page,
+// sidebar, Overview and phone tabs stay in their original setting. The retired home layout is outside this contract.
+func UpgradeBaseline() []assistantwire.UIPlacementBucket {
+	task := assistantwire.UIPlacementEntry{ID: ConversationTasks}
+	regular := task
+	regular.Binding = &assistantwire.UIPlacementBinding{Hosts: []string{"web"}}
+	regular.Visibility = assistantwire.UIPlacementVisibilityPinned
+	task.Visibility = assistantwire.UIPlacementVisibilityMore
+	return []assistantwire.UIPlacementBucket{
+		{Scope: "global", RegionID: ConversationHeader, Entries: []assistantwire.UIPlacementEntry{regular}},
+		{Scope: "compact", RegionID: ConversationHeader, Entries: []assistantwire.UIPlacementEntry{task}},
+	}
 }

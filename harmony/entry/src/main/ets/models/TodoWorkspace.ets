@@ -69,23 +69,34 @@ import type {
   ExternalEntityLike
 } from '../core/InboxSuggestionErrors';
 import type { CoreTasksSplitTab, TasksKernelManagerEntry } from '../core/TasksKernel';
+import {
+  parseActiveTodoBlockers,
+  parsePrerequisiteEntries,
+  type PrerequisiteTodoInput,
+  type TodoPrerequisiteBlocker,
+  type TodoPrerequisiteEntry
+} from '../core/HandoffPrerequisites';
+
+export function taskManagerEntries(client: ClientModel): TasksKernelManagerEntry[] {
+  return client.managers.map((row: ResourceRow): TasksKernelManagerEntry => {
+    const data = row.data();
+    return {
+      id: row.id,
+      online: Wire.bool(data, 'online', row.state === 'online'),
+      tasks_contracts_v1: Wire.bool(data, 'tasks_contracts_v1'),
+      tasks_write_routes_v1: Wire.bool(data, 'tasks_write_routes_v1'),
+      tasks_search_v1: Wire.bool(data, 'tasks_search_v1'),
+      module_features: Wire.has(data, 'module_features') ? Wire.strings(data, 'module_features') : undefined
+    };
+  });
+}
 
 export function todoWorkspaceSource(client: ClientModel, manager: string = ''): PersonalTodosSource {
-  if (client.tasksKernel !== true) return 'legacy';
   return resolvePersonalTodosSource({
     features: client.features,
-    assistantTasksKernel: client.tasksKernel,
     defaultManager: client.rosterDefaultId,
     targetManager: manager || client.profile.manager || client.rosterDefaultId,
-    roster: client.managers.map((row: ResourceRow): TasksKernelManagerEntry => {
-      const data = row.data();
-      return {
-        id: row.id,
-        online: row.state === 'online' || Wire.bool(data, 'online', true),
-        tasks_contracts_v1: Wire.has(data, 'tasks_contracts_v1') ? Wire.bool(data, 'tasks_contracts_v1') : undefined,
-        module_features: Wire.has(data, 'module_features') ? Wire.strings(data, 'module_features') : undefined
-      };
-    })
+    roster: taskManagerEntries(client)
   });
 }
 
@@ -417,7 +428,7 @@ function parseTodoWait(raw: Record<string, Object>): ParsedTodoWait | undefined 
   return { wait: wait, unknownKind: unknownKind };
 }
 
-export class TodoWorkspaceItem {
+export class TodoWorkspaceItem implements PrerequisiteTodoInput {
   id: string = '';
   title: string = '';
   notes: string = '';
@@ -425,6 +436,12 @@ export class TodoWorkspaceItem {
   origin: string = '';
   planId: string = '';
   doneAt: string = '';
+  cancelledAt: string = '';
+  after: string[] = [];
+  prerequisiteBlockers: string[] = [];
+  hasPrerequisiteBlockers: boolean = false;
+  prerequisites: TodoPrerequisiteEntry[] = [];
+  activeBlockers: TodoPrerequisiteBlocker[] = [];
   dueAt: string = '';
   dueDate: string = '';
   due: number = Number.NaN;
@@ -485,6 +502,12 @@ export class TodoWorkspaceItem {
     this.origin = Wire.text(data, 'origin');
     this.planId = Wire.text(data, 'plan_id');
     this.doneAt = Wire.text(data, 'done_at');
+    this.cancelledAt = Wire.text(data, 'cancelled_at');
+    this.after = Wire.strings(data, 'after');
+    this.hasPrerequisiteBlockers = Array.isArray(data['prerequisite_blockers']);
+    this.prerequisiteBlockers = Wire.strings(data, 'prerequisite_blockers');
+    this.prerequisites = parsePrerequisiteEntries(data['prerequisites']);
+    this.activeBlockers = parseActiveTodoBlockers(data['active_blockers']);
     this.dueAt=Wire.text(data,'due_at'); this.dueDate=Wire.text(data,'due_date');
     this.due=Date.parse(this.dueAt); this.dueBy=this.due;
     if (!Number.isFinite(this.due) && /^\d{4}-\d{2}-\d{2}$/.test(this.dueDate)) {

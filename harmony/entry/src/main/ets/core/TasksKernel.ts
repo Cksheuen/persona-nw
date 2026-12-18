@@ -2,7 +2,6 @@
  * Pure TypeScript Core Tasks Kernel client logic (#19908, #23118).
  *
  * Aligns with:
- * - `web/src/lib/labs-tasks-kernel.ts`
  * - `web/src/features/tasks/types.ts`
  * - `web/src/features/tasks/api.ts`
  * - `web/src/features/tasks/cache.ts`
@@ -24,10 +23,15 @@ import {
   taskIdleCueKey,
   taskStatusLabelKey
 } from './TaskIdleReason.ts';
+import type { DeliveryVerification } from './DeliveryVerification.ts';
+import { parseDeliveryVerificationFromTaskObject } from './DeliveryVerification.ts';
+import type { RolePipelineSummaryView } from './RolePipelineWorkflow.ts';
+import { parseRolePipelineSummary, rolePipelinePath } from './RolePipelineWorkflow.ts';
+export * from './DeliveryVerification.ts';
 export * from './InboxSuggestionErrors.ts';
+export * from './RolePipelineWorkflow.ts';
 
 export const CAPABILITY_TASKS_CONTRACTS: string = 'tasks_contracts_v1';
-export const CAPABILITY_TASKS_WRITE_ROUTES: string = 'tasks_write_routes_v1';
 export const CAPABILITY_TASKS_INBOX: string = 'tasks_inbox_v1';
 export const CAPABILITY_TASKS_SEARCH: string = 'tasks_search_v1';
 export const CAPABILITY_MODULES: string = 'modules';
@@ -84,12 +88,10 @@ export interface TasksKernelManagerEntry {
 export interface TasksKernelCapability {
   readonly canRead: boolean;
   readonly canWrite: boolean;
-  readonly known: boolean;
 }
 
 export interface TasksKernelCapabilityInput {
   readonly features?: readonly string[];
-  readonly assistantTasksKernel?: boolean | null;
   readonly roster?: readonly TasksKernelManagerEntry[];
   readonly defaultManager?: string;
   readonly targetManager?: string;
@@ -118,6 +120,7 @@ export interface TasksKernelItemSummary {
   readonly updated_at: string;
   readonly wait?: TasksKernelWaitInfo;
   readonly idle?: TaskIdleInfo;
+  readonly role_pipeline?: RolePipelineSummaryView;
 }
 
 export interface TasksKernelCounts {
@@ -275,6 +278,9 @@ export interface TasksKernelDetailRecord {
   readonly wait_state?: TasksKernelWaitStateInfo;
   readonly external_run?: TasksKernelExternalRunInfo;
   readonly ask?: TasksKernelAskInfo;
+  readonly role_pipeline?: RolePipelineSummaryView;
+  readonly delivery_gate?: string;
+  readonly delivery_verification?: DeliveryVerification;
 }
 
 export interface TasksKernelDetailResponse {
@@ -381,77 +387,20 @@ export function coreTaskPhaseTone(phase: string | undefined | null): 'needs' | '
   return 'neutral';
 }
 
-function capabilityOfManager(
-  entry: TasksKernelManagerEntry,
-  assistantTasksKernel: boolean | null | undefined,
-  isDefault: boolean
-): TasksKernelCapability {
-  const canRead = entry.tasks_contracts_v1 === true ||
-    (isDefault && assistantTasksKernel === true && entry.tasks_contracts_v1 !== false);
-  const canWrite = entry.tasks_write_routes_v1 === true ||
-    (canRead && entry.tasks_write_routes_v1 !== false && isDefault && assistantTasksKernel === true);
-  return { canRead, canWrite, known: true };
-}
-
-/**
- * Negotiates Core Task read/write capabilities against the Hub's roster, features,
- * and assistant `tasks_kernel` flag (parity with `web/src/features/tasks/api.ts`).
- */
+// Use the target's own routes. A merged list needs read support from every online Manager.
 export function resolveTasksCapability(input: TasksKernelCapabilityInput): TasksKernelCapability {
-  const features = input.features || [];
   const roster = input.roster || [];
-  const target = (input.targetManager || '').trim();
-  const defaultMgr = (input.defaultManager || '').trim();
-
-  if (roster.length > 0) {
-    if (target) {
-      const entry = roster.find((m: TasksKernelManagerEntry) => m.id === target);
-      if (entry) {
-        return capabilityOfManager(entry, input.assistantTasksKernel, target === defaultMgr);
-      }
-    } else {
-      const online = roster.filter((m: TasksKernelManagerEntry) => m.online);
-      if (online.length > 0) {
-        const canRead = online.every((m: TasksKernelManagerEntry) => m.tasks_contracts_v1 === true);
-        const canWrite = canRead && online.every((m: TasksKernelManagerEntry) => m.tasks_write_routes_v1 === true);
-        return { canRead, canWrite, known: true };
-      }
-    }
-  }
-
-  const hubRead = features.includes(CAPABILITY_TASKS_CONTRACTS);
-  const hubWrite = features.includes(CAPABILITY_TASKS_WRITE_ROUTES);
-  const assistantOn = input.assistantTasksKernel === true;
-  const known = hubRead || typeof input.assistantTasksKernel === 'boolean';
-  return {
-    canRead: hubRead || assistantOn,
-    canWrite: hubWrite || assistantOn,
-    known
-  };
-}
-
-/**
- * Shows the Core Tasks | Personal To-dos switcher ONLY when `tasks_kernel === true`
- * AND the hub/target manager explicitly advertises `tasks_contracts_v1`.
- */
-export function shouldShowCoreTasksSwitcher(input: TasksKernelCapabilityInput): boolean {
-  if (input.assistantTasksKernel !== true) return false;
-  const features = input.features || [];
-  const roster = input.roster || [];
-  const target = (input.targetManager || '').trim();
-  const defaultMgr = (input.defaultManager || '').trim();
-
+  const target = (input.targetManager || input.defaultManager || '').trim();
   if (target) {
     const entry = roster.find((m: TasksKernelManagerEntry) => m.id === target);
-    if (entry?.tasks_contracts_v1 !== undefined) return entry.tasks_contracts_v1;
-    if (target !== defaultMgr && (defaultMgr || roster.length > 0)) return false;
-  } else {
-    const online = roster.filter((m: TasksKernelManagerEntry) => m.online);
-    if (online.length > 0 && online.every((m: TasksKernelManagerEntry) => m.tasks_contracts_v1 === true)) {
-      return true;
-    }
+    const canRead = entry?.online === true && entry.tasks_contracts_v1 === true;
+    return { canRead, canWrite: canRead && entry?.tasks_write_routes_v1 === true };
   }
-  return features.includes(CAPABILITY_TASKS_CONTRACTS);
+  const online = roster.filter((m: TasksKernelManagerEntry) => m.online);
+  const canRead = roster.length === 0
+    ? input.features?.includes(CAPABILITY_TASKS_CONTRACTS) === true
+    : online.length > 0 && online.every((m: TasksKernelManagerEntry) => m.tasks_contracts_v1 === true);
+  return { canRead, canWrite: false };
 }
 
 export function isTaskNotFound(status: number, code: string = ''): boolean {
@@ -573,6 +522,14 @@ export function buildCoreTaskDetailRequest(id: string, manager?: string): TasksK
 export function buildCoreTaskTimelineRequest(id: string, manager?: string): TasksKernelHttpRequest {
   return {
     path: '/api/v1/tasks/' + enc((id || '').trim()) + '/timeline',
+    method: 'GET',
+    headers: buildTasksManagerHeaders(manager)
+  };
+}
+
+export function buildCoreTaskPipelineRequest(todoId: string, manager?: string): TasksKernelHttpRequest {
+  return {
+    path: rolePipelinePath(todoId),
     method: 'GET',
     headers: buildTasksManagerHeaders(manager)
   };
@@ -780,7 +737,8 @@ export function parseCoreTaskSummary(raw: Object | undefined): TasksKernelItemSu
     rawPhase,
     updated_at: asStr(obj, 'updated_at').trim(),
     wait: parseTaskWait(obj['wait']),
-    idle: parseTaskIdle(obj['idle'])
+    idle: parseTaskIdle(obj['idle']),
+    role_pipeline: parseRolePipelineSummary(obj['role_pipeline'])
   };
 }
 
@@ -1048,7 +1006,10 @@ export function parseCoreTaskDetailResponse(
       idle: parseTaskIdle(taskObj['idle']),
       wait_state: waitState,
       external_run: externalRun,
-      ask
+      ask,
+      role_pipeline: parseRolePipelineSummary(taskObj['role_pipeline']),
+      delivery_gate: asStr(taskObj, 'delivery_gate').trim() || undefined,
+      delivery_verification: parseDeliveryVerificationFromTaskObject(taskObj, raw)
     },
     criteriaCount: criteriaRaw.length,
     criteriaMetCount: criteriaMet,
@@ -2301,10 +2262,6 @@ export function filterBlockerTaskCandidates(opts: {
     consider(found[i], false);
   }
   return out;
-}
-
-export function resolveCoreTasksTitleKey(tasksKernelEnabled: boolean): string {
-  return tasksKernelEnabled ? 'core_tasks_tab_tasks' : 'todo_filter_all';
 }
 
 /** Progress card entry count and empty progress message key (`#25549`). */

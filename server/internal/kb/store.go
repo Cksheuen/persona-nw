@@ -22,16 +22,16 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/kbwire"
-	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/recordingwire"
+	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
 // Kinds of entities, also the directory names under the data dir.
 const (
 	KindChat    = "chats"
 	KindPerson  = "people"
-	KindProject = "projects"
+	KindProject = recordingwire.KindProject
 	KindDoc     = "docs"
 	KindMeeting = recordingwire.KindMeeting
 	KindEvent   = recordingwire.KindEvent
@@ -96,6 +96,8 @@ type Chat struct {
 	// CommunicationStyle is an optional, bounded note describing how the owner writes in this conversation
 	// (cold-start fallback when fewer than 3 pure human historical samples exist).
 	CommunicationStyle string `json:"communication_style,omitempty"`
+	// SummaryOrigin records whether summary.md was last written by an automated agent ("agent") or manually by a human ("human").
+	SummaryOrigin string `json:"summary_origin,omitempty"`
 }
 
 // Ended reports whether the conversation has ended at its source (a pull request merged or closed, an issue closed).
@@ -148,8 +150,10 @@ type Project struct {
 	Parent string `json:"parent,omitempty"`
 	// Milestones: the user's milestone flags on it (project_tree.go).
 	Milestones []Milestone `json:"milestones,omitempty"`
-	Created    time.Time   `json:"created"`
-	Updated    time.Time   `json:"updated"`
+	// SummaryOrigin records whether summary.md was last written by an automated agent ("agent") or manually by a human ("human").
+	SummaryOrigin string    `json:"summary_origin,omitempty"`
+	Created       time.Time `json:"created"`
+	Updated       time.Time `json:"updated"`
 	Tagging
 }
 
@@ -223,22 +227,27 @@ type Item struct {
 	Signals  []string  `json:"signals,omitempty"` // kbwire.Signal*: why it concerns the owner, as the source told
 	// The fields below come only from sources that know them (the Lark user sync); kbwire.Item says what each means.
 	// An item without a CanonicalKey is collected exactly as before them (CollectItems).
-	CanonicalKey string             `json:"canonical_key,omitempty"`
-	Aliases      []string           `json:"aliases,omitempty"`
-	Revision     int64              `json:"revision,omitempty"`
-	BodyHash     string             `json:"body_hash,omitempty"`
-	Content      string             `json:"content,omitempty"`
-	Summary      string             `json:"summary,omitempty"`
-	Category     string             `json:"category,omitempty"`
-	Sensitive    bool               `json:"sensitive,omitempty"`
-	ModifiedAt   time.Time          `json:"modified_at,omitzero"`
-	Writer       *kbwire.DocWriter  `json:"writer,omitempty"`
-	Sources      []kbwire.SourceRef `json:"sources,omitempty"`
+	CanonicalKey        string             `json:"canonical_key,omitempty"`
+	Aliases             []string           `json:"aliases,omitempty"`
+	Revision            int64              `json:"revision,omitempty"`
+	BodyHash            string             `json:"body_hash,omitempty"`
+	BodyState           string             `json:"body_state,omitempty"`
+	BodyBytes           int                `json:"body_bytes,omitempty"`
+	BodyFetchedAt       time.Time          `json:"body_fetched_at,omitzero"`
+	BodySourceUpdatedAt time.Time          `json:"body_source_updated_at,omitzero"`
+	Content             string             `json:"content,omitempty"`
+	Summary             string             `json:"summary,omitempty"`
+	Category            string             `json:"category,omitempty"`
+	Sensitive           bool               `json:"sensitive,omitempty"`
+	ModifiedAt          time.Time          `json:"modified_at,omitzero"`
+	Writer              *kbwire.DocWriter  `json:"writer,omitempty"`
+	Sources             []kbwire.SourceRef `json:"sources,omitempty"`
 	Tagging
 }
 
 // Store reads and writes the data dir. Writes of one entity are serialized; files are replaced atomically.
 type Store struct {
+	prompt   atomic.Pointer[promptSnapshot]
 	readOnly bool
 	Dir      string
 	meta     metaCache // decoded chats' and projects' meta.json (meta_cache.go)
@@ -266,6 +275,9 @@ type Store struct {
 	// topicMu: a topic's points.json read-modify-write (the distill and merge steps, forgetting a source) and the
 	// sources' distill marks (topic_distill.go). Acquire before metaMu.
 	topicMu sync.Mutex
+	// userTopicEdit: when the user last changed a topic by hand, unix nanoseconds, 0 for never since this process
+	// started (topic_user_edit.go).
+	userTopicEdit atomic.Int64
 	// topicMarks, distillHashes and distillLogCounts cache source marks, chat summary hashes and project timeline
 	// line counts (topic_distill_cache.go, #26351). Each cache has its own leaf lock.
 	topicMarks       distillFileCache[topicMark]
@@ -320,18 +332,8 @@ func NewStore(dir string) (*Store, error) {
 	return s, nil
 }
 
-var unsafeID = lazyre.New(`[^\p{L}\p{N}._@+-]+`)
-
 // SafeID turns a source id into a directory name.
-func SafeID(s string) string {
-	s = unsafeID.ReplaceAllString(s, "_")
-	s = strings.Trim(s, "._")
-	if len(s) > 120 {
-		// Cut back to a whole character: a name that is not valid UTF-8 cannot be created on macOS.
-		s = strings.ToValidUTF8(s[:120], "")
-	}
-	return s
-}
+func SafeID(s string) string { return textfmt.SafeID(s) }
 
 func (s *Store) path(kind, id string, parts ...string) string {
 	return filepath.Join(append([]string{s.Dir, kind, SafeID(id)}, parts...)...)
@@ -602,6 +604,7 @@ func (s *Store) Item(kind, id string) (*Item, bool) {
 	if !ok || err != nil {
 		return nil, false
 	}
+	it.normalizeBody()
 	it.Persisted = true
 	return &it, true
 }
@@ -617,11 +620,13 @@ func (s *Store) ItemStrict(kind, id string) (*Item, bool, error) {
 	if err != nil || !ok {
 		return nil, false, err
 	}
+	it.normalizeBody()
 	it.Persisted = true
 	return &it, true, nil
 }
 
 func (s *Store) PutItem(it *Item) error {
+	it.normalizeBody()
 	return s.putEntity(it.Kind, it.ID, it, &it.Tagging, false)
 }
 

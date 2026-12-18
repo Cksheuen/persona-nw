@@ -1,9 +1,10 @@
 import { sourceName, useTaskSource } from "../../lib/task-source-name";
 import { t } from "../../i18n";
 import { conversationPage, conversationRoute } from "../../lib/conversation-page";
+import { useCachedDirectionNames } from "../../lib/direction-names";
 import { navigate } from "../../lib/router";
 import { useStore } from "../../lib/store";
-import { shortSourceName, type TaskSource } from "../../lib/task-source";
+import { shortSourceName, taskSourceId, type TaskSource } from "../../lib/task-source";
 import type { Todo } from "../../lib/todos";
 import { cx, pillClass } from "../../ui/atoms";
 
@@ -46,6 +47,25 @@ export function TaskSourceLabel({ todo, conversation, className }: { todo: Todo;
     <span data-task-source={source.id} role="link" tabIndex={0} title={full} aria-label={full} onClick={open}
       onKeyDown={(e) => e.key === "Enter" && open(e)} className={cx(cls, "cursor-pointer hover:bg-hover-2")}>
       {label}
+    </span>
+  );
+}
+
+/** Where a task came from, for the To verify drawer's picker rows and header (#32441): the "from <conversation>"
+ *  label when another conversation opened or supervises it (#18618), else the direction's name when the task belongs
+ *  to another direction (#19550); nothing for this conversation's own task. The Needs you rows draw the same two
+ *  forms, so the drawer says where its task came from as the list does. */
+export function TaskProvenance({ todo, conversation }: { todo: Todo; conversation: string }) {
+  const directionNames = useCachedDirectionNames();
+  if (taskSourceId(todo, conversation)) return <TaskSourceLabel todo={todo} conversation={conversation} className="inline-flex" />;
+  const directionId = todo.effective_direction_id?.trim() || todo.direction_id?.trim()
+    || (todo.supervision?.state === "needs_user" ? todo.supervision.supervisor?.trim() : "") || "";
+  if (!directionId || directionId === conversation) return null;
+  const label = todo.effective_direction_name?.trim() || directionNames.get(directionId)?.trim();
+  if (!label) return null;
+  return (
+    <span data-needs-direction={directionId} title={label} className={cx(pillClass({ tone: "outline" }), "inline-flex max-w-full text-ink-2")}>
+      {shortSourceName(label)}
     </span>
   );
 }

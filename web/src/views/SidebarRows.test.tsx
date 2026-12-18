@@ -5,6 +5,7 @@ import { t } from "../i18n";
 import { Icon } from "../ui/icons";
 import type { AgentSession } from "../lib/agents";
 import { chooseAgentRowStyle } from "../lib/agents-display";
+import { buildTaskChatFallback } from "../lib/conversation-origins";
 import type { Session } from "../lib/types";
 import { setAgentDetails } from "../lib/context-usage";
 import { when } from "../lib/format";
@@ -181,7 +182,7 @@ describe("where an agent was opened, as a mark at its row's end (#2526)", () => 
   it("tells a desktop window and Lark's mark apart by shape, not colour alone", () => {
     const desktop = mark(render({ space_kind: "codex_app", source_kind: "codex_history" }))!;
     const lark = mark(render({ pane_id: "botmux:oc_1/t1" }))!;
-    expect(desktop).toMatch(/<svg[^>]*>.*<rect/);
+    expect(desktop).toMatch(/<svg[^>]*>.*<path/);
     expect(desktop).not.toContain("<img");
     expect(lark).toContain("<img");
     expect(lark).not.toContain("<svg");
@@ -301,6 +302,7 @@ describe("a personal agent's row", () => {
     expect(renderToStaticMarkup(<AgentRow {...props} s={recent} active={false} />)).toBe(read);
     const unread = renderToStaticMarkup(<AgentRow {...props} s={{ ...recent, unreadCount: 3 }} active={false} />);
     expect(unread).toMatch(/font-medium text-ink[^>]*>周报助手<\/span>/);
+    expect(unread).toMatch(/bg-field[^>]*text-ink-2[^>]*>3</);
     expect(unread).toMatch(/tabular-nums[^>]*>3<\/span>/);
   });
 });
@@ -492,5 +494,23 @@ describe("isSplitStagePath", () => {
     expect(isSplitStagePath("/persona/overview", "/persona")).toBe(false);
     expect(isSplitStagePath("/personax/split", "/persona")).toBe(false);
     expect(isSplitStagePath("/persona/split/extra", "/persona")).toBe(false);
+  });
+});
+
+describe("SessionRow scheduled-task origin fallback (#25038)", () => {
+  it("draws the Scheduled origin mark from taskChats or background when a hub omits origin", () => {
+    const taskChats = buildTaskChatFallback([{ id: "t1", title: "Morning Brief", run_session_id: "s1" }], [], "main");
+    const conv: Session = { ...session, assistant: true, session_id: "s1", origin: undefined };
+    const plain = renderToStaticMarkup(<SessionRow {...rowProps} s={conv} showState={false} active={false} />);
+    expect(plain).not.toContain("data-origin-mark");
+
+    const fromTask = renderToStaticMarkup(<SessionRow {...rowProps} s={conv} showState={false} active={false} taskChats={taskChats} />);
+    expect(fromTask).toContain('data-origin-mark="task"');
+
+    const fromBg = renderToStaticMarkup(<SessionRow {...rowProps} s={{ ...conv, session_id: "bg" }} showState={false} active={false} background="bg" />);
+    expect(fromBg).toContain('data-origin-mark="task"');
+
+    const explicitUser = renderToStaticMarkup(<SessionRow {...rowProps} s={{ ...conv, origin: "user" }} showState={false} active={false} taskChats={taskChats} />);
+    expect(explicitUser).not.toContain("data-origin-mark");
   });
 });

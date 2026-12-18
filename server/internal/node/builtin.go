@@ -18,20 +18,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/imessagewire"
+	"github.com/nwverse/persona/server/internal/node/imessageport"
 	"github.com/nwverse/persona/server/internal/node/iphoneport"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-// builtinPrograms are the built-in programs' ids (node.info's builtin_programs) and the prefix of their old method
-// names that legacyBuiltinCall answers ("" for imessage: its old names, connector.*, have a case of their own in
-// handle, and its methods keep those names over plugin.node.call, as the connector protocol has them; "" for iphone too:
-// it came after builtin_programs, so a node that has it is never asked by an old name).
-var builtinPrograms = map[string]string{"cua": "computer.", "ego": "browser.", "imessage": "", "iphone": ""}
 
 // builtinHandoffs are the built-in program ids an installed package of the same id may take over (#16271). A package
 // of one of these ids is allowed through plugin.node.start and answers calls while it runs; the built-in stays the
@@ -43,21 +37,19 @@ var builtinHandoffs = map[string]bool{imessagewire.ID: true}
 // supply Messages through the hand-off.
 func builtinHandoffsInfo() []string { return []string{imessagewire.ID} }
 
-// builtinProgramIDs is builtin_programs, in a fixed order.
+// builtinProgramIDs lists the reserved slots in announcement order.
 var builtinProgramIDs = []string{"cua", "ego", "imessage", "iphone"}
 
-// builtinProgramsInfo is builtin_programs as node.info says them: iphone only when the build has the phone-extra
-// module (internal/node/iphoneport) and the hub has not switched it off (modules.go), so a hub offers no phone control on a computer without it. Its id stays reserved
-// (builtinPrograms): no extension's package takes it.
+// Only advertise available readers. A trimmed node still supports package
+// handoff, and the reserved IDs keep their N-1 RPC routing.
 func builtinProgramsInfo() []string {
-	if iphoneport.Get(nodeModules()) != nil {
-		return builtinProgramIDs
-	}
+	enabled := nodeModules()
 	out := make([]string, 0, len(builtinProgramIDs))
 	for _, id := range builtinProgramIDs {
-		if id != "iphone" {
-			out = append(out, id)
+		if id == imessagewire.ID && imessageport.Serve(enabled) == nil || id == "iphone" && iphoneport.Get(enabled) == nil {
+			continue
 		}
+		out = append(out, id)
 	}
 	return out
 }
@@ -177,24 +169,6 @@ func builtinCall(ctx context.Context, id, method string, params json.RawMessage,
 		}
 	}
 	return nil, errNoBuiltinMethod
-}
-
-// legacyBuiltinCall answers a built-in program's method by its old name (computer.status, browser.call…), for a hub
-// from before builtin_programs; a name it does not have is an unknown method, as it was.
-func legacyBuiltinCall(ctx context.Context, method string, params json.RawMessage, lcu lcuCaller) (any, error) {
-	for id, prefix := range builtinPrograms {
-		if prefix == "" {
-			continue
-		}
-		if short, ok := strings.CutPrefix(method, prefix); ok {
-			out, err := builtinCall(ctx, id, short, params, lcu)
-			if errors.Is(err, errNoBuiltinMethod) {
-				return nil, fmt.Errorf("unknown method %s", method)
-			}
-			return out, err
-		}
-	}
-	return nil, fmt.Errorf("unknown method %s", method)
 }
 
 // callBuiltin is plugin.node.call for a built-in program: its answer as the JSON a program's would be.

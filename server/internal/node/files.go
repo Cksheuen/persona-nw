@@ -14,8 +14,10 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 // maxFileBytes caps what the phone can pull in one request: a bigger text file comes in pages (`offset`, `next`).
@@ -54,19 +56,9 @@ type FileContent struct {
 }
 
 // resolvePath turns a path as the conversation wrote it into one on this machine: ~ is the home, a relative path is
-// in cwd. "" when there is nothing to resolve it against.
+// in cwd. "" when there is nothing to resolve it against. Path bytes are kept intact (#4567).
 func (n *Node) resolvePath(path, cwd string) string {
-	path = proto.ExpandHome(strings.TrimSpace(path), n.home)
-	switch {
-	case path == "":
-		return ""
-	case !filepath.IsAbs(path):
-		if cwd == "" {
-			return ""
-		}
-		path = filepath.Join(cwd, path)
-	}
-	return filepath.Clean(path)
+	return nodekit.ResolveExactPath(path, n.home, cwd)
 }
 
 // readFile reads a file for the phone's viewer, a text file maxFileBytes at a time from offset (the page before's
@@ -82,8 +74,8 @@ func (n *Node) readFile(path, cwd string, offset int64, stream bool) (*FileConte
 	if n.fileReadDeps != nil && n.fileReadDeps.isSysfs != nil {
 		isSysfs = n.fileReadDeps.isSysfs
 	}
-	asked := strings.TrimSpace(path)
-	if asked == "" {
+	asked, ok := nodekit.ExactPath(path)
+	if !ok {
 		return nil, fmt.Errorf("empty path")
 	}
 	path = n.resolvePath(asked, cwd)
@@ -468,15 +460,7 @@ func explainDeniedFor(path, home, via, exe string, err error) error {
 }
 
 // trimPartialRune drops a UTF-8 sequence cut in half at the end of a truncated read.
-func trimPartialRune(b []byte) []byte {
-	for i := 0; i < 4 && len(b) > 0; i++ {
-		if utf8.Valid(b) {
-			return b
-		}
-		b = b[:len(b)-1]
-	}
-	return b
-}
+func trimPartialRune(b []byte) []byte { return localws.TrimPartialRune(b) }
 
 // DirEntry is one row of the phone's file tree.
 type DirEntry struct {
@@ -511,21 +495,9 @@ func (n *Node) resolveDir(path, cwd string) (shown, real string, err error) {
 }
 
 // expandPath turns a path as the app gives it (~/…, relative to cwd, empty for cwd itself) into a clean one; "" when
-// there is nothing to go by. Links are not followed.
+// there is nothing to go by. Links are not followed. Path bytes are kept intact (#4567).
 func (n *Node) expandPath(path, cwd string) string {
-	path = strings.TrimSpace(path)
-	switch {
-	case path == "":
-		path = cwd
-	case path == "~" || strings.HasPrefix(path, "~/"):
-		path = filepath.Join(n.home, strings.TrimPrefix(path, "~"))
-	case !filepath.IsAbs(path) && cwd != "":
-		path = filepath.Join(cwd, path)
-	}
-	if path == "" {
-		return ""
-	}
-	return filepath.Clean(path)
+	return nodekit.ExpandExactPath(path, n.home, cwd)
 }
 
 // listDir lists a directory for the file tree in treeOrder. A folder over maxDirEntries keeps the first maxDirEntries in

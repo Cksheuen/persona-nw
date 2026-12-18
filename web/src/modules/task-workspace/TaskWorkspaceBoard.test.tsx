@@ -180,7 +180,113 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+
 describe("TaskWorkspaceBoard", () => {
+  it("folds loose tasks and history and shows only actionable focused tabs", async () => {
+    localStorage.setItem("persona.labs.focused_directions", "1");
+    const group = FULL_BOARD.direction_groups[0];
+    const empty = { needs_you: 0, in_progress: 0, pending_review: 0, waiting: 0, done: 0, total: 1 };
+    const board = {
+      ...FULL_BOARD,
+      direction_groups: [
+        { ...group, direction_id: "past", label: "Old plan", counts: { ...empty, done: 1 }, todo_ids: ["todo_closed"] },
+        { ...group, counts: { ...empty, needs_you: 1 }, todo_ids: ["todo_release"] },
+        { ...group, direction_id: "verify", label: "Quality", counts: { ...empty, in_progress: 1 }, todo_ids: ["todo_verify"] },
+      ],
+      status_groups: [...FULL_BOARD.status_groups, { key: "todo", entries: [{ todo_id: "loose" }] }],
+    };
+    vi.stubGlobal("fetch", vi.fn((input: string) => {
+      const path = new URL(input, location.href).pathname;
+      if (path.endsWith("/board")) return json(board);
+      if (path.endsWith("/write-conflicts")) return json({ conflicts: [{ task_a: "todo_release", task_b: "other" }] });
+      if (path.endsWith("/mergetrain")) return json({ repos: [{ head: { todo_id: "todo_release" }, queue: [{ todo_id: "other" }] }] });
+      return json({});
+    }));
+    act(() => root.render(
+      <TaskWorkspaceBoard manager="team-mgr" detailManager="team-mgr" tasks={SAMPLE_TASKS} canWrite narrow={false} refreshTick={0}
+        onSelectTask={vi.fn()} onSwitchToBasic={vi.fn()} onRefresh={vi.fn()} detailPane={null} />,
+    ));
+    await flush();
+    const button = (id: string) => host.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!;
+    const click = async (el: HTMLElement) => {
+      act(() => el.click());
+      await flush();
+    };
+    const tabs = () => [...host.querySelectorAll('[data-testid^="tw-tab-"]')].map((el) => el.getAttribute("data-testid"));
+    expect(tabs()).toEqual(["tw-tab-overview", "tw-tab-decisions", "tw-tab-conflicts"]);
+    expect([...host.querySelectorAll('[data-testid="tw-direction-section"]')].map((el) => el.getAttribute("data-direction-id")))
+      .toEqual(["dir_release", "verify", "__uncategorized__"]);
+    const loose = button("tw-direction-uncategorized");
+    const history = button("tw-history-section");
+    expect(loose.closest('[data-testid="tw-direction-section"]')?.nextElementSibling).toBe(history);
+    expect(history.querySelector(".tw-history-fold > .tw-history-toggle")).toBe(button("tw-history-directions"));
+    const toggle = loose.parentElement!.querySelector("[aria-expanded]")!;
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    await click(loose);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(button("tw-scope-dir-past")).toBeNull();
+    await click(button("tw-history-directions"));
+    expect(button("tw-scope-dir-past").textContent).toContain("Old plan");
+    await click(button("tw-scope-dir-dir_release"));
+    expect(tabs()).toEqual(["tw-tab-overview", "tw-tab-decisions", "tw-tab-conflicts"]);
+    await click(button("tw-scope-dir-verify"));
+    expect(tabs()).toEqual(["tw-tab-overview"]);
+    expect(button("tw-more-tools")).toBeNull();
+  });
+
+  it("opens direction history automatically only without active tasks and pages into task details", async () => {
+    const requests: URLSearchParams[] = [];
+    const onSelectTask = vi.fn();
+    const group = FULL_BOARD.direction_groups[0];
+    const board = {
+      ...FULL_BOARD,
+      direction_groups: [group, {
+        direction_id: "past", label: "Past", todo_ids: [],
+        counts: { needs_you: 0, in_progress: 0, pending_review: 0, waiting: 0, done: 2, total: 2 },
+      }],
+    };
+    vi.stubGlobal("fetch", vi.fn((input: string) => {
+      const url = new URL(input, location.href);
+      if (url.pathname.endsWith("/board")) return json(board);
+      if (url.pathname.endsWith("/history")) {
+        const params = url.searchParams;
+        requests.push(params);
+        if (params.get("direction") === "dir_release") return json({ items: [{ id: "r", title: "Released" }] });
+        return json(params.has("cursor")
+          ? { items: [{ id: "b", title: "Second" }], total_count: 2 }
+          : { items: [{ id: "a", title: "First" }], total_count: 2, next_cursor: "next" });
+      }
+      return json({});
+    }));
+    act(() => root.render(
+      <TaskWorkspaceBoard manager="team-mgr" detailManager="team-mgr" tasks={SAMPLE_TASKS} canWrite narrow={false} refreshTick={0}
+        onSelectTask={onSelectTask} onSwitchToBasic={vi.fn()} onRefresh={vi.fn()} detailPane={null} />,
+    ));
+    await flush();
+    const click = async (selector: string) => {
+      act(() => host.querySelector<HTMLButtonElement>(selector)!.click());
+      await flush();
+    };
+    const history = () => host.querySelector('[data-testid="tw-direction-history"]')!;
+    await click('[data-testid="tw-scope-dir-dir_release"]');
+    expect(history().querySelector("button")?.getAttribute("aria-expanded")).toBe("false");
+    expect(requests).toHaveLength(0);
+    await click('[data-testid="tw-overview-metrics"] > :nth-child(3)');
+    expect(document.activeElement).toBe(history().querySelector("button"));
+    expect(history().textContent).toContain("Released");
+    expect(requests[0].get("direction")).toBe("dir_release");
+    await click('[data-testid="tw-scope-dir-past"]');
+    expect(host.querySelector('[data-testid="tw-overview-empty"]')).toBeNull();
+    expect(history().textContent).toContain("First");
+    expect(history().textContent).not.toContain("Released");
+    await click('[data-testid="tw-direction-history"] [data-testid="tw-done-load-more"]');
+    expect(requests[2].get("cursor")).toBe("next");
+    expect(requests.slice(1).every((p) => p.get("direction") === "past" && p.get("status") === "done")).toBe(true);
+    expect(history().textContent).toContain("First");
+    await click('[data-testid="tw-direction-history"] button[aria-label="Second"]');
+    expect(onSelectTask).toHaveBeenCalledWith("b", "team-mgr");
+  });
+
   it("requests include_open_children=true by default, renders v2 direction tree with indented parent/child expansion, bottom folded history, and filter popover", async () => {
     const boardRequests: { search: string; manager: string | null }[] = [];
     const catalogRequests: { method: string; search: string; manager: string | null }[] = [];
@@ -633,6 +739,486 @@ describe("TaskWorkspaceBoard", () => {
     );
     await flush();
     expect(host.querySelector('[data-testid="tw-error"]')).not.toBeNull();
+  });
+
+  it("allows collapsing and re-expanding rail groups and parent tasks even while they hold the selected task (#31726)", async () => {
+    const collapseTasks: TaskSummary[] = [
+      ...SAMPLE_TASKS,
+      {
+        id: taskID("todo_loose"),
+        manager: taskManagerID("team-mgr"),
+        title: "Loose inbox task" as never,
+        phase: "idle",
+        updated_at: "2026-12-01T12:00:00Z",
+      },
+      {
+        id: taskID("todo_other"),
+        manager: taskManagerID("team-mgr"),
+        title: "Other direction task" as never,
+        phase: "working",
+        updated_at: "2026-12-01T12:30:00Z",
+      },
+    ];
+    const collapseBoard = {
+      ...FULL_BOARD,
+      status_groups: [
+        FULL_BOARD.status_groups[0],
+        {
+          key: "in_progress",
+          total_count: 2,
+          visible_count: 2,
+          entries: [
+            { todo_id: "todo_verify", parent_title: "Prepare release", part_of: "todo_release" },
+            { todo_id: "todo_other" },
+          ],
+        },
+        {
+          key: "todo",
+          total_count: 1,
+          visible_count: 1,
+          entries: [{ todo_id: "todo_loose" }],
+        },
+        FULL_BOARD.status_groups[2],
+      ],
+      direction_groups: [
+        FULL_BOARD.direction_groups[0],
+        {
+          direction_id: "dir_other",
+          label: "Operations",
+          counts: { needs_you: 0, in_progress: 1, pending_review: 0, waiting: 0, done: 0, total: 1 },
+          todo_ids: ["todo_other"],
+        },
+      ],
+      project_groups: [
+        {
+          key: "dir_release::repo_web",
+          direction_id: "dir_release",
+          label: "Web App",
+          repositories: [{ repo_id: "repo_web", label: "example/web" }],
+          todo_ids: ["todo_release", "todo_verify", "todo_closed"],
+          counts: { total: 3, open: 2, needs_you: 1 },
+        },
+        {
+          key: "dir_other::repo_api",
+          direction_id: "dir_other",
+          label: "API",
+          repositories: [{ repo_id: "repo_api", label: "example/api" }],
+          todo_ids: ["todo_other"],
+          counts: { total: 1, open: 1, needs_you: 0 },
+        },
+      ],
+      counts: { ...FULL_BOARD.counts, in_progress: 2, todo: 1, open_total: 4 },
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: string) => {
+        const path = new URL(input, "http://hub.example.com").pathname;
+        if (path.endsWith("/board")) return json(collapseBoard);
+        if (path.endsWith("/directions")) {
+          return json({
+            manager: "team-mgr",
+            directions: [
+              { id: "dir_release", name: "Release" },
+              { id: "dir_other", name: "Operations" },
+            ],
+          });
+        }
+        if (path.endsWith("/repositories")) return json({ repositories: [] });
+        if (path.endsWith("/write-conflicts")) return json({ conflicts: [] });
+        return json({});
+      }),
+    );
+
+    const renderBoard = async (selectedId?: string, refreshTick = 0) => {
+      act(() =>
+        root.render(
+          <TaskWorkspaceBoard
+            selectedId={selectedId}
+            manager="team-mgr"
+            detailManager="team-mgr"
+            tasks={collapseTasks}
+            canWrite
+            narrow={false}
+            refreshTick={refreshTick}
+            onSelectTask={vi.fn()}
+            onSwitchToBasic={vi.fn()}
+            onRefresh={vi.fn()}
+            detailPane={<div />}
+          />,
+        ),
+      );
+      await flush();
+    };
+
+    const clickEl = async (el: HTMLElement) => {
+      act(() => el.click());
+      await flush();
+    };
+
+    const switchGrouping = async (label: string) => {
+      await clickEl(host.querySelector<HTMLButtonElement>('[data-testid="tw-grouping-trigger"]')!);
+      const item = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find((el) =>
+        el.textContent?.includes(label),
+      )!;
+      expect(item).toBeTruthy();
+      await clickEl(item);
+    };
+
+    // 1. Uncategorized holding selected task collapses and re-expands on chevron & title clicks
+    await renderBoard("todo_loose");
+    const uncatToggle = () =>
+      host.querySelector<HTMLButtonElement>('[data-testid="tw-direction-toggle"][data-direction-id="__uncategorized__"]')!;
+    const uncatTitle = () =>
+      host.querySelector<HTMLButtonElement>('[data-testid="tw-direction-uncategorized"]')!;
+    expect(uncatToggle().getAttribute("aria-expanded")).toBe("true");
+    await clickEl(uncatToggle());
+    expect(uncatToggle().getAttribute("aria-expanded")).toBe("false");
+    await clickEl(uncatTitle());
+    expect(uncatToggle().getAttribute("aria-expanded")).toBe("true");
+    await clickEl(uncatTitle());
+    expect(uncatToggle().getAttribute("aria-expanded")).toBe("false");
+
+    // 2. Named direction and parent task holding selected child task collapse & re-expand
+    await renderBoard("todo_verify");
+    const dirToggle = () =>
+      host.querySelector<HTMLButtonElement>('[data-testid="tw-direction-toggle"][data-direction-id="dir_release"]')!;
+    const parentToggle = () =>
+      host.querySelector<HTMLButtonElement>('[data-testid="tw-parent-toggle"][data-parent-id="todo_release"]')!;
+    expect(dirToggle().getAttribute("aria-expanded")).toBe("true");
+    expect(parentToggle().getAttribute("aria-expanded")).toBe("true");
+    expect(host.querySelector('[data-testid="tw-tree-children"][data-parent-id="todo_release"]')).not.toBeNull();
+
+    await clickEl(parentToggle());
+    expect(parentToggle().getAttribute("aria-expanded")).toBe("false");
+    expect(host.querySelector('[data-testid="tw-tree-children"][data-parent-id="todo_release"]')).toBeNull();
+    await clickEl(parentToggle());
+    expect(parentToggle().getAttribute("aria-expanded")).toBe("true");
+    expect(host.querySelector('[data-testid="tw-tree-children"][data-parent-id="todo_release"]')).not.toBeNull();
+
+    await clickEl(dirToggle());
+    expect(dirToggle().getAttribute("aria-expanded")).toBe("false");
+    await clickEl(dirToggle());
+    expect(dirToggle().getAttribute("aria-expanded")).toBe("true");
+
+    // 3. Search still auto-expands collapsed group & collapsed parent, then restores collapsed state when cleared
+    await clickEl(parentToggle());
+    await clickEl(dirToggle());
+    expect(dirToggle().getAttribute("aria-expanded")).toBe("false");
+    const searchInput = host.querySelector<HTMLInputElement>('[data-testid="tw-toolbar"] input')!;
+    act(() => setInputValue(searchInput, "Verify"));
+    await flush();
+    expect(dirToggle().getAttribute("aria-expanded")).toBe("true");
+    expect(parentToggle().getAttribute("aria-expanded")).toBe("true");
+    expect(host.querySelector('[data-tw-task="todo_verify"]')).not.toBeNull();
+    act(() => setInputValue(searchInput, ""));
+    await flush();
+    expect(dirToggle().getAttribute("aria-expanded")).toBe("false");
+
+    // 4. Status grouping holding selected task collapses & re-expands
+    await switchGrouping(t("task-workspace.grouping_status"));
+    const statusHeader = () =>
+      host.querySelector<HTMLButtonElement>('[data-tw-bucket="in_progress"] > button')!;
+    expect(statusHeader().getAttribute("aria-expanded")).toBe("true");
+    await clickEl(statusHeader());
+    expect(statusHeader().getAttribute("aria-expanded")).toBe("false");
+    await clickEl(statusHeader());
+    expect(statusHeader().getAttribute("aria-expanded")).toBe("true");
+
+    // 5. Project grouping holding selected task collapses & re-expands (including nested parent)
+    await switchGrouping(t("task-workspace.grouping_project"));
+    const projHeader = () =>
+      host.querySelector<HTMLButtonElement>('[data-testid="tw-project-section"][data-project-key="dir_release::repo_web"] > button')!;
+    expect(projHeader().getAttribute("aria-expanded")).toBe("true");
+    await clickEl(projHeader());
+    expect(projHeader().getAttribute("aria-expanded")).toBe("false");
+    await clickEl(projHeader());
+    expect(projHeader().getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("auto-reveals folded groups and collapsed parents when selecting a different task, without undoing manual collapse on refresh (#31726)", async () => {
+    const revealTasks: TaskSummary[] = [
+      ...SAMPLE_TASKS,
+      {
+        id: taskID("todo_other"),
+        manager: taskManagerID("team-mgr"),
+        title: "Other direction task" as never,
+        phase: "idle",
+        updated_at: "2026-12-01T12:30:00Z",
+      },
+    ];
+    const revealBoard = {
+      ...FULL_BOARD,
+      status_groups: [
+        FULL_BOARD.status_groups[0],
+        FULL_BOARD.status_groups[1],
+        {
+          key: "todo",
+          total_count: 1,
+          visible_count: 1,
+          entries: [{ todo_id: "todo_other" }],
+        },
+        FULL_BOARD.status_groups[2],
+      ],
+      direction_groups: [
+        FULL_BOARD.direction_groups[0],
+        {
+          direction_id: "dir_other",
+          label: "Operations",
+          counts: { needs_you: 0, in_progress: 0, pending_review: 0, waiting: 0, done: 0, total: 1 },
+          todo_ids: ["todo_other"],
+        },
+      ],
+      project_groups: [
+        {
+          key: "dir_release::repo_web",
+          direction_id: "dir_release",
+          label: "Web App",
+          repositories: [{ repo_id: "repo_web", label: "example/web" }],
+          todo_ids: ["todo_release", "todo_verify", "todo_closed"],
+          counts: { total: 3, open: 2, needs_you: 1 },
+        },
+        {
+          key: "dir_other::repo_api",
+          direction_id: "dir_other",
+          label: "API",
+          repositories: [{ repo_id: "repo_api", label: "example/api" }],
+          todo_ids: ["todo_other"],
+          counts: { total: 1, open: 1, needs_you: 0 },
+        },
+      ],
+      counts: { ...FULL_BOARD.counts, todo: 1, open_total: 3 },
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: string) => {
+        const path = new URL(input, "http://hub.example.com").pathname;
+        if (path.endsWith("/board")) return json(revealBoard);
+        if (path.endsWith("/directions")) {
+          return json({
+            manager: "team-mgr",
+            directions: [
+              { id: "dir_release", name: "Release" },
+              { id: "dir_other", name: "Operations" },
+            ],
+          });
+        }
+        if (path.endsWith("/repositories")) return json({ repositories: [] });
+        if (path.endsWith("/write-conflicts")) return json({ conflicts: [] });
+        return json({});
+      }),
+    );
+
+    const renderBoard = async (selectedId?: string, refreshTick = 0) => {
+      act(() =>
+        root.render(
+          <TaskWorkspaceBoard
+            selectedId={selectedId}
+            manager="team-mgr"
+            detailManager="team-mgr"
+            tasks={revealTasks}
+            canWrite
+            narrow={false}
+            refreshTick={refreshTick}
+            onSelectTask={vi.fn()}
+            onSwitchToBasic={vi.fn()}
+            onRefresh={vi.fn()}
+            detailPane={<div />}
+          />,
+        ),
+      );
+      await flush();
+    };
+
+    const clickEl = async (el: HTMLElement) => {
+      act(() => el.click());
+      await flush();
+    };
+
+    const switchGrouping = async (label: string) => {
+      await clickEl(host.querySelector<HTMLButtonElement>('[data-testid="tw-grouping-trigger"]')!);
+      const item = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find((el) =>
+        el.textContent?.includes(label),
+      )!;
+      await clickEl(item);
+    };
+
+    // Start with todo_other selected and collapse todo_release's parent, direction, status, and project groups
+    await renderBoard("todo_other");
+    await clickEl(host.querySelector<HTMLButtonElement>('[data-testid="tw-parent-toggle"][data-parent-id="todo_release"]')!);
+    await clickEl(host.querySelector<HTMLButtonElement>('[data-testid="tw-direction-toggle"][data-direction-id="dir_release"]')!);
+    expect(
+      host.querySelector<HTMLButtonElement>('[data-testid="tw-direction-toggle"][data-direction-id="dir_release"]')!
+        .getAttribute("aria-expanded"),
+    ).toBe("false");
+
+    await switchGrouping(t("task-workspace.grouping_status"));
+    await clickEl(host.querySelector<HTMLButtonElement>('[data-tw-bucket="in_progress"] > button')!);
+    expect(host.querySelector<HTMLButtonElement>('[data-tw-bucket="in_progress"] > button')!.getAttribute("aria-expanded")).toBe("false");
+
+    await switchGrouping(t("task-workspace.grouping_project"));
+    await clickEl(
+      host.querySelector<HTMLButtonElement>('[data-testid="tw-project-section"][data-project-key="dir_release::repo_web"] > button')!,
+    );
+    expect(
+      host.querySelector<HTMLButtonElement>('[data-testid="tw-project-section"][data-project-key="dir_release::repo_web"] > button')!
+        .getAttribute("aria-expanded"),
+    ).toBe("false");
+
+    await switchGrouping(t("task-workspace.grouping_direction"));
+
+    // Selecting todo_verify inside the collapsed groups & parent auto-reveals all of them
+    await renderBoard("todo_verify");
+    expect(
+      host.querySelector<HTMLButtonElement>('[data-testid="tw-direction-toggle"][data-direction-id="dir_release"]')!
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
+    expect(
+      host.querySelector<HTMLButtonElement>('[data-testid="tw-parent-toggle"][data-parent-id="todo_release"]')!
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
+    expect(host.querySelector('[data-tw-task="todo_verify"]')).not.toBeNull();
+
+    await switchGrouping(t("task-workspace.grouping_status"));
+    expect(host.querySelector<HTMLButtonElement>('[data-tw-bucket="in_progress"] > button')!.getAttribute("aria-expanded")).toBe("true");
+
+    await switchGrouping(t("task-workspace.grouping_project"));
+    expect(
+      host.querySelector<HTMLButtonElement>('[data-testid="tw-project-section"][data-project-key="dir_release::repo_web"] > button')!
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
+
+    // Manual collapse while todo_verify stays selected survives board refresh
+    await switchGrouping(t("task-workspace.grouping_direction"));
+    await clickEl(host.querySelector<HTMLButtonElement>('[data-testid="tw-direction-toggle"][data-direction-id="dir_release"]')!);
+    expect(
+      host.querySelector<HTMLButtonElement>('[data-testid="tw-direction-toggle"][data-direction-id="dir_release"]')!
+        .getAttribute("aria-expanded"),
+    ).toBe("false");
+
+    await renderBoard("todo_verify", 1);
+    expect(
+      host.querySelector<HTMLButtonElement>('[data-testid="tw-direction-toggle"][data-direction-id="dir_release"]')!
+        .getAttribute("aria-expanded"),
+    ).toBe("false");
+
+    // Clearing selection and re-selecting todo_verify auto-reveals dir_release again
+    await renderBoard(undefined, 1);
+    await renderBoard("todo_verify", 1);
+    expect(
+      host.querySelector<HTMLButtonElement>('[data-testid="tw-direction-toggle"][data-direction-id="dir_release"]')!
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
+  });
+
+  it("preserves focused_directions uncategorized defaults while letting users collapse a selected loose task across grouping switches and refreshes (#31726)", async () => {
+    localStorage.setItem("persona.labs.focused_directions", "1");
+    const focusedTasks: TaskSummary[] = [
+      ...SAMPLE_TASKS,
+      {
+        id: taskID("todo_loose"),
+        manager: taskManagerID("team-mgr"),
+        title: "Loose inbox task" as never,
+        phase: "idle",
+        updated_at: "2026-12-01T12:00:00Z",
+      },
+    ];
+    const focusedBoard = {
+      ...FULL_BOARD,
+      status_groups: [
+        ...FULL_BOARD.status_groups,
+        { key: "todo", total_count: 1, visible_count: 1, entries: [{ todo_id: "todo_loose" }] },
+      ],
+      counts: { ...FULL_BOARD.counts, todo: 1, open_total: 3 },
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: string) => {
+        const path = new URL(input, "http://hub.example.com").pathname;
+        if (path.endsWith("/board")) return json(focusedBoard);
+        if (path.endsWith("/directions")) {
+          return json({ manager: "team-mgr", directions: [{ id: "dir_release", name: "Release" }] });
+        }
+        if (path.endsWith("/repositories")) return json({ repositories: [] });
+        if (path.endsWith("/write-conflicts")) return json({ conflicts: [] });
+        return json({});
+      }),
+    );
+
+    const renderBoard = async (selectedId?: string, refreshTick = 0) => {
+      act(() =>
+        root.render(
+          <TaskWorkspaceBoard
+            selectedId={selectedId}
+            manager="team-mgr"
+            detailManager="team-mgr"
+            tasks={focusedTasks}
+            canWrite
+            narrow={false}
+            refreshTick={refreshTick}
+            onSelectTask={vi.fn()}
+            onSwitchToBasic={vi.fn()}
+            onRefresh={vi.fn()}
+            detailPane={<div />}
+          />,
+        ),
+      );
+      await flush();
+    };
+
+    const clickEl = async (el: HTMLElement) => {
+      act(() => el.click());
+      await flush();
+    };
+
+    const switchGrouping = async (label: string) => {
+      await clickEl(host.querySelector<HTMLButtonElement>('[data-testid="tw-grouping-trigger"]')!);
+      const item = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find((el) =>
+        el.textContent?.includes(label),
+      )!;
+      await clickEl(item);
+    };
+
+    const uncatToggle = () =>
+      host.querySelector<HTMLButtonElement>('[data-testid="tw-direction-toggle"][data-direction-id="__uncategorized__"]')!;
+    const dirToggle = () =>
+      host.querySelector<HTMLButtonElement>('[data-testid="tw-direction-toggle"][data-direction-id="dir_release"]')!;
+
+    // 1. With a named-direction task selected, Uncategorized stays default-collapsed under focused_directions
+    await renderBoard("todo_release");
+    expect(uncatToggle().getAttribute("aria-expanded")).toBe("false");
+    expect(dirToggle().getAttribute("aria-expanded")).toBe("true");
+    await clickEl(dirToggle());
+    expect(dirToggle().getAttribute("aria-expanded")).toBe("false");
+
+    // 2. Switching selection into Uncategorized auto-expands it, then explicit collapse works and survives grouping switch & refresh
+    await renderBoard("todo_loose");
+    expect(uncatToggle().getAttribute("aria-expanded")).toBe("true");
+    expect(host.querySelector('[data-tw-task="todo_loose"]')).not.toBeNull();
+
+    await clickEl(uncatToggle());
+    expect(uncatToggle().getAttribute("aria-expanded")).toBe("false");
+
+    await switchGrouping(t("task-workspace.grouping_status"));
+    await switchGrouping(t("task-workspace.grouping_direction"));
+    expect(uncatToggle().getAttribute("aria-expanded")).toBe("false");
+
+    await renderBoard("todo_loose", 1);
+    expect(uncatToggle().getAttribute("aria-expanded")).toBe("false");
+
+    await clickEl(uncatToggle());
+    expect(uncatToggle().getAttribute("aria-expanded")).toBe("true");
+
+    // 3. Initial load with focused_directions ON and a loose task already selected auto-reveals, then still collapses on click
+    act(() => root.unmount());
+    clearWorkspaceCache();
+    root = createRoot(host);
+    await renderBoard("todo_loose");
+    expect(uncatToggle().getAttribute("aria-expanded")).toBe("true");
+    await clickEl(uncatToggle());
+    expect(uncatToggle().getAttribute("aria-expanded")).toBe("false");
   });
 });
 
@@ -1270,6 +1856,28 @@ describe("TaskWorkspaceDetailContext", () => {
     expect(host.querySelectorAll('[data-testid="tw-detail-subtask-row"][data-terminal="false"]').length).toBe(1);
     expect(host.querySelector('[data-testid="tw-detail-children-done-toggle"]')?.getAttribute("aria-expanded")).toBe("false");
     expect(host.querySelector('[data-testid="tw-detail-children-done-list"]')).toBeNull();
+    expect(hydratedTaskFetches).toEqual([]);
+
+    // The detail Lab uses the same hierarchy data but moves orchestration out of the overview.
+    const open = vi.fn();
+    const tools = vi.fn();
+    act(() => root.render(
+      <TaskDetailHeaderContext.Provider value={{ setBreadcrumb: vi.fn(), setTools: tools }}>
+        <TaskWorkspaceDetailContext taskId="todo_mixed_small" manager="team-mgr"
+          detail={makeDetail("todo_mixed_small")} canWrite onOpenTask={open} onMutated={vi.fn()} />
+      </TaskDetailHeaderContext.Provider>,
+    ));
+    await flush();
+    expect(host.querySelectorAll(".task-child")).toHaveLength(3);
+    expect(host.querySelectorAll('.task-child-progress [data-done="true"]')).toHaveLength(2);
+    expect(host.querySelector('[role="tablist"]')).toBeNull();
+    act(() => host.querySelector<HTMLButtonElement>(".task-child-open")!.click());
+    expect(open).toHaveBeenCalledWith("todo_done_1", "team-mgr");
+    const actions = tools.mock.lastCall![0] as { placementId: string; onSelect: () => void }[];
+    expect(actions.map(action => action.placementId)).toEqual(["core/tasks.split", "core/tasks.merge", "core/tasks.parent", "core/tasks.trace"]);
+    act(() => actions[0].onSelect());
+    expect(document.querySelector('[data-testid="tw-split-panel"]')).not.toBeNull();
+    expect(document.querySelector('[role="tablist"]')).toBeNull();
     expect(hydratedTaskFetches).toEqual([]);
   });
 

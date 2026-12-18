@@ -1,5 +1,86 @@
 # Lessons: hub / node and networking
 
+## Exercise upgrades with rows older than their checks (#33772)
+
+A PostgreSQL check added with `NOT VALID` can reject an update to an unrelated column on an older row.
+Exercise the full migration chain with a mixture of current and historical values, then verify the stored rows,
+new writes and cursor positions. An ordinary later migration cannot run past a failed earlier step.
+Keep the recovery inside the original transaction and confirm that a second, independent failure rolls it back.
+Check the cursor again after subsequent migrations and one incremental write. A newer backfill can reset a stored
+hash when its last row is outside the roles eligible for indexing.
+
+## Include an offline conversation in the next rebuild (#34490)
+
+Exercise the first staged swap after a migration. Copying a valid historical row into a new table is a new write
+and can fail a newer constraint. Compare uncovered live rows and cursors directly, including any historical rows
+hidden by the search API. A covered empty conversation still needs to replace its previous index.
+
+## An empty first handshake still decides source delivery (2026-12-16, #33387)
+
+Waiting for a non-empty feature list lets the manager announce session list patches after a probe. Applying that
+rule to source delivery also let a later query enable the reserved send alias on a connection that had never
+negotiated it at handshake. Keep that decision on the first query. Test both features on the same connection in
+`TestSourcePermissionDeliveryRequiresInitialManagerNegotiation`.
+
+## Recheck the screen module after dialing (#33387)
+
+A connection can finish after the hub has switched screen sharing off. Serialize the final session admission with
+shutdown and use the plain relay when disabled. Snapshot live sessions before closing them because each close
+calls back into the registry. Exercise both channels with real connections and verify that workspace claims,
+user files and browser profiles survive teardown.
+
+## A git command that reports a failure may already have done its work (2026-12-15, #32447)
+
+The node's turn checkpoint published its snapshot pack, ran `git update-ref` under the capture's 2-second deadline and
+removed the pack when the command failed. On Windows the deadline often ran out inside `update-ref`: git was killed
+after its transaction had committed, or it exited successfully just as `exec` called `Cancel`, and Go then returns the
+context error. The ref stayed, its commit was gone, and every `git fetch` (`bad object refs/persona/checkpoints/...`,
+`did not send all necessary objects`) and `git gc` in that repository failed, with nothing pointing at Persona.
+
+- After a canceled or failed write, read the result back before undoing anything it may need. Undo only what is known
+  to be unused, and leave anything uncertain to `git gc`.
+- Once the prerequisites are in place, give the commit step its own deadline, as the prune already had: a budget meant
+  to keep the caller fast should stop work before the commit point, not in the middle of it.
+- A `reference-transaction` hook that waits in `prepared` (lock held) or `committed` (ref written) puts a test exactly
+  at either point without sleeping.
+
+## Test what a rollback writer leaves behind (#31852)
+
+A successful reopen misses writes made by the previous release. Exercise its update and delete paths against
+the expanded schema, then query conflicts before reading the edited booking. A foreign key with `ON DELETE SET NULL`
+erases the evidence that an appointment had a reminder. Persist that evidence separately and test that a stale
+occurrence creates neither a call nor a receipt, even when the earlier writer's clock runs behind.
+
+## A receipt in front of a retry-safe send must not keep what typed nothing (2026-12-14)
+
+The main chat's Agent refused a message before typing it (its sign-in had expired). The node's send log, the hub's
+in-flight send and `sent_messages` all forget such a failure so the same `client_msg_id` can go again, but the
+operation receipt in front of them (`withClientOp`, kind `message`) recorded the 409 as `failed` and replayed it for 30
+days: every retry of the red message came back in a millisecond without reaching the computer, while the same words
+as a new message went. iOS only took a new id after `delivered: "none"`, which this runtime error did not carry. When
+a layer above decides retry semantics, derive them from the layer below (`messageTypedNothing` mirrors
+`messageSendState`), and test the route with the header the apps really send, not only without it. Dropping the
+receipt at once was wrong too: `personad agent send` reads a lost refusal back from `GET /api/v1/ops/{id}`, so the
+receipt stays and only the same request asked again reopens it (`reopenMessageOp`).
+
+## Identity a node reports must not outrank trust the owner gives (2026-12-13, #31251)
+
+The manager merged hub.json entries by the `machine_uid` their nodes report, and never looked at which entries still
+waited to be confirmed. A computer added from a phone that the hub already had under an older id was merged into that
+entry the moment it connected: its unconfirmed link carried the confirmed computer's calls, its card left the apps'
+list so nothing could ask "Is it yours?", and a day later the pending entry expired and took the only working
+credentials with it.
+
+- Two rules written at different times each read "the same computer" their own way. When one keys on something the
+  other side reports about itself, check it against every rule that keys on what the owner decided.
+- A pending entry is a computer of its own until confirmed. The manager holds the whole rule (`waits`): it does not
+  group the entry on its uid, and it leaves the uid off the entry's card, because the hub lists one card a uid
+  (`machinecards.DedupeByUID`). Fixing the grouping alone still hid the card. The rule stays where the grouping is decided,
+  so an older hub shows the card too and the hub's root package does not grow.
+- Assert such a state after the uids are known. Right after a first connection the entries are separate anyway, so a
+  test that only waits for "two machines" passes without the fix; start merged, mark one pending, and wait for the
+  split.
+
 ## Scope requested reconnects to the peer that closed (2026-12-10, #28449)
 
 An SSH update closes its current RPC peer before waiting for the replacement. Treat that close as planned using a
@@ -176,6 +257,10 @@ reaches the entire cgroup, while Windows supervisor jobs need both explicit chil
 the enclosing job. A bounded replay journal must reject an expired cursor explicitly and subscribe to live output
 under the same lock used to read the replay tail (`docs/operations/node-update.md`, "Internal runner foundation").
 
+A resident assistant can report its first failure between disconnect and adoption. Publish the recovery table
+before handing off the processes, even when the table is empty. Allocating it on the first failure can leave
+the next connection holding an empty copy and lose the only recovery record (#33387).
+
 ## `IN (SELECT … LIMIT n)` over a range is quadratic once the statistics miss the rows (2026-12-01, #19453)
 
 `db.ConversationItems` picked a run of rows with an inlined `ORDER BY … LIMIT $6` CTE and returned
@@ -190,6 +275,9 @@ never asked (`result=deadline took=0s sent=false`, the fallback running on an ex
   subqueries, i.e. init plans) and read the page as one index range scan; no estimate can make that re-run per row.
   Test the plan with `EXPLAIN (ANALYZE, FORMAT JSON)` on a conversation inserted after `ANALYZE`
   (`TestConversationItemsPlanStaysBoundedWithoutStatistics`): fresh statistics hide the bad plan.
+- For sparse timeline highlights (#32661), materializing the keys alone still allowed a nested-loop semi join to
+  scan them once per item. Drive the lookups from the filtered keys and include sequence and position with the item
+  ID so the sequence index can seek directly even before the planner knows the conversation's size.
 - A durable read made while a reader waits gets its own bound (`historyDurableReadTimeout`), shorter than the
   reader's: a slow database then falls back to the source with time left instead of spending the whole deadline.
 - Postgres' own log says which statement ate the time (`canceling statement due to user request` at the
@@ -234,10 +322,10 @@ has already closed the connection, so over TLS the write returns a bare `net.Err
 connection"). Retrying the whole operation on a new login sends the search again, and the server ends that connection
 too: two QQ accounts' `mail_search` failed on every try with `fetch: use of closed network connection`, and nothing
 was logged. What a try already got (the search's UIDs) has to survive into the retry, so the retry only does what
-failed (`listOne` in `server/internal/modules/mail/imap_list.go`). Tell a dead connection by `Client.State() ==
+failed (`listOne` in `server/extensions/mail/imap_list.go`). Tell a dead connection by `Client.State() ==
 ConnStateLogout`: the reader sets it before it fails the waiting commands, so a command that failed sees it already,
 and `Client.Close()` then returns the reader's own error, the reason to log. A proxy that closes after a chosen tagged
-answer reproduces it (`server/internal/modules/mail/closed_conn_test.go`).
+answer reproduces it (`server/extensions/mail/program/closed_conn_test.go`).
 
 ## Under a full-tunnel VPN the default route's address is the tunnel's (#11125)
 
@@ -1102,6 +1190,8 @@ A missing client header does not identify a platform: infer only bounded UA/head
 markers plus enrollment evidence, keep the inference basis, and separate diagnostic
 clients sharing a phone credential. Native-default App labels are not proof that a
 widget extension did not use the same UA. Never log raw UAs to solve attribution.
+Keep the traffic report's platform filter in sync with the Hub's `trafficPlatform`. Omitting `harmony` folded
+HarmonyOS requests into the unknown count both across clients and for a single device (#34043).
 
 Foreground suppression must cover the push-to-start branch as well as updates,
 without consuming the start episode before the phone goes to the background.
@@ -1306,6 +1396,14 @@ Pitfalls, odd behavior, and the trade-offs made at the time (formerly "Lessons" 
 - Start the first full usage scan only after a successful state load, not merely after the load attempt finishes. On a failed load, preserve the hub's previous window rather than publishing unknown attribution: the meter waits until a later try on the same connection (`reloadState`) loads the state, or the connection ends. Cancellation must release the waiting meter.
 - Regressions use synthetic transcripts and a captured RPC writer, with historical and current replies in the first report; no real transcript directories or hub database are needed.
 
+## Partition usage before discarding session identity (#24058)
+
+A project bucket can hold several leaders or workers. Partition it at the same point as the deduplicated request,
+including later increments of that request. Keep the original bucket authoritative and check all five counters
+before accepting a partition. Directory re-splits cannot recover ownership and must leave attributed rows intact.
+Deleting the whole file window before replay also loses credited counts. Compare keys in the write transaction
+and discard only missing rows. Test that a filing change leaves each owner's counts intact, even when the sum agrees.
+
 ## One silent address must not take the whole dial (2026-11-08, #1181)
 
 A name with several addresses, dialed one at a time with one long timeout, fails as soon as the first address drops SYNs: the attempt sits until the
@@ -1347,7 +1445,7 @@ On macOS the first lookup through libSystem opens `com.apple.netsrc`, an `AF_SYS
 
 ## A fixed name in the temp folder is shared on Linux (2026-11-07, #66)
 
-`os.TempDir()` is the per-user `$TMPDIR` on macOS but the shared `/tmp` on Linux, so a fixed name there (`persona-herdr-server.log`, `persona-orca-images`) looks private on a Mac and is not on a Linux node. Another local user can create the name first: a symlink makes the next `O_CREATE|O_TRUNC` open empty and write into a file of the node's user, and a world-writable folder receives every file written into it, since `MkdirAll` succeeds on an existing folder whatever its owner or mode. Use `privateCacheDir` (`internal/node/cachedir.go`) or `os.MkdirTemp`; `TestNoFixedNamesUnderTempDir` (`internal/archguard`) rejects new fixed names and lists the remaining ones.
+`os.TempDir()` is the per-user `$TMPDIR` on macOS but the shared `/tmp` on Linux, so a fixed name there (`persona-herdr-server.log`, `persona-orca-images`) looks private on a Mac and is not on a Linux node. Another local user can create the name first: a symlink makes the next `O_CREATE|O_TRUNC` open empty and write into a file of the node's user, and a world-writable folder receives every file written into it, since `MkdirAll` succeeds on an existing folder whatever its owner or mode. Use `localpath.PrivateCacheDir` (`internal/localpath/cache.go`) or `os.MkdirTemp`; `TestNoFixedNamesUnderTempDir` (`internal/archguard`) rejects new fixed names and lists the remaining ones.
 
 ## An expiry written by one clock and checked by another (2026-11-07, #6543, #6553)
 
@@ -1407,6 +1505,12 @@ Splitting a registry at its first colon reads `[::1]:5000` as `[`, selecting HTT
 
 - A successful open can allocate a page before its first snapshot reaches the client. Retrying that request after disconnect must reuse the same owner-bound allocation, not reserve another quota slot. Store only a request ID, a bounded-body digest and a completion channel on each live session; concurrent duplicates wait outside the session mutex. Changed payloads and live-connection theft remain rejected. A disconnected retry uses the existing authorized snapshot-first resume path. Independent page instances need independent open IDs; legacy HTTP checkpoints do not share this identity.
 - Recovery must distinguish an expired allocation from a transient inactive/busy request. Emit structured codes only from known manager-owned catalog errors, not localized text or guest messages. An `expired` lifecycle reply may remount; `inactive`, `invalid` or generic `rejected` must not blindly allocate a replacement. Display text remains localized and is never authorization.
+
+## Stream the live journal as well as exported traffic records (#32236)
+
+The Hub traffic report kept only hourly totals, but capturing and splitting the complete journal still made peak
+memory grow with every record. Feed the binary pipe to the same line reader as an export. Keep the deadline active
+during reads and check the producer's exit status before publishing totals, even when the last line looks complete.
 
 ## Database-move diagnostic timestamps (#6212)
 
@@ -1709,7 +1813,7 @@ with stale inputs.
 - `docker pull --platform linux/amd64 <image>` replaces the local same-name tag with amd64; later `docker run` without `--platform` uses emulation.
   After testing, restore with `docker pull --platform linux/arm64 <image>`.
 
-## persona-link passive mode and node service (docs/operations/link.md ("Passive mode", "Installing the node service"), 2026-11-02)
+## persona-link passive mode and node service (docs/operations/link.md ("Passive mode", "Install the node service"), 2026-11-02)
 
 - Link only relays node streams; remote updates belong in node RPC (#1158, `docs/operations/node-update.md`). Each attach creates a new `Node`, so update exclusion and installation transactions must belong to the resident process; closing the current RPC doesn't restart resident node. Shut down the resident service only after the success response is actually written; a separate recovery process rolls back if the new version can't start. Old nodes don't know the update protocol and need one local upgrade first; version mismatch alone mustn't enable a deployment button.
 - **Record the backup's version after executable drift** (#15686). A resident still running V1 can have V2 on disk.
@@ -1858,6 +1962,10 @@ back) and only keeps the entry. Tell them apart by git's `CONFLICT` lines plus `
 
 ## Knowledge base (docs/assistant/knowledge.md)
 
+- A saturated match counter says nothing about the rank of unread files (#33752). Check a late title and a
+  missing-body document after the count fills, both with and without the index. Budget navigation rows in encoded
+  bytes including line endings, reserving structured status before clipping free text.
+
 - An ascending GitHub search cursor cannot use `updated_at` alone when a page ends inside one second (#4461). Keep the
   completed thread identities at that boundary, resume an unfinished thread across restarts, and rescan a tied boundary
   instead of trusting a page number across reordered results. Checkpoint matching-generation scans across quota windows,
@@ -1921,6 +2029,8 @@ back) and only keeps the entry. Tell them apart by git's `CONFLICT` lines plus `
 - A write that downloads images inside it must be able to abort as a whole: written with placeholders after a stop cut the downloads short, the page's cursor moves on and
   the images are lost for good (a later read only adds the same message again, with its image, as a duplicate line). `kb.ErrDownloadAborted` from the download aborts
   `WriteHistory`, and the page is read again after the resume.
+- A history tool can hold the call lock for an entire request timeout (#31852). Recheck the host gate after
+  waiting for the lock. A chat listing also checks STOP after discovery, before starting its detached request.
 - Every call to a fragile source goes through the same safety path, a tool's too: a list call made from a chat turn was cancelled with the turn and its timeout only made a
   note, so the next call of the tool asked again. Detach its context, and stop the import on a timeout as the driver does.
 - `filepath.WalkDir` does not follow a link at its root: a backup of a data directory that is a link archived nothing, succeeded, and three runs later had pruned every real
@@ -2316,7 +2426,7 @@ Hub startup takes sockets from `LISTEN_FDS`, then clears the environment. `net.F
 So self-update `syscall.Exec` leaves the new process without either fd or environment; it tries to `bind`, but `personad.socket` owns the port, causing `address already in use`.
 Reproduced on Linux with a minimal program (same `listen.go`, simulating systemd → hub → exec).
 
-Hub now runs behind an entry process that keeps the port; version changes no longer exec (`docs/operations/hub-restart.md` ("Blue-green switching")). Without an entry process, retain systemd fds marked close-on-exec,
+Hub slot switches run behind an entry process that keeps the port (`docs/operations/hub-restart.md` ("Blue-green switching")). When the entry process itself execs, duplicate all live listeners before stopping the accept loops, including ports it bound itself. Holding only systemd's descriptors loses the others; accepting until exec loses connections already taken out of the backlog. Without an entry process, retain systemd fds marked close-on-exec,
 then clear the flag and provide `LISTEN_FDS` / `LISTEN_PID` before exec (`execListenEnv`).
 Don't get fd numbers with `os.File.Fd()`: it switches fds to blocking mode; duplicates share a file description, making the listener blocking too. Record fd numbers beforehand.
 
@@ -2814,6 +2924,7 @@ A connector that folds several notifications into one thread (GitHub CI failures
 
 ## Hot paths: re-reading every row of a list that barely changed, a catalog tried end to end (2026-11-09, #1986)
 
+- Replaying stopped rows made shared 429 pacing resolve the launcher and read the hub's device list for every row (#32746 regression). Observe only new turn outcomes and share a cached device read across the list, even when no shell launchers have been saved. Repeated clean rows also counted as extra ramp-up successes.
 - A list decorated again on every publish re-read every row's question (`transcript.AskOf` on the last words of each of 8,200 sessions). Keep the answer per machine and session with the text it was read from, and read again only when the text differs (`asksMemo`); a complete list drops the rows it no longer carries, a subset keeps them. Prove it with a table of lists that change between calls, each decorated warm and fresh.
 - To find out whether a list changed since it was last sent, do not keep a copy of each list sent: keep its length and digest and encode into one reused buffer (`sentList`; #3197, "A digest instead of the last bytes, a mirror without the lists" below).
 - An allocation bound read from `runtime.ReadMemStats` counts every goroutine in the process: in a full package run, work other tests left behind pushed the smallest bounds over. Run such a test in a process of its own (`isolated` in `assistant/profile_bench_test.go`, `isolatedSessionAllocation` in `hub/sessions_push_test.go`, #2050). Repeated garbage collection clears pools but does not stop unrelated goroutines; a synchronized allocation in another goroutine is still included in the measured callback's `TotalAlloc` delta. Rerun the whole test in the child, preserving its fixtures, functional assertions, collection cadence and allocation ceilings. Bound and reap the child, propagate its failures, and verify a child receipt rather than treating an early return as isolation. Check the source revision before attributing two failures to the same missing guard: a newer revision may already isolate one of them.
@@ -3033,6 +3144,7 @@ A regular Git HEAD can block in open despite stat succeeding. Keep project label
 
 ## Hot paths: a merged list decoded to stamp one field, a whole inbox localized again on every GET (2026-11-10, #2807)
 
+- Updating a snapshot's expiry alone still lets sixteen new full Inbox lists evict an attention cursor returned on every read. Alternate the two shapes in a test and add only folded rows. Promote each snapshot when returning its cursor, leaving old delta bases eligible for eviction. At the hub, check the ordered manager IDs before dispatch. A manager that left cannot send removals and a new default changes the order even when every item is unchanged (#26230).
 - Capture Inbox association inputs only for rows that carry a source path or a task pointer. Read saved associations for the page by ID, add only rows with a projection, then hash the completed response for the delta. A full projection array for an unchanged page exceeded the allocation budget even when every projection was empty (`TestInboxListUnchangedAllocations`, #22810).
 - Go 1.27's `encoding/json` is built on json/v2 (`GOEXPERIMENT=jsonv2` is on by default), and its rules for raw bytes are not the classic ones: an `Encoder` with `SetEscapeHTML(false)` still escapes U+2028 and U+2029 inside a `json.RawMessage`, which the v1 encoder copied as they were. A hand-written JSON fast path therefore copies only what `encoding/json` itself would write unchanged (compact, no `<`, `>`, `&`, U+2028 or U+2029 in a string) and hands everything else to `encoding/json`, never escaping by hand. Pin it with a differential test against a copy of the old code over every edge (`TestWriteMergedMatchesDecoding`) and a short fuzz target (`FuzzWriteMerged`).
 - `writeMerged` decoded every manager's answer into a map, decoded each item into a map only to look for `manager`, and encoded everything again: 13 ms and 7 MB for 400 inbox items on every refetch. One `json.Valid`, then a structural scan that cuts out the top-level members and the items, writes the same bytes in 3 ms and 0.5 MB (`merged_scan.go`). Anything the scan cannot read the way decoding does goes to the old decoding, kept as `writeDecoded`: a top-level key that is escaped, non-ASCII or repeated (how a map keeps and sorts such keys is decoding's to say), a list that is neither an array nor null. Do the same for any other reader the scan replaces: `mergeList` takes the todos' ids from the scan only where a key cannot fold to `todos` or `id` (`encoding/json` matches struct fields regardless of case) and the id is plain ASCII, and decodes otherwise (`TestTodoOwnersMatchDecoding`).
@@ -3505,7 +3617,9 @@ wrapped network errors, which carry addresses, stream query parameters and certi
   setting holds with one guarded write that must fail with SQLSTATE 25006 (psql prints the SQLSTATE only with
   `VERBOSITY=verbose`; matching the message text would also accept unrelated failures).
 - Killing a `docker run` client on a timeout leaves its container running. Name every container, and remove it by name
-  (`docker rm --force`) after the client exits or is killed; then check with `docker container inspect` that it is gone.
+  (`docker rm --force`) after the client exits or is killed. A failed inspect can also mean the daemon is unreachable.
+  Confirm removal with a successful empty listing filtered by name, including stopped containers. Report a failed
+  lookup as unverified and keep the client on the final cleanup list (#33277).
 - `backup verify` passing says nothing about tasks, approvals or outboxes: the drill's `--checks verify-only` passes a
   restore whose approval was resolved afterwards, which the read-only acceptance fails.
 
@@ -3514,6 +3628,13 @@ wrapped network errors, which carry addresses, stream query parameters and certi
 An ordinary update can replace a completed cutover's `.prev` files. Archive the predecessor executables and their
 restore targets alongside the database dumps, and verify recovery after a real same-generation update. A Manager
 snapshot also records an absent package selection so recovery clears a selection written by the newer launcher.
+
+## Check the cutover destination after the process handoff (#31759)
+
+An older writer can read a new attempt and silently drop `to_generation` when it acknowledges shutdown. Resolve
+the range from the candidate declaration and live receipts even when the first step alone would land inside the
+write window. Check the intent again under the journal lock after backup. Pin that attempt's recovery directory
+during rotation because a clock correction can put a newly published snapshot outside the three newest names.
 
 ## A new screenshot is not an old resolved exchange (#9124)
 
@@ -3600,6 +3721,10 @@ documenting an order.
 
 ## Compile production and test callers after shared helper changes
 
+After a package move, run `go vet ./...` from the server too (#34363). Assigning a package variable to a new one
+copies a mutex. Keep that lock with its users and remove unused exports. A type alias still names the original
+package's struct, so give its fields names in test literals.
+
 A helper refactor can leave a missing tuple return, a test caller without a new context argument, or a runtime reader naming the old helper. Compile both production and test packages after merging; retain the existing read-only database helper and exercise its failure paths rather than adding a parallel implementation.
 
 ## A custom `DialTLSContext` owns its handshake deadline (2026-11-19, #11028)
@@ -3655,6 +3780,8 @@ is not evidence of isolation.
 - The hub’s MCP golden harness reconstructs the Agent tool list separately from the manager’s live discovery path. Add new manager-owned Agent tools to that helper as well as the per-tool goldens; otherwise production discovery can match its language snapshots while the hub’s legacy golden test still offers the old list. Full runner logs identify this as an index/leftover-file mismatch.
 
 - Register non-session runner RPCs through `nodeRPC` in the resource domain file. Adding a case to `Node.handleMethod` bypasses the domain registration rule and fails the central-list freeze even when the node package tests pass. Include the architecture-guard shard when adding a node RPC.
+
+- A lane wake is an invitation. Keep the reservation under the same resource lock as admission, and mint the fencing token only on claim. An MCP retry can replay an old successful receipt after expiry or preemption. Read the original lease again before returning a cached grant. A delayed process probe must still match the token, renewal deadline and process start mark it observed (#30065).
 
 ## A switch outcome does not mean its sweep released every row lock (#15138)
 

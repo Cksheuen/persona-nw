@@ -64,7 +64,7 @@ func (s *Service) logicalUpdatePick(ctx context.Context, session string, change 
 		picked := next != nil
 		if next == nil {
 			cfg := s.settings(ctx)
-			follows := cfg.Main != "" && session == cfg.Main && cfg.mainRouteMachine() == c.MachineID || s.isLeader(ctx, session) || s.isBackground(ctx, session) || s.isTaskConversation(ctx, c.MachineID, session) || s.startedByTask(session) || s.models().FollowsDefaults(ctx, c.MachineID, session) || models.FollowDefaultsReset(ctx)
+			follows := cfg.Main != "" && session == cfg.Main && cfg.mainRouteMachine() == c.MachineID || s.supervisionRoleOf(ctx, session).IsLeader() || s.isBackground(ctx, session) || s.isTaskConversation(ctx, c.MachineID, session) || s.startedByTask(session) || s.models().FollowsDefaults(ctx, c.MachineID, session) || models.FollowDefaultsReset(ctx)
 			r := s.models().ResetLogicalPick(ctx, s.conversationModelPurpose(ctx, c.MachineID, session), follows, c.MachineID, a.MachineID, a.Launcher, a.Engine, route.Runtime, route.Channel, func(l string) (string, error) {
 				t, err := s.logicalTarget(ctx, a.MachineID, l)
 				return t.Engine, err
@@ -79,11 +79,11 @@ func (s *Service) logicalUpdatePick(ctx context.Context, session string, change 
 			if err != nil {
 				return true, err
 			}
-			if target.Engine != a.Engine {
-				return true, logicalRefusal(ctx, "explicit_switch_required")
+			if target.Engine != a.Engine || s.models().LeavesPrivateProfile(ctx, old, *next) {
+				return true, logicalRefusal(ctx, "explicit_switch_required") // a handoff, never a pick every send refuses
 			}
 		}
-		if err = st.SetConversationPick(ctx, c.MachineID, session, c.Epoch, db.ConversationPick{Launcher: next.Launcher, Runtime: next.Runtime, Channel: next.Channel, Model: next.Model, Effort: next.Effort}); err != nil {
+		if err = st.SetConversationPick(ctx, c.MachineID, session, c.Epoch, db.ConversationPick{Switch: models.SwitchPick(ctx), Launcher: next.Launcher, Runtime: next.Runtime, Channel: next.Channel, Model: next.Model, Effort: next.Effort}); err != nil {
 			return true, err
 		}
 		if picked {

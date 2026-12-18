@@ -11,6 +11,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
@@ -380,6 +381,7 @@ func Digest(machine string, req Request) string {
 		VisibilitySessionID    string `json:"visibility_session_id"`
 		VisibilityUnattributed bool   `json:"visibility_unattributed"`
 		VerifiedEventCaller    bool   `json:"verified_event_caller"`
+		VerifiedLaneCaller     bool   `json:"verified_lane_caller,omitempty"`
 		CompactScheduleOnce    bool   `json:"compact_schedule_once,omitempty"`
 	}{
 		Machine:                machine,
@@ -391,6 +393,7 @@ func Digest(machine string, req Request) string {
 		VisibilitySessionID:    req.visibilitySessionID.String(),
 		VisibilityUnattributed: req.visibilityUnattributed,
 		VerifiedEventCaller:    req.verifiedEventCaller,
+		VerifiedLaneCaller:     req.verifiedLaneCaller,
 		CompactScheduleOnce:    req.compactScheduleOnce,
 	}
 	raw, _ := json.Marshal(payload)
@@ -593,13 +596,28 @@ func (d *Deduper) isExpired(op *db.MCPCallOp) bool {
 	return !d.now().Before(op.CreatedAt.UTC().Add(d.retention()))
 }
 
+type privateReceiptKey struct{}
+
+// PrivateReceipt keeps a successful operation id spent, but never persists a
+// result whose visibility depends on a live grant. A retry needs a fresh read.
+func PrivateReceipt(ctx context.Context) {
+	if private, ok := ctx.Value(privateReceiptKey{}).(*atomic.Bool); ok {
+		private.Store(true)
+	}
+}
+
 func (d *Deduper) executeAndPersist(
 	ctx context.Context,
 	st Store,
 	key opKey,
 	run func(context.Context) Outcome,
 ) Outcome {
-	out := run(ctx)
+	var private atomic.Bool
+	out := run(context.WithValue(ctx, privateReceiptKey{}, &private))
+	receipt := out.result
+	if private.Load() {
+		receipt = proto.TextResult("This read requires a fresh request. Check your task access and call the tool again.", true)
+	}
 
 	// Persist outcome on a detached context so a caller disconnect after execution cannot drop the receipt.
 	pctx, pcancel := context.WithTimeout(context.Background(), DefaultPersistTimeout)
@@ -607,7 +625,7 @@ func (d *Deduper) executeAndPersist(
 
 	switch {
 	case !out.retryable && !out.uncertain && out.err == nil && !out.result.IsError:
-		raw, err := json.Marshal(out.result)
+		raw, err := json.Marshal(receipt)
 		if err != nil {
 			d.logf("marshal mcp.call receipt %s: %v", key.opID, err)
 			_ = st.FinishMCPCallOp(pctx, key.machine, key.session, key.opID, db.MCPCallOpUnknown, nil)
@@ -635,7 +653,7 @@ func (d *Deduper) executeAndPersist(
 
 	default:
 		// Deterministic terminal tool error (IsError == true, err == nil, caller did not cancel).
-		raw, err := json.Marshal(out.result)
+		raw, err := json.Marshal(receipt)
 		if err != nil {
 			d.logf("marshal failed mcp.call receipt %s: %v", key.opID, err)
 			_ = st.FinishMCPCallOp(pctx, key.machine, key.session, key.opID, db.MCPCallOpUnknown, nil)

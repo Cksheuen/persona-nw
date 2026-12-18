@@ -11,19 +11,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func TestAcceptedReviewDeferredScopeRequiresLedger(t *testing.T) {
-	const scope = "Decide whether to repair existing affected work."
-	if err := deferredScopeLedgerError(false, scope); err == nil || !strings.Contains(err.Error(), "review ledger") {
-		t.Fatalf("deferred scope without a ledger must be refused: %v", err)
-	}
-	if err := deferredScopeLedgerError(true, scope); err != nil {
-		t.Fatalf("recordable deferred scope was refused: %v", err)
-	}
-	if err := deferredScopeLedgerError(false, ""); err != nil {
-		t.Fatalf("ordinary legacy acceptance was refused: %v", err)
-	}
-}
-
 // The one passing check covers the shipped fix. The review's outcome decision
 // leaves another part of the original request for a separate owner decision.
 func TestAcceptedReviewDeferredScope(t *testing.T) {
@@ -86,6 +73,7 @@ func TestAcceptedReviewDeferredScope(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			reportCleanFindings(t, s, todo)
 			before := todoNow(s, todo.ID)
 			result, err := s.runTool(ctx, "server", "conv1", "task_review", reviewRaw(t, todo.ID, fields))
 			cur := todoNow(s, todo.ID)

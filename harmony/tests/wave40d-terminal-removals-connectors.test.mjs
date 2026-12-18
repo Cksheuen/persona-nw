@@ -518,7 +518,7 @@ test('WebPublish validates publishing origin, permanent deletion, and Hub web-de
   assert.equal(webPublish.parseWebPublishDraft({ draft_id: 'dr-2' }).allowAutoUpdateOptIn, false);
   assert.equal(webPublish.parseWebPublishDraft({ draft_id: 'dr-3', allow_auto_update_opt_in: true }).allowAutoUpdateOptIn, true);
   const webPublishSrc = readEts('components/WebPublishPage.ets');
-  assert.match(webPublishSrc, /if\s*\(this\.activeDraft\.allowAutoUpdateOptIn\)/);
+  assert.match(webPublishSrc, /if\s*\(draft\.allowAutoUpdateOptIn\)/);
   assert.match(webPublishSrc, /draft\.allowAutoUpdateOptIn\s*&&\s*this\.draftAutoUpdate/);
   const wireVer = webPublish.parseWebPublishVersion({ version: 2, by_kind: 'agent_auto' });
   assert.equal(wireVer.kind, 'agent_auto');
@@ -551,10 +551,11 @@ test('Wave 40D UI integration guards, Index.ets < 7450 line budget, zero hex/JSO
 
   // Exact persona://settings/connectors/phone deep-link in ExtensionUI + Index
   const extUISrc = readEts('models/ExtensionUI.ets');
+  const indexHelpers = readEts('pages/IndexRouteHelpers.ets');
   assert.match(extUISrc, /isPhoneConnectorSettingsLink/);
   assert.match(extUISrc, /kind:\s*'phone_settings'/);
   assert.match(indexSrc, /isPhoneConnectorSettingsLink\(address\)/);
-  assert.match(indexSrc, /effect\.kind === 'phone_settings'/);
+  assert.match(indexSrc + '\n' + indexHelpers, /effect\.kind === 'phone_settings'/);
 
   // Speech Setup on Call without voice service (#24461)
   const deviceSrc = readEts('components/DevicePage.ets');

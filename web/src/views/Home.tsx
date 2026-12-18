@@ -38,6 +38,8 @@ import { FollowUps, Today, Yesterday } from "./overview/MorningStory";
 import { AttentionCard } from "./overview/attention/AttentionCard.lazy";
 import { OverviewDigest } from "./overview/digest/OverviewDigest";
 
+const SupervisorProgress = lazyPage(() => import("./overview/SupervisorProgress").then((m) => m.default));
+
 const OverviewNeedsYouDecisions = lazyPage(() => import("./OverviewNeedsYouDecisions").then((m) => m.default));
 const DecisionRevalidationGroup = lazyPage(() => import("./OverviewNeedsYouDecisions").then((m) => m.DecisionRevalidationGroup));
 
@@ -129,7 +131,7 @@ export function Home({ onToggleSidebar }: { onToggleSidebar: () => void }) {
   return (
     <div className="flex h-full flex-col" style={{ background: `radial-gradient(1000px 360px at 8% -10%, color-mix(in srgb, ${glow} 12%, transparent), transparent 72%)` }}>
       <header className="flex h-14 shrink-0 items-center gap-2 px-3 sm:px-4">
-        {/* ui-placement-ok: keeps the sidebar reachable on narrow Overview screens */}
+        {/* keeps the sidebar reachable on narrow Overview screens */}
         <IconButton icon="sidebar" label={t("home.sidebar")} onClick={onToggleSidebar} className="lg:hidden" />
         <span className="flex-1" />
         <a
@@ -177,6 +179,7 @@ export function Home({ onToggleSidebar }: { onToggleSidebar: () => void }) {
               <OverviewBody editing={arranging} onDone={() => setArranging(false)} sections={sections} />
             </div>
           </div>
+          <Suspense fallback={null}><SupervisorProgress /></Suspense>
           <OverviewDigest />
           <Suspense fallback={null}>
             <AttentionCard />

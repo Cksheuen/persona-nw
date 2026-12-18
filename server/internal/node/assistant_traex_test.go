@@ -14,12 +14,14 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func TestTraexAssistantKeepsAppsDisabled(t *testing.T) {
+func TestTraexAssistantFeatureFlags(t *testing.T) {
 	n := codexTestNode(t)
-	args, _ := n.traexAssistantArgs("proc-test", "")
-	if !slices.Contains(args, "features.apps=false") {
-		t.Fatalf("TRAE Assistant args lack the Apps opt-out: %q", args)
-	}
+	args, _ := n.traexAssistantArgs("proc-test")
+	checkAssistantCodexFeatures(t, args, map[string]string{
+		"memories": "--disable", "apps": "--disable", "tool_call_mcp_elicitation": "--enable",
+		"request_permissions_tool": "--disable", "skill_mcp_dependency_install": "--disable",
+		"hooks": "--disable", "plugins": "--disable",
+	})
 }
 
 func TestTraexAssistantCommandUsesShellFlag(t *testing.T) {
@@ -69,7 +71,7 @@ func TestTraexAssistantStartAndResumeWire(t *testing.T) {
 				if mode.resume {
 					id = testThread
 				}
-				if err := c.start(t.Context(), id, cwd, mode.resume, perm.mode); err != nil {
+				if err := c.start(t.Context(), id, cwd, mode.resume, codexThreadOptions{mode: perm.mode}); err != nil {
 					t.Fatal(err)
 				}
 				n.noteModes(testThread, perm.mode, "low")
@@ -85,7 +87,7 @@ func TestTraexAssistantStartAndResumeWire(t *testing.T) {
 					if err := json.Unmarshal(sent[0].Params, &got); err != nil {
 						t.Fatal(err)
 					}
-					if got["approvalPolicy"] != perm.wantApproval || got["approvalsReviewer"] != perm.wantReviewer || got["model"] != "gpt-6.2-sol" {
+					if got["config"] != nil || got["approvalPolicy"] != perm.wantApproval || got["approvalsReviewer"] != perm.wantReviewer || got["model"] != "gpt-6.2-sol" {
 						t.Fatalf("%s policy/model: %+v", method, got)
 					}
 					if method == "thread/resume" && (got["threadId"] != testThread || got["excludeTurns"] != true) {
@@ -100,10 +102,13 @@ func TestTraexAssistantStartAndResumeWire(t *testing.T) {
 						}
 					}
 				}
-				args, _ := n.traexAssistantArgs("proc-fixture", "xhigh")
+				args, _ := n.traexAssistantArgs("proc-fixture")
 				command := n.traexAssistantCommand("/bin/bash", traexAgent, args)
 				joined := strings.Join(command.Args, " ")
-				for _, want := range []string{"traex app-server --stdio", "PERSONA_ASSISTANT", "PERSONA_HOME", "proc-fixture", `model_reasoning_effort="xhigh"`} {
+				if strings.Contains(joined, "model_reasoning_effort=") {
+					t.Error("turn effort leaked into app-server startup arguments")
+				}
+				for _, want := range []string{"traex app-server --stdio", "PERSONA_ASSISTANT", "PERSONA_HOME", "proc-fixture"} {
 					if !strings.Contains(joined, want) {
 						t.Errorf("start args missing %q", want)
 					}
@@ -158,7 +163,7 @@ func TestTraexInboxFullAccessKeepsPersonaToolGates(t *testing.T) {
 	n.state.put(testThread, sessionState{Origin: originInbox, Cwd: p.cwd})
 	cfg := olCfg()
 	cfg.CLI = &proto.LarkCLI{Bin: "/nonexistent/lark-cli"}
-	n.larkCfg, n.larkCfgAt = cfg, time.Now().Add(time.Hour)
+	n.setPolicy(cfg, time.Now().Add(time.Hour))
 	fh.answer = func(proto.Interaction) proto.Resolution {
 		yes := true
 		return proto.Resolution{Allow: &yes}
@@ -236,7 +241,7 @@ func TestTraexTaskStartsAndResumesWithAttestedPolicy(t *testing.T) {
 	r := newSpaceRig(t)
 	n := r.n
 	n.mu.Lock()
-	n.modes, n.akeys, n.metas, n.bgScans = map[string]sessionModes{}, map[string]*assistantProc{}, map[string]quickMeta{}, map[string]*bgScan{}
+	n.modes, n.metas, n.bgScans = map[string]sessionModes{}, map[string]quickMeta{}, map[string]*bgScan{}
 	n.mu.Unlock()
 	for _, tc := range []struct{ origin, mode, approval, sandbox string }{
 		{"task", "plan", "never", "readOnly"},

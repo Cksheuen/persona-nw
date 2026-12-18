@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/sdk/go/history"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -51,6 +52,12 @@ type Detail struct {
 	Recap json.RawMessage `json:"recap,omitempty"`
 	// Points: a topic's knowledge points (points.json, docs/assistant/knowledge.md "Topics"), grouped by Path.
 	Points []TopicPoint `json:"points,omitempty"`
+	// Fingerprint: a topic's points and the fields organizing reads, as one opaque string, for an organizing
+	// kb.update's expected_fingerprint (docs/assistant/knowledge.md "Organizing topics").
+	Fingerprint string `json:"fingerprint,omitempty"`
+	// Organizing: the pending, applying, stale and rejected organizing batches (merge proposals among them) that name
+	// a topic.
+	Organizing []TopicBatch `json:"organizing,omitempty"`
 	// Profiles: a person's profiles by writer ("user", "ext:<id>"), as written (Summary shows them too); none when no
 	// one wrote one.
 	Profiles map[string]ProfileRecord `json:"profiles,omitempty"`
@@ -205,23 +212,27 @@ type Hit struct {
 
 // Entry is a row of a ranked list.
 type Entry struct {
-	Kind           string            `json:"kind"`
-	ID             string            `json:"id"`
-	Name           string            `json:"name"`
-	OneLine        string            `json:"one_line,omitempty"`
-	Importance     string            `json:"importance,omitempty"`
-	Relevance      int               `json:"relevance"`
-	Tags           []string          `json:"tags,omitempty"`
-	Updated        time.Time         `json:"updated"`
-	ModifiedAt     time.Time         `json:"modified_at,omitzero"`
-	Revision       int64             `json:"revision,omitempty"`
-	MinutesVersion int               `json:"minutes_version,omitempty"`
-	Category       string            `json:"category,omitempty"`
-	Sensitive      bool              `json:"sensitive,omitempty"`
-	Extra          string            `json:"extra,omitempty"` // projects: short / long · status; chats: dm / group…
-	ProjectMode    string            `json:"project_mode,omitempty"`
-	Freshness      *ProjectFreshness `json:"freshness,omitempty"`
-	Sources        []ProjectSource   `json:"sources,omitempty"`
+	Kind                string            `json:"kind"`
+	ID                  string            `json:"id"`
+	Name                string            `json:"name"`
+	OneLine             string            `json:"one_line,omitempty"`
+	Importance          string            `json:"importance,omitempty"`
+	Relevance           int               `json:"relevance"`
+	Tags                []string          `json:"tags,omitempty"`
+	Updated             time.Time         `json:"updated"`
+	BodyState           string            `json:"body_state,omitempty"`
+	BodyBytes           int               `json:"body_bytes,omitempty"`
+	BodyFetchedAt       time.Time         `json:"body_fetched_at,omitzero"`
+	BodySourceUpdatedAt time.Time         `json:"body_source_updated_at,omitzero"`
+	ModifiedAt          time.Time         `json:"modified_at,omitzero"`
+	Revision            int64             `json:"revision,omitempty"`
+	MinutesVersion      int               `json:"minutes_version,omitempty"`
+	Category            string            `json:"category,omitempty"`
+	Sensitive           bool              `json:"sensitive,omitempty"`
+	Extra               string            `json:"extra,omitempty"` // projects: short / long · status; chats: dm / group…
+	ProjectMode         string            `json:"project_mode,omitempty"`
+	Freshness           *ProjectFreshness `json:"freshness,omitempty"`
+	Sources             []ProjectSource   `json:"sources,omitempty"`
 	// Source is where it came from: a chat's source (lark, mail, wechat, github…); a document's, meeting's or event's
 	// connector, so an app can show which app a meeting was imported from (#8872).
 	Source string `json:"source,omitempty"`
@@ -240,7 +251,7 @@ type Entry struct {
 // return and test them without importing the knowledge base.
 var (
 	ErrNotFound = errors.New("not found")
-	ErrReadOnly = errors.New("the knowledge base is read-only")
+	ErrReadOnly = history.ErrReadOnly
 )
 
 // TaggingFieldLocked: the user set field of t by hand, so no automatic writer changes it.

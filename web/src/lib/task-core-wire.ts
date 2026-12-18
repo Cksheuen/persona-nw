@@ -120,6 +120,27 @@ export interface TaskSummary {
    * client then shows the phase alone.
    */
   idle?: CoreTaskIdle;
+  /** The collaboration-role pipeline projection while that Labs switch is on; absent while it is off. */
+  role_pipeline?: RolePipelineSummary;
+  /** When the task was created. Absent when the stored row does not carry a creation time. */
+  created_at?: string;
+  /** When the task was completed; absent while it is open or its completion time is not stored. */
+  done_at?: string;
+  /** When the task was cancelled; absent unless it was cancelled. */
+  cancelled_at?: string;
+  /** The task's due time; absent when no due time is set. */
+  due_at?: string;
+  /** The slug of the project the task belongs to; absent when it belongs to no project. */
+  project?: string;
+  /**
+   * The effective direction id after the same explicit, supervisor, origin and parent-chain resolution as the To-dos
+   * board; absent when the task resolves to no direction.
+   */
+  effective_direction_id?: string;
+  /** The label of effective_direction_id from the owner's direction settings; absent when no label is known. */
+  effective_direction_name?: string;
+  /** Whether the task currently has an open ask awaiting the owner. */
+  ask_pending?: boolean;
 }
 
 /**
@@ -136,4 +157,140 @@ export interface TaskList {
   counts: TaskListCounts;
   /** Omitted on the last page. */
   next_cursor?: TaskPageCursor;
+}
+
+/**
+ * A to-do pipeline's lifecycle state.
+ */
+export type RolePipelineState = "ready" | "running" | "rework" | "pending_review" | "completed" | "needs_user" | "cancelled";
+export const ROLE_PIPELINE_STATES: readonly RolePipelineState[] = ["ready", "running", "rework", "pending_review", "completed", "needs_user", "cancelled"];
+
+/** A RolePipelineState this app does not know, kept as it came. */
+export interface UnknownRolePipelineState {
+  unknown: string;
+}
+
+/** A raw RolePipelineState: one this app knows, or UnknownRolePipelineState with the raw value. */
+export function parseRolePipelineState(raw: string): RolePipelineState | UnknownRolePipelineState {
+  const known = ROLE_PIPELINE_STATES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const hook = TaskCoreWireDefects.unknownEnum;
+  if (hook !== null) {
+    hook("RolePipelineState", raw);
+  }
+  const unknown: UnknownRolePipelineState = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * The capability kind of one pipeline stage or collaboration role.
+ */
+export type RolePipelineStageKind = "investigate" | "design" | "implement" | "verify" | "review" | "custom";
+export const ROLE_PIPELINE_STAGE_KINDS: readonly RolePipelineStageKind[] = ["investigate", "design", "implement", "verify", "review", "custom"];
+
+/** A RolePipelineStageKind this app does not know, kept as it came. */
+export interface UnknownRolePipelineStageKind {
+  unknown: string;
+}
+
+/** A raw RolePipelineStageKind: one this app knows, or UnknownRolePipelineStageKind with the raw value. */
+export function parseRolePipelineStageKind(raw: string): RolePipelineStageKind | UnknownRolePipelineStageKind {
+  const known = ROLE_PIPELINE_STAGE_KINDS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const hook = TaskCoreWireDefects.unknownEnum;
+  if (hook !== null) {
+    hook("RolePipelineStageKind", raw);
+  }
+  const unknown: UnknownRolePipelineStageKind = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * The @slug that names a built-in or custom collaboration role.
+ */
+export type CollaborationRoleSlug = string & { readonly __brand: "CollaborationRoleSlug" };
+/** A CollaborationRoleSlug from its raw string. */
+export function collaborationRoleSlug(raw: string): CollaborationRoleSlug {
+  return raw as CollaborationRoleSlug;
+}
+
+/**
+ * A stage's stable identifier within one pipeline.
+ */
+export type RolePipelineStageID = string & { readonly __brand: "RolePipelineStageID" };
+/** A RolePipelineStageID from its raw string. */
+export function rolePipelineStageID(raw: string): RolePipelineStageID {
+  return raw as RolePipelineStageID;
+}
+
+export interface RolePipelineSummarySwap {
+  from_role: CollaborationRoleSlug;
+  to_role: CollaborationRoleSlug;
+}
+
+/**
+ * One parallel verification seat's state: pending (not started), running (its read-only Agent works), passed, changes
+ * (blocking findings), or failed (could not start or timed out).
+ */
+export type RolePipelineSeatState = "pending" | "running" | "passed" | "changes" | "failed";
+export const ROLE_PIPELINE_SEAT_STATES: readonly RolePipelineSeatState[] = ["pending", "running", "passed", "changes", "failed"];
+
+/** A RolePipelineSeatState this app does not know, kept as it came. */
+export interface UnknownRolePipelineSeatState {
+  unknown: string;
+}
+
+/** A raw RolePipelineSeatState: one this app knows, or UnknownRolePipelineSeatState with the raw value. */
+export function parseRolePipelineSeatState(raw: string): RolePipelineSeatState | UnknownRolePipelineSeatState {
+  const known = ROLE_PIPELINE_SEAT_STATES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const hook = TaskCoreWireDefects.unknownEnum;
+  if (hook !== null) {
+    hook("RolePipelineSeatState", raw);
+  }
+  const unknown: UnknownRolePipelineSeatState = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * One read-only seat of a parallel verification group, projected compactly on the task list.
+ */
+export interface RolePipelineSummarySeat {
+  role: CollaborationRoleSlug;
+  state: RolePipelineSeatState;
+}
+
+export interface RolePipelineSummaryStage {
+  id: RolePipelineStageID;
+  kind: RolePipelineStageKind;
+  role: CollaborationRoleSlug;
+  runtime?: string;
+  done?: boolean;
+  current?: boolean;
+  sent_back?: boolean;
+  /**
+   * The parallel verification seats' roles and live states while the stage runs a verification group; absent on a
+   * single-role stage.
+   */
+  verify_seats?: RolePipelineSummarySeat[];
+}
+
+export interface RolePipelineSummary {
+  state: RolePipelineState;
+  current: number;
+  total: number;
+  rework_rounds: number;
+  max_rework_rounds: number;
+  stages: RolePipelineSummaryStage[];
+  last_head?: string;
+  last_artifact?: string;
+  last_finding?: string;
+  last_swap?: RolePipelineSummarySwap;
+  updated_at: string;
 }

@@ -4,11 +4,13 @@
 # libraries of this list (TestLibrariesAreLeaves), so a module that uses one reaches no manager, hub, node, store or
 # other module. Add one only when a module needs it and it passes that test; never add a business package.
 internal/apierr
+internal/assistant/supervisepure
 internal/botcard
 internal/botcard/overviewcard
 internal/channel
 internal/clitext
 internal/compat
+internal/entityref
 internal/host
 internal/i18n
 internal/identity
@@ -23,6 +25,10 @@ internal/secretkey
 internal/textfmt
 internal/tokenuse
 internal/transcript
+internal/transcript/diskindex
+internal/visiblewrite
+internal/voicelint
+github.com/nwverse/persona/sdk/go/textfmt
 github.com/nwverse/persona/sdk/go/ext
 internal/apierr
 internal/deeplink

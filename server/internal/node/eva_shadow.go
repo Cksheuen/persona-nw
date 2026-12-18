@@ -7,8 +7,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 // evaShadowMeta: tests turn the shadow metadata off to compare what a send writes with and without it.
@@ -107,7 +112,7 @@ func (n *Node) evaContextMeta(id, query string, params map[string]any) {
 	e.mu.Unlock()
 	params["seq"] = seq
 	if query != "" {
-		params["source"] = promptSource(query)
+		params["source"] = evaPromptSource(query)
 	}
 	// the reporter's count (≤ evaFgPollEvery old): this path takes no process or node lock
 	params["fg_in_flight"] = inFlight
@@ -116,11 +121,27 @@ func (n *Node) evaContextMeta(id, query string, params map[string]any) {
 	}
 }
 
+func evaPromptSource(prompt string) string {
+	if inner, ok := transcript.WholePaste(prompt); ok {
+		prompt = inner
+	}
+	if src := prompts.ItemSource(proto.Item{Role: "user", Kind: proto.KindText, Text: prompt}); src != nil && src.Kind != "" {
+		return src.Kind
+	}
+	if strings.Contains(prompt, "<task-notification>") {
+		return "notification"
+	}
+	if prompts.IsSideConversation(prompt) {
+		return proto.SourceSideConversation
+	}
+	return "user"
+}
+
 // evaInFlight counts this node's foreground turns now. Locks: n.mu, then each process's own lock, one at a time.
 func (n *Node) evaInFlight(now time.Time) int {
 	n.mu.Lock()
-	procs := make([]*assistantProc, 0, len(n.procs))
-	for _, p := range n.procs {
+	procs := make([]*assistantProc, 0, n.processes.Count())
+	for _, p := range n.processes.Active() {
 		procs = append(procs, p)
 	}
 	n.mu.Unlock()

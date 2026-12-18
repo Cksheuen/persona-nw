@@ -31,6 +31,7 @@ import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.design.Text
 import com.pico.spatial.ui.design.TextField
 import persona.core.contracts.api.ConnectionState
+import persona.core.hub.HubWebViewAuth
 import persona.spacepro.BuildConfig
 import persona.spacepro.R
 import persona.spacepro.hooks.PicoOsHooks
@@ -67,6 +68,8 @@ fun SettingsPane(
     onOpenVoiceOrb: () -> Unit,
     sshTunnel: SshTunnelForm = SshTunnelForm(),
     sshActions: SshTunnelActions? = null,
+    prepareWebViewSession: suspend (hubUrl: String, fallbackToken: String, forceRefresh: Boolean) -> HubWebViewAuth.WebViewAuthSession? =
+        { _, token, _ -> HubWebViewAuth.WebViewAuthSession(token = token, tokenId = null, isDedicatedWebToken = false) },
 ) {
     val palette = LocalSpatialPalette.current
     Column(
@@ -130,6 +133,7 @@ fun SettingsPane(
                         destination = HubWebDestination.Settings,
                         state = state,
                         onOpenConnectionSettings = { onSelectSection(SettingsSection.Connection) },
+                        prepareWebViewSession = prepareWebViewSession,
                     )
                     SettingsSection.Language -> LanguageAndAppearanceSettingsCard(
                         selectedTag = state.selectedLanguageTag,
@@ -167,6 +171,7 @@ private fun ConnectionSettingsCard(
 ) {
     val palette = LocalSpatialPalette.current
     val live = state.workspaceMode as? WorkspaceMode.Live
+    val livePresentation = live?.connectionState?.spatialPresentation()
     var changeConnection by rememberSaveable(live?.hubId) { mutableStateOf(false) }
     val showPairing = live == null || changeConnection || state.pendingPairLinkConfirmation != null
     LazyColumn(
@@ -233,30 +238,51 @@ private fun ConnectionSettingsCard(
                     stringResource(R.string.spacepro_settings_not_connected)
                 }
                 WorkspaceMode.Demo -> stringResource(R.string.spacepro_demo_banner)
-                is WorkspaceMode.Live -> when (mode.connectionState) {
-                    ConnectionState.Online -> stringResource(R.string.spacepro_hub_live_connected)
-                    ConnectionState.Connecting -> stringResource(R.string.spacepro_connecting_badge)
-                    else -> stringResource(R.string.spacepro_sessions_offline)
-                }
+                is WorkspaceMode.Live -> stringResource(mode.connectionState.spatialPresentation().statusRes)
+            }
+            val dotColor = when {
+                livePresentation != null -> livePresentation.tone.dotColor(palette, PicoTheme.colorScheme)
+                state.workspaceMode == WorkspaceMode.Unpaired && state.localHubProbe.detected -> palette.unreadDot
+                state.workspaceMode == WorkspaceMode.Demo -> palette.accent
+                else -> PicoTheme.colorScheme.labelTertiary
+            }
+            val statusColor = if (livePresentation?.isCompatibilityBlocked == true) {
+                palette.cautionText
+            } else {
+                PicoTheme.colorScheme.labelPrimary
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 StatusDot(
-                    color = when {
-                        live?.connectionState == ConnectionState.Online -> palette.unreadDot
-                        state.localHubProbe.detected -> palette.unreadDot
-                        else -> PicoTheme.colorScheme.labelTertiary
-                    },
-
+                    color = dotColor,
                     size = 9.dp,
                 )
                 Text(
                     text = statusText,
                     style = spatialBodyStyle(),
-                    color = PicoTheme.colorScheme.labelPrimary,
+                    color = statusColor,
                 )
+            }
+        }
+
+        val guidanceRes = livePresentation?.guidanceRes
+        if (guidanceRes != null) {
+            item(key = "compat-guidance") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .readingSurface(fill = palette.cautionContainer, radius = SpatialTokens.ControlRadius)
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = stringResource(guidanceRes),
+                        style = spatialBodyStyle(),
+                        color = palette.cautionText,
+                    )
+                }
             }
         }
 

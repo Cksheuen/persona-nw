@@ -16,12 +16,14 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
-// Switch all models (docs/assistant/model-config.md "Switch all models") changes the defaults only: the three roots,
-// optionally the explicit overrides under them, the scheduled tasks' own model fields and the active profile's Agent
-// presets. It plans with the same evaluator, compatibility check and compare-and-set write as the override reset
-// (models_override_plan.go) and returns the same signed undo receipt, so POST /api/v1/model-config/overrides/restore
-// undoes it. Conversations that run on a model of their own follow the defaults only when follow_defaults asks; that
-// part is not undone.
+// Switch all models (docs/assistant/model-config.md "Switch all models") changes the defaults only: the conversation
+// and Agent defaults (and background processing when include_background asks), optionally the explicit overrides under
+// them, the scheduled tasks' own model fields and the active profile's Agent presets. Background processing (kb and its
+// explicit overrides) stays unchanged by default because high-frequency background calls can trigger rate limits or risk
+// controls on sign-in subscription launchers. It plans with the same evaluator, compatibility check and compare-and-set
+// write as the override reset (models_override_plan.go) and returns the same signed undo receipt, so
+// POST /api/v1/model-config/overrides/restore undoes it. Conversations that run on a model of their own follow the
+// defaults only when follow_defaults asks; that part is not undone.
 
 var errSwitchAllRequest = i18n.Err("assistant-models.err_switch_all_request")
 
@@ -42,6 +44,26 @@ func (c *Component) serveSwitchAll(w http.ResponseWriter, r *http.Request) {
 	if body.DryRun == nil || in.ExpectedRevision == "" || in.TiersMode != "" && !in.TiersMode.Valid() {
 		apierr.Write(w, http.StatusBadRequest, errSwitchAllRequest)
 		return
+	}
+	if in.TiersOnly && !in.IncludeTiers && len(in.Sources) < 2 {
+		apierr.Write(w, http.StatusBadRequest, errSwitchAllRequest)
+		return
+	}
+	if len(in.BalancedTiers) != 0 {
+		if len(in.Sources) < 2 {
+			apierr.Write(w, http.StatusBadRequest, errSwitchAllRequest)
+			return
+		}
+		for i, name := range in.BalancedTiers {
+			name = strings.TrimSpace(name)
+			if name == "" {
+				apierr.Write(w, http.StatusBadRequest, errSwitchAllRequest)
+				return
+			}
+			in.BalancedTiers[i] = name
+		}
+		slices.Sort(in.BalancedTiers)
+		in.BalancedTiers = slices.Compact(in.BalancedTiers)
 	}
 	if len(in.Sources) > 0 {
 		if len(in.Sources) < 2 || len(in.Sources) > 3 {
@@ -142,17 +164,22 @@ func (c *Component) switchAll(ctx context.Context, in assistantwire.ModelSwitchA
 			out.Sources[i] = sw.summary(assistantwire.ModelBinding{Provider: t.req.Provider, Model: t.req.Model, Effort: t.req.Effort})
 		}
 	}
-	if err := sw.planPurposes(); err != nil {
-		return out, nil, err
+	if !in.TiersOnly {
+		if err := sw.planPurposes(); err != nil {
+			return out, nil, err
+		}
 	}
 	if in.IncludeTiers || sw.balanced() {
 		if err := sw.planTiers(); err != nil {
 			return out, nil, err
 		}
 	}
-	pinned, err := sw.planPins(ctx)
-	if err != nil {
-		return out, nil, err
+	var pinned map[string]bool
+	if !in.TiersOnly {
+		pinned, err = sw.planPins(ctx)
+		if err != nil {
+			return out, nil, err
+		}
 	}
 	out.Revision = catalog.OverridesRevision
 	if len(plan.changes) != 0 {
@@ -163,7 +190,7 @@ func (c *Component) switchAll(ctx context.Context, in assistantwire.ModelSwitchA
 		out.Revision = projected.OverridesRevision
 	}
 	var follow []assistantwire.ModelConversationPick
-	if in.FollowDefaults {
+	if !in.TiersOnly && in.FollowDefaults {
 		follow = sw.planFollow(pinned)
 	}
 	if in.DryRun || len(plan.changes) == 0 && sw.tiers == nil {
@@ -214,12 +241,12 @@ func (s *switchAllPlan) skip(kind assistantwire.ModelSwitchTargetKind, id, name 
 	if reason == "" {
 		reason = Mc(s.lang, "switch_skip_"+string(code))
 	}
-	s.out.Skipped = append(s.out.Skipped, assistantwire.ModelSwitchSkipped{Kind: kind, ID: id, Name: name, Code: code, Reason: reason})
+	s.out.Skipped = append(s.out.Skipped, assistantwire.ModelSwitchSkipped{Kind: kind, ID: assistantwire.ModelSwitchTargetID(id), Name: name, Code: code, Reason: reason})
 }
 
-// planPurposes plans the three defaults first, then (when asked) the explicit overrides under them parent first, then
-// the scheduled tasks' own model fields. A row whose change would leave an inheriting use unable to run is skipped,
-// so the rest of the switch still applies.
+// planPurposes plans the defaults first (keeping background processing unchanged unless include_background is set),
+// then (when asked) the explicit overrides under them parent first, then the scheduled tasks' own model fields. A row
+// whose change would leave an inheriting use unable to run is skipped, so the rest of the switch still applies.
 func (s *switchAllPlan) planPurposes() error {
 	byID := make(map[string]ModelPurpose, len(s.catalog.Purposes))
 	for _, row := range s.catalog.Purposes {
@@ -228,6 +255,10 @@ func (s *switchAllPlan) planPurposes() error {
 	for _, root := range assistantwire.ModelInheritanceRoots {
 		row, ok := byID[string(root)]
 		if !ok {
+			continue
+		}
+		if root == assistantwire.ModelInheritanceRootKb && !s.in.IncludeBackground {
+			s.skip(assistantwire.ModelSwitchTargetKindDefault, row.ID, row.Name, assistantwire.ModelSwitchSkipCodeBackgroundKept, "")
 			continue
 		}
 		if err := s.switchRow(row, assistantwire.ModelSwitchTargetKindDefault); err != nil {
@@ -250,6 +281,10 @@ func (s *switchAllPlan) planPurposes() error {
 	slices.SortStableFunc(overrides, func(a, b ModelPurpose) int { return cmp.Compare(inheritanceDepth(a), inheritanceDepth(b)) })
 	if s.in.IncludeOverrides {
 		for _, row := range overrides {
+			if row.Inheritance != nil && row.Inheritance.RootID == assistantwire.ModelInheritanceRootKb && !s.in.IncludeBackground {
+				s.skip(assistantwire.ModelSwitchTargetKindOverride, row.ID, row.Name, assistantwire.ModelSwitchSkipCodeBackgroundKept, "")
+				continue
+			}
 			if err := s.switchRow(row, assistantwire.ModelSwitchTargetKindOverride); err != nil {
 				return err
 			}
@@ -314,11 +349,32 @@ func (s *switchAllPlan) switchRow(row ModelPurpose, kind assistantwire.ModelSwit
 	return nil
 }
 
+// Memory extensions use a memory segment in their public purpose ID. Check the
+// runtime too, since a launcher can supply its default model implicitly.
+func memoryPurpose(id string) bool {
+	if !isExtensionPurpose(id) {
+		return false
+	}
+	return slices.Contains(strings.FieldsFunc(strings.ToLower(id), func(r rune) bool {
+		return r == '.' || r == '-' || r == '_'
+	}), "memory")
+}
+
+func codexTarget(provider ModelProvider, model string) bool {
+	name := strings.TrimPrefix(provider.ID, "launcher.")
+	model = cmp.Or(model, provider.Model)
+	model = strings.ToLower(cmp.Or(provider.ModelAliases[model], model))
+	return isCodexReplacement(name, provider.Agent) || strings.HasPrefix(model, "gpt") || strings.Contains(model, "codex") || strings.Contains(model, "/gpt")
+}
+
 // trySwitchRow tries cand for row. matchedOrPlanned is true when row already matches cand (code is already_matches) or
 // cand was planned as a change (code is ""); false when cand cannot run row so a balanced switch can try the next one.
 func (s *switchAllPlan) trySwitchRow(row ModelPurpose, kind assistantwire.ModelSwitchTargetKind, cand switchTarget) (assistantwire.ModelSwitchSkipCode, string, bool, error) {
 	p, c, ctx := s.plan, s.plan.next.c, s.plan.next.ctx
 	id := row.ID
+	if s.balanced() && (id == PurposeMain || memoryPurpose(id) && codexTarget(cand.provider, cand.req.Model)) {
+		return assistantwire.ModelSwitchSkipCodeIncompatible, "", true, nil
+	}
 	if !slices.Contains(row.ProviderIDs, cand.provider.ID) {
 		code := assistantwire.ModelSwitchSkipCodeIncompatible
 		if row.Kind == "launcher" && cand.provider.Kind != "launcher" {
@@ -369,7 +425,7 @@ func (s *switchAllPlan) trySwitchRow(row ModelPurpose, kind assistantwire.ModelS
 	}
 	s.rowIDs = append(s.rowIDs, assistantwire.ModelPurposeID(id))
 	s.out.Changes = append(s.out.Changes, assistantwire.ModelSwitchChange{
-		Kind: kind, ID: id, Name: row.Name, Before: s.summary(row.Effective), After: s.summary(proposed.effective),
+		Kind: kind, ID: assistantwire.ModelSwitchTargetID(id), Name: row.Name, Before: s.summary(row.Effective), After: s.summary(proposed.effective),
 	})
 	return "", "", true, nil
 }
@@ -378,6 +434,23 @@ func (s *switchAllPlan) trySwitchRow(row ModelPurpose, kind assistantwire.ModelS
 // screening model it leads to would break the plugins that need it, and returns the skip code and reason.
 func (s *switchAllPlan) checkInheritors(row ModelPurpose) (assistantwire.ModelSwitchSkipCode, string, bool, error) {
 	p := s.plan
+	// An unchanged child record can still receive a new model through its parent.
+	if s.balanced() {
+		for _, child := range s.catalog.Purposes {
+			if child.ID != PurposeMain && !memoryPurpose(child.ID) {
+				continue
+			}
+			next, err := p.next.evaluate(child, nil, nil)
+			if err != nil {
+				return "", "", false, err
+			}
+			b := next.effective
+			if b != child.Effective && (child.ID == PurposeMain || codexTarget(overrideProvider(b.Provider, p.inputs.providers), b.Model)) {
+				delete(p.changes, row.ID)
+				return assistantwire.ModelSwitchSkipCodeIncompatible, Mc(s.lang, "switch_skip_inheritor", i18n.Args{"use": child.Name}), true, nil
+			}
+		}
+	}
 	err := p.checkRetained(s.catalog)
 	if err == nil {
 		err = p.next.checkFinalTriage(p.live, false)
@@ -426,7 +499,7 @@ func (s *switchAllPlan) resetRoutine(row ModelPurpose) error {
 	p.changes[row.ID] = overrideChange{row: next, before: before}
 	s.rowIDs = append(s.rowIDs, assistantwire.ModelPurposeID(row.ID))
 	s.out.Changes = append(s.out.Changes, assistantwire.ModelSwitchChange{
-		Kind: assistantwire.ModelSwitchTargetKindRoutine, ID: row.ID, Name: row.Name, Before: s.summary(row.Effective), After: s.summary(proposed.effective),
+		Kind: assistantwire.ModelSwitchTargetKindRoutine, ID: assistantwire.ModelSwitchTargetID(row.ID), Name: row.Name, Before: s.summary(row.Effective), After: s.summary(proposed.effective),
 	})
 	return nil
 }

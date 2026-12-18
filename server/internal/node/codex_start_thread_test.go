@@ -81,7 +81,7 @@ func codexStartSettingsFixture(t *testing.T) (*Node, *fakeHerdr, string, *remote
 		}
 		sandbox := map[any]string{"read-only": "readOnly", "danger-full-access": "dangerFullAccess"}[p["sandbox"]]
 		return map[string]any{"thread": map[string]any{"id": remoteRaw}, "model": "example", "reasoningEffort": "low",
-			"sandbox": map[string]string{"type": sandbox}, "approvalPolicy": "never"}, true
+			"sandbox": map[string]string{"type": sandbox}, "approvalPolicy": "never", "serviceTier": p["serviceTier"]}, true
 	}
 	server := &http.Server{Handler: http.HandlerFunc(rf.serve)}
 	go server.Serve(listener)
@@ -104,6 +104,7 @@ func TestCodexStartSettingsWithoutEffortOnSharedDaemon(t *testing.T) {
 		execution        modelExecution
 	}{
 		{name: "execution model", key: "model", value: "example", execution: modelExecution{Model: "example"}},
+		{name: "service tier only", key: "serviceTier", value: "priority", execution: modelExecution{ServiceTier: "priority"}},
 		{name: "model flag", key: "model", value: "example", flags: []string{"-m", "example"}},
 		{name: "sandbox", key: "sandbox", value: "read-only", flags: []string{"-s", "read-only"}},
 		{name: "approval policy", key: "approvalPolicy", value: "never", flags: []string{"-a", "never"}},
@@ -112,6 +113,7 @@ func TestCodexStartSettingsWithoutEffortOnSharedDaemon(t *testing.T) {
 		{name: "matching instructions", key: "developerInstructions", value: "Keep the task's scope.\nUse one closeout.", flags: []string{"-c", codexTaskConfig("Keep the task's scope.\nUse one closeout.")}, execution: modelExecution{TaskInstructions: "Keep the task's scope.\nUse one closeout."}},
 		{name: "JSON instructions", key: "developerInstructions", value: "Keep scope.\nUse one closeout.", flags: []string{"-c", `developer_instructions="Keep scope.\nUse one closeout."`}},
 		{name: "literal instructions", key: "developerInstructions", value: "Keep scope.", flags: []string{"-c", "developer_instructions='Keep scope.'"}},
+		{name: "long config flag", key: "developerInstructions", value: "Keep scope.", flags: []string{"--config", "developer_instructions='Keep scope.'"}},
 		{name: "launcher instructions with prompt fallback", key: "developerInstructions", value: "Launcher policy.", flags: []string{"-c", `developer_instructions="Launcher policy."`}, execution: modelExecution{TaskInstructions: "Keep scope."}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -158,6 +160,33 @@ func TestCodexStartSettingsWithoutEffortOnSharedDaemon(t *testing.T) {
 				t.Fatalf("task instruction channel = %q, want %q", st.TaskInstructionChannel, wantChannel)
 			}
 		})
+	}
+}
+
+func TestCodexStartRemoteSettingsStayOnServer(t *testing.T) {
+	n, _, cwd, rf, endpoint := codexStartSettingsFixture(t)
+	argv := []string{"codex", "--remote=" + endpoint, "--no-alt-screen", "-s", "read-only", "-a", "never", `--config=developer_instructions="Keep scope."`}
+	execution := modelExecution{Model: "example", Effort: "low", ServiceTier: "priority"}
+	session, err := n.startCodex(t.Context(), n.defaultHost().(host.Launcher), cwd, "codex", argv, execution, "Review this.", "w1", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	starts := rf.sent("thread/start")
+	if len(starts) != 1 || starts[0]["model"] != "example" || starts[0]["serviceTier"] != "priority" || starts[0]["developerInstructions"] != "Keep scope." ||
+		starts[0]["sandbox"] != "read-only" || starts[0]["approvalPolicy"] != "never" {
+		t.Fatalf("thread/start parameters: %v", starts)
+	}
+	config, _ := starts[0]["config"].(map[string]any)
+	updates := rf.sent("thread/settings/update")
+	if len(config) != 1 || config["model_reasoning_effort"] != "low" || len(updates) != 1 || updates[0]["effort"] != "low" {
+		t.Fatalf("thread effort: config=%v updates=%v", config, updates)
+	}
+	turns := rf.sent("turn/start")
+	if len(turns) != 1 || turns[0]["threadId"] != remoteRaw || turns[0]["input"].([]any)[0].(map[string]any)["text"] != "Review this." {
+		t.Fatalf("first turn: %v", turns)
+	}
+	if session.CodexRoute != codexRouteAppServer || !slices.Equal(ran, []string{"codex", "--remote", endpoint, "--no-alt-screen", "resume", remoteRaw}) {
+		t.Fatalf("prepared session route=%s argv=%q", session.CodexRoute, ran)
 	}
 }
 
@@ -967,7 +996,7 @@ func TestCodexPreparedBackendLaunchFailureRecoveryAndFailClosed(t *testing.T) {
 			t.Fatalf("want resume failure, got %v", err)
 		}
 		if observedExpectedID != remoteRaw {
-			t.Fatalf("beforeDispatch recorded ExpectedSessionID = %q, want %q", observedExpectedID, remoteRaw)
+			t.Fatalf("BeforeDispatch recorded ExpectedSessionID = %q, want %q", observedExpectedID, remoteRaw)
 		}
 		if rf.count("thread/unsubscribe") != 1 || rf.count("thread/archive") != 1 {
 			t.Fatalf("prepared thread was not discarded: unsub=%d archive=%d", rf.count("thread/unsubscribe"), rf.count("thread/archive"))
@@ -975,7 +1004,7 @@ func TestCodexPreparedBackendLaunchFailureRecoveryAndFailClosed(t *testing.T) {
 		if insp := workspaceCall(t, n, "inspect", req); insp.Launch != nil {
 			t.Fatalf("confirmed close left Launch receipt behind: %+v", insp.Launch)
 		}
-		if _, lock, pinErr := n.pinBackendSession(t.Context(), remoteRaw, root, true); pinErr == nil {
+		if _, lock, pinErr := n.localWorkspace().PinBackendSession(t.Context(), remoteRaw, root, true); pinErr == nil {
 			if lock != nil {
 				lock.Close()
 			}
@@ -1062,15 +1091,15 @@ func TestCodexPreparedBackendLaunchFailureRecoveryAndFailClosed(t *testing.T) {
 
 	t.Run("adopted pane never closes or clears launch receipt", func(t *testing.T) {
 		n, f, _, req, root := setup(t, "ws_cx_adopted")
-		e, lock, err := n.lockBackendReceipt(req.WorkspaceID, "start", "")
+		e, lock, err := n.localWorkspace().LockBackendReceipt(req.WorkspaceID, "start", "")
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer lock.Close()
 
 		adopted := &host.Created{SpaceID: "w1", SlotID: "w1:t2", Pane: host.PaneRef{Kind: host.Herdr, ID: "w1:p2"}}
-		b := &backendLaunch{executor: e, use: req.UseID, taskDispatch: true}
-		ctx := context.WithValue(withAdoptedPane(t.Context(), adopted, []string{"/bin/zsh"}), backendLaunchKey{}, b)
+		b := e.Launch(req.UseID, true, false)
+		ctx := b.Context(withAdoptedPane(t.Context(), adopted, []string{"/bin/zsh"}))
 		f.after(func(c herdrCall) {
 			if c.Method == "pane.send_input" && strings.Contains(str(c.Params["text"]), "codex-start") {
 				f.setScreen("w1:p2", "Error: Failed to resume session from rollout.jsonl: no rollout found\n$ ")
@@ -1084,8 +1113,8 @@ func TestCodexPreparedBackendLaunchFailureRecoveryAndFailClosed(t *testing.T) {
 		if len(f.trace("tab.close", "pane.close")) != 0 {
 			t.Fatalf("adopted pane was closed: %v", f.trace("tab.close", "pane.close"))
 		}
-		if e.journal.Launch == nil || e.journal.Launch.ExpectedSessionID != remoteRaw {
-			t.Fatalf("adopted pane cleared Launch receipt: %+v", e.journal.Launch)
+		if e.RecordedLaunch() == nil || e.RecordedLaunch().ExpectedSessionID != remoteRaw {
+			t.Fatalf("adopted pane cleared Launch receipt: %+v", e.RecordedLaunch())
 		}
 	})
 }

@@ -75,12 +75,12 @@ The built-in `@supervise` role shares the background supervisor's `assistant.sup
 
 Role handles contain 1–24 lowercase ASCII letters, digits, underscores, or hyphens. Each role can set an optional `display_name` up to 80 runes, a one-line `description` up to 500 runes, a launcher with optional model, effort, speed and ordered fallback candidates, and an optional multiline `prompt` up to 2,000 runes. The description helps the assistant choose a role. Its prompt is passed to a delegated Agent started on the role.
 
-A role may also set `delegation_mode` and `readonly`. `delegation_mode` is `prefer` (the default, stored as absent) or `always`: with `always`, the assistant hands the work the role covers to an Agent on that role instead of doing it in the conversation. `readonly` is a hard runtime constraint, not a preference: every dispatch on the role runs read-only, an explicit write capability or permission is refused before anything starts, and a dispatch that asks for nothing is locked to the read-only capability and Plan mode. A read-only role may only carry `plan`/read-only candidate permission modes (or none). The built-in `@supervise` role cannot be read-only or `always` delegate. Both fields are optional and omitted by older clients; an omitted field keeps its stored value on the live-role and profile write paths.
+A role may also set `delegation_mode`, `readonly` and, for the collaboration pipeline, `pipeline_kind`, `pipeline_worktree` and `pipeline_contract`. `delegation_mode` is `prefer` (the default, stored as absent) or `always`: with `always`, the assistant hands the work the role covers to an Agent on that role instead of doing it in the conversation. `readonly` is a hard runtime constraint, not a preference: every dispatch on the role runs read-only, an explicit write capability or permission is refused before anything starts, and a dispatch that asks for nothing is locked to the read-only capability and Plan mode. A read-only role may only carry `plan`/read-only candidate permission modes (or none). The built-in `@supervise` role cannot be read-only or `always` delegate. All five fields are optional and omitted by older clients; an omitted field keeps its stored value on the live-role and profile write paths. The three pipeline fields are stage defaults read by [Collaboration roles](collaboration-roles.md): `pipeline_kind` is a stage kind, `pipeline_worktree` an isolated worktree (forced false for a read-only role or a review/verify stage), and `pipeline_contract` the default `artifact`/`commit`/`verdict`/`summary` set. Omitted pipeline fields take the handle's defaults, so a new hub needs no second role catalog.
 
 | Method | Route | Behavior |
 | --- | --- | --- |
 | GET | `/api/v1/model-roles` | Returns `revision`, `roles` keyed by handle, the optional configured `default_role`, and `effective_default_role` (empty when no ordinary role is available). Each role has `role_kind` (`worker` or `system`), the usual tier execution fields, and `effective_resolved`, the same resolution data as Model Configuration. `built_in` and `inherited` are present when true for `supervise`. |
-| PUT | `/api/v1/model-roles/{id}` | Saves a role at the supplied `revision`. The body is a flat tier with optional `candidates`, `delegation_mode` and `readonly`. `previous_id` renames an existing role in one write. `default: true` chooses the ordinary role as the fallback and `default: false` clears the selection if this is the configured role. Omitting `default` keeps the selection. Omitting `delegation_mode` or `readonly` keeps the stored value. `inherit: true` restores inheritance for `supervise`. Returns the updated catalog. |
+| PUT | `/api/v1/model-roles/{id}` | Saves a role at the supplied `revision`. The body is a flat tier with optional `candidates`, `delegation_mode`, `readonly`, `pipeline_kind`, `pipeline_worktree` and `pipeline_contract`. `previous_id` renames an existing role in one write. `default: true` chooses the ordinary role as the fallback and `default: false` clears the selection if this is the configured role. Omitting `default` keeps the selection. Omitting `delegation_mode`, `readonly` or a pipeline field keeps the stored value; an empty `pipeline_contract` clears it. `inherit: true` restores inheritance for `supervise`. Returns the updated catalog. |
 | DELETE | `/api/v1/model-roles/{id}` | Deletes an ordinary role at the `revision` query parameter and returns the updated catalog. |
 
 These routes need full credentials and the experiment enabled for the selected Assistant. While off they return HTTP 409.
@@ -119,7 +119,7 @@ field keeps the saved host during an edit. Send `"host": ""` to clear it.
   - Checked before the approval card: the tier name, that the launcher is plain `claude`, a provider added in Persona that runs as a launcher, or one a computer lists (the lists are asked again before refusing, so a launcher just added to an rc file is not refused), the model ID, the effort, the speed (`standard`, `fast` or `ultrafast`), the permission mode (when supported by that launcher), and the description.
   - The card shows each profile's tier before → after, every candidate in order. Approval saves at the revision the card was made from, and only what the card showed: profiles edited in the meantime (or templates not yet saved, made again from a configuration changed since) fail with a conflict and nothing is overwritten. Only the tiers are checked, and only the edited tier's model, so a deleted provider or another tier's old model does not block a tier edit.
 - **Permission mode precedence & safety**: when a tier or launcher-backed purpose sets `permission_mode`, effective precedence is `explicit caller/session override > tier preset > purpose binding > CLI native default`. Read-only task constraints (`readonly: true`), a read-only collaboration role's contract, Inbox AI twin allowlists, and guest tool sandboxes are never weakened by a tier or purpose `permission_mode`. For a read-only role the role-level `permission_mode` is a ceiling as well as a default: only `plan`/read-only candidate modes are accepted, and resolution forces the read-only capability. Unsupported modes for backends without permission modes (such as `omp` or `traex`) are rejected when saving and omitted when inherited.
-- **Dispatch record**: every start a tier gives its launcher records the candidate it took. A plan task carries the hub-owned `dispatch` field (`{tier, candidate, of, launcher, model, reason, args}`, the latest start's; a `task_plan` call cannot set it), and each Agent that starts writes one row to the manager table `model_routing` (time, to-do, plan task, session, profile, `active`, tier, candidate and how many, launcher, model, effort, reason, and every candidate as judged in `detail`). A non-default `candidate_policy` is recorded as `args.policy` on the dispatch and `detail.policy` on the routing row; the default `pace` is omitted. A read-only role adds `args.readonly_role: true`, and an `always` role adds `args.delegation_mode: "always"`. `reason` is `only` (one candidate), `first` (the first candidate, or the first because none was usable), `unavailable` (an earlier candidate cannot start on that computer, named in `args.passed_over`), `score` (a later candidate scored better under `pace`), `quota` (an earlier candidate has no headroom, named in `args.passed_over`), `over_pace` (every usable candidate is over pace: the first usable one), `kept` (the previous Agent's candidate, `args.from` its position then) or `switched` (the previous Agent's candidate was re-picked, `args.rule` `quota`, `rework` or `failed_starts` with its numbers). With several candidates `args.candidates` lists each one's score, headroom and 14-day results when the choice is not the first, and the `model_routing` detail always does; `dispatch.failed` counts the candidate's failed starts in a row. Rows of the profile in use are `active`; trials of profiles not in use (#14702) are not.
+- **Dispatch record**: every start a tier gives its launcher records the candidate it took. A plan task carries the hub-owned `dispatch` field (`{tier, candidate, of, launcher, model, reason, args}`, the latest start's; a `task_plan` call cannot set it), and each Agent that starts writes one row to the manager table `model_routing` (time, to-do, plan task, session, profile, `active`, tier, candidate and how many, launcher, model, effort, reason, and every candidate as judged in `detail`). A non-default `candidate_policy` is recorded as `args.policy` on the dispatch and `detail.policy` on the routing row; the default `pace` is omitted. A read-only role adds `args.readonly_role: true`, and an `always` role adds `args.delegation_mode: "always"`. `reason` is `only` (one candidate), `first` (the first candidate, or the first because none was usable), `unavailable` (an earlier candidate cannot start on that computer, named in `args.passed_over`), `score` (a later candidate scored better under `pace`), `quota` (an earlier candidate has no headroom, named in `args.passed_over`), `over_pace` (every usable candidate is over pace: the first usable one), `kept` (the previous Agent's candidate, `args.from` its position then) or `switched` (the previous Agent's candidate was re-picked, `args.rule` `quota`, `rework` or `failed_starts` with its numbers). With several candidates `args.candidates` lists each one's score, headroom and 14-day results when the choice is not the first, and the `model_routing` detail always does; `dispatch.failed` counts the candidate's failed starts in a row. Rows of the profile in use are `active`; trials of profiles not in use (#14702) are not. A decision on a tier with one candidate, or one that keeps the previous Agent's candidate (`kept`), also records that candidate's headroom as `detail.headroom` (`{known, percent, stale, recovers_at?}`, as in "Candidate status" below; `ModelRoutingDetail` in `server/internal/assistant/models/tier_pick.go`): for a task's only candidate it is what that candidate's quota check read; otherwise, or when that check left it neither known nor stale, it is read from the cached usage of the decision's target computer, with the launcher list already read and no new probe. A lookup without a target computer has no local usage to read and records `known: false`. Other decisions carry no `detail.headroom`; their candidates' headroom is in `detail.scores`.
 - **No silent fallback**: an unknown tier, or one whose launcher a computer lacks, fails with the reason; it never starts on another model. On a computer whose start goes to Paseo, which runs only its own providers, a tier whose launcher Paseo does not have runs on Paseo's provider of the same kind of agent, said on the task, its card and the session (its effort lowered to one the model offers, also said), or fails when Paseo has none of that kind (#8140, `docs/integrations/paseo.md` "A launcher Paseo does not have"). This is the rule for resolving an Agent preset. It does not define or disable the headless assistant's bounded transient recovery (#3204), which uses the current launcher's ordered `/model` list, not this unordered set of named presets.
 
 ## Candidates and aliases
@@ -149,6 +149,57 @@ Only a tier with several candidates is scored. Each usable candidate gets a scor
 
 **Plan task dispatch.** Before a task starts, the hub checks the launcher and model resolved for its target computer, including defaults, runtime/channel selections and tier overrides. If placement moves the task, the hub repeats the check on the new computer. A fresh applicable window reporting 100% use or more takes that account and model out of consideration. If the launcher selects its own model, account-wide windows still apply. A model-specific window requires a known model. An Antigravity Third-party window applies to Claude and GPT. Gemini has its own allowance. When every available candidate is exhausted, the task stays unstarted and reports the earliest recovery in UTC. For one account, all exhausted windows that cover the model must reset. Across accounts that the launcher can use, the first such recovery wins. A missing, stale or unattributable reading leaves the candidate available. An estimated reset in Antigravity error text does not establish window exhaustion.
 
+### Quota routing
+
+Quota routing chooses among a tier's candidates by how much quota each has left for the rest of its window, so that work flows to subscriptions that would otherwise expire unused and away from ones running ahead of an even spread. It covers Agent dispatch on tiers only. **The main chat is not routed**: quota routing never reads or writes a profile's `purposes`.
+
+The owner's setting `assistant.quota_routing` (the `persona_settings` tool and the settings API; a change applies to the next dispatch, with no restart) holds:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `mode` | `shadow` | `off`: "Choosing a candidate" above decides, and nothing else is computed. `shadow`: it still decides, and quota routing's answer is recorded next to it. `on`: quota routing decides. |
+| `lambda` | `2` | How strongly quota weighs against measured efficiency (0 to 10). |
+| `unlimited_execution_score`, `unlimited_judgment_score` | `60`, `10` | The quota score of a flat-rate pool for the two quota classes. |
+| `quality_min_samples`, `quality_first_pass`, `quality_hold_hours` | `8`, `0.35`, `24` | The quality hold below. |
+| `auto_include_unlimited` | `true` | Whether execution tiers add flat-rate pools on their own. |
+
+A sparse edit keeps the other fields. Setting `mode` to `off` is the rollback: it restores the earlier chooser at once and needs no release.
+
+**Where the numbers come from.** A usage source may describe its pools in a `quota/1` document (`docs/extensions/extensions.md`, "The quota/1 document"). A candidate whose source sends none is read from the same usage windows as the headroom above (source `windows`); a candidate with neither is scored from its headroom alone (source `none`).
+
+**Score of one window.** With `used` the percentage used, `P` the protection line (the source's `protect_percent`, else 85 for a window shorter than a day and 90 otherwise) and `t` the share of the window still to run (at least 0.1 for a short window and 1/28 for a long one):
+
+- `pull = clamp(((P − used) / P) / t, 0, 4)`: above 1 the quota is being used more slowly than an even spread, below 1 faster;
+- `cool = 1` up to 70 % used, falling quadratically to 0.2 at 85 % and staying there.
+
+**Score of an account bucket.** `R = 25 × pull_long × min(1, pull_short) × cool`, from 0 to 100: `pull_long` is the longest applicable window's pull, `pull_short` the shortest's (left out when the bucket has one window length) and `cool` the lowest of its windows. A source's `routing_score` can only lower `R`. The bucket's state is:
+
+- `blocked`: a window reached its protection line (`protect_line`), the account is cooling down (`cooldown`) or the source does not schedule it (`unschedulable`). It is passed over, and `recovers_at` says when it returns where that is known;
+- `hot`: a window is more than 85 % used or the shortest applicable window's pull is under 0.5. It is used only when no candidate is `ok`;
+- `ok` otherwise, with a reason `underburn` (pull of 1.2 or more), `on_pace` or `overburn` (0.8 or less);
+- a bucket with no readable window, and every bucket of a stale document, is unknown: `R = 25`.
+
+A model bucket applies to the models its globs match. Unless the source declares it `exclusive`, its windows apply together with the account's, so either line can block the model; a declared `exclusive` bucket replaces the account's windows of the same length for those models, and other models still answer to the account's.
+
+**Score of a pool** follows how the source routes: `best_bucket` takes the best schedulable bucket, `round_robin` the mean of the schedulable ones, `sticky` the conversation's own bucket when it is known and otherwise, like `unknown`, the worst schedulable bucket. A pool is blocked when it is unhealthy or every bucket is blocked. An `unlimited` pool scores `R = 60` for an execution tier and `R = 10` for a judgment tier.
+
+**Choosing.** Each usable candidate gets `Score = E × (1 + λ(1 − R/100))`, lower is better, where `E` is the efficiency part of the score above (`T × (1 + β(1 − FP)) + κ·T/√(n + 1)`, without the headroom term). Candidates are compared by state first (`ok` before `hot`; `blocked` is not chosen), then by `Score`; within 3 % the higher `R` wins, then the declared order. When every usable candidate is blocked:
+
+- an **execution** tier does not start over a protection line. The task waits in the same quota queue as an exhausted account (reason `quota`, with the earliest `recovers_at`), never `over_pace`;
+- a **judgment** tier may fall back to a candidate that only a protection line holds back (reason `over_pace`), since holding a review costs more than its quota.
+
+**Quota class.** A tier's `quota_class` is `execution` or `judgment`. Left empty it is derived: a review stage, a read-only role, the supervision role and a tier whose name or alias is `core`, `strong`, `deep`, `heavy` or `max` are `judgment`; every other tier is `execution`.
+
+**Ordered tiers** (`candidate_policy: "ordered"`) keep their declared order and the earlier chooser in every mode; under `on` they only record what quota routing would have chosen. Under `on`, tiers that are not ordered drop the earlier family ordering (Codex as a last resort, replacement priority): only state, `Score` and the declared order decide.
+
+**Flat-rate pools join execution tiers.** Under `on`, an execution tier that is not ordered also considers the launchers of healthy, fresh `unlimited` pools on the target computer (at most four) as temporary candidates after its own. They are marked `auto: true` in the dispatch record and are never written into the profile. Judgment tiers, ordered tiers, starts that name their launcher or model, and `auto_include_unlimited: false` add none. Under `shadow` they appear only in the recorded routing.
+
+**Quality hold.** A candidate with at least 8 samples on the tier in the last 14 days and a first-pass rate under 0.35 is treated as `hot` for 24 hours (reason `quality_hold`), then tried again until a new sample arrives.
+
+**Excluded families.** A start can name model families it must not run on (a review must not run on the family that wrote the change). Candidates of those families are passed over in every mode; when no other candidate is left the start is refused or waits, and never falls back to an excluded family.
+
+**What is recorded.** Unless the mode is `off`, a dispatch's `model_routing` detail carries `routing`: the mode, the quota class, whether quota routing decided, its choice and the earlier chooser's (`index`, `earlier_index`), and per candidate the source (`quota/1`, `windows`, `none`), pool, state, `routing_score`, `total`, reasons and buckets. Buckets are named by the ids their source gave them (derived ones by position); no account id is recorded.
+
 ### Continuations keep the candidate
 
 The next Agent of a task keeps the candidate its previous Agent ran on (see "Another Agent for the same task" above), read from the plan task's `dispatch` or, for a continuation, the to-do's latest `model_routing` row. It re-picks among the other candidates, with reason `switched` and the rule in `args`, only on a clear problem:
@@ -172,7 +223,7 @@ To try a profile before switching to it, copy the active profile, add ordered ca
 
 ### Candidate status (#14702)
 
-`GET /api/v1/model-profiles/{id}/candidates` is a read-only endpoint returning each tier's candidates in 0-based order with their current quota headroom under that tier's `candidate_policy` and 14-day measured efficiency:
+`GET /api/v1/model-profiles/{id}/candidates` is a read-only endpoint returning each tier's candidates in 0-based order with their current quota headroom under that tier's `candidate_policy`, 14-day measured efficiency, and how a dispatch's scorer would judge them now:
 
 ```json
 {
@@ -180,18 +231,59 @@ To try a profile before switching to it, copy the active profile, add ordered ca
   "tiers": {
     "dev": [
       {
+        "score": 26.4,
+        "would_pick": true,
         "index": 0,
         "launcher": "coding",
         "model": "standard-coding",
         "headroom": { "known": true, "percent": 17.0, "stale": false },
         "stats": { "n": 5, "minutes_p50": 18.4, "first_pass": 0.6 }
+      },
+      {
+        "skip": "unavailable",
+        "index": 1,
+        "launcher": "backup",
+        "headroom": { "known": false, "percent": 0, "stale": false },
+        "stats": { "n": 0 }
       }
     ]
   }
 }
 ```
 
-When a candidate's quota cannot be read or all matching accounts are stale, `headroom.known` is `false` (and `headroom.stale` is `true` when accounts were present but out of date); unknown headroom is never reported as full. `recovers_at` is included only when `known` is `true` and headroom is at or below zero. `stats.minutes_p50` and `stats.first_pass` are present exactly when `stats.n > 0`, so a measured 0 is still sent. Headroom is read for the hub's own machine. An unknown profile ID returns 404.
+When a candidate's quota cannot be read or all matching accounts are stale, `headroom.known` is `false` (and `headroom.stale` is `true` when accounts were present but out of date); unknown headroom is never reported as full. `recovers_at` is included only when `known` is `true` and headroom is at or below zero. `stats.minutes_p50` and `stats.first_pass` are present exactly when `stats.n > 0`, so a measured 0 is still sent. An unknown profile ID returns 404.
+
+The optional `machine` query parameter (`?machine=<computer id>`, trimmed) names the computer whose launchers are judged: its cached launcher list, launcher health, model quota and capacity cool-downs, and usage headroom. When it is missing or empty, the assistant's configured computer (its settings' `machine_id`) is used (the route in `server/internal/assistant/models/model_profiles_routes.go` passes it to `ModelProfileCandidates` in `server/internal/assistant/models/profile_trial.go`). The preview reads cached inventory and health only: it never probes a node or records a quota event. Each tier's candidates are then judged by the scorer a dispatch uses (`scoreTier`):
+
+- **`score`**: the score of a usable candidate, unless its known headroom is at or below zero, rounded to two decimals; lower is better, and the choice follows "Choosing a candidate" above.
+- **`skip`**: why a candidate is passed over: `unavailable` (on that computer its launcher health marks it unusable, its model's quota is marked unavailable, it is in a capacity cool-down, or the launcher is refused there), or `quota` (known headroom at or below zero, or unusable while every matching usage account has a window used up until its reset).
+- **`would_pick`**: `true` on the candidate the scorer would choose. When no candidate is usable, no candidate carries it; when every usable one is out of headroom, the scorer still marks one (reason `over_pace`).
+
+Each of the three is omitted when empty.
+
+Unless quota routing is `off`, each row also carries `routing`, its reading under "Quota routing" above:
+
+```json
+"routing": {
+  "mode": "shadow",
+  "class": "execution",
+  "would_pick": true,
+  "index": 0,
+  "launcher": "coding",
+  "model": "standard-coding",
+  "source": "quota/1",
+  "pool": "team-pool",
+  "state": "ok",
+  "routing_score": 38.4,
+  "total": 58.1,
+  "reasons": ["underburn"],
+  "buckets": [
+    { "bucket": "seat-1", "state": "ok", "routing_score": 38.4, "remaining_pct": 59, "remaining_days": 3.5, "daily_target_pct": 12.25, "reasons": ["underburn"] }
+  ]
+}
+```
+
+`remaining_pct` is `100 − used` of the bucket's longest applicable window, `remaining_days` the days until that window resets and `daily_target_pct` the percentage points a day that would bring it to its protection line exactly at the reset. `routing.would_pick` marks quota routing's choice, which under `shadow` can differ from the row's own `would_pick` (the candidate a dispatch would really start). Under `on`, an execution tier's rows are followed by the flat-rate launchers a dispatch would add (`routing.auto: true`). At most 20 buckets are listed per candidate.
 
 Before planning a task, a supervisor can see `quota_warnings` on a profile returned by `model_profiles_list` or
 `model_profile_get`. The tools use the same cached usage windows for the calling computer, defaulting to the

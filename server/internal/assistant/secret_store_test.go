@@ -19,12 +19,17 @@ import (
 )
 
 type storeFake struct {
+	guestExt
 	*handoffSecretsFake
+	err    error
 	mu     sync.Mutex
 	phases []string
 }
 
 func (f *storeFake) StoreSecret(_ context.Context, _ extension.SecretProvider, in wire.SecretStoreParams, by string) (wire.SecretStoreResult, error) {
+	if f.err != nil {
+		return wire.SecretStoreResult{}, f.err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.phases = append(f.phases, in.Phase)
@@ -49,9 +54,12 @@ func TestSecretStorageRequiresExplicitVouchedCardAndConsumesApproval(t *testing.
 	for _, answer := range []string{`{"allow":false}`, `{"allow":false,"always":true}`, `{"allow":true,"always":true}`, `{"allow":true}`} {
 		t.Run(answer, func(t *testing.T) {
 			r := newHandoffRig(t)
-			r.devs.setSessions("box", []proto.Session{{MachineID: "box", SessionID: "writer", Title: "Write test"}})
+			r.devs.fleetDevs.setSessions("box", []proto.Session{{MachineID: "box", SessionID: "writer", Title: "Write test"}})
 			f := &storeFake{handoffSecretsFake: r.secrets}
-			r.s.refs = f
+			r.s.SetExtensions(f)
+			if r.s.handoffSecrets() != f || (secretsHost{s: r.s}).Refs() != f {
+				t.Fatal("hand-off and storage lost the original extension provider")
+			}
 			target := wire.SecretStoreTarget{Operation: "create", Vault: "Dev", Title: "Test item", Category: "API_CREDENTIAL", Fields: []wire.SecretStoreField{{Name: "credential", Type: "CONCEALED"}}}
 			args, _ := json.Marshal(secrets.StoreArgs{Phase: "prepare", Target: target})
 			done := make(chan proto.ToolResult, 1)
@@ -84,7 +92,7 @@ func TestSecretStorageRequiresExplicitVouchedCardAndConsumesApproval(t *testing.
 			}
 			// Another identity cannot use or invalidate this operation.
 			commit, _ := json.Marshal(secrets.StoreArgs{Phase: "commit", Target: target, KeyID: "single-use", Sealed: "encrypted"})
-			r.devs.setSessions("box", []proto.Session{{MachineID: "box", SessionID: "writer", Title: "Write test"}, {MachineID: "box", SessionID: "other", Title: "Other"}})
+			r.devs.fleetDevs.setSessions("box", []proto.Session{{MachineID: "box", SessionID: "writer", Title: "Write test"}, {MachineID: "box", SessionID: "other", Title: "Other"}})
 			if !r.s.toolSecretStoreFor(context.Background(), "box", "other", commit, false).IsError {
 				t.Fatal("foreign session committed")
 			}
@@ -100,7 +108,7 @@ func TestSecretStorageRequiresExplicitVouchedCardAndConsumesApproval(t *testing.
 
 func TestSecretStorageEditOTPAndDelete(t *testing.T) {
 	r := newHandoffRig(t)
-	r.devs.setSessions("box", []proto.Session{{MachineID: "box", SessionID: "writer", Title: "Edit test"}})
+	r.devs.fleetDevs.setSessions("box", []proto.Session{{MachineID: "box", SessionID: "writer", Title: "Edit test"}})
 	f := &storeFake{handoffSecretsFake: r.secrets}
 	r.s.refs = f
 	target := wire.SecretStoreTarget{
@@ -140,15 +148,6 @@ func TestSecretStorageEditOTPAndDelete(t *testing.T) {
 	}
 }
 
-type storeErrFake struct {
-	*handoffSecretsFake
-	err error
-}
-
-func (f *storeErrFake) StoreSecret(_ context.Context, _ extension.SecretProvider, _ wire.SecretStoreParams, _ string) (wire.SecretStoreResult, error) {
-	return wire.SecretStoreResult{}, f.err
-}
-
 func TestSecretStorageDescribeSurfacesActionableLockAndOfflineErrors(t *testing.T) {
 	for _, tc := range []struct {
 		code     string
@@ -166,8 +165,8 @@ func TestSecretStorageDescribeSurfacesActionableLockAndOfflineErrors(t *testing.
 	} {
 		t.Run(tc.code, func(t *testing.T) {
 			r := newHandoffRig(t)
-			r.devs.setSessions("box", []proto.Session{{MachineID: "box", SessionID: "writer", Title: "Write test"}})
-			r.s.refs = &storeErrFake{handoffSecretsFake: r.secrets, err: &extmgr.SecretError{Code: tc.code}}
+			r.devs.fleetDevs.setSessions("box", []proto.Session{{MachineID: "box", SessionID: "writer", Title: "Write test"}})
+			r.s.refs = &storeFake{handoffSecretsFake: r.secrets, err: &extmgr.SecretError{Code: tc.code}}
 			target := wire.SecretStoreTarget{Operation: "create", Vault: "Dev", Title: "Test item", Category: "API_CREDENTIAL", Fields: []wire.SecretStoreField{{Name: "credential", Type: "CONCEALED"}}}
 			args, _ := json.Marshal(secrets.StoreArgs{Phase: "prepare", Target: target})
 			res := r.s.toolSecretStoreFor(context.Background(), "box", "writer", args, false)
@@ -190,7 +189,7 @@ func TestSecretStorageDescribeSurfacesActionableLockAndOfflineErrors(t *testing.
 
 func TestSecretStorageCardDeclineReturnsDeclinedKind(t *testing.T) {
 	r := newHandoffRig(t)
-	r.devs.setSessions("box", []proto.Session{{MachineID: "box", SessionID: "writer", Title: "Write test"}})
+	r.devs.fleetDevs.setSessions("box", []proto.Session{{MachineID: "box", SessionID: "writer", Title: "Write test"}})
 	r.s.refs = &storeFake{handoffSecretsFake: r.secrets}
 	target := wire.SecretStoreTarget{Operation: "create", Vault: "Dev", Title: "Declined item", Category: "API_CREDENTIAL", Fields: []wire.SecretStoreField{{Name: "credential", Type: "CONCEALED"}}}
 	args, _ := json.Marshal(secrets.StoreArgs{Phase: "prepare", Target: target})
@@ -212,7 +211,7 @@ func TestSecretStorageCardDeclineReturnsDeclinedKind(t *testing.T) {
 // HandoffApprover finds no claim, so the provider only described the target.
 func TestSecretStorageApprovalAroundTheHubWritesNothing(t *testing.T) {
 	r := newHandoffRig(t)
-	r.devs.setSessions("box", []proto.Session{{MachineID: "box", SessionID: "writer", Title: "Write test"}})
+	r.devs.fleetDevs.setSessions("box", []proto.Session{{MachineID: "box", SessionID: "writer", Title: "Write test"}})
 	f := &storeFake{handoffSecretsFake: r.secrets}
 	r.s.refs = f
 	target := wire.SecretStoreTarget{Operation: "create", Vault: "Dev", Title: "Unvouched item", Category: "API_CREDENTIAL", Fields: []wire.SecretStoreField{{Name: "credential", Type: "CONCEALED"}}}

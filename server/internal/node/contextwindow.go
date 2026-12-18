@@ -34,7 +34,7 @@ func contextWindowOf(model string, recorded, used int) int {
 		return claudeWindow
 	}
 	id = id[strings.LastIndexByte(id, '/')+1:]
-	if base := trimAgyEffortSuffix(id); base != "" {
+	if base, _, ok := proto.SplitModelEffortSuffix(id); ok {
 		id = base
 	}
 	// agy 1.5.15 reports the active models' capacities in ACP usage_update.size. Older Gemini text
@@ -365,7 +365,7 @@ func (n *Node) sessionAutoCompactThreshold(id, explicitLauncher string, window i
 	}
 	if id != "" {
 		n.mu.Lock()
-		p := n.procs[id]
+		p := n.processes.Session(id)
 		n.mu.Unlock()
 		if p != nil {
 			p.mu.Lock()

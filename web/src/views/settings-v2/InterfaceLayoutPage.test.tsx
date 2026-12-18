@@ -25,6 +25,7 @@ vi.hoisted(() => {
   })) as typeof window.matchMedia;
 });
 
+import * as sidebarParts from "../SidebarParts";
 import { initI18n } from "../../i18n";
 import { setPairedToken } from "../../lib/api";
 import { UI_PLACEMENTS_FEATURE } from "../../lib/early-contract";
@@ -64,7 +65,7 @@ import {
   COMPOSER_SAVED_PROMPTS_REGION,
   savedPromptPlacementID,
 } from "../chat/composer-saved-prompt-placements";
-import { CONVERSATION_TASKS } from "../chat/conversation-header-placements";
+import { CONVERSATION_CHAT_WIDTH, CONVERSATION_TASKS } from "../chat/conversation-header-placements";
 import {
   SIDEBAR_PAGE_MANAGEMENT,
   WORKBENCH_REGIONS,
@@ -116,15 +117,17 @@ const OWNER: UIPlacementOwnerRef = {
 const PLACEMENTS_PATH = "/api/v1/navigation/placements";
 
 const TASKS_ID = uIPlacementID(CONVERSATION_TASKS);
+const HEADER_VARIANTS = ["default", "compact", "status"];
 
 function makeSnapshot(opts?: {
   revision?: string;
   headerRegularOverrides?: PublicPlacements["layout"]["overrides"];
   withSecondEntry?: boolean;
   withAdoptableShare?: boolean;
-  withVariants?: boolean;
+  variantChoices?: string[];
 }): PublicPlacements {
   const rev = opts?.revision ?? "rev-1";
+  const baselineVariant = opts?.variantChoices?.includes("default") ? { variant: uIPlacementVariantID("default") } : {};
   const headerRegularEntries = [
     { id: TASKS_ID, visibility: "pinned" as const, binding: { hosts: ["web"] as ("web")[] } },
     ...(opts?.withSecondEntry
@@ -154,7 +157,7 @@ function makeSnapshot(opts?: {
           scope: uIPlacementScope("global"),
           entries: headerRegularEntries,
           limit: 4,
-          ...(opts?.withVariants ? { variant: uIPlacementVariantID("default") } : {}),
+          ...baselineVariant,
         },
         {
           region_id: uIPlacementRegionID("core/conversation.header"),
@@ -173,7 +176,7 @@ function makeSnapshot(opts?: {
           scope: uIPlacementScope("global"),
           entries: recRegularEntries,
           limit: 4,
-          ...(opts?.withVariants ? { variant: uIPlacementVariantID("default") } : {}),
+          ...baselineVariant,
         },
         {
           region_id: uIPlacementRegionID("core/conversation.header"),
@@ -182,17 +185,13 @@ function makeSnapshot(opts?: {
           limit: 4,
         },
       ],
-      ...(opts?.withVariants
+      ...(opts?.variantChoices
         ? {
             variant_choices: [
               {
                 region_id: uIPlacementRegionID("core/conversation.header"),
                 scope: uIPlacementScope("global"),
-                variants: [
-                  uIPlacementVariantID("default"),
-                  uIPlacementVariantID("compact"),
-                  uIPlacementVariantID("status"),
-                ],
+                variants: opts.variantChoices.map(uIPlacementVariantID),
               },
             ],
           }
@@ -374,7 +373,7 @@ describe("InterfaceLayout composition-root reconciliation & pure model", () => {
     );
     const validCategories = new Set(Object.values(SETTINGS_CATEGORY_GROUPS).flat());
 
-    expect(WORKBENCH_REGIONS.length).toBe(40);
+    expect(WORKBENCH_REGIONS.length).toBe(41);
     for (const id of [
       "core/navigation.sidebar-hover-card",
       "core/navigation.sidebar-agents",
@@ -383,6 +382,7 @@ describe("InterfaceLayout composition-root reconciliation & pure model", () => {
       "core/conversation.chrome",
       "core/conversation.task-tray",
       "core/message.process-blocks",
+      "core/message.more",
       "core/composer.status-bar",
       "core/files.browser-toolbar",
       "core/files.workspace-tabs",
@@ -435,6 +435,11 @@ describe("InterfaceLayout composition-root reconciliation & pure model", () => {
       "core/conversation.copy-session-id": "more",
       "core/conversation.delete": "more",
     });
+    const detailRegion = WORKBENCH_REGIONS.find((r) => r.id === "core/tasks.detail-toolbar")!;
+    expect(Object.fromEntries(detailRegion.items.filter((i) => !i.hostProtected).map((i) => [i.id, i.defaultVisibility]))).toMatchObject({
+      "core/tasks.role-pipeline": "hidden",
+      "core/tasks.watch-info": "pinned",
+    });
     const footerRegion = WORKBENCH_REGIONS.find((r) => r.id === "core/message.footer")!;
     const footerDefaults = Object.fromEntries(footerRegion.items.filter((i) => !i.hostProtected).map((i) => [i.id, i.defaultVisibility]));
     expect(footerDefaults).toMatchObject({
@@ -463,6 +468,7 @@ describe("InterfaceLayout composition-root reconciliation & pure model", () => {
       "core/navigation.conversation-row-origin": "pinned",
       "core/navigation.conversation-row-timestamp": "pinned",
       "core/navigation.conversation-row-secondary-hints": "pinned",
+      "core/navigation.conversation-row-direction-badge": "hidden",
     });
     const hoverCardRegion = WORKBENCH_REGIONS.find((r) => r.id === "core/navigation.sidebar-hover-card")!;
     expect(hoverCardRegion.items.filter((i) => !i.hostProtected).map((i) => [i.id, i.defaultVisibility])).toEqual([
@@ -493,6 +499,8 @@ describe("InterfaceLayout composition-root reconciliation & pure model", () => {
       ["core/navigation.sidebar-agents-add", "pinned"],
       ["core/navigation.sidebar-history", "pinned"],
       ["core/navigation.sidebar-terminal", "pinned"],
+      ["core/navigation.sidebar-agents-archives", "hidden"],
+      ["core/navigation.sidebar-agents-mark-all-seen", "hidden"],
     ]);
     const sidebarFooterRegion = WORKBENCH_REGIONS.find((r) => r.id === "core/navigation.sidebar-footer")!;
     expect(sidebarFooterRegion.items.map((i) => [i.id, i.defaultVisibility])).toEqual([
@@ -572,7 +580,7 @@ describe("InterfaceLayout composition-root reconciliation & pure model", () => {
     const snapshot = makeSnapshot({
       withSecondEntry: true,
       withAdoptableShare: true,
-      withVariants: true,
+      variantChoices: HEADER_VARIANTS,
       headerRegularOverrides: [
         {
           region_id: regionId,
@@ -614,7 +622,7 @@ describe("InterfaceLayout composition-root reconciliation & pure model", () => {
     // An unknown/unregistered variant override is skipped rather than failing clearLeaf on the server.
     const unknownVariantSnap = makeSnapshot({
       withSecondEntry: true,
-      withVariants: true,
+      variantChoices: HEADER_VARIANTS,
       headerRegularOverrides: [
         {
           region_id: regionId,
@@ -773,7 +781,7 @@ describe("InterfaceLayoutPage runtime behavior", () => {
   });
 
   it("writes Option A per-client default scopes (web:regular / web:compact), supports explicit scope switch and Copy to scope", async () => {
-    const { patches } = await seedLivePlacements(makeSnapshot({ withSecondEntry: true, withVariants: true }));
+    const { patches } = await seedLivePlacements(makeSnapshot({ withSecondEntry: true, variantChoices: HEADER_VARIANTS }));
 
     await act(async () => {
       root.render(<InterfaceLayoutPage />);
@@ -951,6 +959,81 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     expect(publicPlacementsSnapshot()?.layout.revision).toBe("rev-9");
   });
 
+  it.each([
+    ["core/message.more", "core/message.publish-review", "more"],
+    ["core/message.more", "core/message.send-to-parent", "pinned"],
+    ["core/navigation.sidebar-agents", "core/navigation.sidebar-agents-mark-all-seen", "pinned"],
+    ["core/tasks.detail-toolbar", "core/tasks.add-gate", "more"],
+    ["core/tasks.detail-toolbar", "core/tasks.split", "more"],
+  ])("adopts only the selected action in %s and can reset %s", async (regionId, itemId, position) => {
+    const id = uIPlacementID(itemId);
+    const target = { scope: uIPlacementScope("web:regular"), region_id: uIPlacementRegionID(regionId) };
+    const bucket: UIPlacementBucket = {
+      ...target, scope: uIPlacementScope("global"), entries: [{ id, visibility: "hidden", binding: { hosts: ["web"] } }],
+    };
+    const initial = makeSnapshot();
+    initial.recommendation.baseline.push(bucket);
+    const saved = makeSnapshot({ revision: "rev-2", headerRegularOverrides: [{ ...target, entries: [{ id, visibility: "hidden" }] }] });
+    saved.recommendation = initial.recommendation;
+    saved.layout.baseline.push({ ...bucket, scope: target.scope });
+    const seeded = await seedLivePlacements(initial, () => {
+      seeded.setCurrent(saved);
+      return Response.json(saved);
+    });
+    await act(async () => root.render(<InterfaceLayoutPage />));
+    await flush();
+    const button = (mode: string) => host.querySelector<HTMLButtonElement>(`[data-vis-btn="${id}:${mode}"]`);
+    expect(button(position)?.getAttribute("aria-pressed")).toBe("true");
+    if (itemId === "core/message.publish-review") expect(button("pinned")).toBeNull();
+    if (itemId === "core/message.send-to-parent") expect(button("more")).not.toBeNull();
+    expect(seeded.patches).toHaveLength(0);
+    await act(async () => button("hidden")!.click());
+    await flush();
+    expect(seeded.patches[0].operations).toMatchObject([
+      { op: "adopt_recommendation", confirmed: [{ target: { ...target, id }, leaf: "binding" }] },
+      { op: "set_visibility", target: { ...target, id }, visibility: "hidden" },
+    ]);
+    expect(button("hidden")?.getAttribute("aria-pressed")).toBe("true");
+    await act(async () => host.querySelector<HTMLButtonElement>(`[data-feed-reset="${regionId}"]`)!.click());
+    await flush();
+    expect(seeded.patches[1].operations).toMatchObject([
+      { op: "clear_override", target: { ...target, id }, leaf: "visibility" },
+    ]);
+  });
+
+  it("adopts chat width only on regular Web and previews the saved header action", async () => {
+    const initial = makeSnapshot();
+    const id = uIPlacementID(CONVERSATION_CHAT_WIDTH);
+    const region = { scope: uIPlacementScope("web:regular"), region_id: uIPlacementRegionID("core/conversation.header") };
+    const bucket: UIPlacementBucket = { ...region, entries: [{ id, visibility: "hidden", binding: { hosts: ["web"] } }] };
+    initial.recommendation.baseline.push(bucket);
+    const saved = makeSnapshot({ revision: "rev-2", headerRegularOverrides: [{ ...region, entries: [{ id, visibility: "pinned" }] }] });
+    saved.recommendation = initial.recommendation;
+    saved.layout.baseline.push(bucket);
+    const seeded = await seedLivePlacements(initial, () => {
+      seeded.setCurrent(saved);
+      return Response.json(saved);
+    });
+    await act(async () => root.render(<InterfaceLayoutPage />));
+    await flush();
+    const row = `[data-deck-row="${id}"]`;
+    const preview = `[data-testid="uil-preview-chat-header"] [data-ui-placement="${id}"]:not([data-ui-ghost]) button`;
+    expect(host.querySelector(row)?.getAttribute("data-entry-source")).toBe("adoptable");
+    expect(host.querySelector(`[data-vis-btn="${id}:hidden"]`)?.getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector(preview)).toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>(`[data-vis-btn="${id}:pinned"]`)!.click());
+    await flush();
+    expect(seeded.patches[0].operations).toMatchObject([
+      { op: "adopt_recommendation", confirmed: [{ target: { ...region, id }, leaf: "binding" }] },
+      { op: "set_visibility", target: { ...region, id }, visibility: "pinned" },
+    ]);
+    expect(host.querySelector(preview)?.getAttribute("aria-label")).toBe("Chat width");
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-form-btn="compact"]')!.click());
+    await flush();
+    expect(host.querySelector(preview)).toBeNull();
+    expect(host.querySelector(row)).toBeNull();
+  });
+
   it("supports adoptable recommendations, keyboard ArrowDown reorder, and real sidebar-pages.ts grouped nav with zero double write", async () => {
     const { patches } = await seedLivePlacements(makeSnapshot({ withSecondEntry: true, withAdoptableShare: true }));
 
@@ -1063,12 +1146,12 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     });
     await flush();
 
-    // Non-fullscreen Feed shows all 36 public regions + 1 assistant-private Saved Prompts region;
+    // Non-fullscreen Feed shows all public regions + 1 assistant-private Saved Prompts region;
     // filter to "agents" narrows to 5 regions, and "workspace" narrows to 15 regions
     // (Overview Cards, Overview Header, File Browser, Workspace Tabs, File Toolbar, File Preview,
     // Terminal Actions, Inbox Filter Bar, Inbox Detail Toolbar, Tasks Board Toolbar, Task Detail Toolbar,
     // Schedules, Devices, Spaces, Web Preview)
-    expect(host.querySelectorAll("[data-feed-slot]")).toHaveLength(41);
+    expect(host.querySelectorAll("[data-feed-slot]")).toHaveLength(WORKBENCH_REGIONS.length + 1);
     await act(async () => {
       host.querySelector<HTMLButtonElement>('[data-feed-filter="agents"]')!.click();
     });
@@ -1151,7 +1234,7 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     const { patches } = await seedLivePlacements(
       makeSnapshot({
         withSecondEntry: true,
-        withVariants: true,
+        variantChoices: HEADER_VARIANTS,
         headerRegularOverrides: [
           {
             region_id: regionId,
@@ -1851,14 +1934,15 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     };
   }
 
-  async function openHeaderQuickEdit() {
+  async function openHeaderQuickEdit(variants = HEADER_VARIANTS, currentVariant?: string) {
     const snap = makeSnapshot({
       withSecondEntry: true,
-      withVariants: true,
+      variantChoices: variants.length ? variants : undefined,
       headerRegularOverrides: [{
         region_id: uIPlacementRegionID("core/conversation.header"),
         scope: uIPlacementScope("web:regular"),
         entries: [{ id: TASKS_ID, visibility: "more" }],
+        ...(currentVariant ? { variant: uIPlacementVariantID(currentVariant) } : {}),
       }],
     });
     const sidebar = sidebarConversationBucket(5);
@@ -1880,8 +1964,56 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     expect(scrollSpy).not.toHaveBeenCalled();
     const popover = document.body.querySelector<HTMLElement>('[data-testid="uil-region-popover"]')!;
     expect(popover).not.toBeNull();
-    return { patches, headerZone, scrollSpy, popover };
+    return { patches, headerZone, headerFeedCard, scrollSpy, popover };
   }
+
+  it.each([{ variants: [] }, { variants: ["default", "future"] }])(
+    "hides region styles without a usable alternative ($variants)", async ({ variants }) => {
+      const { popover } = await openHeaderQuickEdit(variants);
+      expect(host.querySelector('[data-testid^="uil-variants-"]')).toBeNull();
+      expect(popover.querySelector('[data-testid="uil-rpop-variants"]')).toBeNull();
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="uil-fullscreen-toggle"]')!.click());
+      await flush();
+      expect(document.querySelector('[data-testid="uil-limit-control"]')).not.toBeNull();
+      expect(document.querySelector('[data-testid="uil-variants-section"]')).toBeNull();
+    },
+  );
+
+  it("shows only default and offered region styles in the Feed, Quick-Edit and Inspector", async () => {
+    const { headerFeedCard, popover, patches } = await openHeaderQuickEdit(["compact"]);
+    const expected = ["default", "compact"];
+    expect(Array.from(headerFeedCard.querySelectorAll<HTMLButtonElement>("[data-variant-card]"),
+      (button) => button.dataset.variantCard)).toEqual(expected);
+    expect(Array.from(popover.querySelectorAll<HTMLButtonElement>("[data-rpop-variant]"),
+      (button) => button.dataset.rpopVariant)).toEqual(expected);
+    expect(document.querySelector("[data-variant-card]:disabled, [data-rpop-variant]:disabled")).toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="uil-fullscreen-toggle"]')!.click());
+    await flush();
+    const inspector = document.querySelector<HTMLElement>('[data-testid="uil-variants-section"]')!;
+    expect(Array.from(inspector.querySelectorAll<HTMLButtonElement>("[data-variant-card]"),
+      (button) => button.dataset.variantCard)).toEqual(expected);
+    await act(async () => inspector.querySelector<HTMLButtonElement>('[data-variant-card="compact"]')!.click());
+    await flush();
+    expect(patches[0].operations).toEqual([{
+      op: "set_variant", target: { region_id: "core/conversation.header", scope: "web:regular" }, variant: "compact",
+    }]);
+  });
+
+  it("keeps the effective style visible without allowing an unoffered write", async () => {
+    const { headerFeedCard, popover } = await openHeaderQuickEdit(["compact"], "status");
+    expect(headerFeedCard.querySelector('[data-variant-card="status"][data-selected="true"]:disabled')).not.toBeNull();
+    expect(popover.querySelector('[data-rpop-variant="status"][aria-pressed="true"]:disabled')).not.toBeNull();
+  });
+
+  it("disables all cached region styles when the Hub becomes read-only", async () => {
+    const { headerFeedCard, popover, patches } = await openHeaderQuickEdit();
+    await act(async () => FakeSocket.last.push({ type: "hello", features: [], ui_placements_owner: OWNER }));
+    await flush();
+    expect(headerFeedCard.querySelectorAll("[data-variant-card]:disabled")).toHaveLength(HEADER_VARIANTS.length);
+    expect(popover.querySelectorAll("[data-rpop-variant]:disabled")).toHaveLength(HEADER_VARIANTS.length);
+    await act(async () => popover.querySelector<HTMLButtonElement>('[data-rpop-variant="compact"]')!.click());
+    expect(patches).toHaveLength(0);
+  });
 
   it("opens Region Quick-Edit without scrolling the Feed and patches the header limit and variant", async () => {
     const { patches, popover } = await openHeaderQuickEdit();
@@ -1890,7 +2022,8 @@ describe("InterfaceLayoutPage runtime behavior", () => {
 
     // High-frequency limit stepper & server-offered variant controls appear and emit real PATCHes
     expect(popover.querySelector('[data-testid="uil-rpop-limit"]')).not.toBeNull();
-    expect(popover.querySelector('[data-testid="uil-rpop-variants"]')).not.toBeNull();
+    expect(Array.from(popover.querySelectorAll<HTMLButtonElement>("[data-rpop-variant]:enabled"),
+      (button) => button.dataset.rpopVariant)).toEqual(HEADER_VARIANTS);
 
     await act(async () => {
       popover.querySelector<HTMLButtonElement>('[data-rpop-limit-step="dec"]')!.click();
@@ -2194,9 +2327,16 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     });
     await flush();
 
-    // Topbar Hidden count only counts the 4 genuinely hidden controls (fullscreen, phone-messages, preview-reload, preview-history) — NOT 50+ adoptable visible items!
     const hiddenToggle = host.querySelector<HTMLButtonElement>('[data-testid="uil-show-hidden-toggle"]')!;
-    expect(hiddenToggle.textContent).toContain("(4)");
+    expect(hiddenToggle.textContent).toContain("(12)");
+    expect(host.querySelector('[data-vis-btn="core/conversation.new-segment:more"]')?.getAttribute("aria-pressed")).toBe("true");
+    // Auto Rename, the row direction badge and the direction view switcher are all opt-in.
+    expect(host.querySelector('[data-vis-btn="core/conversation.auto-rename:hidden"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector('[data-vis-btn="core/navigation.conversation-row-direction-badge:hidden"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector('[data-vis-btn="core/conversation.leader-timeline:hidden"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector('[data-vis-btn="core/composer.follow-up-mode:hidden"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector('[data-vis-btn="core/conversation.direction-handoff:hidden"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector(`[data-vis-btn="${CONVERSATION_CHAT_WIDTH}:hidden"]`)?.getAttribute("aria-pressed")).toBe("true");
     expect(host.querySelector('[data-default-hidden-badge="core/navigation.fullscreen"]')).not.toBeNull();
     expect(host.querySelector('[data-default-hidden-badge="core/files.preview-reload"]')).not.toBeNull();
     expect(host.querySelector('[data-default-hidden-badge="core/agents.directory-search"]')).toBeNull();
@@ -2250,6 +2390,33 @@ describe("InterfaceLayoutPage runtime behavior", () => {
       },
     ]);
     for (const op of patches[0].operations) assertValidWireOp(op);
+  });
+
+  it("offers unchosen Core candidates in the hidden editor on an older hub and only places them on request", async () => {
+    const build = sidebarParts.buildSidebarPages;
+    vi.spyOn(sidebarParts, "buildSidebarPages").mockImplementation((input) => [
+      ...build(input), { k: "future", label: "Future", icon: "grid", to: { name: "home" } },
+    ]);
+    const fetchSpy = vi.fn(() => Promise.resolve(Response.json({})));
+    vi.stubGlobal("fetch", fetchSpy);
+    await act(async () => { root.render(<InterfaceLayoutPage />); });
+    await flush();
+    const restore = () => host.querySelector<HTMLButtonElement>('[data-restore-omitted-nav="future"]');
+    expect(host.querySelector('[data-ui-placement="nav:future"]')).toBeNull();
+    expect(restore()).not.toBeNull();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    await act(async () => { restore()!.click(); });
+    expect(getSidebarPrefs().shown).toContain("future");
+    expect(host.querySelector('[data-ui-placement="nav:future"]')).not.toBeNull();
+    await act(async () => { resetSidebarPrefs(); });
+    expect(restore()).not.toBeNull();
+    const select = host.querySelector<HTMLSelectElement>('[data-group-select="future"]')!;
+    await act(async () => {
+      select.value = "more";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(getSidebarPrefs().hidden).toContain("future");
+    expect(restore()).toBeNull();
   });
 
   it("renders 1:1 sidebar navigation parity (useTodosSplit tasks, custom groups, hidden pages) with zero fetches and supports Phase 7-0 sidebar Agents/Footer inline popovers & atomic adoption", async () => {
@@ -2424,7 +2591,7 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     const agentsPop = document.body.querySelector<HTMLElement>('[data-testid="uil-region-popover"]')!;
     expect(agentsPop).not.toBeNull();
     expect(agentsPop.dataset.popoverRegion).toBe("core/navigation.sidebar-agents");
-    expect(agentsPop.querySelectorAll("[data-rpop-row]")).toHaveLength(7);
+    expect(agentsPop.querySelectorAll("[data-rpop-row]")).toHaveLength(9);
 
     await act(async () => {
       agentsPop.querySelector<HTMLButtonElement>('[data-rpop-vis="core/navigation.sidebar-history:hidden"]')!.click();
@@ -3025,6 +3192,7 @@ describe("InterfaceLayoutPage runtime behavior", () => {
               webEntry("core/navigation.conversation-row-origin", "pinned"),
               webEntry("core/navigation.conversation-row-timestamp", "pinned"),
               webEntry("core/navigation.conversation-row-secondary-hints", "pinned"),
+              webEntry("core/navigation.conversation-row-direction-badge", "hidden"),
             ],
           },
           {
@@ -3090,6 +3258,20 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     ]) {
       expect(host.querySelector(`[data-ui-placement="${id}"]`), `preview renders ${id}`).not.toBeNull();
     }
+    // Direction badge defaults hidden and stays absent from the 1:1 preview until Show hidden or explicit opt-in.
+    expect(host.querySelector('[data-ui-placement="core/navigation.conversation-row-direction-badge"]')).toBeNull();
+    const showHiddenBtn = host.querySelector<HTMLButtonElement>('[data-testid="uil-show-hidden-toggle"]')!;
+    expect(showHiddenBtn).not.toBeNull();
+    await act(async () => showHiddenBtn.click());
+    await flush();
+    const ghostDirBadge = host.querySelector<HTMLButtonElement>('[data-ui-placement="core/navigation.conversation-row-direction-badge"]')!;
+    expect(ghostDirBadge).not.toBeNull();
+    expect(ghostDirBadge.dataset.uiGhost).toBe("true");
+    await act(async () => ghostDirBadge.click());
+    await flush();
+    expect(host.querySelector<HTMLElement>('[data-ui-placement="core/navigation.conversation-row-direction-badge"]')?.dataset.uiFocused).toBe("true");
+    await act(async () => showHiddenBtn.click());
+    await flush();
 
     // 2. Clicking the Hover Card trigger reveals the 1:1 hover card preview and inline Quick-Edit popover,
     //    and hiding an unadopted entry emits atomic [adopt_recommendation, set_visibility].
@@ -3273,6 +3455,80 @@ describe("InterfaceLayoutPage runtime behavior", () => {
         { target: { id: "core/message.answer-body" }, leaf: "binding" },
       ] },
       { op: "move_before", target: { id: "core/message.answer-body" }, before_id: "core/message.work-steps" },
+    ]);
+    for (const op of patches[0].operations) assertValidWireOp(op);
+  });
+
+  it("keeps core/conversation.leader-timeline hidden by default in 1:1 preview and allows locate, ghost highlight, and opt-in toggle (#33369)", async () => {
+    const region_id = uIPlacementRegionID("core/conversation.chrome");
+    const leaderId = uIPlacementID("core/conversation.leader-timeline");
+    const navRailId = uIPlacementID("core/conversation.nav-rail");
+    const snap = makeSnapshot();
+    snap.layout.baseline.push({
+      region_id,
+      scope: uIPlacementScope("global"),
+      entries: [{ id: navRailId, visibility: "pinned", binding: { hosts: ["web"] } }],
+    });
+    snap.recommendation.baseline.push({
+      region_id,
+      scope: uIPlacementScope("global"),
+      entries: [
+        { id: navRailId, visibility: "pinned", binding: { hosts: ["web"] } },
+        { id: leaderId, visibility: "hidden", binding: { hosts: ["web"] } },
+      ],
+    });
+
+    const { patches } = await seedLivePlacements(snap);
+    await act(async () => root.render(<InterfaceLayoutPage />));
+    await flush(12);
+
+    // Hidden by default in the 1:1 ChatScene preview
+    expect(host.querySelector(`[data-ui-placement="${leaderId}"]`)).toBeNull();
+
+    // Locate via workbench search -> auto-enables X-Ray and highlights the ghost chip
+    const searchInput = host.querySelector<HTMLInputElement>('[data-testid="uil-search-input"]')!;
+    await act(async () => {
+      searchInput.focus();
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(searchInput, "Direction View Switcher");
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await flush();
+
+    const searchItem = host.querySelector<HTMLButtonElement>(`[data-search-result="${leaderId}"]`)!;
+    expect(searchItem).not.toBeNull();
+    expect(searchItem.dataset.searchStatus).toBe("hidden");
+    await act(async () => searchItem.click());
+    await flush();
+
+    const ghostChip = host.querySelector<HTMLElement>(`[data-ui-placement="${leaderId}"]`)!;
+    expect(ghostChip).not.toBeNull();
+    expect(ghostChip.dataset.uiGhost).toBe("true");
+    expect(ghostChip.dataset.uiFocused).toBe("true");
+
+    // Click the chrome region zone to open quick-edit popover and pin it -> atomic [adopt_recommendation, set_visibility: pinned]
+    await act(async () => host.querySelector<HTMLElement>(`[data-uil-slot="${region_id}"]`)!.click());
+    await flush();
+    const pop = document.body.querySelector<HTMLElement>('[data-testid="uil-region-popover"]')!;
+    expect(pop).not.toBeNull();
+    const showBtn = pop.querySelector<HTMLButtonElement>(`[data-rpop-vis="${leaderId}:pinned"]`)!;
+    expect(showBtn).not.toBeNull();
+    await act(async () => showBtn.click());
+    await flush();
+
+    expect(patches).toHaveLength(1);
+    expect(patches[0].operations).toEqual([
+      {
+        op: "adopt_recommendation",
+        revision: snap.layout.revision,
+        recommendation_digest: snap.recommendation.digest,
+        confirmed: [{ target: { scope: uIPlacementScope("web:regular"), region_id, id: leaderId }, leaf: "binding" }],
+      },
+      {
+        op: "set_visibility",
+        target: { scope: uIPlacementScope("web:regular"), region_id, id: leaderId },
+        visibility: "pinned",
+      },
     ]);
     for (const op of patches[0].operations) assertValidWireOp(op);
   });

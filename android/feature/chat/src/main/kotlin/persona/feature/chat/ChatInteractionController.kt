@@ -26,8 +26,10 @@ import persona.core.contracts.api.OutboxMessage
 import persona.core.contracts.api.ResolveOutcome
 import persona.core.contracts.api.SessionsRepository
 import persona.core.designsystem.AppFeedback
+import persona.core.designsystem.FeedbackStyle
 import persona.core.designsystem.Haptic
 import persona.core.designsystem.operationFeedback
+import persona.core.domain.tasks.isRecordedDeliveryRefusal
 import persona.core.domain.ChatTaps
 import persona.core.domain.answer.OutboundSenderRules
 import persona.core.domain.answer.hasEditableText
@@ -221,6 +223,7 @@ internal class ChatInteractionController(
         onFailed: () -> Unit = {},
         onCleared: (List<ChatLinkContext>) -> Unit,
         routeConflictAllowed: Boolean = false,
+        steer: Boolean? = null,
     ): Boolean {
         if (readOnly.value || !canSend.value) return false
         if (sending.value || submittedDraft.value != null) return false
@@ -241,7 +244,7 @@ internal class ChatInteractionController(
                     routeAttachmentPrompt.value = null
                     store.setRoute(key.sessionId, null)
                     send(command, draft, contexts, hasContent, ready, wireText, paneId, conversationLauncher, conversationModel,
-                        agentChat, onFailed, onCleared, routeConflictAllowed = true)
+                        agentChat, onFailed, onCleared, routeConflictAllowed = true, steer = steer)
                 }
                 return false
             }
@@ -260,17 +263,32 @@ internal class ChatInteractionController(
         scope.launch {
             try {
                 // A task route is consumed by its accepted response; otherwise the draft clears as an ordinary send.
-                val routed = command == null && tasks != null && refs.isEmpty() && draft.attachments.isEmpty() &&
-                    tasks.sendRouted(key.sessionId, draft.text.trim())
+                var recordedRefusal = false
+                val routed = if (command == null && tasks != null && refs.isEmpty() && draft.attachments.isEmpty()) {
+                    try {
+                        tasks.sendRouted(key.sessionId, draft.text.trim())
+                    } catch (error: Exception) {
+                        if (isRecordedDeliveryRefusal(error)) {
+                            recordedRefusal = true
+                            true
+                        } else {
+                            throw error
+                        }
+                    }
+                } else false
                 if (routed) {
                     onUserSendCancelled?.invoke(id)
+                    if (recordedRefusal) {
+                        val notice = resources.getString(persona.core.designsystem.R.string.designsystem_recorded_answer_refused)
+                        if (feedback?.notice(notice, FeedbackStyle.Info) != true) notify(notice)
+                    }
                 } else {
                     // The user's own message carries any waiting launcher or engine switch across every style.
                     if (applyingSwitch) {
                         sender.sendApplyingSwitch(key, wireText, id)
                         drawerSwitch.value = null
                     } else {
-                        sender.send(key, wireText, id, null, conversationLauncher, conversationModel)
+                        sender.send(key, wireText, id, null, conversationLauncher, conversationModel, null, emptyList(), steer)
                     }
                 }
                 if (command == null) {

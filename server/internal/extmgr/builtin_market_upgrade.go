@@ -6,8 +6,11 @@ import (
 	"reflect"
 	"slices"
 
+	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/githubwire"
 	"github.com/nwverse/persona/server/internal/imessagewire"
+	"github.com/nwverse/persona/server/internal/mailwire"
 )
 
 // builtinMarketUpgrade checks the catalog offer and the final plan against the
@@ -31,6 +34,14 @@ func (h *Manager) builtinMarketUpgrade(rec extension.MarketRecord, entry *extens
 		next := extension.Record{Origin: extension.MarketOrigin(rec.ID, m.ID), MarketKey: extension.Official.SigningKey, Version: m.Version}
 		if !old.Record.VerifiedBuiltinPredecessor() || old.Record.Remote != nil || old.Full.Version != old.Record.Version ||
 			!extension.NewerVersion(m.Version, old.Record.Version) || !next.AcceptsData(old.Record.DataProvider(), old.Record.Version) {
+			return false
+		}
+	}
+	if m.ID == githubwire.ID || m.ID == mailID {
+		if m.ID == mailID && !mailHandoff(m) || m.ID == githubwire.ID && !githubHandoff(m) {
+			return false
+		}
+		if !reflect.DeepEqual(old.Full.Connectors(), m.Connectors()) || !old.Record.Granted.Covers(m.Permissions) {
 			return false
 		}
 	}
@@ -96,7 +107,7 @@ func archivedReaderHandoff(manifest *extension.Manifest, saved json.RawMessage) 
 		return false
 	}
 	node := manifest.NodeProgram()
-	if !node.SpeaksRPC() || node.HTTP || node.Machines != "machines" || !singleMachinePicker(manifest, "darwin", saved) {
+	if !node.SpeaksRPC() || node.HTTP || node.KeepRunning != "" && node.KeepRunning != extension.KeepLease || node.Machines != "machines" || !singleMachinePicker(manifest, "darwin", saved) {
 		return false
 	}
 	if !localReaderPermissions(manifest) {
@@ -150,29 +161,12 @@ func imessageTriageRulesExempt(m *extension.Manifest, source extension.Source, v
 	return source.Kind == "market" && verifiedOfficial
 }
 
-// imessageStaysBuiltin says whether the built-in Messages extension's effective reader Mac still comes from
-// manager.json's imessage.machine, which the official package has no fallback for (#16271, T16271-8; Round-2
-// data-safety finding). imessageMachine uses the row's picked Mac only while the row is enabled and has one; in
-// every other built-in state (the row has no picked Mac, or the owner switched the row off even though a Mac is
-// saved) it resolves manager.json's machine. The hand-off carries the row's config and its enabled switch into the
-// successor, so offering the package when the effective reader depends on manager.json would drop that reader (the
-// successor inherits the disabled switch and cannot read manager.json). The upgrade is withheld and the built-in
-// keeps serving. Once the row is enabled with a picked Mac (the normal migrated state) the package's machines field
-// carries it. A verified successor is past this choice; builtinMarketUpgrade only reaches this gate for the current
-// built-in row.
 func (h *Manager) imessageStaysBuiltin(old *extension.Extension) bool {
 	if old == nil || old.Record.ID != imessagewire.ID || old.Record.Source != extension.SourceBuiltin {
 		return false
 	}
-	im := h.cfg.IMessage
-	if im == nil || !im.Configured() {
-		return false
-	}
-	// Mirror imessageMachine's resolution: the row's own Mac is the effective reader Mac only when the row is
-	// enabled and has a picked Mac. Otherwise the built-in reader falls back to manager.json and the package could
-	// not carry that Mac over, so the hand-off must not be offered.
-	rowMacOwnsReader := old.Record.Enabled && h.imessageRowPickedMac(old) != ""
-	return !rowMacOwnsReader
+	_, legacy := h.imessageSelection(old)
+	return legacy
 }
 
 // voiceStaysBuiltin says whether the built-in voice extension has something its official package cannot take over,
@@ -184,5 +178,94 @@ func (ps *extensions) voiceStaysBuiltin(ctx context.Context, old *extension.Exte
 	if !ps.isVoice(old) {
 		return false
 	}
-	return ps.voiceGatewayState(ctx) != nil || ps.voiceVolcSpec(ctx, false) != nil || voiceArchiveSet(ps.reg.SavedConfig(old))
+	return ps.voiceGatewayState(ctx) != nil || ps.voiceVolcSpec(ctx, false) != nil || ps.voiceDeepSeekSpec(ctx, false) != nil ||
+		voiceArchiveSet(ps.reg.SavedConfig(old))
+}
+
+// The connector id owns the historical sealed login, even on a build
+// without the module. Another extension cannot claim it by contribution.
+func claimsGitHub(m *extension.Manifest) bool {
+	return m.ID == githubwire.ID || slices.Contains(m.Items("connectors"), githubwire.ID)
+}
+
+func githubHandoff(m *extension.Manifest) bool {
+	if m == nil || m.ID != githubwire.ID || !m.Runtime.SpeaksRPC() || m.Runtime.HTTP || m.Runtime.IsDeno() || m.Node != nil || len(m.Contributes) != 1 {
+		return false
+	}
+	items := m.Connectors()
+	if len(items) != 1 || items[0].ID != m.ID || items[0].SendsAsUser || len(items[0].WritePolicies) != 0 || len(items[0].ArchiveSources) != 0 {
+		return false
+	}
+	allowed := extension.Permissions{GhLogin: true, Network: []string{"github.com", "api.github.com", "avatars.githubusercontent.com", "*.actions.githubusercontent.com"}}
+	return allowed.Covers(m.Permissions) && m.Permissions.GhLogin && len(m.Secrets) == 0 && len(m.HostIntegrations) == 0 && len(m.Tools) == 0 && m.Auth == nil &&
+		slices.Equal(slices.Sorted(slices.Values(items[0].Capabilities)), []string{"actions", "archive", "catalog", "events", "inbox", "login", "machines", "options", "recall", "settle", "status", "threads", "tools"})
+}
+
+func (h *Manager) trustedGitHub(rec extension.Record, m *extension.Manifest) bool {
+	if rec.ID != githubwire.ID || rec.Remote != nil || !githubHandoff(m) || !rec.Granted.Covers(m.Permissions) {
+		return false
+	}
+	if rec.Source == extension.SourceBuiltin {
+		return rec.UsesPublicRuntime()
+	}
+	return h.signedOfficialPackage(rec)
+}
+
+func (h *Manager) signedOfficialPackage(rec extension.Record) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), moduleMarketWait)
+	defer cancel()
+	return officialPackage(rec, h.signedMarketSpec(ctx))
+}
+
+// Reserve both the installation and connector names, including in a build
+// without the embedded program. Neither name grants access to a mailbox.
+func claimsMail(m *extension.Manifest) bool {
+	return m.ID == mailID || slices.Contains(m.Items("connectors"), mailID)
+}
+
+// The verified package must keep the exact read, write and archive capabilities.
+func mailManifest() connector.Manifest {
+	return connector.Manifest{
+		Capabilities:  []connector.Capability{connector.CapActions, connector.CapArchive, connector.CapStatus, connector.CapTools},
+		AgentTools:    []string{"mail_*"},
+		ConfirmAlways: []string{mailwire.ToolMove},
+		VisibleWrites: []connector.VisibleWritePolicy{
+			{
+				Action:            mailwire.ToolSend,
+				Audience:          connector.VisibleWriteAudienceHumanExternal,
+				Format:            connector.VisibleWriteFormatPlain,
+				VisibleTextFields: []string{"subject", "text", "html"},
+			},
+			{
+				Action:   mailwire.ToolMove,
+				Audience: connector.VisibleWriteAudienceOwnerInternal,
+			},
+		},
+		Poll:  kbMailPoll,
+		Proxy: true,
+	}
+}
+
+func mailHandoff(m *extension.Manifest) bool {
+	if m == nil || m.ID != mailID || !m.Runtime.SpeaksRPC() || m.Runtime.HTTP || m.Runtime.IsDeno() || m.Node != nil || len(m.Contributes) != 1 {
+		return false
+	}
+	items := m.Connectors()
+	if len(items) != 1 || items[0].ID != mailID || items[0].SendsAsUser {
+		return false
+	}
+	allowed := extension.Permissions{Network: []string{"oauth2.googleapis.com", "gmail.googleapis.com", "login.microsoftonline.com", "imap.gmail.com", "smtp.gmail.com", "outlook.office365.com", "smtp.office365.com"}}
+	return reflect.DeepEqual(connectorManifest(items[0]), mailManifest()) && allowed.Covers(m.Permissions) && len(m.Secrets) == 0 && len(m.HostIntegrations) == 0 && len(m.Tools) == 0 && m.Auth == nil
+}
+
+// A fresh installation may supply public contributions but may not inherit
+// historical account secrets. Require the registry's verified predecessor.
+func (h *Manager) trustedMail(ctx context.Context, p *extension.Extension) bool {
+	if p == nil || !p.Record.Enabled || p.Record.Remote != nil || !p.Record.TrustedBuiltin() || !h.extensions.reg.ContributionProvider(ctx, p) || !mailHandoff(p.Manifest) || !p.Record.Granted.Covers(p.Full.Permissions) {
+		return false
+	}
+	if p.Record.Source == extension.SourceBuiltin {
+		return p.Record.UsesPublicRuntime()
+	}
+	return officialPackage(p.Record, h.signedMarketSpec(ctx))
 }

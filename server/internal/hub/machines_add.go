@@ -12,10 +12,11 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/hub/machineid"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
-// Adding a computer (docs/assistant/onboarding.md 4.2 "Your computer ↔ hub", 5.3). The admin page adds one (admin_machines.go), and so
+// Adding a computer (docs/assistant/onboarding.md 4.2 "Your computers ↔ hub", 5.3). The admin page adds one (admin_machines.go), and so
 // does a signed-in full device or `personad hub pair --machine <id> --add` through POST /api/v1/auth/pair-codes with
 // {"add": …}: one function writes the hub.json entry and hands it to the manager (addMachine). A computer a device
 // adds is pending (machine_trust.go) until the user confirms it; one the master token adds over loopback, or the admin
@@ -35,6 +36,7 @@ type addMachineError struct {
 
 func (e *addMachineError) Error() string { return e.err.Error() }
 func (e *addMachineError) Unwrap() error { return e.err }
+func (e *addMachineError) Code() string  { return e.code }
 
 func refuseAdd(status int, code string, err error) *addMachineError {
 	return &addMachineError{status: status, code: code, err: err}
@@ -218,37 +220,6 @@ func toManagerErr(err error) error {
 	return err
 }
 
-// machineSlug is an id for a computer named name (which may be Chinese): its ASCII letters and digits, lower case,
-// the rest one "-" between them; with none, the system's name. Not checked against the ids there are.
-func machineSlug(name, os string) string {
-	var b strings.Builder
-	dash := false
-	for _, r := range strings.ToLower(name) {
-		switch {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
-			if dash && b.Len() > 0 {
-				b.WriteByte('-')
-			}
-			dash = false
-			b.WriteRune(r)
-		default:
-			dash = true
-		}
-		if b.Len() >= 40 {
-			break
-		}
-	}
-	s := strings.Trim(b.String(), "-")
-	if s == "" {
-		switch os {
-		case "mac", "linux", "windows":
-			return os
-		}
-		return "computer"
-	}
-	return s
-}
-
 // machineIDTaken: something answers to id already (an entry the hub has or hub.json has, a computer the manager
 // reports, the local one).
 func (h *Hub) machineIDTaken(id string) bool {
@@ -375,7 +346,7 @@ func (h *Hub) computerForScoped(ctx context.Context, machine string, add *machin
 		if name == "" {
 			return "", false, refuseAdd(http.StatusBadRequest, "invalid_name", i18n.Err("hub-pairing.name_required"))
 		}
-		base := machineSlug(name, osName)
+		base := machineid.Slug(name, osName)
 		for n := 1; ; n++ {
 			id = base
 			if n > 1 {
@@ -473,7 +444,7 @@ func (h *Hub) computerInstall(pairURL string) map[string]string {
 }
 
 // notifyComputerCode tells the other paired devices that one made a code for a computer: a code was handed out
-// that lets a computer in (docs/assistant/onboarding.md 4.2 "Receipt"). It is a security receipt, so it goes out on purpose without
+// that lets a computer in (docs/assistant/onboarding.md 4.2 "Visible receipts"). It is a security receipt, so it goes out on purpose without
 // the devices' notification prefs, mute or desktop-open suppression (sendBuilt, not sendLocalized).
 func (h *Hub) notifyComputerCode(by principal, machine string) {
 	name := machine

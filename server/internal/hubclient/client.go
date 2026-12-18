@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/clitext"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -83,8 +85,28 @@ var tunedTransport = sync.OnceValue(func() *http.Transport {
 	return tr
 })
 
+// These describe this CLI's implementation, independent of the serving Hub's policy.
+const clientProtocol, minHubProtocol = 2, 1
+
+var cliVersion = "dev"
+
+// SetVersion is called once at startup with the version linked into personad.
+func SetVersion(version string) { cliVersion = version }
+
+// Headers declares the same CLI contract on HTTP and WebSocket requests.
+func Headers(token string) http.Header {
+	return http.Header{
+		"Authorization":              {"Bearer " + token},
+		"X-Persona-Client":           {"cli/" + cliVersion},
+		"X-Persona-Client-Protocol":  {strconv.Itoa(clientProtocol)},
+		"X-Persona-Min-Hub-Protocol": {strconv.Itoa(minHubProtocol)},
+	}
+}
+
 func New(base *url.URL, token string, lang i18n.Lang, timeout time.Duration, features ...string) *Client {
-	hdr := http.Header{"Authorization": {"Bearer " + token}, "Accept-Language": {string(lang)}, "Accept": {"application/json"}}
+	hdr := Headers(token)
+	hdr.Set("Accept-Language", string(lang))
+	hdr.Set("Accept", "application/json")
 	if s := strings.Join(features, ","); s != "" {
 		hdr["X-Persona-Features"] = []string{s}
 	}
@@ -94,6 +116,14 @@ func New(base *url.URL, token string, lang i18n.Lang, timeout time.Duration, fea
 	}
 	return &Client{base: base, token: token, hdr: hdr, http: hc}
 }
+
+// WithManager scopes subsequent requests to the manager that supplied the settings.
+func (c Client) WithManager(id string) *Client {
+	c.hdr = c.hdr.Clone()
+	c.hdr.Set(assistantwire.ManagerHeader, id)
+	return &c
+}
+
 func (c *Client) endpoint(path string, q url.Values) string {
 	u := *c.base
 	u.RawPath, u.RawQuery = strings.TrimRight(u.EscapedPath(), "/")+path, q.Encode()
@@ -146,7 +176,12 @@ func (c *Client) JSON(ctx context.Context, method, path string, query url.Values
 
 // PutJSON sends a single settings change and decodes the server's read-back.
 func (c *Client) PutJSON(ctx context.Context, path string, payload []byte, limit int64, out any) error {
-	resp, body, err := c.exchange(ctx, http.MethodPut, path, nil, "", payload, limit)
+	return c.WriteJSON(ctx, http.MethodPut, path, nil, payload, limit, out)
+}
+
+// WriteJSON sends one JSON change with routing parameters and decodes the read-back.
+func (c *Client) WriteJSON(ctx context.Context, method, path string, query url.Values, payload []byte, limit int64, out any) error {
+	resp, body, err := c.exchange(ctx, method, path, query, "", payload, limit)
 	if err != nil {
 		return err
 	}
@@ -213,9 +248,28 @@ func (c *Client) Hello(ctx context.Context, out any) error {
 	}
 	defer ws.CloseNow()
 	ws.SetReadLimit(1 << 20)
-	if typ, b, err := ws.Read(ctx); err != nil {
+	typ, b, err := ws.Read(ctx)
+	if err != nil {
 		return ErrTransport
-	} else if typ != websocket.MessageText || json.Unmarshal(b, out) != nil {
+	}
+	// A rejection also starts with hello. Do not publish it to the caller or
+	// wait for an error frame that an admitted connection will never send.
+	var hello struct {
+		Protocol  *int `json:"protocol"`
+		MinClient int  `json:"min_client_protocol"`
+		MinBuild  int  `json:"min_app_build"`
+	}
+	if typ != websocket.MessageText || json.Unmarshal(b, &hello) != nil {
+		return ErrResponse
+	}
+	lang := i18n.Lang(h.Get("Accept-Language"))
+	if hello.MinClient > clientProtocol || hello.MinBuild > 0 {
+		return &HTTPError{Status: http.StatusConflict, Code: "app_too_old", Detail: i18n.T(lang, "hub-selfupdate.app_too_old"), Named: true}
+	}
+	if hello.Protocol != nil && *hello.Protocol < minHubProtocol {
+		return &HTTPError{Status: http.StatusConflict, Code: "hub_too_old", Detail: i18n.T(lang, "hub-selfupdate.hub_too_old"), Named: true}
+	}
+	if json.Unmarshal(b, out) != nil {
 		return ErrResponse
 	}
 	return nil

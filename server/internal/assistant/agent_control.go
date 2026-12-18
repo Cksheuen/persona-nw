@@ -17,8 +17,10 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
 	"github.com/nwverse/persona/server/internal/assistant/custody"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
+	"github.com/nwverse/persona/server/internal/assistant/matter/gate"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
+	"github.com/nwverse/persona/server/internal/assistant/supervisors/supervisionstore"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/closeout"
@@ -407,9 +409,9 @@ func (s *Service) interruptLanded(ctx context.Context, machine, id string) bool 
 // ---- agent_supervise ----
 
 // toolAgentSupervise takes agent machine/session under the supervision of conversation self, the main conversation or a
-// direction's lead (within leadTakeAllowed, #12953): a task of it already
+// supervisor (within leadTakeAllowed, #12953): a task of it already
 // gets the new done_when / expect_minutes; an agent of no task becomes one (a todo of this conversation with the
-// agent on it, as an answered agent_start makes); another conversation's task, or the user's own todo, stays theirs.
+// agent on it). A space supervisor may take over dispatched work in that space.
 func (s *Service) toolAgentSupervise(ctx context.Context, self string, args json.RawMessage) (string, error) {
 	var a struct {
 		taskContractInput
@@ -451,7 +453,7 @@ func (s *Service) toolAgentSupervise(ctx context.Context, self string, args json
 	}
 	todo, made, err := s.adoptAgentFor(ctx, self, self, am, c, a.Title, "", i18n.T(s.lang(ctx), "assistant-tasks.adopt_notes",
 		i18n.Args{"agent": agentLabel(c), "machine": am.Name, "cwd": c.Cwd}), a.DoneWhen, a.ExpectMinutes,
-		adoptionOptions{update: true, role: a.Role, contract: &contract})
+		adoptionOptions{govern: true, update: true, role: a.Role, contract: &contract})
 	if err != nil {
 		return "", err
 	}
@@ -471,13 +473,25 @@ func (s *Service) toolAgentSupervise(ctx context.Context, self string, args json
 		return fmt.Sprintf("%s already works for your task %s (%q): you supervise it, done_when %s.", agentLabel(c), todo.ID, todo.Title,
 			criteriaWords(nil, todo.Supervision)), nil
 	}
-	sup := self
-	if todo.Supervision != nil && todo.Supervision.Supervisor != "" {
-		sup = todo.Supervision.Supervisor
-	}
+	sup := cmp.Or(supervisorOf(todo), self)
 	return fmt.Sprintf("%s on %s is now your task %s (%q, its card is in the conversation): %s. done_when %s. The agent was not told: "+
 		"if it should work to these criteria or report to its supervisor (report_to_supervisor), tell it with agent_send.",
 		agentLabel(c), am.Name, todo.ID, todo.Title, s.followUpWords(ctx, self, sup), criteriaWords(nil, todo.Supervision)), nil
+}
+
+// Space authority follows the dispatching conversation even when its worker runs elsewhere.
+func (s *Service) governsSpaceTask(ctx context.Context, self string, t Todo) bool {
+	seat, _ := s.activeSupervisor(ctx, self)
+	if !seat.IsSpace() || t.Origin == "" {
+		return false
+	}
+	// A transfer to an authoritative supervisor ends the dispatching space's claim.
+	sup := supervisorOf(t)
+	if sup != "" && sup != self && (s.supervises(ctx, sup) || s.isBackground(ctx, sup)) {
+		return false
+	}
+	space, _ := s.conversationSpace(ctx, t.Origin)
+	return s.canGovern(ctx, self, supervisionstore.NewTarget(space, t.Origin, sup))
 }
 
 // sideOwnsAgent reports whether side conversation self owns agent machineID/sessionID: it currently supervises its open
@@ -487,10 +501,7 @@ func (s *Service) sideOwnsAgent(ctx context.Context, self, machineID, sessionID 
 		return false
 	}
 	if t, ok := s.openTodoOfAgent(machineID, sessionID); ok {
-		if t.Supervision != nil && t.Supervision.Supervisor != "" {
-			return t.Supervision.Supervisor == self
-		}
-		return t.Origin == self
+		return s.canGovern(ctx, self, supervisionstore.NewTarget("", t.Origin, supervisorOf(t))) && cmp.Or(supervisorOf(t), t.Origin) == self
 	}
 	if prev, ok := s.closedTodoOfAgent(machineID, sessionID); ok {
 		return prev.Origin == self || prev.Supervision != nil && prev.Supervision.Supervisor == self
@@ -519,6 +530,7 @@ func (s *Service) adoptAgentAs(ctx context.Context, self string, am Device, c pr
 }
 
 type adoptionOptions struct {
+	govern        bool
 	update, quiet bool
 	role          string
 	contract      *taskContract // set by agent_supervise, including when both options were omitted
@@ -534,12 +546,22 @@ func (s *Service) adoptAgentFor(ctx context.Context, self, supervisor string, am
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return Todo{}, false, err
 	}
+	if seat, _ := s.activeSupervisor(ctx, self); opts.govern && seat.IsSpace() {
+		s.supervise.routingMu.Lock()
+		defer s.supervise.routingMu.Unlock()
+	} else {
+		opts.govern = false
+	}
 	// One adoption at a time: two at once would both find the agent on no task and make two.
 	s.adoptMu.Lock()
 	defer s.adoptMu.Unlock()
 	doneWhen, expect = cleanDoneWhen(doneWhen), max(0, min(expect, 24*60))
 	if t, ok := s.openTodoOfAgent(am.ID, c.SessionID); ok {
-		if err := othersTask(c, t, self); err != nil {
+		take := opts.govern && supervisorOf(t) != self
+		if take && !s.governsSpaceTask(ctx, self, t) {
+			return Todo{}, false, errors.New("the task is outside this supervisor's authority")
+		}
+		if err := othersTask(c, t, self); err != nil && !take {
 			return Todo{}, false, err
 		}
 		if opts.role == roleLeader {
@@ -547,14 +569,24 @@ func (s *Service) adoptAgentFor(ctx context.Context, self, supervisor string, am
 				return Todo{}, false, fmt.Errorf("the Agent already works on open task %s as a worker; the leader role is assigned when adopting an Agent on no open task", t.ID)
 			}
 		}
-		if !opts.update {
-			return t, false, nil
-		}
 		if opts.contract != nil {
 			brief, _ := s.briefOfTodo(t.ID)
 			if opts.contract.changesFrom(brief) != (taskContract{}) {
 				return Todo{}, false, errors.New("this to-do already has a task contract. Use task_scope to change work_mode or completion_mode")
 			}
+		}
+		if take {
+			moved, blocked, err := s.transferTaskLocked(ctx, t, self, cmp.Or(supervisorOf(t), t.Origin))
+			if err != nil {
+				return Todo{}, false, err
+			}
+			if blocked != "" {
+				return Todo{}, false, s.transferRefused(ctx, c, t, blocked)
+			}
+			t = moved
+		}
+		if !opts.update {
+			return t, false, nil
 		}
 		// Its criteria change only through the brief's log (task_brief_scope.go): the same rules as task_scope.
 		v, err := s.rescope(ctx, t, self, supervisor, "agent_supervise", doneWhen, expect)
@@ -591,7 +623,7 @@ func (s *Service) adoptAgentFor(ctx context.Context, self, supervisor string, am
 	title, retitle := s.adoptedTitle(ctx, c, title, prompt)
 	row := s.newTaskTodoRow(ctx, "todo_"+randomHex(8), title, notes, self, "", "", "", "", "")
 	row.Quiet = opts.quiet || row.Quiet
-	if s.isLeader(ctx, supervisor) {
+	if seat, _ := s.activeSupervisor(ctx, supervisor); seat.IsDirection() {
 		row.DirectionID = supervisor
 	}
 	todo, err := s.insertTodo(ctx, row)
@@ -614,7 +646,7 @@ func (s *Service) adoptAgentFor(ctx context.Context, self, supervisor string, am
 	} else {
 		v, _, err = s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool {
 			v.Supervisor, v.DoneWhen, v.ExpectMinutes = supervisor, doneWhen, expect
-			if s.isLeader(ctx, supervisor) || s.liveSideSupervisor(ctx, supervisor) {
+			if s.supervisionRoleOf(ctx, supervisor).IsLeader() || s.liveSideSupervisor(ctx, supervisor) {
 				v.SupervisorSource = "plan"
 			}
 			return true
@@ -671,7 +703,7 @@ func othersTask(c proto.Session, t Todo, self string) error {
 //   - An agent busy on work no task tracks that Persona did not start (a terminal the user opened) may be the user's
 //     own run: not taken until it is idle. One Persona started (the lead's own agent_start) is taken as it runs.
 func (s *Service) leadTakeAllowed(ctx context.Context, self string, am Device, c proto.Session) error {
-	if s.isMain(ctx, self) || !s.isLeader(ctx, self) {
+	if s.isMain(ctx, self) || !s.supervisionRoleOf(ctx, self).IsLeader() {
 		return nil
 	}
 	if c.State == proto.StateNeedsYou || c.PendingInteractions > 0 {
@@ -684,11 +716,14 @@ func (s *Service) leadTakeAllowed(ctx context.Context, self string, am Device, c
 		if t.Origin == "" {
 			return othersTask(c, t, self)
 		}
-		if sup := cmp.Or(supervisorOf(t), t.Origin); sup != self && t.Origin != self {
+		if sup := cmp.Or(supervisorOf(t), t.Origin); sup != self && t.Origin != self && !s.governsSpaceTask(ctx, self, t) {
 			return fmt.Errorf("%s works for task %q (%s), supervised by %s: it stays theirs until that task is closed or "+
 				"its supervisor hands it over", agentLabel(c), t.Title, t.ID, s.conversationWords(ctx, sup))
 		}
 		return nil
+	}
+	if seat, _ := s.activeSupervisor(ctx, self); seat.IsSpace() && !s.canGovern(ctx, self, supervisionstore.NewTarget(runSpace(c), "", "")) && !s.sideOwnsAgent(ctx, self, am.ID, c.SessionID) {
+		return errors.New("agent is outside this space")
 	}
 	if !stoppedAgent(c) && c.Status == proto.StatusWorking && !c.StartedByPersona {
 		return fmt.Errorf("%s is busy on work no task tracks that Persona did not start (it may be the user's own run): send "+
@@ -702,7 +737,7 @@ func (s *Service) conversationWords(ctx context.Context, id string) string {
 	switch {
 	case s.isMain(ctx, id):
 		return "the main conversation (" + id + ")"
-	case s.isLeader(ctx, id):
+	case s.supervisionRoleOf(ctx, id).IsLeader():
 		return "the direction lead " + id
 	}
 	return "conversation " + id
@@ -772,7 +807,7 @@ func (s *Service) sendTaskAllowed(ctx context.Context, self string, am Device, c
 	if !ok {
 		return nil
 	}
-	if err := othersTask(c, t, self); err != nil {
+	if err := othersTask(c, t, self); err != nil && !s.governsSpaceTask(ctx, self, t) {
 		return fmt.Errorf("%w; nothing was sent (send it without task to only send it)", err)
 	}
 	if s.modelLedOrchestration(ctx) {
@@ -857,10 +892,10 @@ func (s *Service) handTask(ctx context.Context, self string, am Device, c proto.
 	// A direction lead owns its hand-off, and a live side conversation owns agents it started or already supervises;
 	// otherwise the main conversation supervises.
 	supervisor := s.settings(ctx).Main
-	if s.isLeader(ctx, self) || s.liveSideSupervisor(ctx, self) && s.sideOwnsAgent(ctx, self, am.ID, c.SessionID) {
+	if s.supervisionRoleOf(ctx, self).IsLeader() || s.liveSideSupervisor(ctx, self) && s.sideOwnsAgent(ctx, self, am.ID, c.SessionID) {
 		supervisor = self
 	}
-	todo, made, err := s.adoptAgentFor(ctx, self, supervisor, am, c, task.Title, text, text, task.DoneWhen, task.ExpectMinutes, adoptionOptions{})
+	todo, made, err := s.adoptAgentFor(ctx, self, supervisor, am, c, task.Title, text, text, task.DoneWhen, task.ExpectMinutes, adoptionOptions{govern: true})
 	if err != nil {
 		return nil, fmt.Errorf("%w; nothing was sent", err)
 	}
@@ -1072,16 +1107,7 @@ func criteriaWords(list []string, v *Supervision) string {
 	return strconv.Quote(strings.Join(list, "; "))
 }
 
-// reportBody is a report feed item's body (feedReport).
-type reportBody struct {
-	Kind     string   `json:"kind"`
-	Text     string   `json:"text"`
-	Evidence []string `json:"evidence,omitempty"`
-	Step     int      `json:"step,omitempty"`
-	Steps    int      `json:"steps,omitempty"`
-	// Later: a question deferred without waking the supervisor (the main briefing queue or a reporting conversation's feed).
-	Later bool `json:"later,omitempty"`
-}
+type reportBody = assistantwire.FeedReportBody
 
 // ---- report_to_supervisor ----
 
@@ -1207,6 +1233,11 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		Wait       *assistantwire.TaskWaitState `json:"wait_state"`
 		PR         string                       `json:"delivery_pr"`
 		Watch      *agentParkWatchRequest       `json:"watch"`
+		// The collaboration pipeline's stage contract (role_pipeline.go): the commit this stage produced or
+		// checked, the artifact it hands on, and a review's verdict.
+		Head        string `json:"head"`
+		ArtifactRef string `json:"artifact_ref"`
+		Verdict     string `json:"verdict"`
 	}
 	if err := json.Unmarshal(args, &a); err != nil {
 		return "", supervisequeue.FormatReportArgsError(err)
@@ -1284,7 +1315,8 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		return "", err
 	}
 	t, ok := s.taskOf(ctx, machine, session)
-	if !ok || t.Supervision == nil || t.Supervision.Supervisor == "" {
+	supervised := ok && t.Supervision != nil && t.Supervision.Supervisor != ""
+	if !supervised {
 		// Any open todo's agent has a receiver while agent tasks are on (#3617, agent_tasks.go).
 		t, ok = s.superviseOpenTodoOf(ctx, machine, session)
 	}
@@ -1321,6 +1353,43 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 			}
 		}
 	}
+	if a.Kind == upReportDone {
+		readonly, err := s.readonlyStage(ctx, t.ID)
+		if err != nil {
+			return "", err
+		}
+		if err := gate.RequireReport(readonly && supervised, t.Supervision != nil && t.Supervision.Investigation != nil, a.Findings != nil); err != nil {
+			return "", err
+		}
+	}
+	if s.rolePipelineOn(ctx) && (a.Kind == upReportDone || a.Kind == upReportBlocked) {
+		// A collaboration pipeline's stage receipt (role_pipeline.go). The stage's contract decides whether this
+		// report advances the pipeline, sends it back for rework, or is refused; the report itself goes on. Every
+		// done/blocked report must pass here even without contract fields, so a Summary stage advances and a
+		// Commit/Artifact/Verdict stage refuses the missing field instead of waking the supervisor.
+		out := s.rolePipelineReport(ctx, t, machine, session, a.Kind, a.Head, a.ArtifactRef, a.Verdict, text, a.Evidence, nil, now)
+		if out.Handled {
+			if out.Refused {
+				return out.Note, nil
+			}
+			if out.Note != "" {
+				fullReport += "\n" + out.Note
+				text = clip(fullReport, 2000)
+			}
+			if out.WaitReview {
+				return out.Note, nil
+			}
+			if out.Intermediate {
+				if err := s.recordRoleStageProgress(ctx, t, machine, session, out.Note, now); err != nil {
+					return "", err
+				}
+				return out.Note + " Continue with the next stage when its prompt arrives; stop if you cannot go on.", nil
+			}
+			if out.NeedsUser {
+				a.Kind = upReportBlocked
+			}
+		}
+	}
 	if a.Watch != nil {
 		if a.Kind != upReportBlocked {
 			return "", errors.New("watch is allowed only on a blocked report")
@@ -1343,12 +1412,13 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		return "", supervisequeue.NewReportRateLimitError(reportLimit, reportWindow, supervisequeue.RetryAfterSeconds(retryAfter))
 	}
 	reserved = true
-	if a.Findings != nil {
+	// A blocked update may add findings, but cannot declare a clean completion.
+	if a.Findings != nil && (a.Kind == upReportDone || len(findings) != 0) {
 		version, err := s.recordInvestigationFindings(ctx, t, SessionRef{MachineID: machine, SessionID: session}, findings, now)
 		if err != nil {
 			return "", err
 		}
-		if version > 0 {
+		if version > 0 && (len(findings) > 0 || t.Supervision != nil && t.Supervision.Investigation != nil && len(t.Supervision.Investigation.Items) > 0) {
 			fullReport = fmt.Sprintf("Investigation findings version %d; review the list on the to-do before parking or closing.\n%s", version, fullReport)
 			text = clip(fullReport, 2000)
 		}
@@ -1375,7 +1445,7 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 			signalText = a.Wait.Reason + "\n" + a.Wait.Target.Ref + "\n\n" + fullReport
 			phase, a.Wait = assistantwire.TaskPhaseDone, nil
 		}
-	} else if a.Wait == nil && !supervisorWait && (a.Kind == upReportBlocked || a.Kind == upReportDone && reportedWaitIntent(text)) {
+	} else if a.Wait == nil && !supervisorWait && (a.Kind == upReportBlocked || a.Kind == upReportDone && reportedWaitIntent(text)) && !taskHasActiveBoundWake(t, now) {
 		signalText = prompts.RenderAgentWaitUnscheduled(prompts.AgentWaitUnscheduled{Lang: string(s.botLang(ctx)), Text: fullReport})
 	}
 	blocked := a.Kind == upReportBlocked && !supervisorWait && (phase == assistantwire.TaskPhaseWaiting || phase == "")

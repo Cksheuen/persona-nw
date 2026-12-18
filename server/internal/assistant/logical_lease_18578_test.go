@@ -22,7 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -40,27 +40,18 @@ func countLiveExecutionLeases(t *testing.T, ctx context.Context, obs *pgx.Conn, 
 	return n
 }
 
-// concurrentNodeHub wraps *fakeHub so concurrent DeviceCall RPCs run without serializing on fakeHub.mu.
-type concurrentNodeHub struct {
-	Hub
-	onCall func(ctx context.Context, p DeviceCall) (json.RawMessage, bool, error)
-}
-
-func (h *concurrentNodeHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
-	if h.onCall != nil {
-		if out, handled, err := h.onCall(ctx, p); handled {
-			return out, err
-		}
-	}
-	return h.Hub.DeviceCall(ctx, p)
-}
-
 func setupLeaseService(t *testing.T, database *db.DB, epoch string, onCall func(context.Context, DeviceCall) (json.RawMessage, bool, error), sessions ...string) (*Service, *fakeHub) {
 	t.Helper()
 	f := newFakeHub().withMachine()
 	var hub Hub = f
 	if onCall != nil {
-		hub = &concurrentNodeHub{Hub: f, onCall: onCall}
+		// onCall answers the calls it handles outside fakeHub.mu, so concurrent ones do not serialize on it.
+		hub = &hubOver{Hub: f, deviceCall: func(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+			if out, handled, err := onCall(ctx, p); handled {
+				return out, err
+			}
+			return f.DeviceCall(ctx, p)
+		}}
 	}
 	s := withSettings(t, f, New(Options{Hub: hub, Store: func() Store { return database }, Logf: func(string, ...any) {}}))
 	s.epoch = epoch
@@ -658,7 +649,7 @@ func TestLogicalLeaseDualServiceConcurrentStress(t *testing.T) {
 					wg.Wait()
 					t.Fatalf("BeginConversationSwitch(%s): %v", opID, err)
 				}
-				var target conversationlog.Segment
+				var target logwire.Segment
 				target.ID = targetSegID
 				target.MachineID = "server"
 				target.SessionID = targetSessID

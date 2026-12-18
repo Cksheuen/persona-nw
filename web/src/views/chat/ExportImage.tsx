@@ -7,6 +7,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { createPortal } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { t } from "../../i18n";
+import { useCanPickMessages } from "./message-action-model";
 import { errorText, imageURL } from "../../lib/api";
 import { hasPendingSigns } from "../../lib/url-sign";
 import { SignedImg } from "../../ui/SignedImg";
@@ -47,6 +48,7 @@ import {
   type ShareDomStats,
   type ShareRemovedTextOp,
 } from "./share-image-dom";
+import { checkImageClipboardAvailability, copyExportedImage } from "./share-image-clipboard";
 import {
   clampShareWidth,
   clearSavedRedactTerms,
@@ -212,6 +214,7 @@ export interface ExportImageProps {
 }
 
 export function ExportImage({ open = true, source, onClose }: ExportImageProps) {
+  const canPick = useCanPickMessages();
   // Persisted browser-local preferences (auto-restored across opens; reset clears cache).
   const [prefs, setPrefs] = useState<ShareStudioPrefs>(() => loadSharePrefs());
   const [customTerms, setCustomTerms] = useState<string[]>(() => loadSavedRedactTerms());
@@ -1113,18 +1116,32 @@ export function ExportImage({ open = true, source, onClose }: ExportImageProps) 
 
   const handleCopyImage = async () => {
     if (exporting || !messages || failed) return;
+    const availability = checkImageClipboardAvailability();
+    if (availability === "insecure_context") {
+      toast(t("chat-exportimage.copy_requires_secure_context"), "error");
+      return;
+    }
+    if (availability === "unsupported") {
+      toast(t("chat-exportimage.copy_unsupported"), "error");
+      return;
+    }
     setExporting("copy");
     try {
-      const blobs = await captureBlobs();
-      const first = blobs[0];
-      if (!first) throw new Error(t("chat-exportimage.failed"));
-      await navigator.clipboard.write([new ClipboardItem({ "image/png": first })]);
-      toast(
-        blobs.length > 1 ? t("chat-exportimage.copied_first_page", { count: blobs.length }) : t("chat-exportimage.copied"),
-        "ok",
-      );
-    } catch {
-      toast(t("chat-exportimage.copy_failed"), "error");
+      const result = await copyExportedImage(captureBlobs);
+      if (result.ok) {
+        toast(
+          result.pageCount > 1
+            ? t("chat-exportimage.copied_first_page", { count: result.pageCount })
+            : t("chat-exportimage.copied"),
+          "ok",
+        );
+      } else if (result.reason === "insecure_context") {
+        toast(t("chat-exportimage.copy_requires_secure_context"), "error");
+      } else if (result.reason === "unsupported") {
+        toast(t("chat-exportimage.copy_unsupported"), "error");
+      } else {
+        toast(t("chat-exportimage.copy_failed"), "error");
+      }
     } finally {
       setExporting(null);
     }
@@ -1642,7 +1659,7 @@ export function ExportImage({ open = true, source, onClose }: ExportImageProps) 
                   <div className="share-section-head">
                     <span className="share-section-label">{t("chat-exportimage.section_content")}</span>
                     {source.onPickInChat && (
-                      <button
+                      canPick && <button
                         type="button"
                         className="share-mini-btn"
                         data-testid="export-pick-in-chat"

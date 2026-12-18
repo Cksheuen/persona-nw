@@ -7,7 +7,7 @@
 // it in the init of the module's file, under the module's build constraint. With the module left out of the build
 // nothing is provided: the subcommand is unknown and the extension host registers no such extension, exactly as
 // before the extension existed. Switched off in the `modules` setting (moduleswitch), the extension host gets nothing
-// either (VolcSpeech, VoiceExtension), so it registers and starts no such extension; the program stays a subcommand
+// either (StandardExtensions, VoiceExtension), so it registers and starts no such extension; the program stays a subcommand
 // of the binary, which only a build without the module removes, and nothing in the manager runs it.
 //
 // Everything is provided while the program initializes, before main runs, and only read afterwards.
@@ -78,26 +78,6 @@ func ProgramUsage(command string) string {
 	return b.String()
 }
 
-// Volc is what the extension host shows of the built-in Volcengine speech extension (internal/modules/volc,
-// docs/extensions/volcengine-speech.md): its ids and the choices of its settings form.
-type Volc struct {
-	// ExtensionID is the extension's id; TranscriptionContribution and SpeechContribution its contributions' ids.
-	ExtensionID, TranscriptionContribution, SpeechContribution string
-	// StatusPage is its page's id, SecretKey the name of its key's secret.
-	StatusPage, SecretKey string
-	// Voices and ASRModels are the form's choices, the default first.
-	Voices, ASRModels []string
-}
-
-var volc = moduleswitch.NewPort[Volc]("builtinext.ProvideVolc")
-
-// ProvideVolc provides the Volcengine speech extension under its module's id (init only).
-func ProvideVolc(module string, v Volc) { volc.Provide(module, v) }
-
-// VolcSpeech is the Volcengine speech extension, if its module is in this build and s has it on (the `modules`
-// setting the manager started with): switched off, the extension host registers no such extension.
-func VolcSpeech(s moduleswitch.Set) (Volc, bool) { return volc.Get(s) }
-
 // Voice is what the extension host needs of the built-in voice extension (internal/modules/voice, `personad voice`,
 // docs/assistant/voice.md): the id of its transcription contribution, the meeting transcription a hub without a
 // chosen one uses, and how its settings merge, which the host reads to say what the extension lacks.
@@ -127,15 +107,17 @@ type Voice struct {
 
 // VoiceSources are where the voice extension's settings come from (the extension's own Sources).
 type VoiceSources struct {
-	// Form is the settings form, Key and TTSKey its secrets ("set" when only whether each is set is known).
+	// Form is the settings form, Key, STTKey and TTSKey its secrets ("set" when only whether each is set is known).
 	Form   json.RawMessage
 	Key    string
+	STTKey string
 	TTSKey string
 	// AvatarKey, AvatarRoomAPIKey and AvatarRoomAPISecret are the avatar stage's secrets (#29340), "set" likewise.
 	AvatarKey, AvatarRoomAPIKey, AvatarRoomAPISecret string
 	// HubJSON is the config of the hub.json entry the extension took over; Gateway the upstream a quota gateway gives;
-	// Volc the upstream the Volcengine Speech extension's key gives.
-	HubJSON, Gateway, Volc json.RawMessage
+	// Volc the upstream the Volcengine Speech extension's key gives; DeepSeek the upstream the DeepSeek Speech
+	// extension's settings and key give.
+	HubJSON, Gateway, Volc, DeepSeek json.RawMessage
 }
 
 var voice = moduleswitch.NewPort[Voice]("builtinext.ProvideVoice")

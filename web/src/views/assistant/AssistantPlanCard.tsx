@@ -1,6 +1,7 @@
-import { lazy, Suspense, useId, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import { lazy, Suspense, useId, useMemo, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { ApiError } from "../../lib/api";
 import {
+  conversationHeaders,
   useFeed,
   type PlanStartOptions,
   type PlanTask,
@@ -8,7 +9,13 @@ import {
   type TaskWorkspace,
 } from "../../lib/feed";
 import { dismissPlan, startPlan } from "../../lib/feed-actions";
-import { planEditsOf, planEditsToSend, planUltracodeToSend } from "../../lib/plan-edits";
+import { isAutoMachineValue, planEditsOf, planEditsToSend, planUltracodeToSend } from "../../lib/plan-edits";
+import {
+  buildTaskRecommendRequest,
+  formatRecommendationSummary,
+  resolveAutoMachineName,
+  usePlacementRecommend,
+} from "../../lib/placement-recommend";
 import { openTask } from "../../lib/handoff";
 import { openLink } from "../../lib/links";
 import { navigate } from "../../lib/router";
@@ -26,7 +33,7 @@ import { isSupersededFailedStart, type Todo } from "../../lib/todos";
 import { supersededFailedStartTargets } from "../../lib/todo-triage";
 import type { Machine } from "../../lib/types";
 import { namedLauncher, providerIdNote, providerTitle, useProviderNames } from "../../lib/provider-names";
-import { useChosenManager, useLinkManager } from "../../lib/manager-choice";
+import { useChosenManager, useLinkManager, useShownManager } from "../../lib/manager-choice";
 import { machineStartBlocked, planOffersUltracode, ULTRACODE_FEATURE } from "../../lib/ultracode";
 import { CardHead, CardQuestion } from "../../ui/CardHead";
 import { Button, cx, Loading, toast } from "../../ui/atoms";
@@ -42,6 +49,7 @@ const PlanEditDialog = lazyPage(() => import("./PlanEdit").then((m) => m.PlanEdi
 const SecondOpinionPanel = lazy(() => import("./SecondOpinionPanel"));
 
 const EMPTY_TODOS: Todo[] = [];
+const PlanPipelineChoice = lazy(() => import("./PlanPipelineChoice"));
 
 const PERMISSION: Record<string, string> = { acceptEdits: t("assistant-tasks.perm_accept_edits"), plan: t("assistant-tasks.perm_plan"), auto: t("assistant-tasks.perm_auto"), bypassPermissions: t("assistant-tasks.perm_bypass"), default: t("assistant-tasks.perm_default") };
 
@@ -69,7 +77,12 @@ const ultracodeBlockedNow = (machine: string) => Boolean(machineStartBlocked(get
  *  without asking anyway, so there is nothing to remember. */
 export function rememberScope(tasks: PlanTask[], machines: Machine[]): string {
   const places = [...new Set(tasks.filter((task) => !task.readonly).map((task) =>
-    t("assistant-tasks.plan_remember_place", { machine: machines.find((m) => m.id === task.machine)?.name ?? task.machine, directory: task.cwd })))];
+    t("assistant-tasks.plan_remember_place", {
+      machine: isAutoMachineValue(task.machine)
+        ? t("assistant-tasks.plan_machine_auto")
+        : (machines.find((m) => m.id === task.machine)?.name ?? task.machine),
+      directory: task.cwd,
+    })))];
   return places.length ? t("assistant-tasks.plan_remember", { places: formatList(places) }) : "";
 }
 
@@ -171,6 +184,8 @@ export function PlanCardView({ plan, remember, scheduleGrant, editing, ultraChoi
   const [legacyOverlap, setLegacyOverlap] = useState<{ planId: string; message: string; todoId: string; todoUrl: string }>({ planId: "", message: "", todoId: "", todoUrl: "" });
   const [runtimeConflicts, setRuntimeConflicts] = useState<{ planId: string; items: PlanTaskOverlap[] }>({ planId: "", items: [] });
   const [overrideStart, setOverrideStart] = useState<{ planId: string; map: Record<number, boolean> }>({ planId: "", map: {} });
+  const [pipelineChoice, setPipelineChoice] = useState<Record<number, import("../../lib/role-pipeline").RolePipelinePlanSpec | undefined>>({});
+  const planManager = useShownManager();
   const openOverlapTarget = (todoId: string, todoUrl: string) => {
     if (todoId) openTask(todoId);
     else if (todoUrl.startsWith("/")) navigate(todoUrl);
@@ -373,7 +388,10 @@ export function PlanCardView({ plan, remember, scheduleGrant, editing, ultraChoi
   const grant = Boolean(schedule) && scheduleGrant;
   const startEdits = () => {
     const edits = planUltracodeToSend(plan, ultracode, ultracodeBlockedNow) ?? plan.tasks.map(() => ({}));
-    const all = edits.map((e, i) => workspaceChoice[i] === undefined ? e : { ...e, workspace: workspaceChoice[i] });
+    const all = edits.map((e, i) => {
+      const withWorkspace = workspaceChoice[i] === undefined ? e : { ...e, workspace: workspaceChoice[i] };
+      return pipelineChoice[i] === undefined ? withWorkspace : { ...withWorkspace, role_pipeline: pipelineChoice[i] };
+    });
     return all.some((e) => Object.keys(e).length) ? all : undefined;
   };
   const startWith = (edits?: Partial<PlanTask>[], options?: PlanStartOptions) =>
@@ -432,7 +450,25 @@ export function PlanCardView({ plan, remember, scheduleGrant, editing, ultraChoi
         return (
           <div key={i} data-plan-task={i} className="flex min-w-0 flex-col gap-2 rounded-control bg-inset px-3 py-2.5">
             <div className={cx(c.isPreSkipped && "opacity-70")}>
-              <PlanTaskRow n={i + 1} task={tTask} numbered={plan.tasks.length > 1} numberClass={numberClass} ultra={blocked && planOffersUltracode(tTask) ? { on: ultracode[i], blocked: blocked[i], usesDefault: !ultracode[i] && tTask.ultracode === undefined } : undefined} busy={busy} onUltra={(on) => setUltraChoice((ch) => ({ ...ch, [i]: on }))} />
+              <PlanTaskRow
+                n={i + 1}
+                planId={plan.id}
+                taskIndex={i}
+                conversation={plan.conversation}
+                open={plan.state === "open"}
+                task={tTask}
+                numbered={plan.tasks.length > 1}
+                numberClass={numberClass}
+                ultra={blocked && planOffersUltracode(tTask) ? { on: ultracode[i], blocked: blocked[i], usesDefault: !ultracode[i] && tTask.ultracode === undefined } : undefined}
+                busy={busy}
+                onUltra={(on) => setUltraChoice((ch) => ({ ...ch, [i]: on }))}
+              />
+              {!tTask.readonly && c.willStart && (
+                <Suspense fallback={null}>
+                  <PlanPipelineChoice manager={planManager} value={pipelineChoice[i] ?? tTask.role_pipeline}
+                    onChange={(next) => setPipelineChoice((cur) => ({ ...cur, [i]: next }))} />
+                </Suspense>
+              )}
             </div>
             {sus && (
               <div role="status" data-plan-task-suspected={i} className="flex flex-col gap-2 rounded-control bg-orange-tint px-3 py-2 text-label text-orange">
@@ -474,9 +510,9 @@ export function PlanCardView({ plan, remember, scheduleGrant, editing, ultraChoi
           </div>
         );
       })}
-      {scope && <label className={cx("flex cursor-pointer items-center gap-2", rememberClass, "text-ink-2")}>
-        <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} className="accent-[var(--accent)]" />
-        {scope}
+      {scope && <label className={cx("flex cursor-pointer items-start gap-2", rememberClass, "text-ink-2")}>
+        <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} className="mt-0.5 shrink-0 accent-[var(--accent)]" />
+        <span className="min-w-0 flex-1 break-all leading-snug">{scope}</span>
       </label>}
       {schedule && <div className="grid grid-cols-[auto_1fr] items-center gap-x-2 gap-y-0.5">
         <input id={grantId} type="checkbox" checked={scheduleGrant} onChange={(e) => setScheduleGrant(e.target.checked)} aria-describedby={`${grantId}-note`} className="accent-[var(--accent)]" />
@@ -642,9 +678,53 @@ function planDispatchReason(dispatch: PlanTask["dispatch"]): string {
   }
 }
 
-function PlanTaskRow({ n, task, numbered, numberClass, ultra, busy, onUltra }: { n: number; task: PlanTask; numbered: boolean; numberClass: string; ultra?: { on: boolean; blocked: string; usesDefault: boolean }; busy?: boolean; onUltra: (on: boolean) => void }) {
+function PlanTaskRow({ n, planId, taskIndex, conversation, open, task, numbered, numberClass, ultra, busy, onUltra }: { n: number; planId: string; taskIndex: number; conversation: string; open: boolean; task: PlanTask; numbered: boolean; numberClass: string; ultra?: { on: boolean; blocked: string; usesDefault: boolean }; busy?: boolean; onUltra: (on: boolean) => void }) {
   const machines = useStore((s) => s.machines);
-  const machine = machines.find((m) => m.id === task.machine)?.name ?? task.machine;
+  const autoMode = isAutoMachineValue(task.machine);
+  const recommendActive = open && autoMode;
+  const recommendReq = useMemo(
+    () => (recommendActive ? buildTaskRecommendRequest(planId, taskIndex, task, true) : null),
+    [recommendActive, planId, taskIndex, task],
+  );
+  const recommendHeaders = useMemo(() => conversationHeaders(conversation), [conversation]);
+  const recommend = usePlacementRecommend(recommendReq, { enabled: recommendActive, headers: recommendHeaders });
+  const recData = recommend.data;
+  const autoName = recData
+    ? resolveAutoMachineName(recData.auto_machine_id, recData.auto_machine_name, recData.recommendations, machines)
+    : "";
+  const machine = autoMode
+    ? (autoName ? t("assistant-tasks.plan_machine_auto_recommended", { name: autoName }) : t("assistant-tasks.plan_machine_auto"))
+    : (machines.find((m) => m.id === task.machine)?.name ?? task.machine);
+
+  let placementNote = "";
+  let placementTone: "muted" | "warn" = "muted";
+  if (open) {
+    if (recData?.pinned_local) {
+      const pinText = !recData.pinned_reason || recData.pinned_reason === "require_hub"
+        ? t("assistant-tasks.plan_machine_pinned_hub")
+        : t("assistant-tasks.plan_machine_pinned_local", { reason: recData.pinned_reason });
+      placementNote = [pinText, recData.auto_reason.trim()].filter(Boolean).join(" · ");
+    } else if (autoMode) {
+      if (recommend.status === "loading") {
+        placementNote = t("assistant-tasks.plan_machine_checking");
+      } else if (recData) {
+        if (recData.auto_machine_id) {
+          const autoRec = recData.recommendations.find((r) => r.machine_id === recData.auto_machine_id);
+          const detail = recData.auto_reason.trim() || formatRecommendationSummary(autoRec);
+          if (recData.hub_fallback) {
+            placementTone = "warn";
+            placementNote = detail || t("assistant-tasks.plan_machine_hub_fallback", { name: autoName });
+          } else {
+            placementNote = detail;
+          }
+        } else {
+          placementTone = "warn";
+          placementNote = t("assistant-tasks.plan_machine_no_match");
+        }
+      }
+    }
+  }
+
   // its launcher by the provider's display name, the startup ID in the chip's tooltip (#5029): the providers of the
   // assistant the chat belongs to, else the current one's
   const chatManager = useLinkManager();
@@ -654,7 +734,7 @@ function PlanTaskRow({ n, task, numbered, numberClass, ultra, busy, onUltra }: {
   const names = useProviderNames(chatManager ?? chosen ?? "", Boolean(launcherId && launcherId !== "claude"));
   const launcher = launcherId ? namedLauncher(launcherId, names) : null;
   const chips: { icon: IconName; text: string; title?: string }[] = [
-    { icon: "machine", text: machine },
+    { icon: "machine", text: machine, title: placementNote || undefined },
     { icon: "folder", text: task.cwd.split("/").filter(Boolean).at(-1) ?? task.cwd },
     // an explicit model wins over the preset's (resolved at the start, with the profile in use then); a launcher of its own
     // is said with it: a different one runs instead of the preset's
@@ -678,6 +758,15 @@ function PlanTaskRow({ n, task, numbered, numberClass, ultra, busy, onUltra }: {
         </span>
         {ultra && <UltracodeChip on={ultra.on} blocked={ultra.blocked} usesDefault={ultra.usesDefault} disabled={busy} onChange={onUltra} />}
       </div>
+      {placementNote && (
+        <div
+          data-testid="plan-task-placement"
+          data-placement-tone={placementTone}
+          className={cx("text-label [overflow-wrap:anywhere]", placementTone === "warn" ? "text-orange" : "text-ink-3")}
+        >
+          {placementNote}
+        </div>
+      )}
       {/* it is asked for where it can't run: say it starts without */}
       {ultra?.blocked && ultra.on && <div className="text-label text-orange">{t("ultracode.plan_blocked", { reason: ultra.blocked })}</div>}
       {task.why && <div className="text-label text-ink-2">{task.why}</div>}

@@ -6,8 +6,8 @@ import { t } from "../i18n";
 import { isSpaceMuted } from "../lib/agent-filter";
 import { isQuiet, sessionHost, type AgentMutes, type Space } from "../lib/agent-groups";
 import { engineName } from "../lib/engine-names";
-import { activityOf, sessionTitle } from "../lib/format";
-import { filedSessionRoute } from "../lib/direction-sessions";
+import { activityOf, baseName, sessionTitle } from "../lib/format";
+import { filedSessionRoute } from "../lib/filed-session-route";
 import { holdSidebarScroll } from "../lib/sidebar-api";
 import { sidebarKeepPlace } from "../lib/labs";
 import { openNewAgent } from "../lib/new-agent";
@@ -18,7 +18,6 @@ import { machineWithHub } from "../lib/mesh";
 import { agentLabel } from "../lib/mentions";
 import { href, navigate, type Route } from "../lib/router";
 import { rememberSessionRow, useStore } from "../lib/store";
-import { taskAgentLabel } from "../lib/direction-agent-tree";
 import { SectionAddView } from "./SectionAdd";
 import { useAgentRowStyle, type AgentRowStyle } from "../lib/agents-display";
 import { treeStateLabel, type LooseGroup, type TodoTree, type TreeProject, type TreeAgent, type TreeState, type TreeTodo } from "../lib/todo-tree";
@@ -29,6 +28,7 @@ import { StatusMark, StateTally } from "../ui/StatusMark";
 import { CodingAgentAvatar } from "../ui/CodingAgentAvatar";
 import { foldedCounts, hasFoldedCounts } from "../lib/folded-counts";
 import { Icon, type IconName } from "../ui/icons";
+import { useRpgRoleIcons, type RpgRole } from "../ui/RpgRoleIcon";
 import { InfoTip } from "../ui/InfoTip";
 import { machineNode, termPaneNode, termSpaceNode, termTabNode, type MenuNode } from "../lib/node-menu-model";
 import { AtsSessionGroup } from "./agents/AtsSessionGroup";
@@ -37,7 +37,7 @@ import type { MenuAt } from "../ui/menu-model";
 import type { TermSpace } from "../lib/terminals";
 import { LocateGeneration, useFolded } from "../lib/use-folded";
 import { stateCount, stateName, type WaitReason } from "../lib/state-labels";
-import { neverConnected } from "../lib/add-computer";
+import { neverConnected } from "../lib/computer-reads";
 import { type GoFn, GroupCount, holdsRow, type NodeMenuFn, type RegFn, rowKey, type RowMenuFn, Section, SidebarGroup } from "./SidebarParts";
 import { InGroupFill, SessionRow, ShellRow, UnreadTally, unreadShown } from "./SidebarRows";
 import { WindowedRows } from "./WindowedRows";
@@ -47,6 +47,13 @@ import { DirectionCountsText, DirectionStateText } from "./DirectionMarks";
 import { storedValue, storeValue } from "../lib/compatibility";
 import { repoPlacementKey } from "../lib/sidebar-code-projects";
 import { spaceGroupLabel } from "../lib/space-name";
+
+/** In a task's tree, keep a distinct human title; never fall back to the checkout's name. */
+function taskAgentLabel(s: Session, task: string, position: number): string {
+  const title = s.title?.trim();
+  if (title && title !== task.trim() && title !== baseName(s.cwd) && title !== baseName(s.worktree) && !/[/\\]|^[a-z0-9]+(?:[-_][a-z0-9]+)+$/.test(title)) return title;
+  return t("sidebar.task_agent_number", { n: position });
+}
 
 type TreeRowProps = { showHost?: boolean; /** Before each agent row's glide key and its children's fold key: a second copy of a row (the sidebar's 常驻 tree) keeps its own, apart from the Agents list's. */ keyPrefix?: string; reg: RegFn; hover: (k: string | null) => void; activeKey: string; go: GoFn; onRowMenu?: RowMenuFn; onNavigate?: () => void };
 
@@ -102,15 +109,16 @@ export function TodoTreeView({ tree, activeKey, sections, after, ...p }: { tree:
 }
 
 /** A section's title in the trees: its mark and its name ("By pinned"'s directions, and the groups beside them). */
-function SectionTitle({ icon, name }: { icon: IconName; name: string }) {
-  return <span className="flex min-w-0 items-center gap-1.5"><Icon name={icon} size={12} stroke={2} className="shrink-0 text-ink-3" /><span className="truncate normal-case tracking-normal text-[11.5px] text-ink-2">{name}</span></span>;
+function SectionTitle({ icon, rpgRole, name }: { icon: IconName; rpgRole?: RpgRole; name: string }) {
+  const rpgIcons = useRpgRoleIcons();
+  return <span className="flex min-w-0 items-center gap-1.5">{rpgIcons && rpgRole ? <rpgIcons.RpgRoleIcon role={rpgRole} size={18} /> : <Icon name={icon} size={12} stroke={2} className="shrink-0 text-ink-3" />}<span className="truncate normal-case tracking-normal text-[11.5px] text-ink-2">{name}</span></span>;
 }
 
 const TreeProjectSection = memo(function TreeProjectSection({ k, name, state, folded: initial, sessions, todos, direction, ...p }: { k: string; name: string; state: TreeState; folded: boolean; sessions: Session[]; todos: TreeTodo[]; direction?: TreeProject["direction"] } & TreeRowProps) {
   const [folded, toggle] = useFolded(k, initial, { follow: true, holds: holdsRow(sessions, p.activeKey) });
   return (
     <Section
-      title={<SectionTitle icon={direction ? (direction.secretary ? "person" : "target") : "folder"} name={name} />}
+      title={<SectionTitle icon={direction ? (direction.secretary ? "person" : "target") : "folder"} rpgRole={direction ? (direction.secretary ? "wizard" : "wraith") : undefined} name={name} />}
       folded={folded}
       onToggle={toggle}
       // a pinned direction (#4352) shows what it has going (its arc, its 等你 N, #6626) instead of one state word
@@ -149,7 +157,7 @@ export function TreeBranch({ branch, top, folded, onToggle, toggleLabel, icon, t
     <div data-tree-branch-row className={cx("relative z-10 flex w-full min-w-0 select-none items-center gap-1.5 rounded-control py-1 pl-2 text-label text-ink-2 hover:bg-hover [@media(pointer:coarse)]:min-h-11", alignDirectionEnd ? "sidebar-direction-end" : "pr-2")}>
       {onToggle ? (
         <button type="button" aria-expanded={!folded} aria-label={toggleLabel} onClick={onToggle} className="touch-hit flex shrink-0 items-center [@media(pointer:coarse)]:static">
-          <SidebarFoldChevron open={!folded} size={TREE_BRANCH_CHEVRON_SIZE} className="opacity-60 transition-transform" />
+          <SidebarFoldChevron open={!folded} size={TREE_BRANCH_CHEVRON_SIZE} className="text-ink-3 opacity-80 transition-transform" />
         </button>
       ) : (
         <span aria-hidden className="invisible flex shrink-0 items-center"><Icon name="chevron" size={TREE_BRANCH_CHEVRON_SIZE} stroke={2.4} /></span>
@@ -237,7 +245,7 @@ export const TreeTodoRows = memo(function TreeTodoRows({ td, top, alignDirection
     <button type="button" onClick={toggle} className="min-w-0 flex-1 truncate text-left">{td.name}</button>
   );
   const state = td.taskState ? (
-    <DirectionStateText state={td.taskState} />
+    <DirectionStateText state={td.taskState} waitKind={td.wait} />
   ) : td.status === "usage_limit" ? (
     <span className="shrink-0 text-[11px] font-semibold whitespace-nowrap text-orange">{t("lib-usage-limit.short")}</span>
   ) : (
@@ -266,8 +274,18 @@ export const TreeTodoRows = memo(function TreeTodoRows({ td, top, alignDirection
 });
 
 function TaskAgentLink({ s, task, go }: { s: Session; task: string; go: GoFn }) {
+  const rpgIcons = useRpgRoleIcons();
   const to = { name: "session" as const, mid: s.machine_id, sid: s.session_id };
-  return <SectionAddView icon="chat" href={href(to)} label={t("sidebar.open_task_agent", { name: task })} onClick={(e) => { rememberSessionRow(s); keepPlaceGo(go, s)(to)(e); }} />;
+  const label = t("sidebar.open_task_agent", { name: task });
+  return (
+    <SectionAddView
+      icon="chat"
+      iconNode={rpgIcons ? <rpgIcons.RpgRoleIcon role={rpgIcons.sessionRpgRole(s)} size={18} title={label} decorative /> : undefined}
+      href={href(to)}
+      label={label}
+      onClick={(e) => { rememberSessionRow(s); keepPlaceGo(go, s)(to)(e); }}
+    />
+  );
 }
 
 /** A to-do group's copy of an Agent row (a key prefix): with Labs › "Keep the sidebar in place" on, opening it leaves the
@@ -289,6 +307,7 @@ export function ConversationAgentRow({ session, todo, needsYou, keyPrefix, reg, 
   needsYou?: boolean;
 } & Pick<TreeRowProps, "keyPrefix" | "reg" | "hover" | "go">) {
   const conversations = useStore((s) => s.assistant?.conversations);
+  const rpgIcons = useRpgRoleIcons();
   const to = filedSessionRoute(session, session, conversations);
   const todoRoute: Route | undefined = todo && { name: "todos", id: todo.id };
   const key = `${keyPrefix}s:${session.machine_id}/${session.session_id}`;
@@ -311,7 +330,7 @@ export function ConversationAgentRow({ session, todo, needsYou, keyPrefix, reg, 
         className="sidebar-row flex min-w-0 flex-1 items-center gap-1.5 rounded-control px-2 text-ink [@media(pointer:coarse)]:min-h-11"
       >
         <StatusMark state={state} size="sm" label={false} />
-        <CodingAgentAvatar session={session} size={16} markSize={15} ring="canvas" decorative />
+        {rpgIcons ? <rpgIcons.RpgRoleIcon role={rpgIcons.sessionRpgRole(session)} size={18} decorative /> : <CodingAgentAvatar session={session} size={16} markSize={15} ring="canvas" decorative />}
         <span className="min-w-0 flex-1 truncate">{title}</span>
         <span className={cx("shrink-0 whitespace-nowrap text-submeta", state === "working" ? "text-orange" : state === "needs_you" ? "text-status-needs-ink" : "text-ink-3")}>{stateName(state)}</span>
       </a>
@@ -342,16 +361,16 @@ const TreeAgentRows = memo(function TreeAgentRows({ a, depth, underTodo, showHos
       <div className="flex items-center">
         {a.children.length > 0 && (
           <button type="button" aria-expanded={!folded} aria-label={t("lib-todo-tree.spawned_agents", { count: a.children.length })} onClick={toggle} className="touch-hit relative z-10 -mr-1 flex size-4 shrink-0 items-center justify-center text-ink-3">
-            <SidebarFoldChevron open={!folded} size={9} className="opacity-60 transition-transform" />
+            <SidebarFoldChevron open={!folded} size={9} className="opacity-80 transition-transform" />
           </button>
         )}
         <div className="min-w-0 flex-1">
-          <SessionRow underTodo={underTodo} s={s} label={taskTitle === undefined ? undefined : taskAgentLabel(s, taskTitle, position)} hideTitleDetail={taskTitle !== undefined} k={key} reg={reg} hover={hover} active={activeKey === key} to={{ name: "session", mid: s.machine_id, sid: s.session_id }} go={keyPrefix ? keepPlaceGo(go, s) : go} host={showHost && sessionHost(s) !== "herdr" && sessionHost(s) !== "botmux" ? engineName(sessionHost(s)) : undefined} onMenu={onRowMenu} />
+          <SessionRow underTodo={underTodo} s={s} spawned={depth > 0} label={taskTitle === undefined ? undefined : taskAgentLabel(s, taskTitle, position)} hideTitleDetail={taskTitle !== undefined} k={key} reg={reg} hover={hover} active={activeKey === key} to={{ name: "session", mid: s.machine_id, sid: s.session_id }} go={keyPrefix ? keepPlaceGo(go, s) : go} host={showHost && sessionHost(s) !== "herdr" && sessionHost(s) !== "botmux" ? engineName(sessionHost(s)) : undefined} onMenu={onRowMenu} />
         </div>
       </div>
       {a.children.length > 0 && (
         <Collapse open={!folded} sidebarFold>
-          <div className="flex flex-col gap-px border-l border-line ml-2" inert={folded || undefined}>
+          <div className="flex flex-col gap-px border-l sidebar-guide ml-2" inert={folded || undefined}>
             {a.children.map((c, i) => <SpawnedAgentRows underTodo={underTodo} key={c.key} a={c} depth={depth + 1} taskTitle={taskTitle} position={i + 1} showHost={showHost} keyPrefix={keyPrefix} reg={reg} hover={hover} activeKey={withinAgent(c, activeKey)} go={go} onRowMenu={onRowMenu} />)}
           </div>
         </Collapse>
@@ -447,7 +466,7 @@ function RepoSection({ tree, reg, hover, activeKey, go, onRowMenu, selected, con
   const unread = <HiddenConversationUnread conversations={conversations} show={folded} />;
   const right = <>{target ? <span className={cx(MENU_HIDES, MENU_TOUCH_ROOM)}>{unread}</span> : unread}{target && <HeadingMenuButton label={t("workspace-tree.actions", { name: tree.name })} onOpen={(el) => actions.onWorkspaceMenu!(target, el)} />}</>;
   const conversationRows = conversations?.length && renderConversation ? (
-    <div data-code-project-chats={tree.key} {...conversationArrangeProps({ arrangeConversationDown, preloadConversationArrange })} className={cx("flex flex-col gap-px", !flat && "ml-2 mt-1 border-l border-line pl-2")}>
+    <div data-code-project-chats={tree.key} {...conversationArrangeProps({ arrangeConversationDown, preloadConversationArrange })} className={cx("flex flex-col gap-px", !flat && "ml-2 mt-1 border-l sidebar-guide pl-2")}>
       <WindowedRows items={conversations} holds={(c) => activeKey === `j:${c.session_id}`} render={renderConversation} />
     </div>
   ) : null;
@@ -514,7 +533,7 @@ function RepoWorktreeRows({ w, repo, row, activeKey, go, selected, ...actions }:
     <div ref={selectedRow} className="mt-px" data-workspace-key={w.workspace ? w.key : undefined}>
       <div className={cx("group/sec relative z-10 flex w-full min-w-0 items-center gap-1.5 whitespace-nowrap rounded-control py-1 pl-3 pr-2 text-left text-[11.5px] text-ink-2 hover:bg-hover", selected === w.key && "bg-hover")} {...(w.target && actions.onWorkspaceMenu ? contextMenuProps((at, anchor) => actions.onWorkspaceMenu!(w.target!, anchor, at)) : {})}>
         <button type="button" aria-label={t("workspace-tree.disclosure", { name: w.name })} aria-expanded={!folded} onClick={toggle} className="touch-hit relative flex min-h-7 shrink-0 items-center [@media(pointer:coarse)]:min-h-11">
-          <SidebarFoldChevron open={!folded} size={9} className="shrink-0 opacity-60 transition-transform" />
+          <SidebarFoldChevron open={!folded} size={9} className="shrink-0 text-ink-3 opacity-80 transition-transform" />
         </button>
         {w.main ? <Icon name="home" size={11} stroke={2} className="shrink-0 text-ink-3" /> : showWorktreeKind ? (
           <span className="flex shrink-0 items-center gap-1 text-ink-3">
@@ -1143,7 +1162,7 @@ function TabRow({ t: tab, ...p }: { t: HerdrTab } & TreeProps) {
               />
             );
             // the branches hang off the "Lead" on a thin line
-            return branch ? <div key={s.session_id} className="ml-[13px] border-l border-line pl-1">{pane}</div> : pane;
+            return branch ? <div key={s.session_id} className="ml-[13px] border-l sidebar-guide pl-1">{pane}</div> : pane;
           })}
         </div>
       </Collapse>

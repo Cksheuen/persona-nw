@@ -3,7 +3,7 @@ import { useState } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { stateColor } from "../lib/format";
 import type { AgentState } from "../lib/types";
-import { Button, Collapse, copyText, Dialog, IconButton, Loading, Menu, StatePill, useMenu, type MenuItem } from "./atoms";
+import { Button, Collapse, copyText, Dialog, IconButton, Loading, Menu, Pill, StatePill, useMenu, type MenuItem } from "./atoms";
 import { markOf } from "./StatusMark";
 import { STATE_LABEL } from "../lib/state-labels";
 
@@ -151,6 +151,13 @@ describe("dialog", () => {
     expect(html).toMatch(/<div data-dialog-footer="true" class="flex shrink-0 [^"]*">.*启动/);
     // without a footer the body keeps the safe area
     expect(renderDialog()).toContain("max-sm:pb-[calc(16px+env(safe-area-inset-bottom))]");
+  });
+
+  it("sizes its body a step under the title, so words that set no size never read larger than it", () => {
+    const html = renderDialog();
+    // the title is 14 px semibold; the body's own default is text-meta (13 px), not the page's 16 px
+    expect(html).toMatch(/<h2 [^>]*class="text-\[14px\] font-semibold/);
+    expect(html).toMatch(/<div data-dialog-body="true" class="[^"]*\btext-meta\b/);
   });
 
   it("is a column on a wide screen too, no taller than the room under its 12vh and above the pb-8", () => {
@@ -329,5 +336,20 @@ describe("Button dark-mode disabled tones", () => {
     expect(html).toContain("dark:disabled:bg-hover-2");
     expect(html).toContain("dark:disabled:text-ink-3");
     expect(html).toContain("dark:disabled:shadow-hairline");
+  });
+
+  it("lets buttons, pills and state pills grow vertically under large text scales", () => {
+    const btn = renderToStaticMarkup(<Button>Save</Button>);
+    const smBtn = renderToStaticMarkup(<Button size="sm">Retry</Button>);
+    const pill = renderToStaticMarkup(<Pill tone="accent">Draft</Pill>);
+    const state = renderToStaticMarkup(<StatePill state="needs_you" />);
+    expect(btn).toContain("min-h-8");
+    expect(btn).not.toMatch(/(?:^|["\s])h-8(?:["\s]|$)/);
+    expect(smBtn).toContain("min-h-7");
+    expect(smBtn).not.toMatch(/(?:^|["\s])h-7(?:["\s]|$)/);
+    expect(pill).toContain("min-h-5");
+    expect(pill).not.toMatch(/(?:^|["\s])h-5(?:["\s]|$)/);
+    expect(state).toContain("min-h-5");
+    expect(state).not.toMatch(/(?:^|["\s])h-5(?:["\s]|$)/);
   });
 });

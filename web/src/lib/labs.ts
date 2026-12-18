@@ -1,3 +1,5 @@
+import { uiLabPreference } from "./ui-lab-preferences";
+import { localUILabChoice, uiLabStorageKey } from "./labs-catalog";
 import { useSyncExternalStore } from "react";
 import { useStore } from "./store";
 
@@ -56,10 +58,10 @@ export function resetTerminalRenderer(): LabWrite {
 }
 
 function storeTerminalRenderer(raw: "0" | "1" | null): LabWrite {
-  return storeTerminalPreference(TERMINAL_RENDERER_KEY, raw, listeners) ? { ok: true } : { ok: false, reason: "storage" };
+  return storePreference(TERMINAL_RENDERER_KEY, raw, listeners) ? { ok: true } : { ok: false, reason: "storage" };
 }
 
-function storeTerminalPreference(key: string, raw: string | null, subscribers: ReadonlySet<() => void>): boolean {
+function storePreference(key: string, raw: string | null, subscribers: ReadonlySet<() => void>): boolean {
   try {
     if (raw === null) localStorage.removeItem(key);
     else localStorage.setItem(key, raw);
@@ -73,10 +75,10 @@ function storeTerminalPreference(key: string, raw: string | null, subscribers: R
 
 /** Called when the choice may have changed: a write here, or another tab of this browser. */
 export function subscribeTerminalRenderer(listener: () => void): () => void {
-  return subscribeTerminalPreference(TERMINAL_RENDERER_KEY, listeners, listener);
+  return subscribePreference(TERMINAL_RENDERER_KEY, listeners, listener);
 }
 
-function subscribeTerminalPreference(key: string, subscribers: Set<() => void>, listener: (event?: StorageEvent) => void): () => void {
+function subscribePreference(key: string, subscribers: Set<() => void>, listener: (event?: StorageEvent) => void): () => void {
   subscribers.add(listener);
   const storage = (e: StorageEvent) => {
     if (e.key === null || e.key === key) listener(e);
@@ -101,163 +103,41 @@ export function terminalLocalOutputEnabled(): boolean {
 }
 
 export function writeTerminalLocalOutput(enabled: boolean): boolean {
-  return storeTerminalPreference(TERMINAL_LOCAL_OUTPUT_KEY, enabled ? "1" : null, terminalLocalOutputListeners);
+  return storePreference(TERMINAL_LOCAL_OUTPUT_KEY, enabled ? "1" : null, terminalLocalOutputListeners);
 }
 
 export function subscribeTerminalLocalOutput(listener: (enabled: boolean) => void): () => void {
-  return subscribeTerminalPreference(TERMINAL_LOCAL_OUTPUT_KEY, terminalLocalOutputListeners, (event) => {
+  return subscribePreference(TERMINAL_LOCAL_OUTPUT_KEY, terminalLocalOutputListeners, (event) => {
     // Storage events carry the historical change even if the tab sees both an off and an on after the fact.
     listener(event ? event.newValue === "1" : terminalLocalOutputEnabled());
   });
 }
 
-export const SIDEBAR_KEEP_PLACE_KEY = "persona.labs.sidebar_keep_place";
+export const SIDEBAR_KEEP_PLACE_KEY = uiLabStorageKey("sidebar_keep_place");
+export const DEFAULT_SIDEBAR_KEEP_PLACE = false;
+export const readSidebarKeepPlace = () => localUILabChoice("sidebar_keep_place");
+export const sidebarKeepPlacePreference = uiLabPreference("sidebar_keep_place");
+export const sidebarKeepPlace = sidebarKeepPlacePreference.read;
+export const writeSidebarKeepPlace = sidebarKeepPlacePreference.writeLocal;
+export const subscribeSidebarKeepPlace = sidebarKeepPlacePreference.subscribe;
 
-const sidebarKeepPlaceListeners = new Set<() => void>();
+export const VERIFY_DRAWER_KEY = uiLabStorageKey("verify_drawer");
+export const verifyDrawerEnabledPreference = uiLabPreference("verify_drawer");
+export const verifyDrawerEnabled = verifyDrawerEnabledPreference.read;
+export const writeVerifyDrawer = verifyDrawerEnabledPreference.writeLocal;
+export const subscribeVerifyDrawer = verifyDrawerEnabledPreference.subscribe;
 
-/** Whether the lab is on in this browser; an unreadable store reads as off. */
-export function sidebarKeepPlace(): boolean {
-  try {
-    return localStorage.getItem(SIDEBAR_KEEP_PLACE_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
+export const REVIEW_REPORT_KEY = uiLabStorageKey("review_report");
+export const reviewReportLabPreference = uiLabPreference("review_report");
+export const reviewReportLab = reviewReportLabPreference.read;
+export const writeReviewReportLab = reviewReportLabPreference.writeLocal;
+export const subscribeReviewReportLab = reviewReportLabPreference.subscribe;
 
-export function writeSidebarKeepPlace(on: boolean): boolean {
-  const raw = on ? "1" : null;
-  try {
-    if (raw === null) localStorage.removeItem(SIDEBAR_KEEP_PLACE_KEY);
-    else localStorage.setItem(SIDEBAR_KEEP_PLACE_KEY, raw);
-    if (localStorage.getItem(SIDEBAR_KEEP_PLACE_KEY) !== raw) return false;
-  } catch {
-    return false;
-  }
-  sidebarKeepPlaceListeners.forEach((l) => l());
-  return true;
-}
-
-export function subscribeSidebarKeepPlace(l: () => void): () => void {
-  sidebarKeepPlaceListeners.add(l);
-  const storage = (e: StorageEvent) => {
-    if (e.key === null || e.key === SIDEBAR_KEEP_PLACE_KEY) l();
-  };
-  window.addEventListener("storage", storage);
-  return () => {
-    sidebarKeepPlaceListeners.delete(l);
-    window.removeEventListener("storage", storage);
-  };
-}
-
-export const VERIFY_DRAWER_KEY = "persona.labs.verify_drawer";
-const verifyDrawerListeners = new Set<() => void>();
-
-export function verifyDrawerEnabled(): boolean {
-  try {
-    return localStorage.getItem(VERIFY_DRAWER_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
-export function writeVerifyDrawer(enabled: boolean): boolean {
-  const raw = enabled ? "1" : null;
-  try {
-    if (raw === null) localStorage.removeItem(VERIFY_DRAWER_KEY);
-    else localStorage.setItem(VERIFY_DRAWER_KEY, raw);
-    if (localStorage.getItem(VERIFY_DRAWER_KEY) !== raw) return false;
-  } catch {
-    return false;
-  }
-  verifyDrawerListeners.forEach((listener) => listener());
-  return true;
-}
-
-export function subscribeVerifyDrawer(listener: () => void): () => void {
-  verifyDrawerListeners.add(listener);
-  const storage = (event: StorageEvent) => {
-    if (event.key === null || event.key === VERIFY_DRAWER_KEY) listener();
-  };
-  window.addEventListener("storage", storage);
-  return () => {
-    verifyDrawerListeners.delete(listener);
-    window.removeEventListener("storage", storage);
-  };
-}
-
-export const REVIEW_REPORT_KEY = "persona.labs.review_report";
-
-const reviewReportListeners = new Set<() => void>();
-
-export function reviewReportLab(): boolean {
-  try {
-    return localStorage.getItem(REVIEW_REPORT_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
-export function writeReviewReportLab(on: boolean): boolean {
-  const raw = on ? "1" : null;
-  try {
-    if (raw === null) localStorage.removeItem(REVIEW_REPORT_KEY);
-    else localStorage.setItem(REVIEW_REPORT_KEY, raw);
-    if (localStorage.getItem(REVIEW_REPORT_KEY) !== raw) return false;
-  } catch {
-    return false;
-  }
-  reviewReportListeners.forEach((l) => l());
-  return true;
-}
-
-export function subscribeReviewReportLab(l: () => void): () => void {
-  reviewReportListeners.add(l);
-  const storage = (e: StorageEvent) => {
-    if (e.key === null || e.key === REVIEW_REPORT_KEY) l();
-  };
-  window.addEventListener("storage", storage);
-  return () => {
-    reviewReportListeners.delete(l);
-    window.removeEventListener("storage", storage);
-  };
-}
-
-export const TODO_DETAIL_LAYOUT_KEY = "persona.labs.todo_detail_layout";
-
-const todoDetailLayoutListeners = new Set<() => void>();
-
-export function todoDetailLayout(): boolean {
-  try {
-    return localStorage.getItem(TODO_DETAIL_LAYOUT_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
-export function writeTodoDetailLayout(on: boolean): boolean {
-  const raw = on ? "1" : null;
-  try {
-    if (raw === null) localStorage.removeItem(TODO_DETAIL_LAYOUT_KEY);
-    else localStorage.setItem(TODO_DETAIL_LAYOUT_KEY, raw);
-    if (localStorage.getItem(TODO_DETAIL_LAYOUT_KEY) !== raw) return false;
-  } catch {
-    return false;
-  }
-  todoDetailLayoutListeners.forEach((listener) => listener());
-  return true;
-}
-
-export function subscribeTodoDetailLayout(listener: () => void): () => void {
-  todoDetailLayoutListeners.add(listener);
-  const storage = (event: StorageEvent) => {
-    if (event.key === null || event.key === TODO_DETAIL_LAYOUT_KEY) listener();
-  };
-  window.addEventListener("storage", storage);
-  return () => {
-    todoDetailLayoutListeners.delete(listener);
-    window.removeEventListener("storage", storage);
-  };
-}
+export const TODO_DETAIL_LAYOUT_KEY = uiLabStorageKey("todo_detail_layout");
+export const todoDetailLayoutPreference = uiLabPreference("todo_detail_layout");
+export const todoDetailLayout = todoDetailLayoutPreference.read;
+export const writeTodoDetailLayout = todoDetailLayoutPreference.writeLocal;
+export const subscribeTodoDetailLayout = todoDetailLayoutPreference.subscribe;
 
 export const SIDEBAR_DERIVED_NAV_KEY = "persona.labs.sidebar_derived_nav";
 
@@ -273,28 +153,11 @@ export function sidebarDerivedNav(): boolean {
 }
 
 export function writeSidebarDerivedNav(on: boolean): boolean {
-  const raw = on ? "1" : null;
-  try {
-    if (raw === null) localStorage.removeItem(SIDEBAR_DERIVED_NAV_KEY);
-    else localStorage.setItem(SIDEBAR_DERIVED_NAV_KEY, raw);
-    if (localStorage.getItem(SIDEBAR_DERIVED_NAV_KEY) !== raw) return false;
-  } catch {
-    return false;
-  }
-  sidebarDerivedNavListeners.forEach((l) => l());
-  return true;
+  return storePreference(SIDEBAR_DERIVED_NAV_KEY, on ? "1" : null, sidebarDerivedNavListeners);
 }
 
-export function subscribeSidebarDerivedNav(l: () => void): () => void {
-  sidebarDerivedNavListeners.add(l);
-  const storage = (e: StorageEvent) => {
-    if (e.key === null || e.key === SIDEBAR_DERIVED_NAV_KEY) l();
-  };
-  if (typeof window !== "undefined") window.addEventListener("storage", storage);
-  return () => {
-    sidebarDerivedNavListeners.delete(l);
-    if (typeof window !== "undefined") window.removeEventListener("storage", storage);
-  };
+export function subscribeSidebarDerivedNav(listener: () => void): () => void {
+  return subscribePreference(SIDEBAR_DERIVED_NAV_KEY, sidebarDerivedNavListeners, () => listener());
 }
 
 /** Whether the 3-tab Assistant sidebar & derived work navigation lab is enabled (#25221): follows the assistant when supported, or this browser otherwise. */
@@ -324,31 +187,51 @@ export function graphNarrowLab(): boolean {
 }
 
 export function writeGraphNarrowLab(on: boolean): boolean {
-  const raw = on ? "1" : null;
-  try {
-    if (raw === null) localStorage.removeItem(GRAPH_NARROW_KEY);
-    else localStorage.setItem(GRAPH_NARROW_KEY, raw);
-    if (localStorage.getItem(GRAPH_NARROW_KEY) !== raw) return false;
-  } catch {
-    return false;
-  }
-  graphNarrowListeners.forEach((l) => l());
-  return true;
+  return storePreference(GRAPH_NARROW_KEY, on ? "1" : null, graphNarrowListeners);
 }
 
-export function subscribeGraphNarrowLab(l: () => void): () => void {
-  graphNarrowListeners.add(l);
-  const storage = (e: StorageEvent) => {
-    if (e.key === null || e.key === GRAPH_NARROW_KEY) l();
-  };
-  if (typeof window !== "undefined") window.addEventListener("storage", storage);
-  return () => {
-    graphNarrowListeners.delete(l);
-    if (typeof window !== "undefined") window.removeEventListener("storage", storage);
-  };
+export function subscribeGraphNarrowLab(listener: () => void): () => void {
+  return subscribePreference(GRAPH_NARROW_KEY, graphNarrowListeners, () => listener());
 }
 
 /** The lab's value for drawing, subscribing so a toggle redraws open graphs: `useGraphNarrowLab`. */
 export function useGraphNarrowLab(): boolean {
   return useSyncExternalStore(subscribeGraphNarrowLab, graphNarrowLab, () => false);
+}
+
+// Read on mouse release so a change in any tab applies to the next selection.
+export const SELECTION_AUTOFOCUS_KEY = "persona.labs.selection_autofocus";
+const selectionAutofocusListeners = new Set<() => void>();
+
+export function selectionAutofocusLab(): boolean {
+  try {
+    return localStorage.getItem(SELECTION_AUTOFOCUS_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function writeSelectionAutofocusLab(on: boolean | null): boolean {
+  return storePreference(SELECTION_AUTOFOCUS_KEY, on === null ? null : on ? "1" : "0", selectionAutofocusListeners);
+}
+
+export function subscribeSelectionAutofocusLab(listener: () => void): () => void {
+  return subscribePreference(SELECTION_AUTOFOCUS_KEY, selectionAutofocusListeners, listener);
+}
+
+export function useSelectionAutofocusLab(): boolean {
+  return useSyncExternalStore(subscribeSelectionAutofocusLab, selectionAutofocusLab, () => false);
+}
+
+// Settings › Labs › "Right-hand workspace" (#30419, docs/web/web.md "Side panels"), as the chat header reads it while it
+// draws (the switch is changed on the Labs page, away from any chat). The side panel's tabs (lib/workspace.ts) and the
+// Labs page that writes it (lib/labs-workspace.ts) spell the same key in their lazy parts; a test holds the three equal.
+export const WORKSPACE_LAB_KEY = "persona.labs.side_workspace";
+
+export function workspaceLab(): boolean {
+  try {
+    return localStorage.getItem(WORKSPACE_LAB_KEY) === "1";
+  } catch {
+    return false;
+  }
 }

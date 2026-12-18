@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/herdr"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 )
 
 // localShellQuote quotes a value for this node's login shell. POSIX quoting stays
@@ -74,18 +75,8 @@ func powerShellStartScript(path, command, prelude string) string {
 }
 
 func powerShellCodexCommand(command string, args []string) string {
-	return powerShellCodexPrelude + command + localShellArgs(args)
+	return nodekit.PowerShellCodexPrelude + command + localShellArgs(args)
 }
-
-const powerShellCodexPrelude = `
-if ($env:PERSONA_MODEL_SOURCE_BIN -and $env:PERSONA_MODEL_SOURCE_HOSTS) {
-  $personaCodexCommand = Get-Command codex -ErrorAction SilentlyContinue
-  if ($personaCodexCommand -and $personaCodexCommand.CommandType -eq 'Application') {
-    function codex { & $env:PERSONA_MODEL_SOURCE_BIN model-source codex @args }
-  }
-  function codex.exe { & $env:PERSONA_MODEL_SOURCE_BIN model-source codex @args }
-}
-`
 
 func localEnvironment(name, value, command string) string {
 	if runtime.GOOS == "windows" {
@@ -218,21 +209,25 @@ function __persona_env {
 [Console]::Out.Write("` + "`n" + `__PERSONA_LAUNCHER_PROBE__ base "); __persona_env; [Console]::Out.WriteLine()
 `
 
+// powerShellProbeScript is probeScript for PowerShell. The stubs are defined before the lookup, as in the zsh/bash
+// script: a function takes precedence over an application of the same name, so `claude` itself (an npm shim on PATH)
+// resolves to its stub and reports agent claude, where looking it up first would find the shim, report it as a file and
+// fail to read it as a wrapper script.
 func powerShellProbeScript(name string, args []string) string {
 	return powerShellProbeEnvironment + `
+function __persona_report($agent, $argv) {
+  [Console]::Out.WriteLine('__PERSONA_LAUNCHER_PROBE__ agent ' + $agent)
+  foreach ($arg in $argv) { [Console]::Out.WriteLine('__PERSONA_LAUNCHER_PROBE__ arg ' + $arg) }
+  [Console]::Out.Write('__PERSONA_LAUNCHER_PROBE__ env '); __persona_env; [Console]::Out.WriteLine()
+}
+function claude { __persona_report 'claude' $args }
+function codex { __persona_report 'codex' $args }
+function traex { __persona_report 'traex' $args }
+function agy { __persona_report 'agy' $args }
+function omp { __persona_report 'omp' $args }
 $personaTarget = Get-Command -Name ` + powerShellQuote(name) + ` -ErrorAction Stop
 if ($personaTarget.CommandType -in @('Application','ExternalScript')) {
   [Console]::Out.WriteLine('__PERSONA_LAUNCHER_PROBE__ file ' + $personaTarget.Source)
 } else {
-  function __persona_report($agent, $argv) {
-    [Console]::Out.WriteLine('__PERSONA_LAUNCHER_PROBE__ agent ' + $agent)
-    foreach ($arg in $argv) { [Console]::Out.WriteLine('__PERSONA_LAUNCHER_PROBE__ arg ' + $arg) }
-    [Console]::Out.Write('__PERSONA_LAUNCHER_PROBE__ env '); __persona_env; [Console]::Out.WriteLine()
-  }
-  function claude { __persona_report 'claude' $args }
-  function codex { __persona_report 'codex' $args }
-  function traex { __persona_report 'traex' $args }
-  function agy { __persona_report 'agy' $args }
-  function omp { __persona_report 'omp' $args }
   & ` + powerShellQuote(name) + localShellArgs(args) + "\n}"
 }

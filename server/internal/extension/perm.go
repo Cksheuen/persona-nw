@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
@@ -56,6 +57,7 @@ type Permissions struct {
 	AuthRelay bool `json:"auth_relay,omitempty"`
 	// Storage is installation-scoped logical data, separate from credentials.
 	Storage *StoragePermission `json:"storage,omitempty"`
+	Secrets *SecretsPermission `json:"secrets,omitempty"`
 }
 
 var hostPattern = lazyre.New(`^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
@@ -84,6 +86,9 @@ func (p Permissions) validate() error {
 	if err := p.Storage.validate(); err != nil {
 		errs = append(errs, err)
 	}
+	if err := p.Secrets.validate(); err != nil {
+		errs = append(errs, err)
+	}
 	return errors.Join(errs...)
 }
 
@@ -96,6 +101,9 @@ func (p Permissions) normalized() Permissions {
 	out.Network = slices.Compact(slices.Sorted(slices.Values(p.Network)))
 	out.Hub = slices.Compact(slices.Sorted(slices.Values(p.Hub)))
 	out.Storage = p.Storage.normalized()
+	if p.Secrets != nil {
+		out.Secrets = &SecretsPermission{Keys: slices.Sorted(slices.Values(p.Secrets.Keys))}
+	}
 	return out
 }
 
@@ -121,7 +129,7 @@ func (p Permissions) Covers(q Permissions) bool {
 		q.UsageGateways && !p.UsageGateways || q.AgentRuntimes && !p.AgentRuntimes || q.ErrorReports && !p.ErrorReports ||
 		q.RoutineFacts && !p.RoutineFacts ||
 		q.MeetingAudio && !p.MeetingAudio ||
-		q.AuthRelay && !p.AuthRelay || !p.Storage.covers(q.Storage) || !p.browserCovers(q) {
+		q.AuthRelay && !p.AuthRelay || !p.Storage.covers(q.Storage) || len(q.Secrets.addedSince(p.Secrets)) != 0 || !p.browserCovers(q) {
 		return false
 	}
 	for _, s := range q.Hub {
@@ -177,6 +185,10 @@ func (r *NodeRuntime) consent() *nodeConsent {
 // A plugin without a node program digests as it did before there were any (what installed plugins were granted holds),
 // and so does one whose connectors do not send as the user.
 func Digest(m *Manifest) string {
+	return digestWithWebBundles(m, webBundleCapabilities(m))
+}
+
+func digestWithWebBundles(m *Manifest, pages []webBundleCapability) string {
 	b, _ := json.Marshal(struct {
 		RunsCode        bool         `json:"runs_code"`
 		Permissions     Permissions  `json:"permissions"`
@@ -207,11 +219,34 @@ func Digest(m *Manifest) string {
 		MCPTools []string `json:"mcp_tools,omitempty"`
 		// Schedules: the ids of the declared scheduled jobs (contributes.schedules, #13402) are agreed to like a
 		// permission (nil when there are none, so every other digest stays byte-identical).
-		Schedules []string `json:"schedules,omitempty"`
+		Schedules  []string              `json:"schedules,omitempty"`
+		WebBundles []webBundleCapability `json:"web_bundles,omitempty"`
+		// Uploads: the files each page takes from the user (contributes.ui[].upload, #29546) are agreed to like a
+		// permission (nil when no page takes any, so every other digest stays byte-identical).
+		Uploads []string `json:"uploads,omitempty"`
+		// LarkTokenKinds: supplying the access tokens of the user's Feishu / Lark apps (contributes.lark_token_providers)
+		// is agreed to like a permission (nil for any other extension, so every other digest stays byte-identical).
+		LarkTokenKinds []string `json:"lark_token_kinds,omitempty"`
 	}{m.Runtime != nil, m.Permissions.normalized(), m.Topics(), m.Surfaces(), m.NodeProgram().consent(), m.ToolsConsent(), sendsAsUserIDs(m), outboundSenderIDs(m),
-		hostIntegrationConsent(m), sortedSchemes(m), sortedRepositoryHosts(m), sortedWebShellIDs(m), agentSkillIDs(m), mcpToolConsent(m), scheduleIDs(m)})
+		hostIntegrationConsent(m), sortedSchemes(m), sortedRepositoryHosts(m), sortedWebShellIDs(m), agentSkillIDs(m), mcpToolConsent(m), scheduleIDs(m), pages, uploadConsent(m),
+		m.LarkTokenKinds()})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
+}
+
+func AutoUpgradeNeedsConsent(current *Extension, next *Manifest) bool {
+	if MorePermissions(current, next) {
+		return true
+	}
+	granted := current.Record.GrantedDigest
+	if granted == "" {
+		granted = Digest(current.Full)
+	}
+	prior := webBundleCapabilities(current.Full)
+	if digestWithWebBundles(next, prior) == granted {
+		return false
+	}
+	return len(prior) == 0 || digestWithWebBundles(next, nil) != granted
 }
 
 // hostIntegrationConsent identifies the integration without its version: a
@@ -315,6 +350,60 @@ func webShellsLine(l i18n.Lang, title string, list []WebShellItem) PermissionLin
 	}
 	return PermissionLine{Key: "web_shells", Title: title,
 		Detail: permissionText(l, "web_shells_detail", i18n.Args{"names": strings.Join(names, permissionText(l, "list_separator"))})}
+}
+
+func webBundlesLine(lang i18n.Lang, title string, pages []webBundleCapability) PermissionLine {
+	var details []string
+	for _, page := range pages {
+		tier := "web_bundle_static"
+		if page.Tier == wire.WebBundleTierPrivileged {
+			tier = "web_bundle_privileged"
+		}
+		detail := permissionText(lang, tier, i18n.Args{"page": page.Page})
+		var operations []string
+		for _, action := range page.AllowedActions {
+			policy := page.ActionMetadata[action]
+			key := "web_bundle_action"
+			switch {
+			case policy.Verify == wire.WebBundleVerificationBiometric:
+				key = "web_bundle_biometric"
+			case policy.Verify == wire.WebBundleVerificationBiometricOrConfirm:
+				key = "web_bundle_biometric_or_confirm"
+			case policy.Destructive:
+				key = "web_bundle_destructive"
+			case policy.Confirm:
+				key = "web_bundle_confirm"
+			}
+			if policy.Destructive && policy.Verify != "" {
+				action = permissionText(lang, "web_bundle_destructive", i18n.Args{"action": action})
+			}
+			operations = append(operations, permissionText(lang, key, i18n.Args{"action": action}))
+		}
+		for _, query := range page.AllowedQueries {
+			operations = append(operations, permissionText(lang, "web_bundle_query", i18n.Args{"query": query}))
+		}
+		if len(operations) > 0 {
+			detail += permissionText(lang, "label_separator") + strings.Join(operations, permissionText(lang, "list_separator"))
+		}
+		details = append(details, detail)
+	}
+	return PermissionLine{Key: "web_bundles", Title: permissionText(lang, title), Detail: strings.Join(details, permissionText(lang, "sentence_separator"))}
+}
+
+// newLarkTokenKinds are the clouds m's lark_token_providers supply tokens for that old's did not (old nil: all of
+// them).
+func newLarkTokenKinds(old, m *Manifest) []string {
+	var had []string
+	if old != nil {
+		had = old.LarkTokenKinds()
+	}
+	var out []string
+	for _, k := range m.LarkTokenKinds() {
+		if !slices.Contains(had, k) {
+			out = append(out, k)
+		}
+	}
+	return out
 }
 
 // newRepositoryHosts are the hosts m's repository_providers claim that old's did not (old nil: all of them).
@@ -460,6 +549,18 @@ func secretProviderLine(l i18n.Lang, title string, schemes []string) PermissionL
 	}
 	return PermissionLine{Key: "secret_provider", Title: permissionText(l, title),
 		Detail: permissionText(l, "secret_provider_detail", i18n.Args{"schemes": strings.Join(shown, permissionText(l, "list_separator"))})}
+}
+
+// larkTokenProviderLine is the line for an extension that supplies the access tokens of the user's apps on these
+// clouds (lark_token_providers): Persona gives it the authorization codes and refresh tokens of the accounts the user
+// connects, so it can act as those apps and accounts.
+func larkTokenProviderLine(l i18n.Lang, title string, kinds []string) PermissionLine {
+	shown := make([]string, len(kinds))
+	for i, k := range kinds {
+		shown[i] = permissionText(l, "lark_token_kind_"+k)
+	}
+	return PermissionLine{Key: "lark_token_provider", Title: permissionText(l, title),
+		Detail: permissionText(l, "lark_token_provider_detail", i18n.Args{"kinds": strings.Join(shown, permissionText(l, "list_separator"))})}
 }
 
 // repositoryProviderLine is the line for an extension that is a code-hosting source on these hosts
@@ -647,11 +748,17 @@ func explainWith(l i18n.Lang, m *Manifest, config json.RawMessage, ts Translatio
 	if grant := m.Permissions.Storage; grant != nil {
 		out = append(out, storageLine(l, grant))
 	}
+	if grant := m.Permissions.Secrets; grant != nil {
+		out = append(out, managedSecretsLine(l, grant.Keys))
+	}
 	if m.Permissions.AuthRelay {
 		out = append(out, permissionLine(l, "auth_relay"))
 	}
 	if schemes := m.Schemes(); len(schemes) > 0 {
 		out = append(out, secretProviderLine(l, "secret_provider_title", schemes))
+	}
+	if kinds := m.LarkTokenKinds(); len(kinds) > 0 {
+		out = append(out, larkTokenProviderLine(l, "lark_token_provider_title", kinds))
 	}
 	if hosts := newRepositoryHosts(nil, m); len(hosts) > 0 {
 		out = append(out, repositoryProviderLine(l, "repository_provider_title", hosts))
@@ -719,8 +826,14 @@ func explainWith(l i18n.Lang, m *Manifest, config json.RawMessage, ts Translatio
 		}
 		out = append(out, PermissionLine{Key: "ui_surfaces", Title: title, Detail: surfacesDetail(l, m, surfaces)})
 	}
+	if pages := webBundleCapabilities(m); len(pages) > 0 {
+		out = append(out, webBundlesLine(l, "web_bundles_title", pages))
+	}
 	if shells := m.WebShells(); len(shells) > 0 {
 		out = append(out, webShellsLine(l, permissionText(l, "web_shells_title"), shells))
+	}
+	if ups := uploadItems(m, nil); len(ups) > 0 {
+		out = append(out, uploadsLine(l, permissionText(l, "uploads_title"), ups))
 	}
 	if skills := m.AgentSkills(); len(skills) > 0 {
 		out = append(out, agentSkillsLine(l, permissionText(l, "skills_agents_title"), skills))
@@ -865,6 +978,9 @@ func addedWith(l i18n.Lang, old, m *Manifest, config json.RawMessage, ts Transla
 	if !old.Permissions.Storage.covers(m.Permissions.Storage) {
 		out = append(out, storageLine(l, m.Permissions.Storage))
 	}
+	if added := m.Permissions.Secrets.addedSince(old.Permissions.Secrets); len(added) != 0 {
+		out = append(out, managedSecretsLine(l, added))
+	}
 	if m.Permissions.AuthRelay && !old.Permissions.AuthRelay {
 		out = append(out, permissionLine(l, "auth_relay"))
 	}
@@ -876,6 +992,9 @@ func addedWith(l i18n.Lang, old, m *Manifest, config json.RawMessage, ts Transla
 	}
 	if len(schemes) > 0 {
 		out = append(out, secretProviderLine(l, "secret_provider_more_title", schemes))
+	}
+	if kinds := newLarkTokenKinds(old, m); len(kinds) > 0 {
+		out = append(out, larkTokenProviderLine(l, "lark_token_provider_more_title", kinds))
 	}
 	if hosts := newRepositoryHosts(old, m); len(hosts) > 0 {
 		out = append(out, repositoryProviderLine(l, "repository_provider_more_title", hosts))
@@ -922,8 +1041,14 @@ func addedWith(l i18n.Lang, old, m *Manifest, config json.RawMessage, ts Transla
 	if len(surfaces) > 0 {
 		out = append(out, PermissionLine{Key: "ui_surfaces", Title: permissionText(l, "surfaces_more_title"), Detail: surfacesDetail(l, m, surfaces)})
 	}
+	if pages := expandedWebBundles(old, m); len(pages) > 0 {
+		out = append(out, webBundlesLine(l, "web_bundles_more_title", pages))
+	}
 	if shells := newWebShells(old, m); len(shells) > 0 {
 		out = append(out, webShellsLine(l, permissionText(l, "web_shells_more_title"), shells))
+	}
+	if ups := uploadItems(m, old); len(ups) > 0 {
+		out = append(out, uploadsLine(l, permissionText(l, "uploads_more_title"), ups))
 	}
 	if skills := newAgentSkills(old, m); len(skills) > 0 {
 		out = append(out, agentSkillsLine(l, permissionText(l, "skills_agents_more_title"), skills))
@@ -1088,4 +1213,65 @@ func configuredLines(l i18n.Lang, m *Manifest, cs []ConfiguredNetwork, config js
 			Detail: permissionText(l, key, args)})
 	}
 	return out
+}
+
+// uploadConsent is what the digest holds of the files m's pages take: each page's id, extensions, size limit and file
+// count, sorted (nil when none takes any).
+func uploadConsent(m *Manifest) []string {
+	var out []string
+	for _, u := range uploadItems(m, nil) {
+		out = append(out, fmt.Sprintf("%s:%s:%d:%d", u.ID, strings.Join(u.Upload.Accept, ","), u.Upload.MaxBytes, UploadFiles(u.Upload)))
+	}
+	slices.Sort(out)
+	return out
+}
+
+// uploadItems are m's ui contributions that take files, leaving out those old already took as they are now (nil: all).
+func uploadItems(m *Manifest, old *Manifest) []UIItem {
+	var out []UIItem
+	for _, u := range m.UIs() {
+		if u.Upload == nil {
+			continue
+		}
+		if old != nil && slices.ContainsFunc(old.UIs(), func(o UIItem) bool {
+			return o.ID == u.ID && o.Upload != nil && uploadCovers(o.Upload, u.Upload)
+		}) {
+			continue
+		}
+		out = append(out, u)
+	}
+	return out
+}
+
+// uploadCovers says whether agreeing to was takes in now: the same or more extensions, no smaller limits.
+func uploadCovers(was, now *UIUpload) bool {
+	for _, a := range now.Accept {
+		if !slices.Contains(was.Accept, a) {
+			return false
+		}
+	}
+	return now.MaxBytes <= was.MaxBytes && UploadFiles(now) <= UploadFiles(was)
+}
+
+// uploadsLine says which files each page takes: its title, the extensions and the size limit.
+func uploadsLine(l i18n.Lang, title string, items []UIItem) PermissionLine {
+	var parts []string
+	for _, u := range items {
+		parts = append(parts, permissionText(l, "uploads_item", i18n.Args{"page": u.Title,
+			"types": strings.Join(u.Upload.Accept, permissionText(l, "list_separator")), "size": uploadSize(u.Upload.MaxBytes)}))
+	}
+	return PermissionLine{Key: "uploads", Title: title, Detail: strings.Join(parts, permissionText(l, "sentence_separator"))}
+}
+
+// uploadSize is a size limit in the largest whole unit (200 MB, 1 GB, 512 KB, 12 bytes as "12 B").
+func uploadSize(n int) string {
+	switch {
+	case n >= 1<<30 && n%(1<<30) == 0:
+		return fmt.Sprintf("%d GB", n>>30)
+	case n >= 1<<20:
+		return fmt.Sprintf("%d MB", (n+(1<<20)-1)>>20)
+	case n >= 1<<10:
+		return fmt.Sprintf("%d KB", (n+(1<<10)-1)>>10)
+	}
+	return fmt.Sprintf("%d B", n)
 }

@@ -5,23 +5,25 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexhooks"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-const codexBoundaryMatcher = "^(Bash|apply_patch)$"
+const codexBoundaryMatcher = codexhooks.BoundaryMatcher
 
 func (n *Node) codexBoundaryCommand(key string) string {
 	return codexHookCommandLineFor(n.dir, n.bin, nodeclient.CodexBoundaryCommand) + " " + key
 }
 
+// Codex 0.177.4 only lists this as sessionFlags before thread creation with -c.
+// Thread config arrives too late to attest its hash; config.toml reports source user.
 func (n *Node) codexBoundaryArgs(key string) []string {
 	quoted, _ := json.Marshal(n.codexBoundaryCommand(key))
 	return []string{"-c", "hooks.PreToolUse=[{matcher=" +
@@ -38,14 +40,7 @@ type codexBoundaryHook struct {
 // Native synchronous hooks can rewrite another hook's checked input. Scope the attestation to the built-in tool
 // aliases and leave unrelated or asynchronous observation hooks alone.
 func (h codexBoundaryHook) canRewriteBoundaryTool() bool {
-	if !h.Enabled || h.Async || h.EventName != "preToolUse" || h.TrustStatus == "untrusted" || h.TrustStatus == "modified" {
-		return false
-	}
-	if h.Matcher == "" {
-		return true
-	}
-	matcher, err := regexp.Compile(h.Matcher)
-	return err != nil || slices.ContainsFunc([]string{"Bash", "apply_patch", "Edit", "Write"}, matcher.MatchString)
+	return codexhooks.CanRewriteBoundaryTool(h.Enabled, h.Async, h.EventName, h.TrustStatus, h.Matcher)
 }
 
 func (c *codexConn) boundaryHook(ctx context.Context, params map[string]any) (codexBoundaryHook, error) {
@@ -81,14 +76,14 @@ func (c *codexConn) boundaryHook(ctx context.Context, params map[string]any) (co
 
 // A session-only config entry trusts the exact declaration returned by the native engine. It does not write to the
 // user's config or trust other hooks.
-func (c *codexConn) trustBoundaryHook(ctx context.Context, cwd string, params map[string]any) error {
+func (c *codexConn) trustBoundaryHook(ctx context.Context, cwd string, config map[string]any) error {
 	hook, err := c.boundaryHook(ctx, map[string]any{"cwds": []string{cwd}})
 	if err != nil {
 		return err
 	}
-	params["config"] = map[string]any{"hooks.state": map[string]any{hook.Key: map[string]string{
+	config["hooks.state"] = map[string]any{hook.Key: map[string]string{
 		"trusted_hash": hook.CurrentHash,
-	}}}
+	}}
 	c.mu.Lock()
 	c.boundaryHookHash = hook.CurrentHash
 	c.mu.Unlock()
@@ -128,7 +123,7 @@ func (n *Node) handleCodexBoundaryHook(ctx context.Context, req sockRequest) nod
 		return nodeclient.NewCodexBoundaryReply(false, reason)
 	}
 	n.mu.Lock()
-	p := n.akeys[req.SessionID]
+	p := n.processes.Provisional(req.SessionID)
 	n.mu.Unlock()
 	if p == nil || p.agent != "codex" || p.cx == nil {
 		return reject(nodeclient.CodexBoundaryUnavailable)
@@ -150,8 +145,9 @@ func (n *Node) handleCodexBoundaryHook(ctx context.Context, req sockRequest) nod
 	// only when the node's policy is known to have the boundary off; while it has none to go by, and while its state
 	// does not mark the conversation main, the process's word keeps it checked as the main conversation's.
 	launched := p.writeLaunchPolicy
-	cfg, known := n.assistantLarkKnown(ctx)
-	generation := n.writePolicyGeneration()
+	snap := n.policySnapshot(ctx)
+	cfg := snap.Config()
+	_, generation, known := snap.Boundary()
 	if cfg.WriteBoundary.IsZero() && (known || launched.IsZero()) {
 		return nodeclient.NewCodexBoundaryReply(true, "")
 	}
@@ -208,32 +204,7 @@ func (n *Node) handleCodexBoundaryHook(ctx context.Context, req sockRequest) nod
 // Only Codex patch headers can name a write target. Diff body lines carry a context/add/delete prefix, and a move has
 // a second path. An unrecognized envelope has no verified targets and is checked as such.
 func codexBoundaryPatchPaths(patch string) []string {
-	patch = strings.TrimSpace(patch)
-	lines := strings.Split(strings.ReplaceAll(patch, "\r\n", "\n"), "\n")
-	if len(lines) < 3 || lines[0] != "*** Begin Patch" || lines[len(lines)-1] != "*** End Patch" {
-		return []string{}
-	}
-	var paths []string
-	for _, line := range lines[1 : len(lines)-1] {
-		if !strings.HasPrefix(line, "***") {
-			continue
-		}
-		if line == "*** End of File" {
-			continue
-		}
-		for _, header := range []string{"*** Add File: ", "*** Delete File: ", "*** Update File: ", "*** Move to: "} {
-			if path, ok := strings.CutPrefix(line, header); ok && path != "" && strings.TrimSpace(path) == path {
-				paths = append(paths, path)
-				goto nextLine
-			}
-		}
-		return []string{}
-	nextLine:
-	}
-	if paths == nil {
-		return []string{}
-	}
-	return paths
+	return codexhooks.PatchPaths(patch)
 }
 
 type codexBoundaryApproval struct {

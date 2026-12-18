@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
@@ -47,9 +49,11 @@ type MemoryReadBounds struct {
 type MemorySourceRead struct {
 	Extension, Contribution string
 	// Name is the extension's name, what the Inbox's background calls it.
-	Name  string
-	Pages []wire.MemoryEntriesResult
-	Err   error
+	Name string
+	// SceneMatched distinguishes a provider's query results from an unfiltered fallback.
+	SceneMatched bool
+	Pages        []wire.MemoryEntriesResult
+	Err          error
 	// Drops aggregates applicability dimensions that could not be decoded at
 	// the JSON boundary, keyed "dimension/reason" by entry count. It contains no
 	// entry id or text and is logged once per successful source read.
@@ -58,9 +62,173 @@ type MemorySourceRead struct {
 
 // The bounds of one page as memory.schema.json states them: a page's own fields beyond them fail the answer.
 const (
-	memoryPageEntriesMost = 500
-	memoryAfterMost       = 512
+	memoryPageEntriesMost  = 500
+	memoryAfterMost        = 512
+	memorySourceCacheFresh = time.Minute
 )
+
+// memoryChangedEvent is the optional JSON payload carried by a memory extension's
+// "memory.changed" notification (extwire.EventMemoryChanged). All fields are optional so
+// simple emitters can send an empty object while delta-aware extensions can scope
+// invalidation to one contribution and deduplicate repeated or out-of-order updates via
+// a monotonically increasing data_generation.
+type memoryChangedEvent struct {
+	Contribution   string `json:"contribution,omitempty"`
+	DataGeneration uint64 `json:"data_generation,omitempty"`
+	Reason         string `json:"reason,omitempty"`
+}
+
+type memorySourceKey struct {
+	extension    string
+	contribution string
+}
+
+type memorySourceState struct {
+	runtime  *hubExtension
+	procGen  uint64
+	lastGen  uint64
+	dirty    bool
+	dirtySeq uint64
+	cached   MemorySourceRead
+	cachedAt time.Time
+	cachedOK bool
+}
+
+type memorySourcesTracker struct {
+	mu              sync.Mutex
+	entries         map[memorySourceKey]*memorySourceState
+	targetedPending bool
+	now             func() time.Time
+	caller          func(extension string) memoryCaller
+	procGen         func(*hubExtension) uint64
+}
+
+func (t *memorySourcesTracker) procGeneration(hp *hubExtension) uint64 {
+	if t.procGen != nil {
+		return t.procGen(hp)
+	}
+	if hp == nil || hp.proc == nil {
+		return 0
+	}
+	return hp.proc.Generation()
+}
+
+func (t *memorySourcesTracker) clock() time.Time {
+	if t.now != nil {
+		return t.now()
+	}
+	return time.Now()
+}
+
+func (t *memorySourcesTracker) dropExtension(ids ...string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.targetedPending = false
+	for key := range t.entries {
+		if slices.Contains(ids, key.extension) {
+			delete(t.entries, key)
+		}
+	}
+}
+
+func (t *memorySourcesTracker) markChanged(hp *hubExtension, keys []memorySourceKey, dataGen uint64) bool {
+	procGen := t.procGeneration(hp)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.entries == nil {
+		t.entries = map[memorySourceKey]*memorySourceState{}
+	}
+	changed := false
+	for _, key := range keys {
+		st := t.entries[key]
+		if st == nil {
+			st = &memorySourceState{runtime: hp, procGen: procGen}
+			t.entries[key] = st
+		} else if st.runtime != hp || st.procGen != procGen {
+			// A replacement runtime or an in-place host.Proc restart/reconnect starts a fresh
+			// data_generation sequence; never reject gen=1 or reuse pre-restart cached entries.
+			st.runtime = hp
+			st.procGen = procGen
+			st.lastGen = 0
+			st.cachedOK = false
+		}
+		if dataGen > 0 {
+			if dataGen <= st.lastGen {
+				continue
+			}
+			st.lastGen = dataGen
+		}
+		st.dirty = true
+		st.dirtySeq++
+		st.cachedOK = false
+		changed = true
+	}
+	if changed {
+		t.targetedPending = true
+	}
+	return changed
+}
+
+func (t *memorySourcesTracker) takeTargeted() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	targeted := t.targetedPending
+	t.targetedPending = false
+	return targeted
+}
+
+func (t *memorySourcesTracker) beginRead(key memorySourceKey, hp *hubExtension, targeted, scene bool, now time.Time) (cached MemorySourceRead, reuse bool, seq uint64, procGen uint64) {
+	procGen = t.procGeneration(hp)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	st := t.entries[key]
+	if st == nil {
+		st = &memorySourceState{runtime: hp, procGen: procGen}
+		if t.entries == nil {
+			t.entries = map[memorySourceKey]*memorySourceState{}
+		}
+		t.entries[key] = st
+	} else if st.runtime != hp || st.procGen != procGen {
+		st.runtime = hp
+		st.procGen = procGen
+		st.lastGen = 0
+		st.cachedOK = false
+	}
+	// A short scene request can borrow the last good pool across the
+	// refresh boundary, but never past the hub's stale-data limit.
+	fresh := memorySourceCacheFresh
+	if scene {
+		fresh = 15 * time.Minute
+	}
+	if targeted && !st.dirty && st.cachedOK && now.Sub(st.cachedAt) < fresh {
+		return cloneMemorySourceRead(st.cached), true, st.dirtySeq, procGen
+	}
+	return MemorySourceRead{}, false, st.dirtySeq, procGen
+}
+
+func (t *memorySourcesTracker) finishRead(key memorySourceKey, hp *hubExtension, seq, procGen uint64, read MemorySourceRead, now time.Time) {
+	curProcGen := t.procGeneration(hp)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	st := t.entries[key]
+	if st == nil || st.runtime != hp || st.procGen != procGen || curProcGen != procGen || st.dirtySeq != seq {
+		return
+	}
+	if read.Err != nil {
+		st.cachedOK = false
+		return
+	}
+	st.dirty = false
+	st.cached = cloneMemorySourceRead(read)
+	st.cachedAt = now
+	st.cachedOK = true
+}
+
+func cloneMemorySourceRead(r MemorySourceRead) MemorySourceRead {
+	r.Pages = slices.Clone(r.Pages)
+	r.Drops = maps.Clone(r.Drops)
+	return r
+}
 
 // memorySourceGeneration changes whenever an extension changes (installed, upgraded, removed, switched, set up), so
 // the assistant's cache of what the memory sources answered is read again (memory_extension_source.go there).
@@ -69,17 +237,109 @@ var memorySourceGeneration atomic.Uint64
 // memorySourcesChanged is told by changed: the memory sources are read again at the next assembly.
 func memorySourcesChanged() { memorySourceGeneration.Add(1) }
 
+// memorySourcesConfigChanged drops per-source cache entries for the changed extension and bumps the configuration generation.
+func (ps *extensions) memorySourcesConfigChanged(c extension.Change) {
+	if ps != nil {
+		if c.Old != nil && c.Old.Record.ID != "" && c.Old.Record.ID != c.ID {
+			ps.memory.dropExtension(c.ID, c.Old.Record.ID)
+		} else {
+			ps.memory.dropExtension(c.ID)
+		}
+	}
+	memorySourcesChanged()
+}
+
 // MemorySourcesGeneration is the extensions' generation: a different one means a cached read may be out of date.
 func (h *Manager) MemorySourcesGeneration() uint64 { return memorySourceGeneration.Load() }
+
+// OnMemorySourcesChanged registers a non-blocking callback invoked whenever a running memory extension reports a
+// live data mutation via the "memory.changed" event so downstream caches can refresh immediately without waiting
+// for the periodic polling interval.
+func (h *Manager) OnMemorySourcesChanged(fn func(context.Context)) {
+	if fn == nil {
+		h.memorySourcesChangedCb.Store(nil)
+		return
+	}
+	h.memorySourcesChangedCb.Store(&fn)
+}
+
+func (h *Manager) notifyMemorySourcesChanged(ctx context.Context) {
+	if h == nil {
+		return
+	}
+	if cb := h.memorySourcesChangedCb.Load(); cb != nil && *cb != nil {
+		(*cb)(ctx)
+	}
+}
+
+// memoryChanged handles a running extension's "memory.changed" notification (extwire.EventMemoryChanged): it verifies
+// that the sender declares memory_sources, resolves the target contribution(s), deduplicates monotonic data_generation
+// values per process instance, invalidates only the affected source(s), and notifies downstream caches to refresh.
+func (ps *extensions) memoryChanged(hp *hubExtension, p *extension.Extension, params json.RawMessage) {
+	if ps == nil || hp == nil || p == nil {
+		return
+	}
+	id := p.Record.ID
+	if !extension.DeclaresMemorySources(p) {
+		if hp.memChangedWarned.CompareAndSwap(false, true) {
+			ps.logf("plugin %s: memory.changed ignored: extension does not declare memory_sources", id)
+		}
+		return
+	}
+	var ev memoryChangedEvent
+	if trimmed := strings.TrimSpace(string(params)); trimmed != "" && trimmed != "null" {
+		if err := json.Unmarshal(params, &ev); err != nil {
+			if hp.memChangedWarned.CompareAndSwap(false, true) {
+				ps.logf("plugin %s: memory.changed ignored: malformed params: %v", id, err)
+			}
+			return
+		}
+	}
+	contrib := strings.TrimSpace(ev.Contribution)
+	var keys []memorySourceKey
+	for _, src := range ps.reg.MemorySources() {
+		if !src.On || src.Extension != id {
+			continue
+		}
+		if contrib != "" && src.Contribution != contrib {
+			continue
+		}
+		keys = append(keys, memorySourceKey{extension: src.Extension, contribution: src.Contribution})
+	}
+	if len(keys) == 0 {
+		if contrib != "" && hp.memChangedWarned.CompareAndSwap(false, true) {
+			ps.logf("plugin %s: memory.changed ignored: unknown or disabled contribution %q", id, contrib)
+		}
+		return
+	}
+	if !ps.memory.markChanged(hp, keys, ev.DataGeneration) {
+		return
+	}
+	if ps.h != nil {
+		ps.h.notifyMemorySourcesChanged(ps.runtimeContext(nil))
+	}
+}
 
 // errMemoryNotStarted is the one read before the extensions have started: nothing can be told yet, so the caller asks
 // again soon rather than keeping "no memory sources".
 var errMemoryNotStarted = errors.New("the extensions have not started")
 
-// MemorySourceReads reads every memory_sources contribution that is on, one after another, by extension id. A
-// contribution whose program does not run, or whose read fails, says why and is logged; before startup there is one
-// read, failed with errMemoryNotStarted.
+// MemorySourceReads reads every memory_sources contribution that is on, one after another, by extension id. When
+// triggered by a live memory.changed event, unchanged healthy sibling sources whose cached read is still within the
+// periodic freshness window are reused so only the invalidated source(s) are re-read; periodic polling and config
+// refreshes read every active source. A contribution whose program does not run, or whose read fails, says why and
+// is logged; before startup there is one read, failed with errMemoryNotStarted.
 func (h *Manager) MemorySourceReads(ctx context.Context, b MemoryReadBounds) []MemorySourceRead {
+	return h.memoryReads(ctx, b, nil)
+}
+
+// MemorySceneReads asks for candidates. Only unfiltered reads can populate the shared cache.
+// The assembler checks visibility for both paths and matches the unfiltered fallback locally.
+func (h *Manager) MemorySceneReads(ctx context.Context, b MemoryReadBounds, scene wire.MemoryEntriesParams) []MemorySourceRead {
+	return h.memoryReads(ctx, b, &scene)
+}
+
+func (h *Manager) memoryReads(ctx context.Context, b MemoryReadBounds, scene *wire.MemoryEntriesParams) []MemorySourceRead {
 	if !h.startedNow() {
 		return []MemorySourceRead{{Err: errMemoryNotStarted}}
 	}
@@ -87,16 +347,42 @@ func (h *Manager) MemorySourceReads(ctx context.Context, b MemoryReadBounds) []M
 		return nil
 	}
 	ps := h.extensions
+	targeted := scene != nil || ps.memory.takeTargeted()
+	now := ps.memory.clock()
 	var out []MemorySourceRead
 	for _, src := range ps.reg.MemorySources() {
 		if !src.On {
 			continue
 		}
+		key := memorySourceKey{extension: src.Extension, contribution: src.Contribution}
+		hp := ps.get(src.Extension)
+		var caller memoryCaller
+		if ps.memory.caller != nil {
+			caller = ps.memory.caller(src.Extension)
+		} else if hp != nil && hp.proc != nil {
+			caller = hp.proc
+		}
+		cached, reuse, seq, procGen := ps.memory.beginRead(key, hp, targeted, scene != nil, now)
 		r := MemorySourceRead{Extension: src.Extension, Contribution: src.Contribution, Name: src.ExtensionName}
-		if hp := ps.get(src.Extension); hp == nil || hp.proc == nil {
+		// Only process hosts negotiate scene support per generation.
+		// Other callers keep the original unfiltered request.
+		if scene != nil && caller != nil && hp != nil {
+			if ps.memory.readScene(ctx, hp, procGen, caller, b, *scene, &r) {
+				out = append(out, r)
+				continue
+			}
+		}
+		if reuse && caller != nil {
+			out = append(out, cached)
+			continue
+		}
+		if caller == nil {
 			r.Err = errors.New("its program does not run")
 		} else {
-			r.Pages, r.Err = readMemoryPagesCollect(ctx, hp.proc, src.Contribution, b, &r.Drops)
+			r.Pages, r.Err = readMemoryPagesCollect(ctx, caller, src.Contribution, b, &r.Drops)
+		}
+		if scene == nil {
+			ps.memory.finishRead(key, hp, seq, procGen, r, ps.memory.clock())
 		}
 		if r.Err != nil {
 			r.Pages = nil
@@ -108,6 +394,32 @@ func (h *Manager) MemorySourceReads(ctx context.Context, b MemoryReadBounds) []M
 		out = append(out, r)
 	}
 	return out
+}
+
+// readScene returns false to restart at the beginning of the unfiltered pool.
+// Capability belongs to a running extension, across all of its contributions.
+func (t *memorySourcesTracker) readScene(ctx context.Context, hp *hubExtension, gen uint64, caller memoryCaller, b MemoryReadBounds, p wire.MemoryEntriesParams, r *MemorySourceRead) bool {
+	if old := hp.legacyMemoryGeneration.Load(); old != nil && *old == gen {
+		return false
+	}
+	p.Contribution = r.Contribution
+	r.Pages, r.Err = readMemoryQuery(ctx, caller, &p, b, &r.Drops)
+	if t.procGeneration(hp) != gen {
+		r.Pages = nil
+		r.Err = errors.New("memory source restarted")
+		return true
+	}
+	if r.Err == nil {
+		r.SceneMatched = strings.TrimSpace(p.Query) != ""
+		return true
+	}
+	// An invalid cursor or a rejected value is not a capability signal.
+	// Retry from the pool this turn, but probe again next turn.
+	if p.After == "" && strings.Contains(strings.ToLower(r.Err.Error()), "unknown field") {
+		hp.legacyMemoryGeneration.Store(&gen)
+	}
+	r.Err, r.Pages, r.Drops = nil, nil, nil
+	return false
 }
 
 // memoryCaller is the program a contribution's calls go to (a *host.Proc; a test's).
@@ -126,6 +438,10 @@ func readMemoryPages(ctx context.Context, proc memoryCaller, contribution string
 // readMemoryPagesCollect is readMemoryPages plus aggregate JSON dimension
 // counters when drops is non-nil.
 func readMemoryPagesCollect(ctx context.Context, proc memoryCaller, contribution string, b MemoryReadBounds, drops *map[string]int) ([]wire.MemoryEntriesResult, error) {
+	return readMemoryQuery(ctx, proc, &wire.MemoryEntriesParams{Contribution: contribution}, b, drops)
+}
+
+func readMemoryQuery(ctx context.Context, proc memoryCaller, p *wire.MemoryEntriesParams, b MemoryReadBounds, drops *map[string]int) ([]wire.MemoryEntriesResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, b.ReadTimeout)
 	defer cancel()
 	var pages []wire.MemoryEntriesResult
@@ -135,7 +451,8 @@ func readMemoryPagesCollect(ctx context.Context, proc memoryCaller, contribution
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("incomplete memory read: %w", err)
 		}
-		page, size, err := memoryPage(ctx, proc, wire.MemoryEntriesParams{Contribution: contribution, Limit: b.PageLimit, After: after}, b, drops)
+		p.Limit, p.After = b.PageLimit, after
+		page, size, err := memoryPage(ctx, proc, *p, b, drops)
 		if err != nil {
 			return nil, err
 		}

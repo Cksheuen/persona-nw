@@ -169,12 +169,15 @@ func TestRuntimeAssistantQueue(t *testing.T) {
 	}
 	host.mu.Unlock()
 	_ = host.peer.Notify("runtime.sessions", map[string]any{"sessions": []proto.Session{
-		{SessionID: id, Status: proto.StatusWorking, Queued: []string{"first", ""}}, {SessionID: child, IsSubagent: true},
+		{SessionID: id, Status: proto.StatusWorking, Queued: []string{"first", ""}, Hierarchy: &proto.SessionHierarchy{QueuedUnconfirmed: []int{0}}}, {SessionID: child, IsSubagent: true},
 	}})
 	waitFor(t, "runtime queue listed", func() bool {
 		rows := listed(t, n)
 		return len(rows[id].Queued) == 2 && rows[child].Capabilities != nil
 	})
+	if row := listed(t, n)[id]; row.Hierarchy == nil || !slices.Equal(row.Hierarchy.QueuedUnconfirmed, []int{0}) || row.TurnError != "" {
+		t.Fatalf("runtime review state lost: %+v", row)
+	}
 	for sid, want := range map[string]bool{id: true, child: false} {
 		caps := listed(t, n)[sid].Capabilities
 		if caps == nil || caps.QueueEdit == nil || caps.QueueSendNow == nil || *caps.QueueEdit != want || *caps.QueueSendNow != want {
@@ -197,11 +200,12 @@ func TestRuntimeAssistantQueue(t *testing.T) {
 	}
 	edit := "session.queue.edit"
 	sendNow := "session.queue.send_now"
-	out, err = nodeCall(t, n, edit, map[string]any{"session_id": id, "keep": []int{1}})
+	out, err = nodeCall(t, n, edit, map[string]any{"session_id": id, "keep": []int{1},
+		"expected_queue": []string{"first", ""}, "expected_unconfirmed": []int{0}})
 	if err != nil || string(out) != `{"queue":["first",""],"images":[null,[{"mime":"image/png","data":"aW1hZ2U="}]]}` {
 		t.Fatalf("assistant queue edit: %s, %v", out, err)
 	}
-	if calls := host.got(edit); len(calls) != 1 || string(calls[0]) != `{"keep":[1],"session_id":"`+id+`"}` {
+	if calls := host.got(edit); len(calls) != 1 || string(calls[0]) != `{"expected_queue":["first",""],"expected_unconfirmed":[0],"keep":[1],"session_id":"`+id+`"}` {
 		t.Fatalf("forwarded edit: %s", calls)
 	}
 	if out, err := nodeCall(t, n, sendNow, map[string]any{"session_id": id}); err != nil || string(out) != `{"sent":true}` {
@@ -648,7 +652,7 @@ func TestAssistantRuntimePIDReportsOnTheSocket(t *testing.T) {
 	}
 	t.Run("hub reconnect", func(t *testing.T) {
 		report(t, host, map[string]int{chat: pid})
-		rh.detach(n)
+		detachTestHub(rh, n)
 		if workers := rh.reg.assistantWorkers(); len(workers) != 0 {
 			t.Fatalf("hub detach kept assistant workers: %v", workers)
 		}
@@ -745,9 +749,7 @@ func TestGatedToolGoesThroughTheGate(t *testing.T) {
 	prepareAssistantForTest(t, n, ".persona/assistant", nil, nil)
 	g := exampleGate("")
 	g.Tool = &proto.GateTool{Name: "example_api", Description: "Run ex."}
-	n.mu.Lock()
-	n.larkCfg, n.larkCfgAt = proto.AssistantLark{Gates: []proto.CommandGate{g}}, time.Now().Add(time.Hour)
-	n.mu.Unlock()
+	n.setPolicy(proto.AssistantLark{Gates: []proto.CommandGate{g}}, time.Now().Add(time.Hour))
 	const gatedTool = "example_api"
 	host := dialRuntime(t, n, assistantRuntimeHello())
 	sid := startedAssistant(t, n, host)
@@ -1243,9 +1245,9 @@ func TestRemoteAgentGateWriteRequiresConfirmEvenInBypass(t *testing.T) {
 	assistantHub(hub)
 
 	n.mu.Lock()
-	n.larkCfg = olCfg()
-	n.larkCfgAt = time.Now().Add(time.Hour)
-	n.larkCfg.CLI = &proto.LarkCLI{Bin: "/nonexistent/lark-cli"}
+	n.setPolicy(olCfg(), n.policy.Snapshot().FetchedAt())
+	n.setPolicy(n.policyConfig(), time.Now().Add(time.Hour))
+	n.editPolicy(func(c *proto.AssistantLark) { c.CLI = &proto.LarkCLI{Bin: "/nonexistent/lark-cli"} })
 	n.larkRisks = map[string]string{"\x00docs +create": "write"}
 	n.mu.Unlock()
 
@@ -1328,10 +1330,12 @@ func TestRemoteAgentGateWriteRequiresConfirmEvenInBypass(t *testing.T) {
 
 	// Configured allow rules still allow reads for remote sessions, but non-read writes must still confirm.
 	n.mu.Lock()
-	n.larkCfg.Gates[0].Rules = []proto.LarkRule{
-		{Method: "GET", Path: "/me", Action: "allow"},
-		{Method: "POST", Path: "/events", Action: "allow"},
-	}
+	n.editPolicy(func(c *proto.AssistantLark) {
+		c.Gates[0].Rules = []proto.LarkRule{
+			{Method: "GET", Path: "/me", Action: "allow"},
+			{Method: "POST", Path: "/events", Action: "allow"},
+		}
+	})
 	n.mu.Unlock()
 
 	decRead, _, err := n.larkCheck(context.Background(), "pac-bypass-1", cwd, `ex GET /me`,
@@ -1563,9 +1567,9 @@ func TestRemoteAgentConfirmWritesPersistsAcrossDisconnectOwnershipChangeAndResta
 		n.dir = filepath.Join(n.home, ".persona")
 		allowWrite := proto.LarkRule{Method: "POST", Path: "/events", Action: "allow"}
 		n.mu.Lock()
-		n.larkCfg = proto.AssistantLark{Gates: []proto.CommandGate{proxiedGate(api.URL, allowWrite)}}
-		n.larkCfgAt = time.Now().Add(time.Hour)
-		n.larkCfg.CLI = &proto.LarkCLI{Bin: "/nonexistent/lark-cli"}
+		n.setPolicy(proto.AssistantLark{Gates: []proto.CommandGate{proxiedGate(api.URL, allowWrite)}}, n.policy.Snapshot().FetchedAt())
+		n.setPolicy(n.policyConfig(), time.Now().Add(time.Hour))
+		n.editPolicy(func(c *proto.AssistantLark) { c.CLI = &proto.LarkCLI{Bin: "/nonexistent/lark-cli"} })
 		n.larkRisks = map[string]string{"\x00docs +create": "write"}
 		n.mu.Unlock()
 		hub.mu.Lock()

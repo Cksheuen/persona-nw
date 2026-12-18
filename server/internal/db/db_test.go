@@ -597,6 +597,30 @@ func TestClientOps(t *testing.T) {
 	if stored, err := d.ClientOp(ctx, "00000000-0000-4000-8000-000000000001"); err != nil || stored == nil {
 		t.Fatalf("recent receipt removed: %+v, %v", stored, err)
 	}
+
+	// A finished receipt is taken back only from the state it was read in, by one retry, and loses its answer.
+	op.ID = "00000000-0000-4000-8000-000000000003"
+	if _, _, err := d.BeginClientOp(ctx, op); err != nil {
+		t.Fatal(err)
+	}
+	if taken, err := d.ReopenClientOp(ctx, op.ID, "pending"); err != nil || taken {
+		t.Fatalf("reopened a pending receipt: %v, %v", taken, err)
+	}
+	if err := d.FinishClientOp(ctx, op.ID, "failed", json.RawMessage(`{"status":409,"body":"e30K"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if taken, err := d.ReopenClientOp(ctx, op.ID, "unknown"); err != nil || taken {
+		t.Fatalf("reopened from a state it is not in: %v, %v", taken, err)
+	}
+	if taken, err := d.ReopenClientOp(ctx, op.ID, "failed"); err != nil || !taken {
+		t.Fatalf("reopen = %v, %v", taken, err)
+	}
+	if taken, err := d.ReopenClientOp(ctx, op.ID, "failed"); err != nil || taken {
+		t.Fatalf("a second retry reopened it too: %v, %v", taken, err)
+	}
+	if stored, err := d.ClientOp(ctx, op.ID); err != nil || stored.State != "pending" || stored.Result != nil {
+		t.Fatalf("reopened = %+v, %v", stored, err)
+	}
 }
 
 func TestDevices(t *testing.T) {
@@ -2079,6 +2103,14 @@ func TestSettings(t *testing.T) {
 	if ok, err := d.Setting(ctx, "assistant", &v); !ok || err != nil || v.Launcher != "cc_max" {
 		t.Fatalf("setting = %+v %v %v", v, ok, err)
 	}
+	if empty, err := d.Settings(ctx, nil); err != nil || empty == nil || len(empty) != 0 {
+		t.Fatalf("empty batch: %v %v", empty, err)
+	}
+	values, err := d.Settings(ctx, []string{"assistant", "missing", "assistant"})
+	if err != nil || len(values) != 1 || values["assistant"] == nil {
+		t.Fatalf("batch: %v %v", values, err)
+	}
+
 }
 
 func TestSessionViews(t *testing.T) {

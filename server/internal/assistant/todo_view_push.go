@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	taskview "github.com/nwverse/persona/server/internal/assistant/task/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
@@ -220,7 +221,7 @@ func (s *Service) todoViewsSeen(gen uint64, p todoProjection, ids map[string]boo
 		b.told[p.facts[i].ID] = c
 		listed := todoListedClass{view: c}
 		if p.taskListErr == nil && p.tasks != nil && p.tasks[i].listed {
-			listed.task = taskFingerprint(p.tasks[i].summary)
+			listed.task = taskview.Fingerprint(p.tasks[i].summary)
 			listed.taskNextChangeAt = p.tasks[i].nextChangeAt
 		}
 		b.listed[p.facts[i].ID] = listed
@@ -280,10 +281,8 @@ func (s *Service) todoViewSettled() {
 
 // ---- the runs ----
 
-// todoRunsChanged: what the apps get of machine's sessions may have changed (its node's list, a card, a turn seen).
-// When an open to-do has a run there, the views of those with one are worked out again once todoViewSettle passed
-// (todoRunsRecheck).
-func (s *Service) todoRunsChanged(machine string) {
+// todoRunsChanged schedules a recheck for open to-dos with runs on machine after its list, cards, or seen turns change.
+func (s *Service) todoRunsChanged(machine string, refreshTree bool) {
 	if s.runCtx().Err() != nil || !s.todoRunsOn(machine) { // before b.mu: the to-dos' lock is never taken under it
 		return
 	}
@@ -295,7 +294,9 @@ func (s *Service) todoRunsChanged(machine string) {
 	b.machines[machine] = true
 	s.todoViewSettleLocked()
 	b.mu.Unlock()
-	s.directionTreeSoon()
+	if refreshTree {
+		s.directionTreeSoon()
+	}
 }
 
 // todoRunsOn: an open to-do has an active run on machine (activeBySession, as the direction tree reads it).

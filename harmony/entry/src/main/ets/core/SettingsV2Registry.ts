@@ -99,7 +99,6 @@ export interface SettingsV2AssistantSnapshot {
   memory_dreaming?: boolean;
   agents_highlights?: boolean;
   timeline_highlights?: boolean;
-  tasks_kernel?: boolean;
   intelligent_ui_v1?: boolean;
   owner_words_triage_enabled?: boolean;
   owner_reply_approval?: boolean;
@@ -270,7 +269,7 @@ const ENTRIES: SettingsV2EntryMeta[] = [
   { id: 'triage', category: 'automation', titleKey: 'triage', assistantScoped: true, requiresPairedHub: true,
     searchTerms: ['triage', 'session triage', '会话分流', 'トリアージ'] },
   { id: 'phone_agent_followup', category: 'automation', titleKey: 'phone_agent_followup', assistantScoped: true, requiresPairedHub: true,
-    searchTerms: ['follow-up', 'followup', 'orchestration', 'autonomous', 'manual mark as read', '跟进', '编排', '全自主', '手动标为已读', 'フォローアップ', 'オーケストレーション'] },
+    searchTerms: ['follow-up', 'followup', 'orchestration', 'autonomous', 'manual mark as read', 'command watches', 'park watch', 'auto approve', 'landing check', 'structured handoff', 'cursor', 'cursor-agent', 'discovered tools', '跟进', '编排', '全自主', '手动标为已读', '命令监控', '免审批', '验收落地', '结构化交接', '发现的工具', 'フォローアップ', 'オーケストレーション', 'コマンド監視', '引き継ぎ', '検出されたツール'] },
   { id: 'assistant_watches', category: 'automation', titleKey: 'assistant_watches_title', assistantScoped: true, requiresPairedHub: true,
     searchTerms: ['watches', 'watching for you', '盯事', '持续关注', '監視'] },
 
@@ -292,7 +291,7 @@ const ENTRIES: SettingsV2EntryMeta[] = [
   { id: 'models', category: 'models', titleKey: 'phone_settings_models', assistantScoped: true, requiresPairedHub: true,
     searchTerms: ['models', 'providers', 'model', '模型', 'モデル'] },
   { id: 'launchers', category: 'models', titleKey: 'admin_launchers', assistantScoped: true, requiresPairedHub: true,
-    searchTerms: ['launchers', 'runtime', '启动器', 'ランチャー'] },
+    searchTerms: ['launchers', 'runtime', 'cursor', 'cursor-agent', 'discovered tools', '启动器', '发现的工具', 'ランチャー', '検出されたツール'] },
 
   // Capabilities > Agents
   { id: 'phone_agent_options', category: 'agents', titleKey: 'settings_agent_options_title', assistantScoped: true, requiresPairedHub: true,
@@ -318,11 +317,11 @@ const ENTRIES: SettingsV2EntryMeta[] = [
 
   // Capabilities > Integrations
   { id: 'integrations', category: 'integrations', titleKey: 'integrations_v2_title', assistantScoped: true, requiresPairedHub: true,
-    searchTerms: categoryMultilingualTerms('integrations') },
+    searchTerms: categoryMultilingualTerms('integrations').concat(['feishu', 'lark bot', 'token source', '飞书机器人', '令牌来源', 'トークン取得元']) },
 
   // System > Modules
   { id: 'phone_meeting_options', category: 'modules', titleKey: 'meetings', assistantScoped: false, requiresPairedHub: true, requiresRecordingModule: true,
-    searchTerms: ['meetings', 'recording', '会议', '录音', '会議'] },
+    searchTerms: ['meetings', 'recording', 'feishu meeting', 'lark meeting', '会议', '录音', '飞书会议', '会議', 'Feishu ミーティング'] },
   { id: 'phone_live_screen', category: 'modules', titleKey: 'phone_live_screen', assistantScoped: false, requiresPairedHub: true, requiresScreenSharing: true,
     searchTerms: ['live screen', 'screen sharing', '实时画面', 'ライブ画面'] },
   { id: 'phone_health_reports', category: 'modules', titleKey: 'phone_health_reports', assistantScoped: false, requiresPairedHub: false,
@@ -384,7 +383,6 @@ export function assistantSnapshotFromRecord(raw?: Record<string, Object> | null)
     memory_dreaming: readRecordBool(raw, 'memory_dreaming'),
     agents_highlights: readRecordBool(raw, 'agents_highlights'),
     timeline_highlights: readRecordBool(raw, 'timeline_highlights'),
-    tasks_kernel: readRecordBool(raw, 'tasks_kernel'),
     intelligent_ui_v1: readRecordBool(raw, 'intelligent_ui_v1'),
     owner_words_triage_enabled: readRecordBool(raw, 'owner_words_triage_enabled'),
     owner_reply_approval: readRecordBool(raw, 'owner_reply_approval'),
@@ -681,8 +679,7 @@ export function modifiedSettingsV2Categories(
   if (ast.visual_answers_density && ast.visual_answers_density !== 'auto') {
     result.add('appearance');
   }
-  if (ast.tasks_kernel === false ||
-      ast.agents_highlights === true ||
+  if (ast.agents_highlights === true ||
       ast.timeline_highlights === true ||
       ast.intelligent_ui_v1 === true ||
       ast.owner_words_triage_enabled === true) {

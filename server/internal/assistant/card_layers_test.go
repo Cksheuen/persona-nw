@@ -14,14 +14,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The card ledger (card_layers.go): each push to the owner counted by day with which of the owner's six kinds of
-// decisions its source is (0: none of the six, a bug), and told once a day to the main conversation, not the owner.
-
-// cardSourceConsts are the source constants of card_layers.go (the const block that holds cardSecretForm): name → value.
+// cardSourceConsts are the card ledger source constants of card_layers.go (the const block that holds cardSecretForm).
 func cardSourceConsts(t *testing.T) map[string]string {
 	t.Helper()
 	f, err := parser.ParseFile(token.NewFileSet(), "card_layers.go", nil, 0)
@@ -33,17 +31,18 @@ func cardSourceConsts(t *testing.T) map[string]string {
 		if !ok || g.Tok != token.CONST {
 			continue
 		}
-		out := map[string]string{}
-		holds := false
+		out, holds := map[string]string{}, false
 		for _, sp := range g.Specs {
 			vs := sp.(*ast.ValueSpec)
 			for i, n := range vs.Names {
-				if n.Name == "cardSecretForm" {
-					holds = true
+				holds = holds || n.Name == "cardSecretForm"
+				if i >= len(vs.Values) {
+					continue
 				}
-				if i < len(vs.Values) {
-					if lit, ok := vs.Values[i].(*ast.BasicLit); ok && lit.Kind == token.STRING {
-						v, _ := strconv.Unquote(lit.Value)
+				if lit, ok := vs.Values[i].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+					out[n.Name], _ = strconv.Unquote(lit.Value)
+				} else if sel, ok := vs.Values[i].(*ast.SelectorExpr); ok {
+					if v, ok := map[string]string{"CardSourceSpendingCap": platform.CardSourceSpendingCap, "CardSourceTerminalCooldown": platform.CardSourceTerminalCooldown}[sel.Sel.Name]; ok {
 						out[n.Name] = v
 					}
 				}
@@ -97,7 +96,7 @@ func TestCardCategoriesOfTheSixKinds(t *testing.T) {
 		cardDecisionOutward:   cardCatOutward, cardDecisionIrreversible: cardCatIrreversible,
 		cardAskEscalatedDirection: cardCatDirection, cardAskEscalatedOwnerKnows: cardCatOwnerKnows,
 		cardAskEscalatedOutward: cardCatOutward, cardAskEscalatedIrreversible: cardCatIrreversible,
-		cardTodoRemind: cardCatSubscribed, cardHealthWater: cardCatSubscribed, cardPageAlert: cardCatSubscribed, cardExternalWatch: cardCatSubscribed, cardMinutesReady: cardCatSubscribed,
+		cardTodoRemind: cardCatSubscribed, cardHealthWater: cardCatSubscribed, cardPageAlert: cardCatSubscribed, cardExternalWatch: cardCatSubscribed, cardExternalReceipt: cardCatSubscribed, cardMinutesReady: cardCatSubscribed,
 		cardDayRecap: cardCatSubscribed, cardBriefFallback: cardCatSubscribed, cardAgentDone: cardCatSubscribed, cardAgentCardsToOwner: cardCatSubscribed,
 		cardConfirmOutbound: cardCatNone, cardSettingsChange: cardCatNone, cardAgentPermission: cardCatNone,
 		cardAgentPlan: cardCatNone, cardAgentQuestion: cardCatNone, cardPlanWaiting: cardCatNone, cardAskUser: cardCatNone,
@@ -401,7 +400,7 @@ func TestCardLedgerSkipsHeldPushes(t *testing.T) {
 	if sent, err := s.pushDecisionErr(ctx, "todo_held"); err != nil || !sent {
 		t.Fatalf("pushDecisionAbout held: sent=%v err=%v", sent, err)
 	}
-	if _, err := (healthHost{s}).Notify(ctx, Notification{Kind: assistantwire.NotifyHealthWater, Title: "water", SessionID: "conv1"}); err != nil {
+	if _, err := (healthHost{s: s}).Notify(ctx, Notification{Kind: assistantwire.NotifyHealthWater, Title: "water", SessionID: "conv1"}); err != nil {
 		t.Fatalf("healthHost.Notify held: %v", err)
 	}
 	if err := s.remindReply("mac", proto.Session{SessionID: "sess_reply", Title: "Agent", Asks: "ready?", UpdatedAt: time.Now().UTC()}); err != nil {
@@ -472,7 +471,7 @@ func TestCardLedgerSkipsHeldPushes(t *testing.T) {
 	if _, err := s.pushDecisionErr(ctx, "todo_held"); err == nil {
 		t.Fatal("expected pushDecisionAbout error")
 	}
-	if _, err := (healthHost{s}).Notify(ctx, Notification{Kind: assistantwire.NotifyHealthWater, Title: "water err", SessionID: "conv1"}); err == nil {
+	if _, err := (healthHost{s: s}).Notify(ctx, Notification{Kind: assistantwire.NotifyHealthWater, Title: "water err", SessionID: "conv1"}); err == nil {
 		t.Fatal("expected healthHost.Notify error")
 	}
 	if err := s.remindReply("mac", proto.Session{SessionID: "sess_reply_err", Title: "Agent", Asks: "ready?", UpdatedAt: time.Now().UTC()}); err == nil {

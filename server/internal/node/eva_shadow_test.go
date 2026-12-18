@@ -68,7 +68,7 @@ func TestEvaShadowMetadataLeavesBothSendPathsByteIdentical(t *testing.T) {
 			t.Fatal(err)
 		}
 		n.mu.Lock()
-		n.procs[testThread] = p
+		n.processes.Register(testThread, "", p)
 		n.mu.Unlock()
 		n.state.put(testThread, sessionState{Launcher: launcher, Cwd: cwd, StartedAt: time.Now().UTC()})
 		f.mu.Lock()

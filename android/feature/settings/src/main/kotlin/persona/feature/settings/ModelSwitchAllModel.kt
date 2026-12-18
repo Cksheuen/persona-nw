@@ -17,10 +17,12 @@ import persona.core.contracts.generated.ModelSwitchAllRequest
 import persona.core.contracts.generated.ModelSwitchAllResult
 import persona.core.contracts.generated.ModelSwitchSource
 import persona.core.contracts.generated.ModelSwitchSourceGroup
+import persona.core.contracts.generated.ModelSwitchSourceModel
 import persona.core.contracts.generated.ModelSwitchSourceTarget
 import persona.core.contracts.generated.ModelSwitchTargetKind
 import persona.core.contracts.generated.ModelSwitchTiersMode
 import persona.core.designsystem.failureReasonText
+import persona.core.domain.models.ModelVariantGroups
 
 /**
  * Switch all models (docs/assistant/model-config.md "Switch all models"): the choice, the hub's preview, the switch and
@@ -36,14 +38,42 @@ internal class ModelSwitchAllModel(
 ) {
     private val mutable = MutableStateFlow(ModelSwitchAllState())
     val state = mutable.asStateFlow()
+    private var requestGeneration = 0L
 
-    suspend fun loadSources() {
-        if (state.value.sources != null) return
+    suspend fun loadSources(force: Boolean = false) {
+        if (!force && state.value.sources != null) return
+        val generation = ++requestGeneration
+        mutable.update {
+            it.copy(
+                legacyBackgroundConfirmed = false,
+                preview = null,
+                previewReplacesBalanced = false,
+                busy = null,
+            )
+        }
         try {
             val response = api.switchSources()
-            mutable.update { it.copy(sources = response.sources, balancedSupported = response.balanced == true, error = null) }
+            if (requestGeneration != generation) return
+            val balanced = response.balanced == true
+            val backgroundOptIn = response.backgroundOptIn == true
+            mutable.update {
+                it.copy(
+                    sources = response.sources,
+                    balancedSupported = balanced,
+                    backgroundOptInSupported = backgroundOptIn,
+                    choice = it.choice.copy(
+                        mode = if (!balanced && it.choice.mode == ModelSwitchAllMode.Balanced) ModelSwitchAllMode.Single else it.choice.mode,
+                        includeBackground = if (backgroundOptIn) it.choice.includeBackground else false,
+                    ),
+                    error = null,
+                )
+            }
         } catch (cancelled: CancellationException) { throw cancelled }
-        catch (error: Exception) { mutable.update { it.copy(error = ResText.of(R.string.settings_src_read_failed, failureReasonText(error))) } }
+        catch (error: Exception) {
+            if (requestGeneration == generation) {
+                mutable.update { it.copy(error = ResText.of(R.string.settings_src_read_failed, failureReasonText(error))) }
+            }
+        }
     }
 
     /**
@@ -118,13 +148,85 @@ internal class ModelSwitchAllModel(
     }
 
     /** A change to the choice: the preview no longer answers it. */
-    fun choose(change: (ModelSwitchAllChoice) -> ModelSwitchAllChoice) =
-        mutable.update { it.copy(choice = change(it.choice), preview = null, previewReplacesBalanced = false, error = null) }
+    fun choose(change: (ModelSwitchAllChoice) -> ModelSwitchAllChoice) {
+        requestGeneration++
+        mutable.update {
+            it.copy(
+                choice = change(it.choice),
+                preview = null,
+                previewReplacesBalanced = false,
+                busy = null,
+                error = null,
+            )
+        }
+    }
+
+    fun confirmLegacyBackgroundSwitch(confirmed: Boolean) {
+        val now = state.value
+        if (now.sources == null || now.backgroundOptInSupported) return
+        requestGeneration++
+        mutable.update {
+            it.copy(
+                legacyBackgroundConfirmed = confirmed,
+                preview = null,
+                previewReplacesBalanced = false,
+                busy = null,
+                error = null,
+            )
+        }
+    }
+
+    /** A dismissed page invalidates any request still in flight and requires fresh legacy-risk confirmation. */
+    fun close() {
+        requestGeneration++
+        mutable.update {
+            it.copy(
+                legacyBackgroundConfirmed = false,
+                preview = null,
+                previewReplacesBalanced = false,
+                busy = null,
+                error = null,
+            )
+        }
+    }
 
     fun pickSource(provider: String) = choose { it.copy(provider = provider, model = "", effort = "") }
-    fun pickModel(model: String) = choose { it.copy(model = model, effort = "") }
-    fun pickEffort(effort: String) = choose { it.copy(effort = effort) }
+    fun pickModel(model: String) {
+        val snapshot = state.value
+        val carryEffort = snapshot.selectedEffort
+        val folded = snapshot.foldedModels
+        choose { current ->
+            val group = folded.firstOrNull { it.matchesModel(model) }
+            if (group != null && group.variants.isNotEmpty()) {
+                val matched = group.variants.firstOrNull { it.id.raw.equals(model, ignoreCase = true) }
+                    ?: carryEffort.takeIf(String::isNotBlank)?.let { eff ->
+                        group.variants.firstOrNull { it.defaultEffort.equals(eff, ignoreCase = true) }
+                    }
+                    ?: ModelVariantGroups.defaultVariant(group.variants) { it.defaultEffort }
+                current.copy(model = matched.id.raw, effort = "")
+            } else {
+                current.copy(model = model, effort = "")
+            }
+        }
+    }
+    fun pickEffort(effort: String) = choose { current ->
+        val group = state.value.selectedFoldedModel
+        if (group != null && group.variants.isNotEmpty()) {
+            val target = if (effort.isBlank()) {
+                ModelVariantGroups.defaultVariant(group.variants) { it.defaultEffort }
+            } else {
+                group.variants.firstOrNull { it.defaultEffort.equals(effort, ignoreCase = true) }
+                    ?: ModelVariantGroups.defaultVariant(group.variants) { it.defaultEffort }
+            }
+            current.copy(model = target.id.raw, effort = "")
+        } else {
+            current.copy(effort = effort)
+        }
+    }
     fun pickMode(mode: ModelSwitchAllMode) = choose { it.copy(mode = mode) }
+    fun setIncludeBackground(on: Boolean) = choose {
+        if (on && !state.value.backgroundOptInSupported) it else it.copy(includeBackground = on)
+    }
     fun setIncludeTiers(on: Boolean) = choose {
         it.copy(includeTiers = on, replaceBalancedTiers = if (on) it.replaceBalancedTiers else false)
     }
@@ -152,13 +254,17 @@ internal class ModelSwitchAllModel(
     private suspend fun send(dryRun: Boolean): Boolean {
         val now = state.value
         val rev = revision()
-        if (now.busy != null || !now.canPreview || rev.isNullOrBlank() || (!dryRun && now.preview == null)) return false
+        if (now.busy != null || !now.canPreview || rev.isNullOrBlank() ||
+            (!dryRun && (!now.canApply || now.needsLegacyBackgroundConfirmation && !now.legacyBackgroundConfirmed))
+        ) return false
+        val generation = ++requestGeneration
         mutable.update { it.copy(busy = if (dryRun) ModelSwitchAllBusy.Preview else ModelSwitchAllBusy.Apply, error = null, undoError = null) }
-        val req = now.choice.request(dryRun, rev)
+        val req = now.choice.request(dryRun, rev, backgroundOptInSupported = now.backgroundOptInSupported)
         return try {
             when (val outcome = api.switchAll(req)) {
                 is ModelSwitchAllOutcome.Done ->
                     if (dryRun) {
+                        if (requestGeneration != generation) return false
                         mutable.update {
                             it.copy(
                                 preview = outcome.result,
@@ -167,6 +273,7 @@ internal class ModelSwitchAllModel(
                         }
                         false
                     } else {
+                        if (requestGeneration != generation) return false
                         mutable.update {
                             it.copy(preview = null, previewReplacesBalanced = false, applied = outcome.result, undone = false, busy = null)
                         }
@@ -174,14 +281,21 @@ internal class ModelSwitchAllModel(
                         true
                     }
                 ModelSwitchAllOutcome.Conflict -> {
+                    if (requestGeneration != generation) return false
                     mutable.update { it.copy(preview = null, previewReplacesBalanced = false, error = ResText.of(R.string.settings_switch_all_conflict)) }
                     reload()
                     false
                 }
             }
         } catch (cancelled: CancellationException) { throw cancelled }
-        catch (error: Exception) { mutable.update { it.copy(error = ResText.of(R.string.settings_src_read_failed, failureReasonText(error))) }; false }
-        finally { mutable.update { it.copy(busy = null) } }
+        catch (error: Exception) {
+            if (requestGeneration == generation) {
+                mutable.update { it.copy(error = ResText.of(R.string.settings_src_read_failed, failureReasonText(error))) }
+            }
+            false
+        } finally {
+            if (requestGeneration == generation) mutable.update { it.copy(busy = null) }
+        }
     }
 
     /** Undo with the switch's receipt. A failure is said where Undo is; an expired or outdated receipt takes Undo away. */
@@ -233,36 +347,93 @@ internal data class ModelSwitchAllChoice(
     val model: String = "",
     val effort: String = "",
     val balancedSources: List<ModelBalancedPick> = emptyList(),
+    val includeBackground: Boolean = false,
     val includeOverrides: Boolean = false,
     val includeTiers: Boolean = false,
     val replaceBalancedTiers: Boolean = false,
     val clearRoutines: Boolean = false,
     val followDefaults: Boolean = false,
 ) {
-    fun request(dryRun: Boolean, revision: String) = if (mode == ModelSwitchAllMode.Balanced && balancedSources.isNotEmpty()) {
-        ModelSwitchAllRequest(
-            provider = balancedSources.first().provider,
-            sources = balancedSources.map { ModelSwitchSourceTarget(provider = it.provider, model = it.model.ifBlank { null }) },
-            includeOverrides = includeOverrides, includeTiers = true, followDefaults = followDefaults,
-            clearRoutineOverrides = clearRoutines, dryRun = dryRun, expectedRevision = revision,
-        )
-    } else {
-        ModelSwitchAllRequest(
-            provider = provider, model = model.ifBlank { null }, effort = effort.ifBlank { null },
-            includeOverrides = includeOverrides, includeTiers = includeTiers,
-            tiersMode = if (includeTiers) {
-                if (replaceBalancedTiers) ModelSwitchTiersMode.All else ModelSwitchTiersMode.KeepBalanced
-            } else null,
-            followDefaults = followDefaults,
-            clearRoutineOverrides = clearRoutines, dryRun = dryRun, expectedRevision = revision,
-        )
+    /**
+     * Builds the wire request. Omits [ModelSwitchAllRequest.includeBackground] (null) unless the selected Manager
+     * advertised `background_opt_in: true` and the user opted in, so older Managers with strict JSON decoding
+     * (`RejectUnknownMembers`) accept requests during rolling upgrades.
+     */
+    fun request(dryRun: Boolean, revision: String, backgroundOptInSupported: Boolean = false): ModelSwitchAllRequest {
+        val includeBackgroundParam = if (backgroundOptInSupported && includeBackground) true else null
+        return if (mode == ModelSwitchAllMode.Balanced && balancedSources.isNotEmpty()) {
+            ModelSwitchAllRequest(
+                provider = balancedSources.first().provider,
+                sources = balancedSources.map { ModelSwitchSourceTarget(provider = it.provider, model = it.model.ifBlank { null }) },
+                includeBackground = includeBackgroundParam,
+                includeOverrides = includeOverrides, includeTiers = true, followDefaults = followDefaults,
+                clearRoutineOverrides = clearRoutines, dryRun = dryRun, expectedRevision = revision,
+            )
+        } else {
+            ModelSwitchAllRequest(
+                provider = provider, model = model.ifBlank { null }, effort = effort.ifBlank { null },
+                includeBackground = includeBackgroundParam,
+                includeOverrides = includeOverrides, includeTiers = includeTiers,
+                tiersMode = if (includeTiers) {
+                    if (replaceBalancedTiers) ModelSwitchTiersMode.All else ModelSwitchTiersMode.KeepBalanced
+                } else null,
+                followDefaults = followDefaults,
+                clearRoutineOverrides = clearRoutines, dryRun = dryRun, expectedRevision = revision,
+            )
+        }
     }
 }
+
+internal data class FoldedSwitchModel(
+    val id: String,
+    val name: String,
+    val baseId: String? = null,
+    val variants: List<ModelSwitchSourceModel> = emptyList(),
+    val efforts: List<String> = emptyList(),
+) {
+    fun matchesModel(modelId: String): Boolean {
+        if (modelId.isBlank()) return false
+        return id.equals(modelId, ignoreCase = true) ||
+            (baseId != null && baseId.equals(modelId, ignoreCase = true)) ||
+            variants.any { it.id.raw.equals(modelId, ignoreCase = true) }
+    }
+}
+
+internal fun foldSwitchSourceModels(models: List<ModelSwitchSourceModel>): List<FoldedSwitchModel> =
+    ModelVariantGroups.groupVariants(models) { m -> ModelVariantGroups.effortVariantBase(m.id.raw, m.defaultEffort) }
+        .map { group ->
+            if (group.size == 1) {
+                val m = group[0]
+                FoldedSwitchModel(
+                    id = m.id.raw,
+                    name = m.name ?: m.id.raw,
+                    efforts = m.efforts.orEmpty(),
+                )
+            } else {
+                val rec = ModelVariantGroups.defaultVariant(group) { it.defaultEffort }
+                val base = ModelVariantGroups.effortVariantBase(group[0].id.raw, group[0].defaultEffort)!!
+                val name = ModelVariantGroups.variantName(group.map { it.name ?: it.id.raw }, base)
+                val efforts = group.mapNotNull { it.defaultEffort?.trim()?.takeIf(String::isNotEmpty) }
+                    .distinct()
+                    .sortedBy(ModelVariantGroups::levelRank)
+                FoldedSwitchModel(
+                    id = rec.id.raw,
+                    name = name,
+                    baseId = base,
+                    variants = group,
+                    efforts = efforts,
+                )
+            }
+        }
 
 internal data class ModelSwitchAllState(
     val sources: List<ModelSwitchSource>? = null,
     /** True when the server advertises balanced-pool support on switch-sources. */
     val balancedSupported: Boolean = false,
+    /** True when the server advertises background-processing opt-in support on switch-sources. */
+    val backgroundOptInSupported: Boolean = false,
+    /** Explicit acknowledgment required when an older Manager cannot preserve background models. */
+    val legacyBackgroundConfirmed: Boolean = false,
     val choice: ModelSwitchAllChoice = ModelSwitchAllChoice(),
     val preview: ModelSwitchAllResult? = null,
     /** True when [preview] came from a single-source request with tiers_mode=all. */
@@ -312,9 +483,23 @@ internal data class ModelSwitchAllState(
     } else {
         choice.provider.isNotBlank()
     }
+    val needsLegacyBackgroundConfirmation: Boolean get() = sources != null && !backgroundOptInSupported
     val source: ModelSwitchSource? get() = sources?.firstOrNull { it.provider == choice.provider }
-    val efforts: List<String> get() = source?.models?.firstOrNull { it.id == choice.model }?.efforts.orEmpty()
-    val canApply: Boolean get() = busy == null && preview != null &&
+    val foldedModels: List<FoldedSwitchModel> get() = foldSwitchSourceModels(source?.models.orEmpty())
+    val selectedFoldedModel: FoldedSwitchModel? get() = foldedModels.firstOrNull { it.matchesModel(choice.model) }
+    val selectedEffort: String get() {
+        val group = selectedFoldedModel
+        if (group != null && group.variants.isNotEmpty()) {
+            return choice.effort.ifBlank {
+                group.variants.firstOrNull { it.id.raw.equals(choice.model, ignoreCase = true) }?.defaultEffort.orEmpty()
+            }
+        }
+        return choice.effort
+    }
+    val efforts: List<String> get() = selectedFoldedModel?.efforts
+        ?: source?.models?.firstOrNull { it.id.raw == choice.model }?.efforts.orEmpty()
+    val canApply: Boolean get() = busy == null && canPreview &&
+        (!needsLegacyBackgroundConfirmation || legacyBackgroundConfirmed) && preview != null &&
         (preview.changes.isNotEmpty() || preview.conversations.isNotEmpty() || preview.willCreateProfile == true)
     val showsReplaceBalancedPreview: Boolean get() = previewReplacesBalanced &&
         preview?.changes.orEmpty().any { it.kind == ModelSwitchTargetKind.Preset && it.balanced != true }

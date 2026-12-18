@@ -9,7 +9,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -130,9 +130,9 @@ func (o DBOverride) ConversationHistory(ctx context.Context, machine string, ses
 	return o.DB.ConversationHistory(ctx, machine, session)
 }
 
-func (o DBOverride) ConversationItems(ctx context.Context, machine string, session string, history string, after int, through int, limit int, newest bool) ([]conversationlog.Item, error) {
+func (o DBOverride) ConversationItems(ctx context.Context, machine string, session string, history string, after int, through int, limit int, newest bool) ([]logwire.Item, error) {
 	if f, ok := o.over.(interface {
-		ConversationItems(context.Context, string, string, string, int, int, int, bool) ([]conversationlog.Item, error)
+		ConversationItems(context.Context, string, string, string, int, int, int, bool) ([]logwire.Item, error)
 	}); ok {
 		return f.ConversationItems(ctx, machine, session, history, after, through, limit, newest)
 	}
@@ -164,6 +164,15 @@ func (o DBOverride) EditTodo(ctx context.Context, id string, e db.TodoEdit, upda
 		return f.EditTodo(ctx, id, e, updatedAt)
 	}
 	return o.DB.EditTodo(ctx, id, e, updatedAt)
+}
+
+func (o DBOverride) FeedConversations(ctx context.Context, refs []string, kinds []string) (map[string][]string, error) {
+	if f, ok := o.over.(interface {
+		FeedConversations(context.Context, []string, []string) (map[string][]string, error)
+	}); ok {
+		return f.FeedConversations(ctx, refs, kinds)
+	}
+	return o.DB.FeedConversations(ctx, refs, kinds)
 }
 
 func (o DBOverride) FeedItem(ctx context.Context, id string) (*db.FeedRow, error) {
@@ -566,6 +575,15 @@ func (o RepoOverride) PersonalTodoTaskIDs(ctx context.Context, ids []string) (ma
 		return f.PersonalTodoTaskIDs(ctx, ids)
 	}
 	return o.Store.PersonalTodoTaskIDs(ctx, ids)
+}
+
+func (o RepoOverride) PutTodoSupervision(ctx context.Context, r db.TodoSupervisionRow) error {
+	if f, ok := o.over.(interface {
+		PutTodoSupervision(context.Context, db.TodoSupervisionRow) error
+	}); ok {
+		return f.PutTodoSupervision(ctx, r)
+	}
+	return o.Store.PutTodoSupervision(ctx, r)
 }
 
 func (o RepoOverride) RecordPersonalTodoHandoff(ctx context.Context, id string, op string, at time.Time, limit int) (bool, error) {

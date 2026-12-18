@@ -46,13 +46,15 @@ Query keys not listed for a row are dropped (not passed on, not acted on). Fragm
 | A knowledge entry | `/kb/<kind>/<id>` | | native | in place | native |
 | Computers | `/machines` | | Computers | in place | native |
 | A computer | `/machines/<id>` | `range` | native | in place | native |
-| A computer subview | `/machines/<id>/<subview>` | `path` for files, `range` for monitoring, `mode=reclaim` for storage | web only | in place | web only |
+| A computer subview | `/machines/<id>/<subview>` | `path` for files, `range` for monitoring, `mode=reclaim` for storage | native (`terminal`), web for others | in place | native (`terminal`), web for others |
 | Settings | `/settings` | `tab`, the tab's item key, `manager` | the matching page | in place | native |
 | An extension's page | `/extension/<extension>/<ui>` | `state` | native | in place | native |
+| A task report (card Markdown attachment) | `/report/<todo>/<report>` | `manager` | web card link | in place | web only (native destination tracked in #33238) |
+| An extension's interactive terminal | `/extension/<extension>/terminal/<target>` | | web card | in place | web |
 
 On the web, a bare computer address opens Work. Existing links with a monitoring range
-(`1h`, `6h` or `24h`) open Monitoring. The supported subviews are `work`, `monitoring`, `files`,
-`storage`, `diagnostics`, `procs`, `services`, `toolchain`, `network` and `management` (`config` is an alias).
+(`1h`, `6h` or `24h`) open Monitoring. The supported subviews are `work`, `monitoring`, `terminal`, `files`,
+`storage`, `diagnostics`, `procs`, `services`, `toolchain`, `network` and `management` (`config` is an alias). On the web, `terminal` hands over in place to that computer's Terminal page (`/shell/<id>`), the page an extension's `persona://terminal/<machine_id>` link opens after the owner confirms (#16741).
 The legacy `#engine` bookmark on a computer opens Management. An unknown subview shows Page not found. Older fleet history entries carrying a reclaim request resolve
 in place to `/machines/<id>/storage?mode=reclaim`. Opening reclaim displays the map and its suggestions. The older `/cleanup` and `/storage/cleanup`
 suffixes select the same recovery view. Files accepts a URL-encoded directory in `path` (also accepted as `dir`).
@@ -76,9 +78,9 @@ The `fs` subview opens Files on the addressed computer. Switching computers star
   stream, and take the header's title from the drawn page, so a page not pinned in the sidebar shows its title, not
   its id.
 - A page the iPhone has no screen for opens in the in-app web card, as any other link to the hub does.
-- **Not in the table**: every other path on the hub (`/admin`, `/share/…`, `/screen/…`, the web's own pages such as
-  `/overview` or `/history`). The iPhone and Android open them in the web card; the web and the desktop app treat them
-  as their own pages.
+- **Not in the table**: every other path on the hub (`/admin`, `/share/…`, `/screen/…`, and web-only pages such as
+  `/history`). The iPhone and Android open paths without a native screen in the web card; the web and the desktop app
+  treat them as their own pages.
 
 ### Older forms every client keeps accepting
 
@@ -99,6 +101,8 @@ These name the same pages and are read wherever links are read. Nothing new writ
 | `persona://settings/extensions/<id>` | `/settings?tab=extensions&extension=<id>` |
 | `persona://settings/extensions/<id>?set=<url-encoded JSON object>` | that settings page with the proposed ordinary configuration values filled in (Web; nothing is saved until Save) |
 | `persona://extension/<extension>/<ui>[?state=]` | `/extension/<extension>/<ui>[?state=]` |
+| `persona://terminal/<machine_id>` | `/machines/<machine_id>/terminal` (full extension pages only; always requires explicit owner confirmation before navigation) |
+| `persona://ext-terminal/<ext_id>/<target_id>` | `/extension/<ext_id>/terminal/<target_id>` (full extension pages only, `<ext_id>` must match the emitting extension; always requires explicit owner confirmation before navigation) |
 
 The older product name's scheme and paths are accepted as these are (`docs/protocol/rolling-upgrade-compatibility.md`).
 The `set` form is deliberately narrow: one object of known ordinary configuration fields, at most 2 KiB decoded, with no
@@ -130,7 +134,8 @@ The same `text=` works on the hub's web links (`<public_url>/persona?text=…`) 
   a notice says why. Control characters other than line breaks and tabs, and bidirectional overrides, are removed.
 - **Once.** The text is taken off the address as soon as it is applied, so a reload, Back or a copied address does not
   fill the box again. It is applied once the conversation's box is on screen (after the main conversation is known),
-  and it lands even while sending is off (offline, a message on its way).
+  and it lands even while sending is off (offline, a message on its way). On the web the code that applies it is a small
+  chunk of its own, asked for only by an address that carries `text=` (`web/src/views/assistant/link-text-apply.ts`).
 - **Where.** Only the three paths above; on every other page `text` is dropped like any key the row does not list.
   Links the hub writes never carry it.
 
@@ -154,7 +159,7 @@ checks; none of them is ever written by the hub's link builder.
 | `persona://pair?url=&token=` | pairs the app with a hub | asks "Connect to <host>?" first (#9929) |
 | `persona://link?…`, `persona://peer?…`, `persona://connector?…` | a computer's, a linked hub's, a connector's pairing | not for this device; pasted where they belong |
 | `persona://password-login?state=&code=` | finishes a sign-in | its `state` |
-| `persona://browser-login?hub=&request=` | a browser asks to sign in (the web sign-in page's code) | read only by the app's own scanner in device settings (Settings › Advanced › Devices & Pairing › Devices on Apple; Settings › Devices on Android); opened as a link it signs nothing in ([protocol.md](protocol.md) "Browser QR sign-in") |
+| `persona://browser-login?hub=&request=` | a browser asks to sign in (the web sign-in page's code) | read only by the app's own scanner in device settings (Settings › Devices & Persona Server › Devices & Pairing › Devices on Apple; Settings › Advanced › Devices on Android); opened as a link it signs nothing in ([protocol.md](protocol.md) "Browser QR sign-in") |
 | `persona://shortcut-callback/…` | a Shortcut Persona ran came back | its token |
 | `persona://ask?text=`, `persona://sources-graph` | the subscriptions pages' actions | only from those pages |
 | `persona://compose?prompt=&text=` | all clients open the owning assistant's New chat (`/persona/new` on Web) with an editable draft, or replace its text in place if already open. Nothing is sent and the main conversation's draft stays untouched | only that extension's declared quick prompt; id and text must match it exactly |
@@ -190,9 +195,13 @@ checks; none of them is ever written by the hub's link builder.
   which applies the table; the desktop app itself only refuses malformed links and drops query keys no row lists, in
   both app-link forms (`persona://open<path>` and `persona://open?route=`; #9931, #10281). It hands `text` on only for
   the three Persona conversation paths, one value of at most 8,192 characters (`desktop/src/urls.ts`).
-- **Android**: `core/navigation` `HubLinks` reads paired hubs' web links, canonical and older app links, and every
-  route-table row. Cold starts and links in messages use the same native destinations. An app link's `hub` selects its
-  paired group; the page opens after that group's session is ready. Action links keep their own parsers (#9932).
+- **Android**: `core/navigation` `HubLinks` reads paired hubs' web links, canonical and older app links, every
+  route-table row, and Android's additional registered native screens (`/overview`, `/starred`, `/workspace-board`,
+  `/routines`, `/personal-todos`, `/space/<machine>/<space>`, `/terminal`, `/terminal/<machine>/<id>`, and
+  `/subscriptions`). `AndroidManifest.xml` declares every `persona://` page host (`open`, `session`, `task`, `kb`,
+  `settings`, `extension`) alongside action hosts. Cold starts and links in messages use the same native destinations.
+  An app link's `hub` selects its paired group; the page opens after that group's session is ready. Action links keep
+  their own parsers (#9932).
 - **The hub**: one builder writes every path in the table, and the web link from `public_url` (#9927). Push payloads
   keep their typed keys (`machine_id`, `session_id`, `todo`, …), which each app maps to the same pages.
 

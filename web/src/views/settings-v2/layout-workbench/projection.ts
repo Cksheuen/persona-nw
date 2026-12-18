@@ -5,6 +5,7 @@ import type { UIPlacementFormFactor } from "../../../lib/ui-placements-projectio
 import { uIPlacementID, type UIPlacementID, type UIPlacementScope } from "../../../lib/ui-placements-wire";
 import { COMPOSER_ACTIONS_REGION } from "../../chat/composer-actions-placements";
 import { COMPOSER_STATUS_BAR_REGION } from "../../chat/composer-status-bar-placements";
+import { NAV_CONVERSATION_ROW_DIRECTION_BADGE, SIDEBAR_CONVERSATIONS_REGION } from "../../sidebar-placements";
 import { WORKBENCH_DOMAINS, WORKBENCH_REGIONS, type WorkbenchDomainId } from "../interface-layout-catalog";
 import {
   resolveOverviewWorkbenchRegion,
@@ -21,7 +22,7 @@ function partitionSnapshot({ layout, recommendation, effective }: PublicPlacemen
     if (!part) {
       part = {
         layout: { ...layout, baseline: [], overrides: [] },
-        recommendation: { ...recommendation, baseline: [], variant_choices: [], entry_choices: [] },
+        recommendation: { ...recommendation, baseline: [], variant_choices: [], entry_choices: [], indent_choices: [] },
         effective,
       };
       partitions.set(regionId, part);
@@ -36,6 +37,9 @@ function partitionSnapshot({ layout, recommendation, effective }: PublicPlacemen
   }
   for (const choice of recommendation.entry_choices ?? []) {
     partition(choice.region_id).recommendation.entry_choices!.push(choice);
+  }
+  for (const choice of recommendation.indent_choices ?? []) {
+    partition(choice.region_id).recommendation.indent_choices!.push(choice);
   }
   if (effective) {
     partition("core/composer.actions");
@@ -71,13 +75,23 @@ export function withNavigationPreferences(
   regions: readonly ResolvedWorkbenchRegion[],
   overviewPrefs: readonly OverviewEntry[],
   sidebarModified: boolean,
+  localDirectionBadge?: boolean,
 ) {
-  const resolvedRegions = regions.map((resolved) => {
+  const resolvedRegions = regions.map((resolved): ResolvedWorkbenchRegion => {
     switch (resolved.region.id) {
       case "core/overview.cards-and-sections":
         return resolveOverviewWorkbenchRegion(resolved.region, overviewPrefs);
       case "core/navigation.sidebar-pages":
         return { ...resolved, modified: sidebarModified };
+      case SIDEBAR_CONVERSATIONS_REGION:
+        if (localDirectionBadge === undefined) return resolved;
+        // The preview, search and hidden count share the same read-only Web preference.
+        return {
+          ...resolved,
+          items: resolved.items.map((entry) => entry.item.id === NAV_CONVERSATION_ROW_DIRECTION_BADGE
+            ? { ...entry, visibility: localDirectionBadge ? "pinned" : "hidden" }
+            : entry),
+        };
       default:
         return resolved;
     }

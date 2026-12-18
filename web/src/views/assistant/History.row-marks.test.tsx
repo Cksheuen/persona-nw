@@ -74,23 +74,61 @@ afterEach(() => {
 });
 
 describe("All Persona chats rows", () => {
-  it("marks a pinned chat and the chat a to-do is being worked on, and nothing on the others", async () => {
-    hub.fetched = [conv("main"), conv("lead"), conv("with-todo", { todo: { id: "t1", title: "给物业的报修邮件" } }), conv("plain")];
+  it("distinguishes direction badges from ordinary pinned badges and to-do marks", async () => {
+    hub.fetched = [conv("main"), conv("lead"), conv("pinned"), conv("with-todo", { todo: { id: "t1", title: "给物业的报修邮件" } }), conv("plain")];
     hub.state = {
-      assistant: { machine_id: "server", main: "main", conversations: hub.fetched, leaders: ["lead"] },
+      assistant: {
+        machine_id: "server",
+        main: "main",
+        conversations: hub.fetched,
+        leaders: ["lead"],
+        pinned_conversations: [{ conversation_id: "pinned", machine_id: "server" }],
+      },
       sessions: { server: hub.fetched },
     };
     await mount();
 
-    expect(mark("lead", "row-pinned")).not.toBeNull();
-    expect(mark("lead", "row-pinned")?.getAttribute("title")).toBe(t("sidebar.pinned"));
+    expect(mark("lead", "row-direction")).not.toBeNull();
+    expect(mark("lead", "row-direction")?.getAttribute("title")).toBe(t("sidebar.direction_badge"));
+    expect(mark("lead", "row-pinned")).toBeNull();
+    expect(mark("pinned", "row-pinned")).not.toBeNull();
+    expect(mark("pinned", "row-pinned")?.getAttribute("title")).toBe(t("sidebar.pinned"));
+    expect(mark("pinned", "row-direction")).toBeNull();
     expect(mark("plain", "row-pinned")).toBeNull();
+    expect(mark("plain", "row-direction")).toBeNull();
     expect(mark("with-todo", "row-pinned")).toBeNull();
 
     // the to-do's title is what the mark says, as the sidebar row says it
     expect(mark("with-todo", "row-todo")?.getAttribute("aria-label")).toBe(t("sidebar.todo_tag", { title: "给物业的报修邮件" }));
     expect(mark("plain", "row-todo")).toBeNull();
     expect(mark("lead", "row-todo")).toBeNull();
+  });
+
+  it("shows both direction and pinned marks simultaneously on a pinned direction in orthogonal mode (#32533)", async () => {
+    hub.fetched = [conv("main"), conv("dir-pinned"), conv("dir-unpinned"), conv("plain-pinned")];
+    hub.state = {
+      assistant: {
+        machine_id: "server",
+        main: "main",
+        conversations: hub.fetched,
+        leaders: ["dir-pinned", "dir-unpinned"],
+        pinned_conversations: [
+          { conversation_id: "dir-pinned", machine_id: "server" },
+          { conversation_id: "plain-pinned", machine_id: "server" },
+        ],
+        conversation_pins_supported: true,
+        conversation_pins_orthogonal: true,
+      },
+      sessions: { server: hub.fetched },
+    };
+    await mount();
+
+    expect(mark("dir-pinned", "row-direction")).not.toBeNull();
+    expect(mark("dir-pinned", "row-pinned")).not.toBeNull();
+    expect(mark("dir-unpinned", "row-direction")).not.toBeNull();
+    expect(mark("dir-unpinned", "row-pinned")).toBeNull();
+    expect(mark("plain-pinned", "row-direction")).toBeNull();
+    expect(mark("plain-pinned", "row-pinned")).not.toBeNull();
   });
 });
 

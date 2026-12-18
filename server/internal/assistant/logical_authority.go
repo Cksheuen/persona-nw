@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/toolnodewait"
@@ -13,6 +14,13 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+func checkReservedWebBundleSessions(ids ...string) error {
+	if slices.ContainsFunc(ids, extwire.IsWebBundleReviewSession) {
+		return i18n.Err("web-bundle.restricted_session")
+	}
+	return nil
+}
 
 type logicalAuthenticatedKey struct{}
 
@@ -123,7 +131,9 @@ func (s *Service) logicalNodeRequest(ctx context.Context, machine, method string
 		if err == nil {
 			authorized := context.WithValue(ctx, logicalAuthenticatedKey{}, verified)
 			if method == "assistant.context" && current.ClearFloorSeq != nil {
-				authorized, err = directionClearContext(authorized, st, current)
+				if seat, _ := s.activeSupervisor(ctx, rootSession); !seat.IsSpace() {
+					authorized, err = directionClearContext(authorized, st, current)
+				}
 			}
 			if err == nil {
 				out, handled, err = next(authorized, rootMachine, method, projected)
@@ -262,10 +272,11 @@ func (s *Service) NodeRequest(ctx context.Context, machine, method string, param
 	if method == assistantwire.NodeTerminalReclaim {
 		return s.nodeRequest(ctx, machine, method, params)
 	}
-	// A direction or quiet-send request's session_id names the outside coding Agent it reports for (#8236) or files
-	// (#22440) or references (#22439), never the calling conversation, so it is not remapped or refused as a logical
-	// caller.
-	if method == "direction.create" || method == "direction.progress" || method == "direction.file" || method == "conversation.quiet_send" {
+	// A direction or quiet-send request's session_id names the outside coding Agent it reports for (#8236), files
+	// (#22440), reads the filing of (#33333) or references (#22439), never the calling conversation, so it is not
+	// remapped or refused as a logical caller.
+	if method == "direction.create" || method == "direction.progress" || method == "direction.file" ||
+		method == assistantwire.MethodDirectionFiling || method == "conversation.quiet_send" {
 		return s.nodeRequest(ctx, machine, method, params)
 	}
 	return s.logicalNodeRequest(ctx, machine, method, params, s.nodeRequest)

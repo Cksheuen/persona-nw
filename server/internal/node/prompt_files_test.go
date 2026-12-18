@@ -142,7 +142,11 @@ func TestPromptFileRefusalKeepsWarmSpareAndConversationState(t *testing.T) {
 	n := f.n
 	n.machineID = "fixture"
 	cwd := resolved(t, t.TempDir())
-	warm := map[string]any{"cwd": cwd, "launcher": "claude", "model_fingerprint": "file-refusal-spare"}
+	// Warm in the same effective model-source role ("background") as the origin="task" send below (#30223).
+	warm := map[string]any{
+		"cwd": cwd, "launcher": "claude", "model_fingerprint": "file-refusal-spare",
+		"model_source": map[string]string{"role": "background"},
+	}
 	if _, err := nodeCall(t, n, "assistant.warm", warm); err != nil {
 		t.Fatal(err)
 	}
@@ -565,7 +569,6 @@ func TestPromptFilesUnsupportedRuntimesRemainRefused(t *testing.T) {
 			t.Fatalf("%s: got %q, want %q", label, r.Message, wantUnsupported)
 		}
 	}
-
 	makeSelection := func(machine, cwd, launcher string) string {
 		return fmt.Sprintf(`<persona-context kind="file" path="notes.txt" machine="%s" cwd="%s" launcher="%s">Notes</persona-context>`,
 			machine, cwd, launcher)
@@ -578,11 +581,12 @@ func TestPromptFilesUnsupportedRuntimesRemainRefused(t *testing.T) {
 		n.runtimeHost.agy.mu.Lock()
 		n.runtimeHost.agy.instance = "real-builtin-instance"
 		n.runtimeHost.agy.mu.Unlock()
-		fr := dialRuntime(t, n, builtinAgyInboxHello("external-agy-instance", nil))
+		hello := builtinAgyInboxHello("external-agy-instance", nil)
+		hello["companion_hash"] = builtinAgyPackageHash()
+		fr := dialRuntime(t, n, hello)
 		cwd := resolved(t, t.TempDir())
 		writeFile(t, filepath.Join(cwd, "notes.txt"), "data")
 		sel := makeSelection(n.machineID, cwd, "agy")
-
 		_, err := nodeCall(t, n, "assistant.content", map[string]any{"cwd": cwd, "launcher": "agy", "text": ""})
 		assertUnsupported(t, "external agy picker probe", err)
 		_, err = nodeCall(t, n, "assistant.content", map[string]any{"cwd": cwd, "launcher": "agy", "text": sel})

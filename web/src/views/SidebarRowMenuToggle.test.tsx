@@ -84,7 +84,6 @@ const openIdleSpaces = async () => {
 
 beforeEach(() => {
   localStorage.clear();
-  localStorage.setItem("assistant.pinned", '["pinned"]');
   localStorage.setItem("persona.agentGrouping", "machine");
   // Row menus and shell rows are covered on the retained grouped list via the explicit chat-list opt-out.
   localStorage.setItem("persona.agentChatList", "0");

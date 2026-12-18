@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -23,6 +24,7 @@ import (
 	"github.com/nwverse/persona/server/internal/aiwire"
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/spendcap"
 )
 
 // Defined in the contract package aiwire (docs/server/architecture.md "Contract packages"); the old names stay.
@@ -43,6 +45,7 @@ type Client struct {
 	onResult     func(Reply, error)
 	onCallResult func(Reply, error, bool)
 	onPanic      func()
+	spendSource  string
 }
 
 // NewResolved resolves the execution configuration at the start of every request.
@@ -72,6 +75,14 @@ func (c *Client) WithCallResult(report func(reply Reply, err error, shortBudget 
 func (c *Client) WithPanicCleanup(cleanup func()) *Client {
 	copied := *c
 	copied.onPanic = cleanup
+	return &copied
+}
+
+// WithSpendSource returns a client that attributes its calls to source in the
+// global spending cap when ctx does not already carry an explicit caller source.
+func (c *Client) WithSpendSource(source string) *Client {
+	copied := *c
+	copied.spendSource = source
 	return &copied
 }
 
@@ -245,8 +256,9 @@ type Message struct {
 
 // Request is a conversation to continue: a system prompt and turns that start and end with the user's.
 type Request struct {
-	System   string
-	Messages []Message
+	System      string
+	CacheSystem bool // Request an ephemeral breakpoint on the full Messages system prompt.
+	Messages    []Message
 	// MessageParts optionally supplies structured multimodal content blocks for Messages[i]. When MessageParts[i]
 	// contains any image block, adapters serialize turn i as multimodal blocks instead of a plain string; text-only
 	// turns keep their exact string wire format.
@@ -265,6 +277,10 @@ type Request struct {
 	// as text can leak cut-off monologue fragments into the answer. It wins over Config.ReasoningEffort for this
 	// request only; protocols and models that cannot express "off" keep ApplyReasoningEffort's compatibility rules.
 	DisableThinking bool
+	// Temperature optionally overrides sampling temperature when non-nil and finite. Nil omits the field
+	// for full backwards compatibility; Anthropic Messages and OpenAI Responses also omit it whenever
+	// extended thinking or non-off reasoning is active.
+	Temperature *float64
 	// OnEffort observes the logical level sent on each HTTP attempt, including
 	// compatibility retries. An empty level means no effort was encoded.
 	OnEffort func(string)
@@ -327,6 +343,31 @@ func effortForRequest(configured string, r Request) string {
 	return configured
 }
 
+func validTemperatureInRange(t *float64, minVal, maxVal float64) (float64, bool) {
+	if t == nil || math.IsNaN(*t) || math.IsInf(*t, 0) || *t < minVal || *t > maxVal {
+		return 0, false
+	}
+	return *t, true
+}
+
+// messagesAllowsTemperature reports whether sending a custom sampling temperature is compatible with
+// the Messages API request's thinking/effort state (Anthropic requires temperature=1 when extended
+// thinking is enabled or mandatory on the target model).
+func messagesAllowsTemperature(bodyMap map[string]any, effective, model string) bool {
+	if messagesThinkingDisabledUnsupported(model) {
+		return false
+	}
+	if effective != "" && !ChatNoThinking(effective) {
+		return false
+	}
+	if thinking, ok := bodyMap["thinking"].(map[string]any); ok {
+		if typ, _ := thinking["type"].(string); typ != "disabled" {
+			return false
+		}
+	}
+	return true
+}
+
 type Usage = aiwire.Usage
 
 // Reply is the model's answer: its text, whether it stopped at MaxTokens, the model the upstream says answered
@@ -371,14 +412,35 @@ func (c *Client) chat(ctx context.Context, r Request) (Reply, error) {
 		}
 		return resolved.Chat(ctx, r)
 	}
+	if c.spendSource != "" {
+		if class, existing := spendcap.CallerFromContext(ctx); existing == "" {
+			ctx = spendcap.WithCaller(ctx, class, c.spendSource)
+		}
+	}
 	if c.run != nil {
+		finishCap, capErr := spendcap.BeginModelCall(ctx, c.cfg.Model, "model_cli")
+		if capErr != nil {
+			return Reply{}, capErr
+		}
+		defer finishCap("", Usage{}, false, false)
 		reply, err := c.run(ctx, r)
 		reply.Model = cmp.Or(reply.Model, c.cfg.Model)
+		ran := reply.Usage != (Usage{}) || (!IsPaused(err) && !IsNotConfigured(err) && !errors.Is(err, context.Canceled))
+		finishCap(reply.Model, reply.Usage, ran, err != nil)
 		return reply, err
 	}
 	if !c.cfg.Configured() {
 		return Reply{}, errNotConfigured
 	}
+	route := "model_api"
+	if c.cfg.ViaMachine != "" {
+		route = "model_via_node"
+	}
+	finishCap, capErr := spendcap.BeginModelCall(ctx, c.cfg.Model, route)
+	if capErr != nil {
+		return Reply{}, capErr
+	}
+	defer finishCap("", Usage{}, false, false)
 	key, err := c.key()
 	if err != nil {
 		return Reply{}, err
@@ -436,7 +498,10 @@ func (c *Client) chat(ctx context.Context, r Request) (Reply, error) {
 	if err == nil && reply.Truncated {
 		logTruncatedReply(c.cfg.API, reply.Model, r.MaxTokens, r.DisableThinking, reply, breakdown)
 	}
-	return reply, g.done(t, finding(), answered, err)
+	err = g.done(t, finding(), answered, err)
+	ran := reply.Usage != (Usage{}) || (!IsPaused(err) && !errors.Is(err, context.Canceled))
+	finishCap(reply.Model, reply.Usage, ran, err != nil)
+	return reply, err
 }
 
 // errUnwound is what the gate is told of a request a panic unwound through: it ended, with no answer to read.
@@ -532,11 +597,21 @@ func (c *Client) messagesWithBreakdown(ctx context.Context, hc *http.Client, key
 		turns = append(turns, map[string]any{"role": m.Role, "content": encodeMessagesContent(m, r.turnParts(i))})
 	}
 	bodyMap := map[string]any{"model": c.cfg.Model, "max_tokens": r.MaxTokens, "system": r.System, "messages": turns, "stream": true}
+	var cacheKey string
+	if r.CacheSystem && r.System != "" {
+		cacheKey = messagesEffortCacheKey(c.cfg.BaseURL, key, c.cfg.Model, c.cfg.ViaMachine)
+		if !systemCacheRejections.omitMessagesEffort(cacheKey, "cache_control") {
+			bodyMap["system"] = []map[string]any{{"type": "text", "text": r.System, "cache_control": map[string]string{"type": "ephemeral"}}}
+		}
+	}
 	effort := messagesEffortForRequest(c.cfg, r)
 	var effective string
 	droppedEffort := OmitMessagesEffort(c.cfg.BaseURL, key, c.cfg.Model, c.cfg.ViaMachine, effort)
 	if !droppedEffort {
 		effective = encodeReasoningEffort(bodyMap, "messages", c.cfg.Model, effort)
+	}
+	if temp, ok := validTemperatureInRange(r.Temperature, 0.0, 1.0); ok && !(droppedEffort && effort != "") && messagesAllowsTemperature(bodyMap, effective, c.cfg.Model) {
+		bodyMap["temperature"] = temp
 	}
 	for {
 		body, _ := json.Marshal(bodyMap)
@@ -564,16 +639,21 @@ func (c *Client) messagesWithBreakdown(ctx context.Context, hc *http.Client, key
 			resp.Body.Close()
 			_, hasThinking := bodyMap["thinking"]
 			_, hasOutputConfig := bodyMap["output_config"]
-			// Compatible gateways translating Messages to other backends can reject thinking or output_config with 400.
-			// Strip the rejected fields and retry once, remembering the rejection for later calls. Recognized machine
-			// codes, policy ceilings, and unrelated 400s (such as prompt-too-long) are never retried.
-			if readErr == nil && !droppedEffort && (hasThinking || hasOutputConfig) && resp.StatusCode == http.StatusBadRequest && !HasRecognizedErrorCode(raw) {
+			// Each retry removes one option still present in the body, in either rejection order.
+			badRequest := readErr == nil && resp.StatusCode == http.StatusBadRequest && !HasRecognizedErrorCode(raw)
+			if _, marked := bodyMap["system"].([]map[string]any); badRequest && marked && messagesRejectsCacheSystem(raw) {
+				systemCacheRejections.rememberMessagesEffortRejection(cacheKey, "cache_control", true)
+				bodyMap["system"] = r.System
+				continue
+			}
+			if badRequest && !droppedEffort && (hasThinking || hasOutputConfig) {
 				if rejected, fieldOnly := MessagesRejectsEffort(raw); rejected {
 					RememberMessagesEffortRejection(c.cfg.BaseURL, key, c.cfg.Model, c.cfg.ViaMachine, effort, fieldOnly)
 					droppedEffort = true
 					effective = ""
 					delete(bodyMap, "thinking")
 					delete(bodyMap, "output_config")
+					delete(bodyMap, "temperature")
 					logf("ai: messages: gateway rejected thinking/output_config; retrying once without it")
 					continue
 				}
@@ -1052,6 +1132,9 @@ func (c *Client) respond(ctx context.Context, hc *http.Client, key string, r Req
 		effort = ConnectionReasoningEffort(c.cfg.BaseURL, "responses", c.cfg.Model, effortForRequest(c.cfg.ReasoningEffort, r))
 		effort = encodeReasoningEffort(req, "responses", c.cfg.Model, effort)
 	}
+	if temp, ok := validTemperatureInRange(r.Temperature, 0.0, 2.0); ok && (effort == "" || ChatNoThinking(effort)) {
+		req["temperature"] = temp
+	}
 	unstructured := false // the upstream refused r.Schema: the answer is asked for without it
 	if r.Schema.set() {
 		req["text"] = r.Schema.responsesFormat()
@@ -1081,6 +1164,7 @@ func (c *Client) respond(ctx context.Context, hc *http.Client, key string, r Req
 		resp.Body.Close()
 		if readErr == nil && ctx.Err() == nil && resp.StatusCode == http.StatusBadRequest && ResponsesRejectsOff(raw, effort) {
 			delete(req, "reasoning")
+			delete(req, "temperature")
 			effort = "" // a second rejection is final
 			continue
 		}

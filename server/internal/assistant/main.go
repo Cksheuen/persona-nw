@@ -24,6 +24,7 @@ import (
 
 	"github.com/nwverse/persona/sdk/go/wire"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
 	"github.com/nwverse/persona/server/internal/assistant/dbpools"
 	"github.com/nwverse/persona/server/internal/assistant/devupdate"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
@@ -33,10 +34,8 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/owndb"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/assistant/reviews"
-	"github.com/nwverse/persona/server/internal/assistant/secondopinionadapt"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/views"
-	"github.com/nwverse/persona/server/internal/assistant/webbundlereview"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/db"
@@ -44,6 +43,7 @@ import (
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/errreport"
 	"github.com/nwverse/persona/server/internal/extmgr"
+	"github.com/nwverse/persona/server/internal/extmgr/larkxdm"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
@@ -52,7 +52,6 @@ import (
 	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/update"
-	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Main is `personad assistant`: the assistant as its own process, on the hub's bus. The hub starts one beside itself
@@ -410,6 +409,7 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 	// ConfigFile: its usage section (the account-pool gateways and their keys) is the devices', read and written there.
 	peers, devs := managerhost.New(devices.Options{Edition: build.Edition, PackageHub: func() *bus.Client { return bh.Client() }, Store: database, ConfigFile: o.ConfigFile, SecretKey: o.SecretKey, TailcatKey: o.TailcatKey, ManagerID: o.ID,
 		MachineAliases: machineAliases,
+		UsageOwners:    func(ctx context.Context) (devices.UsageOwnerLookup, error) { return svc.usageOwners(ctx) },
 		Logf:           log.New(stderr, "devices: ", log.LstdFlags).Printf,
 		ProjectState:   func(st devicewire.States) devicewire.States { return svc.logicalProjectStates(st) },
 		Answer: func(ctx context.Context, machine, method string, params json.RawMessage) (any, bool, error) {
@@ -432,7 +432,7 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 		UpdateHandoffGrace:     func() time.Duration { return nodeupdate.HandoffGrace(svc.hello(context.Background())) },
 		PromptLanguage:         func() string { return answerLanguage(svc.hello(context.Background()).Locale) },
 		OnConnected:            func(machine string) { svc.NodeConnected(ctx, machine) },
-		OnResumed:              func(machine string) { svc.startNodeReachable(ctx, machine) },
+		OnResumed:              func(machine string) { svc.NodeConnected(ctx, machine) },
 		// The messages held for a machine's Agents changed (devices held.go): its rows again, nothing else of a list.
 		HeldChanged: func(machine string) { svc.publishSessions(machine) },
 		NodeUpdateFailed: func(machine, name, from, target string) { // an automatic update failed for good (#24921): the owner is pushed
@@ -479,6 +479,8 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 		Trust: devs, AgentDirs: devs, HerdrSessions: devs, OrcaChats: devs, ID: o.ID, Build: version, RepositoryConfig: o.ConfigFile,
 		RemoteImageCache: filepath.Join(home, "cache", "remote-images"),
 		HealthCatalogDir: filepath.Join(home, "health-assets", "catalog")})
+	// Bind document delivery before exposing the service to requests or reconnects.
+	svc.initSpaceDocs(ctx)
 	// The assistant's pages (Dashboards, #15017) are the built-in manager's: the hub relays the extensions' routes to
 	// the default manager, and no other has pages (views/pages_ui.go).
 	var pages extmgr.Pages
@@ -487,10 +489,12 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 	}
 	// The extensions, connectors and bots (internal/extmgr): the data directory here, its own sections in manager.json
 	// (as moveConfig read and checked them) and its own secret.key.
-	reviewer, _ := svc.moduleKernel(ctx).SecondOpinion().(*secondopinionadapt.Port)
 	ext := peers.NewExtensions(extmgr.Options{Modules: moduleswitch.Off(modulesOff...), Dir: home, ConfigFile: o.ConfigFile, Config: o.ExtConfig, SecretKey: o.SecretKey,
-		ScopedReview:         reviewer,
-		BuiltinBootstraps:    settings.BuiltinBootstraps(reviews.WeeklyBootstrap(writerLease.Epoch > 1, svc.location(ctx))),
+		// Composition root wires the concrete visitor-DM component behind the
+		// neutral extmgr/guestdm port; the manager root never imports larkxdm.
+		GuestDM:              &larkxdm.Service{},
+		ScopedReview:         svc.sessionReviews.scoped,
+		BuiltinBootstraps:    settings.BuiltinBootstraps(reviews.WeeklyBootstrap(svc.location(ctx))),
 		BuiltinModuleAliases: settings.BuiltinModuleAliases(),
 		ModuleAliasesChanged: bh.PublishManagerStatus,
 		Store:                database, Build: build, ManagerID: o.ID, HubURL: hub, HubClient: httpClient, HubProofKey: extwire.ProofKey(token), HubRemote: deploy != "child",
@@ -499,15 +503,6 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 		},
 		Logf: log.New(stderr, "extensions: ", log.LstdFlags).Printf,
 		Hub:  lazyHost{c: bh.Client, b: func() *BusHub { return bh }}, Devices: devs,
-		WebBundleReviewOptions: func(ctx context.Context) []extwire.WebBundleReviewOption {
-			if !svc.hello(ctx).WebBundleReviewSelection {
-				return nil
-			}
-			return svc.models().WebBundleReviewCatalog(ctx, devs).Options()
-		},
-		WebBundleReviewer: func(ctx context.Context, selection *extwire.WebBundleReviewerSelection) (wireids.MachineID, webbundlereview.Run, error) {
-			return svc.models().WebBundleReviewCatalog(ctx, devs).Select(selection)
-		},
 		TranscriptionChanged: svc.transcriptionReadinessChanged,
 		TracksChanged:        svc.tracksChanged,
 		MCPToolsChanged:      svc.extensionToolsChanged,
@@ -543,8 +538,6 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 	if filepath.IsAbs(o.HostDataDir) && svc.decisionScratchRoot == "" {
 		svc.decisionScratchRoot = filepath.Join(o.HostDataDir, "assistant", ".scratch")
 	}
-	// A node can reconnect before the scheduler starts. Its restored approval
-	// timers and storage retries belong to this manager's lifetime too.
 	svc.running.Store(&ctx)
 	svc.setWriterLeaseLostHandler(stop)
 	// When the north star's recording began (northstar/north_star.go).
@@ -706,4 +699,49 @@ func managerErrorBuild(b update.Build) errreport.Build {
 		out.Build = strconv.FormatInt(b.Number, 10)
 	}
 	return out
+}
+
+// usageOwners snapshots the same books the direction tree uses, once per
+// background write batch. It never asks a node or reads a transcript.
+func (s *Service) usageOwners(ctx context.Context) (devices.UsageOwnerLookup, error) {
+	saved, ok := s.settingsLastGood(ctx)
+	if !ok {
+		return nil, errAssistantSettingsUnread
+	}
+	cfg := s.effective(ctx, saved)
+	_, index, err := s.readLogicalIndex(false, true)
+	if err != nil {
+		return nil, err
+	}
+	special, known, err := s.directionSpecialSessions(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	records, err := s.directionSessionRecords(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.ensureTodosLoaded(ctx); err != nil {
+		return nil, err
+	}
+	for key := range special {
+		if d := s.directionOf(key[1]); d != nil && d.Outside != nil {
+			delete(special, key) // registered for workers, no leader conversation
+		}
+	}
+	owners := managerhost.NewUsageMembership(cfg.Main, special, known)
+	for key, e := range s.directionEntries(records) {
+		owners.File(key, e.Direction, e.live())
+	}
+	s.todos.mu.RLock()
+	for _, t := range s.todos.todos {
+		for _, a := range t.Agents {
+			owners.Link(a.MachineID, a.SessionID, t.ID, t.DirectionID, t.directionStored, a.LinkedAt, a.ReleasedAt, a.DismissedAt)
+		}
+	}
+	s.todos.mu.RUnlock()
+	return owners.Lookup(s.canonical, conversationhistory.IndexLookup(index, s.physicalAliases), func(directions map[string]string) map[string]string {
+		items := s.treeTodos()
+		return s.directionOwners(items).resolveEffectiveDirections(items, directions)
+	}), nil
 }

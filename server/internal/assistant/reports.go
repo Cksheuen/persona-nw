@@ -478,8 +478,7 @@ func (s *Service) forgetTaskPR(ctx context.Context, id, pr, replacement string) 
 		cur.PR = replacement
 		if replacement != "" {
 			cur.PRs = slices.DeleteFunc(cur.PRs, func(p string) bool { return p == replacement })
-		}
-		if cur.PR == "" {
+		} else {
 			cur.PRs = nil
 		}
 		if cur.PRStatus != nil && (cur.PR == "" || cur.PRStatus.URL == pr) {
@@ -493,14 +492,14 @@ func (s *Service) forgetTaskPR(ctx context.Context, id, pr, replacement string) 
 	if removedWatch {
 		cur.Deploy, changed = nil, true
 	}
-	if (removed || removedWatch) && cur.Delivery != nil &&
-		(cur.Delivery.State == deliveryPR || cur.Delivery.State == deliveryMerged) {
+	if (removed || removedWatch) && cur.Delivery != nil && (cur.Delivery.State == deliveryPR || cur.Delivery.State == deliveryMerged) {
 		cur.Delivery = nil
 	}
 	if !changed {
 		b.mu.Unlock()
 		return nil
 	}
+	cur.Check = clearCheckEvidence(cur.Check)
 	cur.pruneDeployments()
 	if err := s.keepTodoStageLocked(ctx, id, cur); err != nil {
 		b.mu.Unlock()
@@ -767,6 +766,18 @@ func (s *Service) loadStagesLocked(ctx context.Context) bool {
 	}
 	b.stages, b.loaded = stages, true
 	return true
+}
+
+// readonlyStage reads one persisted dispatch flag. A failed load must not
+// silently turn a read-only report into an ordinary one.
+func (s *Service) readonlyStage(ctx context.Context, id string) (bool, error) {
+	b := &s.reports
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !s.loadStagesLocked(ctx) {
+		return false, fmt.Errorf("could not verify the task mode; retry the report or review")
+	}
+	return b.stages[id].Readonly, nil
 }
 
 // todoStages are the kept stages, for the todos as they are read.

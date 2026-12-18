@@ -84,6 +84,7 @@ class AssistOverlayControllerTest {
         val sentWithScreen = mutableListOf<Triple<String, ComposerAttachment, ChatLinkContext?>>()
         val persistedChoices = mutableListOf<DigitalAssistantModelChoice>()
         val persistedSelections = mutableListOf<AssistOverlaySelection>()
+        val recordedRecents = mutableListOf<DigitalAssistantModelChoice>()
         var modelSwitchFailure: Exception? = null
         var createConversationFailure: Exception? = null
         var nextCreatedSession: SessionKey = SessionKey("machine-1", "created-1")
@@ -103,6 +104,7 @@ class AssistOverlayControllerTest {
                 ),
             ),
         )
+        var effortSpecsResponse: Map<AssistModelMetaKey, AssistModelEffortSpec> = emptyMap()
         val publishedDrafts = mutableListOf<PublishedDraft>()
         val launchedTargets = mutableListOf<SessionKey?>()
         var wakeCount = 0
@@ -152,9 +154,17 @@ class AssistOverlayControllerTest {
                 catalogLoads++
                 catalogResponse
             },
+            loadOverlayModelCatalog = {
+                catalogLoads++
+                AssistOverlayModelCatalogPayload(
+                    catalog = catalogResponse,
+                    effortSpecs = effortSpecsResponse,
+                )
+            },
             onPersistDefaultModel = { persistedChoices += DigitalAssistantModelChoice() },
             onPersistModelChoice = { persistedChoices += it },
             onPersistSelection = { persistedSelections += it },
+            onRecordRecentModel = { recordedRecents += it },
             publishDraftForFullApp = { id, shot, ctx, text, target ->
                 publishedDrafts += PublishedDraft(id, shot, ctx, text, target)
             },
@@ -1763,6 +1773,62 @@ class AssistOverlayControllerTest {
     }
 
     @Test
+    fun selectOverlayConversationsPrioritizesEligibleConversationPinsWithoutExposingExcludedChats() {
+        val now = Instant.parse("2026-12-13T12:00:00Z")
+        val eligiblePin = Session(
+            machineId = "m1",
+            sessionId = "pin-user",
+            title = "Pinned User Chat",
+            origin = "user",
+            updatedAt = now.minusSeconds(3600).toString(),
+        )
+        val taskPin = Session(
+            machineId = "m1",
+            sessionId = "pin-task",
+            title = "Pinned Scheduled Task",
+            origin = "task",
+            updatedAt = now.minusSeconds(60).toString(),
+        )
+        val spawnedPin = Session(
+            machineId = "m1",
+            sessionId = "pin-spawned",
+            title = "Pinned Spawned Chat",
+            origin = "spawned",
+            updatedAt = now.minusSeconds(60).toString(),
+        )
+        val bgPin = Session(
+            machineId = "m1",
+            sessionId = "bg-1",
+            title = "Background Supervisor",
+            origin = "user",
+            updatedAt = now.minusSeconds(60).toString(),
+        )
+        val archivedPin = Session(
+            machineId = "m1",
+            sessionId = "pin-arch",
+            title = "Archived Pin",
+            origin = "user",
+            archived = true,
+            updatedAt = now.minusSeconds(60).toString(),
+        )
+        val snapshot = AssistantSnapshot(
+            mainSession = SessionKey("m1", "main-1"),
+            conversations = listOf(eligiblePin, taskPin, spawnedPin, bgPin, archivedPin),
+            backgroundSupervisor = "bg-1",
+            conversationPins = listOf(
+                persona.core.contracts.api.ConversationPin("pin-task", "m1"),
+                persona.core.contracts.api.ConversationPin("pin-spawned", "m1"),
+                persona.core.contracts.api.ConversationPin("bg-1", "m1"),
+                persona.core.contracts.api.ConversationPin("pin-arch", "m1"),
+                persona.core.contracts.api.ConversationPin("pin-user", "m1"),
+            ),
+            conversationPinsSupported = true,
+        )
+        val options = selectOverlayConversations(snapshot, emptyList(), pinned = emptySet(), now = now)
+        assertEquals(listOf("pin-user"), options.map { it.key.sessionId })
+    }
+
+    @Test
     fun newlyCreatedConversationOutsideTopFiveStaysBoundAndUpdatesTitleWithoutDisappearing() = runTest {
         val topFive = (1..MAX_OVERLAY_CONVERSATIONS).map { i ->
             AssistConversationOption(
@@ -2769,6 +2835,91 @@ class AssistOverlayControllerTest {
         runCurrent()
 
         assertEquals(agyLowPick, harness.preparedModels.last().pick)
+
+        harness.controller.endSession()
+        runCurrent()
+    }
+
+    @Test
+    fun selectModelEffortKeepsPickerOpenRecordsRecentAndSanitizesUnsupportedEffortFromCatalog() = runTest {
+        val pilotPickWithStaleEffort = ModelPick("opencode", "opencode-go/pilot-no-effort", effort = "high")
+        val staleChoice = DigitalAssistantModelChoice(
+            pick = pilotPickWithStaleEffort,
+            modelLabel = "Pilot",
+            launcherLabel = "OpenCode",
+        )
+        val harness = Harness(
+            scope = this,
+            initialModelChoice = staleChoice,
+        )
+        harness.catalogResponse = DigitalAssistantModelCatalog(
+            groups = listOf(
+                DigitalAssistantModelGroup(
+                    launcher = "opencode",
+                    title = "OpenCode",
+                    options = listOf(
+                        DigitalAssistantModelOption(
+                            pick = ModelPick("opencode", "opencode-go/pilot-no-effort"),
+                            modelLabel = "opencode-go/pilot-no-effort",
+                            launcherLabel = "OpenCode",
+                        ),
+                        DigitalAssistantModelOption(
+                            pick = ModelPick("opencode", "google-ai-plan/gemini-4-neon", effort = "medium"),
+                            modelLabel = "google-ai-plan/gemini-4-neon",
+                            launcherLabel = "OpenCode",
+                        ),
+                    ),
+                ),
+            ),
+        )
+        harness.effortSpecsResponse = mapOf(
+            AssistModelMetaKey("opencode", "opencode-go/pilot-no-effort") to AssistModelEffortSpec(
+                efforts = emptyList(),
+                explicitNoEfforts = true,
+            ),
+            AssistModelMetaKey("opencode", "google-ai-plan/gemini-4-neon") to AssistModelEffortSpec(
+                efforts = listOf("low", "medium", "high", "xhigh"),
+                defaultEffort = "medium",
+            ),
+        )
+
+        harness.controller.beginSession(supportsScreenshot = false)
+        harness.controller.onHubUpdate(
+            AssistHubSnapshot(status = AssistHubStatus.Ready, mainSession = mainKey, conversationsLoaded = true),
+        )
+        harness.controller.toggleModelPicker()
+        runCurrent()
+
+        // Loaded catalog explicitly declares no efforts for pilot model -> stale effort stripped immediately.
+        assertEquals(
+            ModelPick("opencode", "opencode-go/pilot-no-effort", effort = null),
+            harness.controller.state.value.modelChoice.pick,
+        )
+
+        // Selecting a multi-effort model keeping picker open records recent & keeps picker visible for effort pick.
+        val neonMedium = DigitalAssistantModelChoice(
+            pick = ModelPick("opencode", "google-ai-plan/gemini-4-neon", effort = "medium"),
+            modelLabel = "Gemini 4 Neon",
+            launcherLabel = "OpenCode",
+        )
+        harness.controller.selectModelKeepingPickerOpen(neonMedium)
+        assertTrue(harness.controller.state.value.modelPickerOpen)
+        assertEquals(neonMedium, harness.controller.state.value.modelChoice)
+        assertEquals(listOf(neonMedium), harness.controller.state.value.recentModels)
+
+        // Switching thinking effort updates immediately, keeps picker open, deduplicates recent, and forwards on send.
+        val neonHigh = neonMedium.copy(pick = neonMedium.pick!!.copy(effort = "high"))
+        harness.controller.selectModelEffort(neonHigh)
+        assertTrue(harness.controller.state.value.modelPickerOpen)
+        assertEquals(neonHigh, harness.controller.state.value.modelChoice)
+        assertEquals(listOf(neonHigh), harness.controller.state.value.recentModels)
+        assertEquals(listOf(neonMedium, neonHigh), harness.recordedRecents)
+
+        harness.controller.updateDraftText("Reason deeply about this")
+        harness.controller.send()
+        runCurrent()
+        assertFalse(harness.controller.state.value.modelPickerOpen)
+        assertEquals(ModelPick("opencode", "google-ai-plan/gemini-4-neon", effort = "high"), harness.preparedModels.last().pick)
 
         harness.controller.endSession()
         runCurrent()

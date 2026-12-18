@@ -13,7 +13,7 @@ import { Icon } from "../../ui/icons";
 import { TreePaneSplitter } from "../../ui/TreePaneSplitter";
 import { SubtaskPanelRow, sortSubtasks } from "../assistant/TaskPanel";
 import { useTaskLookup } from "../assistant/Tasks";
-import { ChatView } from "../chat/ChatView";
+import { useChatSurface } from "../chat/chat-surface";
 import { TasksDetailToggle, TasksRailToggle } from "./TasksRailToggle";
 import {
   commitTaskSessionWidth,
@@ -36,6 +36,7 @@ export function toggleTaskDetail(panes: TaskPaneLayout): void {
 }
 
 export interface TaskSessionPaneProps {
+  tabbed: boolean;
   panes: TaskPaneLayout;
   /** The task, once read; undefined while its detail loads. */
   task?: { id: string; title: string; manager?: string };
@@ -92,7 +93,8 @@ export function TaskPanes({ panes, detailId, sessionId, detail, session }: { pan
   );
 }
 
-export function TaskSessionPane({ panes, task, agent, detailId, railCollapsed, onToggleRail, onHandOver, onOpenTask }: TaskSessionPaneProps) {
+export function TaskSessionPane({ tabbed, panes, task, agent, detailId, railCollapsed, onToggleRail, onHandOver, onOpenTask }: TaskSessionPaneProps) {
+  const { ChatView } = useChatSurface();
   const detailFolded = !panes.detail;
   const lead = (
     <>
@@ -102,7 +104,7 @@ export function TaskSessionPane({ panes, task, agent, detailId, railCollapsed, o
   );
   // the task the session belongs to, said above its title while the detail is folded
   const eyebrow = detailFolded && task ? (
-    // ui-placement-ok: brings the folded task detail back from the session pane's header
+    // brings the folded task detail back from the session pane's header
     <button
       type="button"
       data-testid="tasks-session-task"
@@ -114,6 +116,12 @@ export function TaskSessionPane({ panes, task, agent, detailId, railCollapsed, o
       <Icon name="chevronRight" size={11} stroke={2} className="shrink-0" />
     </button>
   ) : undefined;
+
+  const close = tabbed && (
+    // folds the task conversation without unlinking its Agent
+    <IconButton icon="x" size={32} iconSize={18} label={t("tasks-core.session_pane_close")}
+      testId="tasks-session-close" onClick={() => setTaskSessionFolded(true)} />
+  );
 
   if (agent) {
     const page = { name: "session" as const, mid: agent.machine_id, sid: agent.session_id };
@@ -129,8 +137,11 @@ export function TaskSessionPane({ panes, task, agent, detailId, railCollapsed, o
             lead,
             eyebrow,
             openPage: (
-              // ui-placement-ok: opens the session shown in the Tasks page's session pane as its own page
-              <IconButton icon="arrowUpRight" label={t("sidepanel.open_agent_page")} testId="tasks-session-open-page" onClick={() => openFromPage(page)} />
+              <>
+                {/* opens the session shown in the Tasks page's session pane as its own page */}
+                <IconButton icon="arrowUpRight" label={t("sidepanel.open_agent_page")} testId="tasks-session-open-page" onClick={() => openFromPage(page)} />
+                {close}
+              </>
             ),
             items: [],
           }}
@@ -148,6 +159,7 @@ export function TaskSessionPane({ panes, task, agent, detailId, railCollapsed, o
           {eyebrow}
           <h2 className="truncate text-meta font-medium text-ink">{t("tasks-core.session_pane_label")}</h2>
         </div>
+        {close}
       </header>
       {task ? <NoAgentBody task={task} onHandOver={onHandOver} onOpenTask={onOpenTask} /> : <div className="flex flex-1 items-center justify-center p-6"><Loading /></div>}
     </div>
@@ -187,7 +199,7 @@ function NoAgentBody({ task, onHandOver, onOpenTask }: { task: { id: string; man
         icon="agent"
         title={t("tasks-core.session_pane_empty")}
         action={onHandOver && (
-          // ui-placement-ok: the detail's own hand-off (core/tasks.handoff), offered where the task's session would be
+          // the detail's own hand-off (core/tasks.handoff), offered where the task's session would be
           <Button tone="primary" size="sm" icon="hand" testId="tasks-session-hand-over" onClick={onHandOver} className="whitespace-nowrap">
             {t("tasks-core.action_hand_over")}
           </Button>

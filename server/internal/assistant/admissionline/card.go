@@ -83,9 +83,28 @@ func (v admissionLines) machine(id string) (memory, working, load, swap CardSide
 		CardSwapSide(over.MaxSwapPercent, v.swap.AsGeneral(v.lang))
 }
 
-// machineDisk is one computer's free-disk line: its own, or the line for every computer.
+// machineDisk is one computer's free-disk line: its own (including an explicit 0 opt-out), or the line for every computer.
 func (v admissionLines) machineDisk(id string) CardSide {
+	if disk := v.machines[id].MinFreeDiskBytes; disk != nil && *disk == 0 {
+		return CardOwnExact(i18n.T(v.lang, "assistant-settings_tool.admission_disk_exempt"), "0 B")
+	}
 	return CardBytesSide(v.machines[id].MinFreeDiskBytes, v.freeDisk.AsGeneral(v.lang))
+}
+
+// machineDedicated is one computer's dedicated capability list on the approval card.
+func (v admissionLines) machineDedicated(id string) CardSide {
+	tags := NormalizeDedicatedCapabilities(v.machines[id].DedicatedCapabilities)
+	if len(tags) == 0 {
+		return CardAbsent(i18n.T(v.lang, "assistant-settings_tool.admission_dedicated_none"))
+	}
+	shown, written := make([]string, 0, len(tags)), make([]string, 0, len(v.machines[id].DedicatedCapabilities))
+	for _, tag := range tags {
+		shown = append(shown, textfmt.OneLine(tag))
+	}
+	for _, raw := range v.machines[id].DedicatedCapabilities {
+		written = append(written, strconv.Quote(raw))
+	}
+	return CardOwnExact(strings.Join(shown, ", "), strings.Join(written, ", "))
 }
 
 // projectCap is one project's own cap. A project the setting does not name takes the cap for every direction.
@@ -135,6 +154,17 @@ func (v admissionLines) group(name string) (cap, launchers, pool CardSide) {
 // ChangeCard is the card's text in l for replacing before with after. hubMachine is the computer the hub lines apply
 // to. Names are listed in sorted order: the card is rebuilt when it is answered and must read the same.
 func ChangeCard(l i18n.Lang, before, after assistantwire.AdmissionSettings, hubMachine string) string {
+	return NamedChangeCard(l, before, after, hubMachine, nil, nil, nil)
+}
+
+// NamedChangeCard uses display names while resolving limits against the original identifiers.
+func NamedChangeCard(l i18n.Lang, before, after assistantwire.AdmissionSettings, hubMachine string, computers, directions, projects map[string]string) string {
+	label := func(names map[string]string, id string) string {
+		if name := names[id]; name != "" {
+			return name
+		}
+		return id
+	}
 	was, now := resolveAdmissionLines(l, before, hubMachine), resolveAdmissionLines(l, after, hubMachine)
 	var lines []string
 	line := func(what string, was, now CardSide) {
@@ -162,21 +192,22 @@ func ChangeCard(l i18n.Lang, before, after assistantwire.AdmissionSettings, hubM
 	for _, id := range both(slices.Collect(maps.Keys(was.machines)), slices.Collect(maps.Keys(now.machines))) {
 		wasMemory, wasWorking, wasLoad, wasSwap := was.machine(id)
 		nowMemory, nowWorking, nowLoad, nowSwap := now.machine(id)
-		machine := i18n.Args{"machine": CardName(id)}
+		machine := i18n.Args{"machine": CardName(label(computers, id))}
 		line(i18n.T(l, "assistant-settings_tool.admission_machine_memory", machine), wasMemory, nowMemory)
 		line(i18n.T(l, "assistant-settings_tool.admission_machine_working", machine), wasWorking, nowWorking)
 		line(i18n.T(l, "assistant-settings_tool.admission_machine_load", machine), wasLoad, nowLoad)
 		line(i18n.T(l, "assistant-settings_tool.admission_machine_swap", machine), wasSwap, nowSwap)
 		line(i18n.T(l, "assistant-settings_tool.admission_machine_disk", machine), was.machineDisk(id), now.machineDisk(id))
+		line(i18n.T(l, "assistant-settings_tool.admission_machine_dedicated", machine), was.machineDedicated(id), now.machineDedicated(id))
 	}
-	windowLines(l, before, after, &lines)
+	windowLines(l, before, after, computers, &lines)
 	line(i18n.T(l, "assistant-settings_tool.admission_direction"), was.direction, now.direction)
 	for _, key := range both(slices.Collect(maps.Keys(was.byDirection)), slices.Collect(maps.Keys(now.byDirection))) {
-		line(i18n.T(l, "assistant-settings_tool.admission_direction_named", i18n.Args{"name": CardName(key)}),
+		line(i18n.T(l, "assistant-settings_tool.admission_direction_named", i18n.Args{"name": CardName(label(directions, key))}),
 			was.directionCap(key), now.directionCap(key))
 	}
 	for _, key := range both(slices.Collect(maps.Keys(was.byProject)), slices.Collect(maps.Keys(now.byProject))) {
-		line(i18n.T(l, "assistant-settings_tool.admission_direction_project", i18n.Args{"name": CardName(key)}),
+		line(i18n.T(l, "assistant-settings_tool.admission_direction_project", i18n.Args{"name": CardName(label(projects, key))}),
 			was.projectCap(key), now.projectCap(key))
 	}
 	for _, name := range both(slices.Collect(maps.Keys(was.groups)), slices.Collect(maps.Keys(now.groups))) {
@@ -196,7 +227,7 @@ func ChangeCard(l i18n.Lang, before, after assistantwire.AdmissionSettings, hubM
 // windowLines adds one row per time window or time zone that changes, global first and then each computer in sorted
 // order. A window is named by its name, else by its place in the list, so an unnamed list that only moves still reads
 // as a change rather than as a removal and an addition.
-func windowLines(l i18n.Lang, before, after assistantwire.AdmissionSettings, lines *[]string) {
+func windowLines(l i18n.Lang, before, after assistantwire.AdmissionSettings, computers map[string]string, lines *[]string) {
 	add := func(what string, was, now CardSide) {
 		if was.Changed(now) {
 			before, after := CardSidesShown(l, was, now)
@@ -229,11 +260,15 @@ func windowLines(l i18n.Lang, before, after assistantwire.AdmissionSettings, lin
 		ids[id] = true
 	}
 	for _, id := range slices.Sorted(maps.Keys(ids)) {
+		name := computers[id]
+		if name == "" {
+			name = id
+		}
 		var tzWhat string
 		if id == "" {
 			tzWhat = i18n.T(l, "assistant-settings_tool.admission_timezone_global")
 		} else {
-			tzWhat = i18n.T(l, "assistant-settings_tool.admission_timezone_machine", i18n.Args{"machine": CardName(id)})
+			tzWhat = i18n.T(l, "assistant-settings_tool.admission_timezone_machine", i18n.Args{"machine": CardName(name)})
 		}
 		add(tzWhat, timezoneSide(wasTZ[id]), timezoneSide(nowTZ[id]))
 		wasList, nowList := wasWindows[id], nowWindows[id]
@@ -248,7 +283,7 @@ func windowLines(l i18n.Lang, before, after assistantwire.AdmissionSettings, lin
 			wasWin, wasOK := findWindow(wasList, key)
 			nowWin, nowOK := findWindow(nowList, key)
 			what := i18n.T(l, "assistant-settings_tool.admission_window", i18n.Args{
-				"window": CardName(key), "where": i18n.Verbatim(windowWhere(l, id))})
+				"window": CardName(key), "where": i18n.Verbatim(windowWhere(l, name))})
 			wasSide, nowSide := none, none
 			if wasOK {
 				wasSide = CardOwn(windowText(l, &wasWin))

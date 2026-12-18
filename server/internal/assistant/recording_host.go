@@ -2,28 +2,25 @@ package assistant
 
 // What the recording module asks of the core (internal/recordinghost.Host): recordingHost hands each on to the
 // Service, and holds the parts of the core's work that are only the module's question (attendeeMachine, attendeeRow,
-// turnSettling, the evening routine's clock the day recaps keep).
+// turnSettling).
 
 import (
 	"context"
 	"errors"
-	"github.com/nwverse/persona/server/internal/recordingwire"
 	"maps"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/meetingtools"
-	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/recordinghost"
+	"github.com/nwverse/persona/server/internal/recordingwire"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/transcribejob"
 )
@@ -83,30 +80,6 @@ func (t *turnTracker) endedAt(key string) (time.Time, bool) {
 		return tr.endedAt, true
 	}
 	return time.Time{}, false
-}
-
-// eveningClock is the evening routine's time of day, whether or not it is on (kb.Engine.DayRecapClock: the recap is
-// due 30 minutes before it); -1 while the schedule can't be read or has no evening routine, which the knowledge base
-// takes as the default routine's 21:30.
-func (s *Service) eveningClock() (int, int) {
-	ctx, cancel := context.WithTimeout(s.runCtx(), 5*time.Second)
-	defer cancel()
-	sc, err := s.schedule().LockedSchedule(ctx)
-	if err != nil {
-		return -1, -1
-	}
-	defer sc.Mu.Unlock()
-	for _, t := range sc.Tasks {
-		if t.ID != "evening" {
-			continue
-		}
-		if m := schedule.Hhmm.FindStringSubmatch(t.Time); m != nil {
-			hh, _ := strconv.Atoi(m[1])
-			mm, _ := strconv.Atoi(m[2])
-			return hh, mm
-		}
-	}
-	return -1, -1
 }
 
 // channelRefused: a channel answered a send with a refusal of its own (a coded error, after the hub's tries), which
@@ -173,12 +146,18 @@ func (h recordingHost) RoomWorkTools() []recordinghost.RoomWorkTool {
 	return meetingtools.RoomWorkTools()
 }
 
-func (h recordingHost) KB(ctx context.Context) (*kb.Engine, error) { return h.s.knowledge.Get(ctx) }
-func (h recordingHost) KBOff(err error) bool                       { return errors.Is(err, knowledge.ErrKBOff) }
-func (h recordingHost) KBWake()                                    { h.s.knowledge.Wake() }
-func (h recordingHost) KBReadOnly(ctx context.Context) bool        { return h.s.knowledge.ReadOnly(ctx) }
-func (h recordingHost) KBConnected() bool                          { return h.s.knowledge.Connected() }
-func (h recordingHost) SpeakerTurnsImport() bool                   { return h.s.speakerTurnsImport.Load() }
+func (h recordingHost) MeetingStore(ctx context.Context) (recordingwire.MeetingStore, error) {
+	e, err := h.s.knowledge.Get(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return e, nil
+}
+func (h recordingHost) KBOff(err error) bool                { return errors.Is(err, knowledge.ErrKBOff) }
+func (h recordingHost) KBWake()                             { h.s.knowledge.Wake() }
+func (h recordingHost) KBReadOnly(ctx context.Context) bool { return h.s.knowledge.ReadOnly(ctx) }
+func (h recordingHost) KBConnected() bool                   { return h.s.knowledge.Connected() }
+func (h recordingHost) SpeakerTurnsImport() bool            { return h.s.speakerTurnsImport.Load() }
 
 // Setting and PutSetting read and write the manager's settings rows; without a store none is read or written.
 func (h recordingHost) Setting(ctx context.Context, key string, out any) (bool, error) {
@@ -221,8 +200,8 @@ func (h recordingHost) ChannelPushTo(ctx context.Context, machine, session, titl
 }
 
 // ActionTodos makes the to-dos of actions of list (kind: the minutes' or a day recap's, which names their ids).
-func (h recordingHost) ActionTodos(ctx context.Context, list []kb.MinutesAction, actions []string, kind, recording string, version int,
-	note func(kb.MinutesAction) string) ([]any, map[string]string, map[string]string, error) {
+func (h recordingHost) ActionTodos(ctx context.Context, list []recordingwire.MinutesAction, actions []string, kind, recording string, version int,
+	note func(recordingwire.MinutesAction) string) ([]any, map[string]string, map[string]string, error) {
 	todoID := func(aid string) string { return minutesTodoID(recording, version, aid) }
 	if kind == todosOfRecap {
 		todoID = func(aid string) string { return dayRecapTodoID(recording, version, aid) }
@@ -241,12 +220,12 @@ func (h recordingHost) ActionTodo(ctx context.Context, todoID string) string {
 	return h.s.actionTodo(ctx, todoID)
 }
 
-// Model is purpose's model (meeting.answer's: the one tests give, else the configured one).
-func (h recordingHost) Model(purpose string) kb.Model {
-	if purpose == purposeMeetingAnswer && h.s.meetingModel != nil {
+// MeetingAnswerModel uses the configured meeting.answer model unless a test supplied one.
+func (h recordingHost) MeetingAnswerModel() recordingwire.Model {
+	if h.s.meetingModel != nil {
 		return h.s.meetingModel
 	}
-	return h.s.models().PurposeModel(purpose)
+	return h.s.models().PurposeModel(purposeMeetingAnswer)
 }
 func (h recordingHost) ModelUnavailable(err error) bool {
 	return ai.IsNotConfigured(err) || ai.IsPaused(err)

@@ -17,6 +17,8 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -140,8 +142,8 @@ class TodoCalendarDragTest {
         val start = source.fetchSemanticsNode().boundsInRoot
         val end = to?.let { day(it).fetchSemanticsNode().boundsInRoot }
         source.performTouchInput {
-            // into the first to-do, under the date's circle
-            val chip = Offset(centerX, (Tokens.Space.xs + CalendarTokens.dayMark + Tokens.Space.xxs + 6.dp).toPx())
+            // into the first to-do, below the date figure and lunar label
+            val chip = Offset(centerX, (Tokens.Space.xs + CalendarTokens.dayMark + Tokens.Space.l + 8.dp).toPx())
             down(chip)
             move(delayMillis = viewConfiguration.longPressTimeoutMillis + 100)
             if (end != null) {
@@ -165,7 +167,7 @@ class TodoCalendarDragTest {
         assertTrue(spoken(day("2026-11-11")).contains("体检预约"))
         assertTrue(!spoken(day("2026-11-06")).contains("体检预约"))
         val (message, undo) = notes.notices.single()
-        assertEquals("已移到 11月11日周三 09:00", message)
+        assertEquals("已移动到 11月11日周三 09:00", message)
         assertEquals("撤销", undo!!.label)
         undo.run()
         rule.waitForIdle()
@@ -180,7 +182,7 @@ class TodoCalendarDragTest {
         open(api)
         drag("2026-11-12", "2026-11-19")
         assertEquals(listOf("t6" to TodoDue.Day(LocalDate.of(2026, 11, 19))), api.sent)
-        assertEquals("已移到 11月19日周四", notes.notices.single().first)
+        assertEquals("已移动到 11月19日周四", notes.notices.single().first)
     }
 
     @Test fun droppedWhereItWasNothingIsSent() {
@@ -205,16 +207,17 @@ class TodoCalendarDragTest {
         assertTrue(notes.notices.isEmpty())
     }
 
-    @Test fun aSwipeStillTurnsTheMonthAndATapStillOpensTheDay() {
+    @Test fun aVerticalScrollShowsNextMonthAndATapStillOpensTheDay() {
         val api = Api(listOf(checkup, review))
         open(api)
-        // a swipe that starts on a to-do moves before a long press could pick it up
-        day("2026-11-06").performTouchInput { swipeLeft(startX = centerX + 150f, endX = centerX - 150f) }
+        // vertical scrolling reveals the next month continuously without picking up a to-do
+        rule.onNodeWithTag("todo-calendar-months-list").performScrollToNode(hasTestTag("todo-calendar-month-block-2026-12"))
         rule.waitForIdle()
-        assertTrue(rule.onAllNodesWithText("2026年12月").fetchSemanticsNodes().isNotEmpty())
         assertTrue(api.sent.isEmpty())
+        assertTrue(rule.onAllNodesWithText("十二月", substring = true).fetchSemanticsNodes().isNotEmpty())
         day("2026-12-03").performClick()
         rule.waitForIdle()
+        rule.onNodeWithTag("todo-calendar-day-sheet").assertExists()
         assertTrue(rule.onAllNodesWithText("12月3日", substring = true).fetchSemanticsNodes().isNotEmpty())
     }
 
@@ -233,7 +236,7 @@ class TodoCalendarDragTest {
         rule.onNodeWithTag("todo-calendar-reschedule-save").performClick()
         rule.waitForIdle()
         assertEquals(listOf("t5" to TodoDue.Day(LocalDate.of(2026, 11, 6))), api.sent)
-        assertEquals("已移到 11月6日周五", notes.notices.single().first)
+        assertEquals("已移动到 11月6日周五", notes.notices.single().first)
 
         // and from a row of the day's sheet
         day("2026-11-12").performClick()

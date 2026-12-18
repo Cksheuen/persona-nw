@@ -7,14 +7,12 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/briefingadapt"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
-	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/botcard"
-	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/modapi"
 )
 
-// New briefings use the active schedule facts runner. Delivery callbacks use the retained runner for work it accepted.
+// New runs require the active installation. Delivery callbacks finish accepted work from the retained snapshot.
 
 type (
 	briefFacts = modapi.BriefSnapshot
@@ -52,22 +50,6 @@ func briefScheduleRun(r schedule.ScheduleRun) modapi.BriefScheduleRun {
 	}
 }
 
-func (s *Service) briefStart(ctx context.Context, t schedule.Task, now time.Time) string {
-	r, ok := s.briefingRunner(ctx)
-	if !ok {
-		return ""
-	}
-	return r.Start(ctx, s.briefTaskInfo(ctx, t), now)
-}
-
-func (s *Service) briefReportStart(ctx context.Context, t schedule.Task, now time.Time) string {
-	r, ok := s.briefingRunner(ctx)
-	if !ok {
-		return ""
-	}
-	return r.StartReport(ctx, s.briefTaskInfo(ctx, t), now)
-}
-
 func (s *Service) briefSent(run schedule.ScheduleRun) {
 	if r := s.retainedBriefingRunner(); r != nil {
 		r.Sent(briefScheduleRun(run))
@@ -80,14 +62,6 @@ func (s *Service) briefOf(session string) *briefRun {
 		return nil
 	}
 	return r.SessionRun(session)
-}
-
-func (s *Service) briefClaim(session, asked, turn string, cut bool) (*briefRun, bool) {
-	r := s.retainedBriefingRunner()
-	if r == nil {
-		return nil, false
-	}
-	return r.Claim(session, asked, turn, cut)
 }
 
 func (s *Service) briefFailure(session, asked string, cut bool) bool {
@@ -121,14 +95,6 @@ func taskWithNoticeOrigin(t schedule.Task, run schedule.ScheduleRun) schedule.Ta
 	return t
 }
 
-func (s *Service) briefPush(session string, l i18n.Lang, report bool) string {
-	r := s.retainedBriefingRunner()
-	if r == nil {
-		return ""
-	}
-	return r.Push(session, string(l), report)
-}
-
 func (s *Service) briefReached(session string) {
 	if r := s.retainedBriefingRunner(); r != nil {
 		r.Reached(session)
@@ -146,7 +112,7 @@ func (s *Service) briefingGrace(ctx context.Context, local time.Time, start int)
 // briefMirror sends the cards of a routine with facts in place of its answer's cards (feishuMirror): the model's answer
 // on top, the facts under it. Required owner waits continue onto more cards rather than crossing Feishu's physical
 // budget. The push port's per-index key makes every continuation retry independently and idempotently.
-func (s *Service) briefMirror(ctx context.Context, machine, session, label string, run *briefRun, answer, turn string, delivery *schedule.TaskDelivery) {
+func (s *Service) briefMirror(ctx context.Context, machine, session, label string, run *briefRun, receipt, answer, turn string, delivery *schedule.TaskDelivery) {
 	openLabel, openURL := s.openLink(ctx, machine, session)
 	cards, _, shown := s.scheduleCards(run.Facts, run.Label, answer, "", openLabel, openURL)
 	if len(cards) == 0 {
@@ -154,15 +120,8 @@ func (s *Service) briefMirror(ctx context.Context, machine, session, label strin
 	}
 	sum := sha256.Sum256([]byte("brief\x00" + machine + "\x00" + session + "\x00" + turn + "\x00" + answer))
 	to := s.larkMirror(machine, session, label, false, answer, turn, delivery)
-	s.postBriefMirror(ctx, to, i18n.Lang(run.Facts.Lang), cards, "b"+hex.EncodeToString(sum[:8]), func() { s.briefAsked(run.Facts, shown) })
-}
-
-func (s *Service) postBriefMirror(ctx context.Context, to assistantwire.LarkMirror, lang i18n.Lang, pages []modapi.BriefCardPage, key string, sent func()) {
-	drawings, fallbacks := make([]*botcard.Card, len(pages)), make([]string, len(pages))
-	for i, page := range pages {
-		drawings[i], fallbacks[i] = (*botcard.Card)(page.Card), page.Fallback
-	}
-	s.larkModule().MirrorPost(ctx, to, lang, drawings, fallbacks, key, sent)
+	s.retainedBriefingRunner().PostMirror(ctx, to, run.Facts.Lang, cards, "b"+hex.EncodeToString(sum[:8]), receipt,
+		func() { s.briefAsked(run.Facts, shown) })
 }
 
 func (s *Service) scheduleCards(f *briefFacts, label, answer, header, openLabel, openURL string) ([]modapi.BriefCardPage, string, []string) {
@@ -173,8 +132,8 @@ func (s *Service) scheduleCards(f *briefFacts, label, answer, header, openLabel,
 	return r.RenderCards(f, label, answer, header, openLabel, openURL)
 }
 
-func (s *Service) retainedBriefingRunner() modapi.ScheduleFactsRunner {
-	return s.moduleRuntime.Current().RetainedScheduleFactsRunner()
+func (s *Service) retainedBriefingRunner() *briefingadapt.Runner {
+	return s.backgroundComponents.briefing
 }
 
 // briefAsked notes that the briefing card with the Accept buttons of the tasks shown went out: those tasks are not

@@ -19,7 +19,7 @@ registerHooks({
     if (specifier === '../core/SessionSnapshot' || context.parentURL?.endsWith('/SessionSnapshot.ts') && specifier === './TranscriptCache' || context.parentURL?.endsWith('/BotmuxSettings.ts') && specifier === './BotmuxPresentation' || context.parentURL?.endsWith('/WithdrawnMessages.ts') && specifier === './WireCompatibility') return {url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true};
     if (specifier === '@kit.ArkTS') return {url:'client-boundary:'+specifier,shortCircuit:true};
     if (context.parentURL?.endsWith('/ClientModel.ets')) {
-      if (['./Wire', './ClientBootstrap', './AssistantView', './DemoRepository', './NavigationContext', './ChatDraftStore', './HubRepository', './MutationStore', './Compatibility', './InteractionDecision', '../core/RequestSource', '../core/ClientLocale', '../core/Domain', '../core/AgentEvents', '../core/ConversationPlan', '../core/ScopePolicy', '../core/StorageOwnership', '../core/MessageContent', '../core/MessageImageGallery', '../core/TranscriptCache', '../core/BackgroundActivity', '../core/ChatSendFeedback', '../core/DictationLanguage', './AgentAttention', './SessionArchive', './SessionRelations', '../core/WorkPresentation', '../core/HubModules', '../core/HubCompat', '../core/XiaoYiActions', '../core/NextSuggestions', '../core/RewindEdit', '../core/CardReplyPlace', '../core/SideRequest', '../core/WithdrawnMessages', '../core/CountsView', '../core/NotificationSettings', '../core/TokenUsage', '../core/QuestionReads', '../core/AssistantSearch', '../core/SidebarNavigation', '../core/IntegrationsV2', '../core/LabsSettings', '../core/MultiComputerLaunch', '../core/ClaudeTakeover', '../core/MeshPairing', '../core/HubRoutePreferences', '../core/AssistantWatches', '../core/SupervisionFleet', '../core/OfflineArchiveSearch', '../core/OfflineOutboxQueue', '../core/TurnChanges', '../core/BotmuxSettings', '../core/ConversationOrder'].includes(specifier)) {
+      if (['./Wire', './ClientBootstrap', './AssistantView', './DemoRepository', './NavigationContext', './ChatDraftStore', './HubRepository', './MutationStore', './Compatibility', './InteractionDecision', '../core/RequestSource', '../core/ClientLocale', '../core/Domain', '../core/AgentEvents', '../core/ConversationPlan', '../core/ScopePolicy', '../core/StorageOwnership', '../core/MessageContent', '../core/MessageImageGallery', '../core/TranscriptCache', '../core/BackgroundActivity', '../core/ChatSendFeedback', '../core/DictationLanguage', './AgentAttention', './SessionArchive', './SessionRelations', '../core/WorkPresentation', '../core/HubModules', '../core/HubCompat', '../core/XiaoYiActions', '../core/NextSuggestions', '../core/RewindEdit', '../core/CardReplyPlace', '../core/SideRequest', '../core/WithdrawnMessages', '../core/CountsView', '../core/NotificationSettings', '../core/TokenUsage', '../core/QuestionReads', '../core/AssistantSearch', '../core/SidebarNavigation', '../core/IntegrationsV2', '../core/LabsSettings', '../core/MultiComputerLaunch', '../core/ClaudeTakeover', '../core/MeshPairing', '../core/HubRoutePreferences', '../core/AssistantWatches', '../core/SupervisionFleet', '../core/OfflineArchiveSearch', '../core/OfflineOutboxQueue', '../core/TurnChanges', '../core/BotmuxSettings', '../core/ConversationOrder', '../core/ConversationPins', '../core/FollowUpDelivery', '../core/PendingWriteSummary'].includes(specifier)) {
         const base = new URL(specifier, context.parentURL);
         return {url: base.href + (existsSync(new URL(base.href + '.ts')) ? '.ts' : '.ets'), shortCircuit: true};
       }
@@ -103,7 +103,8 @@ const { HubProfile, ResourceRow, Decision, ChatMessage } = await import('../entr
 const { HttpFailure } = await import('client-boundary:../platform/HubTransport');
 const { InboxWorkspace } = await import('../entry/src/main/ets/models/InboxWorkspace.ets');
 const createInboxWorkspace = testFixture(InboxWorkspace, workspace => workspace.close());
-const { TodoWorkspace } = await import('../entry/src/main/ets/models/TodoWorkspace.ets');
+const { TodoWorkspace, taskManagerEntries, todoWorkspaceSource } = await import('../entry/src/main/ets/models/TodoWorkspace.ets');
+const { resolveTasksCapability } = await import('../entry/src/main/ets/core/TasksKernel.ts');
 const createTodoWorkspace = testFixture(TodoWorkspace, workspace => workspace.close());
 
 const {clientLocale,setClientLanguage}=await import('../entry/src/main/ets/core/ClientLocale.ts');
@@ -1012,7 +1013,9 @@ function heldFixture() {
 
 function heldDeleteView(model, translate = key => key) {
   const source = readFileSync(new URL('../entry/src/main/ets/components/Conversation.ets',import.meta.url),'utf8');
-  assert.match(source,/onClick\(\(\) => this\.confirmHeldDelete\(message\)\)\.id\('chat\.held\.cancel\.'/);
+  const hostSource = readFileSync(new URL('../entry/src/main/ets/components/ConversationInteractionHost.ets',import.meta.url),'utf8');
+  assert.match(source,/onCancelHeld:\s*\(target:\s*ChatMessage\):\s*void\s*=>\s*this\.confirmHeldDelete\(target\)/);
+  assert.match(hostSource,/onClick\(\(\) => this\.onCancelHeld\(this\.message\)\)\s*\.id\('chat\.held\.cancel\.'/);
   const method = source.match(/^  private confirmHeldDelete\(message: ChatMessage\): void \{[\s\S]*?^  \}/m);
   assert.ok(method);
   const View = new Function('tr','return '+stripTypeScriptTypes('class HeldView { '+method[0]+' }'))(translate);
@@ -2106,8 +2109,20 @@ test('demo answer and stop acknowledgements refresh the selected roster and reta
  assert.equal(model.sessions.find(row=>row.id===review.id).data().status,'interrupted');assert.equal(model.draft,'Keep this draft');assert.equal(model.sourceContext,'Keep this source');
 });
 
-test('the demo todo workspace projects its waiting agent and opens the linked plan',async()=>{
- const model=createClient();model.useDemo();const workspace=createTodoWorkspace();await workspace.open(model);
+test('the demo advertises Core Tasks alongside Personal To-dos and serves the waiting task', async () => {
+  const model = createClient();
+  model.useDemo();
+  assert.equal(todoWorkspaceSource(model), 'personal_todos');
+  assert.equal(resolveTasksCapability({ roster: taskManagerEntries(model), targetManager: 'demo' }).canWrite, true);
+  const detail = await model.repo().call('/api/v1/tasks/demo-todo-release');
+  assert.equal(detail.task.phase, 'needs_you');
+  assert.equal(detail.task.agents[0].session_id, 'demo-agent-review');
+});
+
+test('the legacy todo workspace projects its waiting agent and opens the linked plan',async()=>{
+ const model=createClient();model.useDemo();
+ model.managers = [ResourceRow.from({ id: 'demo', online: true }, 'manager')];
+ const workspace=createTodoWorkspace();await workspace.open(model);
  const waiting=workspace.items.find(todo=>todo.id==='demo-todo-release');assert.ok(waiting);assert.equal(workspace.state(waiting),'needs_you');
  await workspace.openRow(waiting);
  const agent=waiting.activeAgents()[0];assert.ok(agent);assert.equal(agent.sessionId,'demo-agent-review');
@@ -3371,6 +3386,32 @@ test('chat export keeps tool names and arguments for both tool wire shapes', asy
   assert.equal(workExportText({ text: 'raw' }, [], 'Work'), 'Work\nraw');
 });
 
+test('GA assistant snapshots never expose a Core Tasks switch or send a disable request', async () => {
+  const model = createClient();
+  model.connected = true;
+  model.profile.manager = 'work';
+  model.rosterDefaultId = 'work';
+  model.managers = [ResourceRow.from({ id: 'work', online: true, tasks_contracts_v1: true }, 'manager')];
+  const calls = [];
+  model.repository = {
+    async call(path, method, body) {
+      calls.push({ path, method, body });
+      return { manager: 'work', tasks_kernel: true, labs_seen: body.labs_seen || [] };
+    }
+  };
+  const assistant = await model.refreshAssistantSettings();
+  assert.equal(assistant.tasks_kernel, true);
+  assert.equal(typeof model.setTasksKernel, 'undefined');
+  assert.equal(todoWorkspaceSource(model), 'core_tasks');
+  assert.equal(resolveTasksCapability({ roster: taskManagerEntries(model), targetManager: 'work' }).canWrite, false);
+  model.event(JSON.stringify({ type: 'assistant_settings', manager: 'work', settings: { tasks_kernel: false } }));
+  assert.equal(todoWorkspaceSource(model), 'core_tasks');
+  await model.markLabsSeen(['timeline_highlights']);
+  assert.deepEqual(calls.filter(call => call.method !== 'GET'), [
+    { path: '/api/v1/assistant?manager=work', method: 'PUT', body: { labs_seen: ['timeline_highlights'] } }
+  ]);
+});
+
 test('ClientModel saves scoped preferences independently of legacy workspace grouping and handles live updates', async () => {
   const model = createClient();
   model.connected = true;
@@ -3517,4 +3558,74 @@ test('ClientModel.updateHubAddresses and selectProfile support LAN http:// alter
     delete globalThis.clientPairingAddress;
     delete globalThis.clientTestRequest;
   }
+});
+
+test('background refresh preserves selected main conversation group and 5-element key, and openMain sets group on new main chat (#25821)', async () => {
+  const { model } = fixture();
+  model.connected = true;
+  model.profile.id = 'hub-main-25821';
+  model.profile.manager = 'personal';
+  model.features = [];
+
+  const mainRow = ResourceRow.from({ id: 'conv-main', title: 'Persona', machine_id: 'mac-1', session_id: 'conv-main', state: 'working' }, 'conversation');
+  mainRow.group = model.profile.id;
+  mainRow.manager = model.profile.manager;
+  model.selected = mainRow;
+  const initialKey = model.selected.key();
+  assert.deepEqual(JSON.parse(initialKey), ['hub-main-25821', 'conversation', 'personal', 'mac-1', 'conv-main']);
+
+  let snapshotCalls = 0;
+  model.repository.sessions = async () => [];
+  model.repository.machines = async () => [];
+  model.repository.call = async (path) => {
+    if (path === '/api/v1/assistant') {
+      snapshotCalls++;
+      return {
+        main: 'conv-main',
+        machine_id: 'mac-1',
+        conversations: [
+          { id: 'conv-main', title: 'Persona', machine_id: 'mac-1', state: 'working' },
+          { id: 'conv-side', title: 'Side chat', machine_id: 'mac-1', state: 'idle' }
+        ]
+      };
+    }
+    return {};
+  };
+
+  await model.refresh();
+  assert.equal(snapshotCalls, 1);
+  assert.equal(model.conversations.length, 2);
+  for (const row of model.conversations) {
+    assert.equal(row.group, 'hub-main-25821', `conversation ${row.id} must carry profile.id as group`);
+  }
+  assert.equal(model.selected.group, 'hub-main-25821');
+  assert.equal(model.selected.key(), initialKey, 'background refresh must preserve the 5-element selected.key()');
+
+  // openMain() creating a brand-new main chat must also stamp row.group = profile.id.
+  const fresh = fixture().model;
+  fresh.connected = true;
+  fresh.profile.id = 'hub-new-25821';
+  fresh.profile.manager = 'personal';
+  fresh.features = [];
+  let created = false;
+  fresh.repository.sessions = async () => [];
+  fresh.repository.machines = async () => [];
+  fresh.repository.newConversation = async () => {
+    created = true;
+    const row = ResourceRow.from({ id: 'conv-fresh', machine_id: 'mac-2', session_id: 'conv-fresh' }, 'conversation');
+    row.manager = 'personal';
+    return row;
+  };
+  fresh.repository.call = async (path) => {
+    if (path === '/api/v1/assistant') {
+      return created
+        ? { main: 'conv-fresh', machine_id: 'mac-2', conversations: [{ id: 'conv-fresh', machine_id: 'mac-2', state: 'idle' }] }
+        : { main: '', machine_id: 'mac-2', conversations: [] };
+    }
+    return {};
+  };
+  fresh.select = async (row) => { fresh.selected = row; };
+  const opened = await fresh.openMain();
+  assert.equal(opened.group, 'hub-new-25821');
+  assert.deepEqual(JSON.parse(opened.key()), ['hub-new-25821', 'conversation', 'personal', 'mac-2', 'conv-fresh']);
 });

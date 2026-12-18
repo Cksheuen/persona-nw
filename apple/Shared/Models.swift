@@ -977,13 +977,15 @@ nonisolated struct ModelPick: Codable, Hashable, Sendable {
         let effort: String?
         let runtime: String?
         let channel: String?
+        let pinned: Bool?
 
-        init(launcher: String, model: String?, effort: String?, runtime: String?, channel: String?) {
+        init(launcher: String, model: String?, effort: String?, runtime: String?, channel: String?, pinned: Bool?) {
             self.launcher = launcher
             self.model = model
             self.effort = effort
             self.runtime = runtime
             self.channel = channel
+            self.pinned = pinned
         }
 
         static func == (lhs: Storage, rhs: Storage) -> Bool {
@@ -992,7 +994,8 @@ nonisolated struct ModelPick: Codable, Hashable, Sendable {
                 lhs.model == rhs.model &&
                 lhs.effort == rhs.effort &&
                 lhs.runtime == rhs.runtime &&
-                lhs.channel == rhs.channel
+                lhs.channel == rhs.channel &&
+                lhs.pinned == rhs.pinned
             )
         }
 
@@ -1002,6 +1005,7 @@ nonisolated struct ModelPick: Codable, Hashable, Sendable {
             hasher.combine(effort)
             hasher.combine(runtime)
             hasher.combine(channel)
+            hasher.combine(pinned)
         }
     }
 
@@ -1009,31 +1013,38 @@ nonisolated struct ModelPick: Codable, Hashable, Sendable {
 
     var launcher: String {
         get { storage.launcher }
-        set { storage = Storage(launcher: newValue, model: model, effort: effort, runtime: runtime, channel: channel) }
+        set { storage = Storage(launcher: newValue, model: model, effort: effort, runtime: runtime, channel: channel, pinned: pinned) }
     }
     var model: String? {
         get { storage.model }
-        set { storage = Storage(launcher: launcher, model: newValue, effort: effort, runtime: runtime, channel: channel) }
+        set { storage = Storage(launcher: launcher, model: newValue, effort: effort, runtime: runtime, channel: channel, pinned: pinned) }
     }
     var effort: String? {
         get { storage.effort }
-        set { storage = Storage(launcher: launcher, model: model, effort: newValue, runtime: runtime, channel: channel) }
+        set { storage = Storage(launcher: launcher, model: model, effort: newValue, runtime: runtime, channel: channel, pinned: pinned) }
     }
     var runtime: String? {
         get { storage.runtime }
-        set { storage = Storage(launcher: launcher, model: model, effort: effort, runtime: newValue, channel: channel) }
+        set { storage = Storage(launcher: launcher, model: model, effort: effort, runtime: newValue, channel: channel, pinned: pinned) }
     }
     var channel: String? {
         get { storage.channel }
-        set { storage = Storage(launcher: launcher, model: model, effort: effort, runtime: runtime, channel: newValue) }
+        set { storage = Storage(launcher: launcher, model: model, effort: effort, runtime: runtime, channel: newValue, pinned: pinned) }
     }
+    /// True when the conversation's own pick is pinned so Switch all models leaves it alone (#31884).
+    var pinned: Bool? {
+        get { storage.pinned }
+        set { storage = Storage(launcher: launcher, model: model, effort: effort, runtime: runtime, channel: channel, pinned: newValue) }
+    }
+
+    var isPinned: Bool { pinned == true }
 
     init(launcher: String, model: String? = nil, effort: String? = nil,
-         runtime: String? = nil, channel: String? = nil) {
-        storage = Storage(launcher: launcher, model: model, effort: effort, runtime: runtime, channel: channel)
+         runtime: String? = nil, channel: String? = nil, pinned: Bool? = nil) {
+        storage = Storage(launcher: launcher, model: model, effort: effort, runtime: runtime, channel: channel, pinned: pinned)
     }
 
-    enum CodingKeys: String, CodingKey { case launcher, model, effort, runtime, channel }
+    enum CodingKeys: String, CodingKey { case launcher, model, effort, runtime, channel, pinned }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -1042,7 +1053,8 @@ nonisolated struct ModelPick: Codable, Hashable, Sendable {
         let effort = try c.decodeIfPresent(String.self, forKey: .effort)
         let runtime = try c.decodeIfPresent(String.self, forKey: .runtime)
         let channel = try c.decodeIfPresent(String.self, forKey: .channel)
-        storage = Storage(launcher: launcher, model: model, effort: effort, runtime: runtime, channel: channel)
+        let pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned)
+        storage = Storage(launcher: launcher, model: model, effort: effort, runtime: runtime, channel: channel, pinned: pinned)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -1052,6 +1064,7 @@ nonisolated struct ModelPick: Codable, Hashable, Sendable {
         try c.encodeIfPresent(effort, forKey: .effort)
         try c.encodeIfPresent(runtime, forKey: .runtime)
         try c.encodeIfPresent(channel, forKey: .channel)
+        try c.encodeIfPresent(pinned, forKey: .pinned)
     }
 
     /// True when the pick names either a concrete launcher or an explicit execution route dimension.
@@ -1458,6 +1471,9 @@ nonisolated struct SessionCapabilities: Codable, Hashable, Sendable {
     /// Antigravity CLI pane says false although its queue takes Send Now. Nil from an older node, or a value this app
     /// cannot read: the app keeps the web's fallback (`Session.canEditQueue`).
     var queueEdit: Bool?
+    #if os(iOS)
+    var stopCause: String?
+    #endif
 
     enum CodingKeys: String, CodingKey {
         case read, send, interrupt, approve, terminal, attach, modes, takeover, close, rename, model, rewind
@@ -1467,6 +1483,9 @@ nonisolated struct SessionCapabilities: Codable, Hashable, Sendable {
         case permissionModes = "permission_modes"
         case queueSendNow = "queue_send_now"
         case queueEdit = "queue_edit"
+        #if os(iOS)
+        case stopCause = "stop_cause"
+        #endif
     }
 
     init(from decoder: Decoder) throws {
@@ -1489,6 +1508,9 @@ nonisolated struct SessionCapabilities: Codable, Hashable, Sendable {
         permissionModes = try? c.decodeIfPresent([String].self, forKey: .permissionModes)
         queueSendNow = try? c.decodeIfPresent(Bool.self, forKey: .queueSendNow)
         queueEdit = try? c.decodeIfPresent(Bool.self, forKey: .queueEdit)
+        #if os(iOS)
+        stopCause = try c.decodeIfPresent(String.self, forKey: .stopCause)
+        #endif
     }
 }
 
@@ -1806,8 +1828,14 @@ nonisolated struct Session: Codable, Identifiable, Hashable, Sendable {
     /// When the hub saw it enter its current state (`state_since`).
     var stateSince: Date? = nil
     var queued: [String]?
+    /// Zero-based positions in `queued` whose delivery could not be confirmed after an interruption (#31848, #32222).
+    /// Review or withdraw only; never sent by Send Now. Nil from older hubs or when all queued items are normal.
+    var queuedUnconfirmed: [Int]? = nil
     /// The last this many queued messages came from other conversations and arrive when this turn ends (#4342).
     var queuedRelayed: Int? = nil
+    /// Persona-sent client message IDs removed from a native runtime queue before ever executing
+    /// (`withdrawn_queued_ids`): settles stale local outbox bubbles and send receipts without hiding transcript items.
+    var withdrawnQueuedIDs: [String]? = nil
     /// In a Persona chat, the owner's messages that could not go in and that the assistant keeps and sends again by
     /// itself, oldest first (#10194): drawn as the owner's bubbles marked not delivered, on every device.
     var undelivered: [UndeliveredMessage]? = nil
@@ -1816,6 +1844,24 @@ nonisolated struct Session: Codable, Identifiable, Hashable, Sendable {
         let count = queued?.count ?? 0
         return count - min(max(queuedRelayed ?? 0, 0), count)
     }
+    /// Valid zero-based positions in the user's own queue (`0..<ownQueuedCount`) whose delivery is unconfirmed (#32222),
+    /// deduplicated while preserving the hub's order for the review edit guard (`expected_unconfirmed`).
+    var unconfirmedQueuedIndexes: [Int] {
+        guard let raw = queuedUnconfirmed, !raw.isEmpty else { return [] }
+        let limit = ownQueuedCount
+        var seen = Set<Int>()
+        return raw.filter { $0 >= 0 && $0 < limit && seen.insert($0).inserted }
+    }
+    /// Set form of `unconfirmedQueuedIndexes` for O(1) row lookups.
+    var unconfirmedQueuedPositions: Set<Int> { Set(unconfirmedQueuedIndexes) }
+    /// Own queued messages eligible for Send Now (excluding unconfirmed review entries).
+    var sendableOwnQueuedCount: Int { max(ownQueuedCount - unconfirmedQueuedPositions.count, 0) }
+    /// True when at least one own queued message can be sent now without triggering `echo_unconfirmed`.
+    var hasSendableQueued: Bool { sendableOwnQueuedCount > 0 }
+    /// True when the user has own queued messages and every one of them is delivery-unconfirmed.
+    var allOwnQueuedUnconfirmed: Bool { ownQueuedCount > 0 && sendableOwnQueuedCount == 0 }
+    /// True when any own queued message is marked delivery-unconfirmed.
+    var hasUnconfirmedQueued: Bool { !unconfirmedQueuedIndexes.isEmpty }
     /// Shells / subagents Claude left running in the background.
     var background: [BackgroundTask]?
     /// Bounded list summaries supply scalars instead of chat-only arrays. Nil means a complete/legacy row.
@@ -2268,7 +2314,9 @@ nonisolated struct Session: Codable, Identifiable, Hashable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
+        case queuedUnconfirmed = "queued_unconfirmed"
         case queuedRelayed = "queued_relayed"
+        case withdrawnQueuedIDs = "withdrawn_queued_ids"
         case undelivered
         case listWaiting = "waiting", listBackgroundCount = "background_count", listRunningSubagents = "running_subagents", listRunningWorkflows = "running_workflows"
         case listBackgroundTasksCount = "background_tasks_count", listWorkflowProgress = "workflow_progress"
@@ -2413,7 +2461,9 @@ nonisolated struct Session: Codable, Identifiable, Hashable, Sendable {
         seenAt = try c.decodeIfPresent(Date.self, forKey: .seenAt)
         stateSince = try c.decodeIfPresent(Date.self, forKey: .stateSince)
         queued = try c.decodeIfPresent([String].self, forKey: .queued)
+        queuedUnconfirmed = (try? c.decodeIfPresent([Int].self, forKey: .queuedUnconfirmed)).flatMap { $0.isEmpty ? nil : $0 }
         queuedRelayed = try c.decodeIfPresent(Int.self, forKey: .queuedRelayed)
+        withdrawnQueuedIDs = (try? c.decodeIfPresent([String].self, forKey: .withdrawnQueuedIDs)).flatMap { $0 }
         undelivered = try? c.decodeIfPresent([UndeliveredMessage].self, forKey: .undelivered) // a malformed one never hides the row
         background = try c.decodeIfPresent([BackgroundTask].self, forKey: .background)
         listWaiting = try c.decodeIfPresent(Bool.self, forKey: .listWaiting)
@@ -3256,7 +3306,9 @@ nonisolated extension Session {
         row.workflows = old.workflows
         if !row.assistant, row.undelivered == nil { row.undelivered = old.undelivered }
         row.queued = old.queued
+        row.queuedUnconfirmed = old.queuedUnconfirmed
         row.queuedRelayed = old.queuedRelayed
+        if row.withdrawnQueuedIDs == nil { row.withdrawnQueuedIDs = old.withdrawnQueuedIDs }
         if var loop = row.loop, (loop.prompt ?? "").isEmpty, let oldPrompt = old.loop?.prompt, !oldPrompt.isEmpty {
             loop.prompt = oldPrompt
             row.loop = loop
@@ -3949,6 +4001,9 @@ nonisolated struct Item: Codable, Identifiable, Hashable, Sendable {
     var planSnapshot: PlanSnapshot? = nil
     /// kind == .notice: an upstream refusal, drawn as a line of its own after the exchange (#4489, `RefusalNotice`).
     var modelRefusal: ModelRefusal? = nil
+    /// kind == .notice: a model switch recorded in the transcript (#26534), drawn as "Switched to …" on the next reply
+    /// instead of a user `/model` message bubble. Older hubs omit this field.
+    var modelSwitch: String? = nil
     /// Text belonging to the work summary, including when the node sends it unfolded.
     var narration: Bool? = nil
     /// A generated heartbeat acknowledgement from a DONT_NOTIFY envelope.
@@ -3979,7 +4034,7 @@ nonisolated struct Item: Codable, Identifiable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case id, seq, ts, role, kind, text, image, queued, from, wake, fold, task, compact, injected, source, outcome, usage, model, botmux
         case withdrawn
-        case modelRefusal = "model_refusal", narration, codexHeartbeatQuiet = "codex_heartbeat_quiet"
+        case modelRefusal = "model_refusal", modelSwitch = "model_switch", narration, codexHeartbeatQuiet = "codex_heartbeat_quiet"
         case sourceFingerprint = "source_fingerprint", textLang = "text_lang"
         case toolUseID = "tool_use_id", toolName = "tool_name", toolInput = "tool_input", isError = "is_error", fullSize = "full_size",
              clientMsgID = "client_msg_id", supervisionUser = "supervision_user"
@@ -3990,6 +4045,9 @@ nonisolated struct Item: Codable, Identifiable, Hashable, Sendable {
 
     /// Claude Code took the message back unanswered (`withdrawn`); absent reads as false.
     var isWithdrawn: Bool { withdrawn == true }
+
+    /// A non-message `model_switch` transcript notice (#26534): rendered on the next reply instead of as a message.
+    var isModelSwitch: Bool { role == "system" && kind == .notice && modelSwitch != nil }
 
     /// The text without the line the hub adds where it cut it (the app offers the whole text itself).
     var cutText: String {

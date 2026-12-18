@@ -1,6 +1,8 @@
 // Loaded when a sidebar conversation menu opens; the first screen does not carry its delete and arrange controls (#12017).
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { COMPACT_FEATURE, NEW_MAIN_FEATURE } from "../lib/compaction";
+import { canConvertDirectionToPin, canPinConversation, endDirectionAndPin, setConversationPinned } from "../lib/assistant-conversation-pin-actions";
+import { conversationPinsOrthogonal, isConversationPinned } from "../lib/assistant-conversation-pins";
 import { groupOf } from "../lib/conversation-group-actions";
 import { groupWriteCurrent, type GroupWriteContext } from "../lib/conversation-groups-scope";
 import type { GroupEditorSource } from "./use-sidebar-groups";
@@ -8,6 +10,7 @@ import { useCanDeleteConversation } from "../lib/conversation-delete";
 import { canFileSessionToDirection, useDirectionSessionsOn } from "../lib/direction-sessions-gate";
 import { useDirectionTree } from "../lib/direction-tree";
 import { CLEAR_MAIN_FEATURE, clearMainContext, useMainClearing } from "../lib/main-clear";
+import { formerMainMenuItems, useFormerMainChats } from "../lib/former-main";
 import { leaderOrderAfterStep, saveLeaderOrder } from "../lib/leader-order-save";
 import { navigate, routeAt, type Route } from "../lib/router";
 import { sameValue } from "../lib/stable-lines";
@@ -20,10 +23,12 @@ import { NARROW, useMedia } from "../lib/viewport";
 import { Dialog, Loading, Menu, type MenuItem, type ToastAction } from "../ui/atoms";
 import type { MenuAt } from "../ui/menu-model";
 import { t } from "../i18n";
+import { groupMainSidebarMenu } from "./agent-menu-layout";
 import { conversationMenuDeps, type ConversationMenuDeps, type ConversationMenuOptions } from "./ConversationMenu";
 import { ConversationDeleteConfirmation, conversationMenuItems } from "./ConversationMenuItems";
 import {
   applySidebarConversationMenuPlacements,
+  placementIDForConversationMenuKey,
   resolveSidebarConversationMenuPlacements,
   type ResolvedSidebarConversationMenuPlacements,
 } from "./sidebar-conversation-menu-placements";
@@ -34,6 +39,7 @@ import type { NewMainDialogDeps } from "./assistant/NewMainDialog";
 const LazyDeleteConversationDialog = lazy(() => import("./DeleteConversationDialog").then((m) => ({ default: m.DeleteConversationDialog })));
 const LazyNewMainDialog = lazyDialog(() => import("./assistant/NewMainDialog").then((m) => m.NewMainDialog));
 const LazyMoveToDirectionDialog = lazyDialog(() => import("./MoveToDirectionDialog").then((m) => m.MoveToDirectionDialog));
+const LazyDirectionAssignmentDialog = lazyDialog(() => import("./DirectionAssignmentDialog").then((m) => m.DirectionAssignmentDialog));
 
 export interface MainCapabilities {
   canCompact: boolean;
@@ -56,6 +62,11 @@ export interface ConversationRowMenuViewProps {
   deleting: boolean;
   startingNewMain?: boolean;
   movingToDirection?: boolean;
+  managingDirection?: boolean;
+  leader?: boolean;
+  onLead?: (s: Session, on: boolean) => Promise<unknown>;
+  onRefresh?: () => Promise<unknown>;
+  onNavigateTo?: (to: Route) => void;
   onClose: () => void;
   onNewMainClose?: () => void;
   onNavigate?: () => void;
@@ -138,6 +149,7 @@ export interface ConversationRowMenuProps {
   s: Session;
   main: boolean;
   leader?: boolean;
+  pinned?: boolean;
   builtIn?: boolean;
   anchor: HTMLElement;
   at?: MenuAt;
@@ -325,6 +337,11 @@ export function ConversationRowMenuView({
   deleting,
   startingNewMain,
   movingToDirection,
+  managingDirection,
+  leader,
+  onLead,
+  onRefresh,
+  onNavigateTo,
   onClose,
   onNewMainClose,
   onNavigate,
@@ -338,7 +355,7 @@ export function ConversationRowMenuView({
   renderDeleteConfirmation,
   renderNewMainDialog,
 }: ConversationRowMenuViewProps) {
-  const emptyMenu = !deleting && !startingNewMain && !movingToDirection && !renderMenu && items.length === 0;
+  const emptyMenu = !deleting && !startingNewMain && !movingToDirection && !managingDirection && !renderMenu && items.length === 0;
   const latestOnCloseRef = useRef(onClose);
   latestOnCloseRef.current = onClose;
   useEffect(() => {
@@ -375,6 +392,20 @@ export function ConversationRowMenuView({
       />
     );
   }
+  if (managingDirection) {
+    return (
+      <LazyDirectionAssignmentDialog
+        key={menuKey}
+        open
+        session={s}
+        leader={leader}
+        onClose={onClose}
+        onNavigate={onNavigateTo}
+        onLead={onLead}
+        onRefresh={onRefresh}
+      />
+    );
+  }
   if (movingToDirection) {
     return <LazyMoveToDirectionDialog key={menuKey} open session={s} onClose={onClose} />;
   }
@@ -383,7 +414,7 @@ export function ConversationRowMenuView({
   }
   if (items.length === 0) return null;
   return (
-    // ui-placement-ok: renders projected core/navigation.sidebar-conversation-menu items
+    // renders projected core/navigation.sidebar-conversation-menu items
     <Menu key={menuKey} anchor={at.anchor ?? null} point={at.point} onClose={onClose} align="right" width={200} items={items} />
   );
 }
@@ -435,6 +466,10 @@ interface ConversationRowMenuBodyProps {
   s: Session;
   main: boolean;
   leader?: boolean;
+  pinned?: boolean;
+  canPin: boolean;
+  canConvertToPin: boolean;
+  orthogonalPins: boolean;
   builtIn?: boolean;
   at: MenuAt;
   canDelete: boolean;
@@ -443,6 +478,7 @@ interface ConversationRowMenuBodyProps {
   deleting: boolean;
   startingNewMain: boolean;
   movingToDirection: boolean;
+  managingDirection: boolean;
   hasCustomItems: boolean;
   controlledItems?: readonly MenuItem[];
   orderItems: MenuItem[];
@@ -465,6 +501,7 @@ interface ConversationRowMenuBodyProps {
   openDelete: () => void;
   openNewMain: () => void;
   openMoveToDirection: () => void;
+  openManageDirection: () => void;
   canSubmitNewMain: () => boolean;
 }
 
@@ -472,6 +509,10 @@ function ConversationRowMenuBody({
   s,
   main,
   leader,
+  pinned,
+  canPin,
+  canConvertToPin,
+  orthogonalPins,
   builtIn,
   at,
   canDelete,
@@ -480,6 +521,7 @@ function ConversationRowMenuBody({
   deleting,
   startingNewMain,
   movingToDirection,
+  managingDirection,
   hasCustomItems,
   controlledItems,
   orderItems,
@@ -502,6 +544,7 @@ function ConversationRowMenuBody({
   openDelete,
   openNewMain,
   openMoveToDirection,
+  openManageDirection,
   canSubmitNewMain,
 }: ConversationRowMenuBodyProps) {
   useLayoutEffect(() => {
@@ -533,6 +576,10 @@ function ConversationRowMenuBody({
       fenceAsync(isOpCurrent, () => Promise.resolve((depsRef.current?.menuDeps?.refresh ?? conversationMenuDeps.refresh)()), undefined),
     lead: (session, on) =>
       fenceAsync(isOpCurrent, () => Promise.resolve((depsRef.current?.menuDeps?.lead ?? conversationMenuDeps.lead)(session, on)), undefined),
+    pin: (session, on) =>
+      fenceAsync(isOpCurrent, () => Promise.resolve((depsRef.current?.menuDeps?.pin ?? setConversationPinned)(session, on)), undefined),
+    endAndPin: (session) =>
+      fenceAsync(isOpCurrent, () => Promise.resolve((depsRef.current?.menuDeps?.endAndPin ?? endDirectionAndPin)(session)), undefined),
     compact: (session) =>
       fenceAsync(isOpCurrent, () => Promise.resolve((depsRef.current?.menuDeps?.compact ?? conversationMenuDeps.compact!)(session)), undefined),
     clearMain: (session) =>
@@ -583,10 +630,15 @@ function ConversationRowMenuBody({
         {
           main,
           leader,
+          pinned,
+          canPin,
+          canConvertToPin,
+          orthogonalPins,
           builtIn,
           canDelete,
           onDelete: openDelete,
-          ...(canMoveToDirection ? { onMoveToDirection: openMoveToDirection } : {}),
+          ...(orthogonalPins && !main && !builtIn ? { onManageDirection: openManageDirection } : {}),
+          ...(!orthogonalPins && canMoveToDirection ? { onMoveToDirection: openMoveToDirection } : {}),
           canCompact: mainCaps.canCompact,
           canClearMain: mainCaps.canClearMain,
           canNewMain: mainCaps.canNewMain,
@@ -596,9 +648,9 @@ function ConversationRowMenuBody({
         menuDeps,
       );
 
-  if (leader && !main && !builtIn) {
+  if (leader && !main && !builtIn && !orthogonalPins) {
     baseItems.unshift(
-      // ui-placement-ok: host-owned direction details shortcut
+      // host-owned direction details shortcut
       {
       key: "direction-detail",
       label: t("external-sources.direction_details"),
@@ -614,12 +666,12 @@ function ConversationRowMenuBody({
       if (isMenuCurrent()) groupMenu.choose(action);
     };
     const groupItems: MenuItem[] = [
-      // ui-placement-ok: projected through core/navigation.conversation-group
+      // projected through core/navigation.conversation-group
       { key: "group-new", label: t("conversation-groups.new_group"), icon: "tag", onSelect: pick({ kind: "new" }) },
     ];
     if (groupMenu.groups.length > 0) {
       groupItems.push(
-        // ui-placement-ok: projected through core/navigation.conversation-group
+        // projected through core/navigation.conversation-group
         {
         key: "group-move",
         label: t("conversation-groups.move_to_group"),
@@ -634,14 +686,14 @@ function ConversationRowMenuBody({
             checked: g.tag === groupMenu.group,
             onSelect: pick({ kind: "move", tag: g.tag }),
           })),
-          // ui-placement-ok: projected through core/navigation.conversation-group
+          // projected through core/navigation.conversation-group
           { key: "group-new-sub", label: t("conversation-groups.new_group"), icon: "tag", divider: true, onSelect: pick({ kind: "new" }) },
         ],
       });
     }
     if (groupMenu.group) {
       groupItems.push(
-        // ui-placement-ok: projected through core/navigation.conversation-group
+        // projected through core/navigation.conversation-group
         { key: "group-out", label: t("conversation-groups.remove_from_group"), icon: "logout", onSelect: pick({ kind: "move", tag: "" }) },
       );
     }
@@ -662,10 +714,32 @@ function ConversationRowMenuBody({
     baseItems.splice(at < 0 ? baseItems.length : at, 0, ...moves);
   }
 
-  const projectedItems = hasCustomItems
-    ? baseItems
-    : applySidebarConversationMenuPlacements(baseItems, menuPlacements);
-  const items = fenceMenuItems(projectedItems, effectiveEpoch, pendingActionsRef.current, isMenuCurrent, isOpCurrent);
+  const mainContextMenuOn = useStore((st) => Boolean(main && !builtIn && !hasCustomItems && st.assistant?.main_context_menu));
+  const { items: priorMainSessions, loading: priorMainsLoading } = useFormerMainChats(mainContextMenuOn, s.manager, s.session_id);
+  const priorMainItems = useMemo(
+    () => formerMainMenuItems(priorMainSessions, s.manager, (to) => {
+      (depsRef.current?.navigate ?? navigate)(to);
+      onNavigateRef.current?.();
+    }),
+    [priorMainSessions, s.manager],
+  );
+  const projectedItems = applySidebarConversationMenuPlacements(baseItems, menuPlacements);
+  const groupedItems = mainContextMenuOn
+    ? groupMainSidebarMenu(
+        projectedItems,
+        new Set(
+          projectedItems
+            .filter((item) => {
+              const id = placementIDForConversationMenuKey(item.key);
+              return Boolean(id && menuPlacements.pinned.includes(id));
+            })
+            .map((item) => item.key),
+        ),
+        priorMainItems,
+        priorMainsLoading,
+      )
+    : projectedItems;
+  const items = fenceMenuItems(groupedItems, effectiveEpoch, pendingActionsRef.current, isMenuCurrent, isOpCurrent);
   const viewProps: ConversationRowMenuViewProps = {
     s,
     at,
@@ -673,6 +747,15 @@ function ConversationRowMenuBody({
     deleting,
     startingNewMain: startingNewMain && mainCaps.canNewMain,
     movingToDirection,
+    managingDirection,
+    leader,
+    onLead: menuDeps.lead,
+    onRefresh: menuDeps.refresh,
+    onNavigateTo: (to) => {
+      if (!isScopeCurrent()) return;
+      (depsRef.current?.navigate ?? navigate)(to);
+      onNavigateRef.current?.();
+    },
     onClose: () => {
       if (isMenuCurrent()) onCloseRef.current();
     },
@@ -712,7 +795,13 @@ function sidebarGroupMenu(source: NonNullable<ConversationRowMenuProps["groupSou
 }
 
 /** The menu of a row (`at`: where a right click opened it; without it, beside `anchor`). */
-export function ConversationRowMenu({ s, main, leader, builtIn, anchor, at, onClose, order, leaderOrder, groups, group, onGroup, groupSource, onNavigate, deps }: ConversationRowMenuProps) {
+export function ConversationRowMenu({ s, main, leader, pinned, builtIn, anchor, at, onClose, order, leaderOrder, groups, group, onGroup, groupSource, onNavigate, deps }: ConversationRowMenuProps) {
+  const assistant = useStore((st) => st.assistant);
+  const readOnlySession = useStore((st) => st.readOnlySession);
+  const orthogonalPins = conversationPinsOrthogonal(assistant);
+  const effectivePinned = pinned ?? isConversationPinned(assistant, s.session_id);
+  const canPin = canPinConversation(s, { assistant, main, leader, builtIn, readOnly: readOnlySession });
+  const canConvertToPin = canConvertDirectionToPin(s, { assistant, main, leader, builtIn, readOnly: readOnlySession });
   const trackedScope = useTrackedScope(deps?.scopeKey, deps?.subscribeScopeKey);
   const rowScope = JSON.stringify([trackedScope.token, s.machine_id, s.session_id, s.manager ?? "", main, Boolean(builtIn)]);
   const [scope, setScope] = useState<{ key: string; epoch: number }>(() => ({ key: rowScope, epoch: 1 }));
@@ -768,6 +857,12 @@ export function ConversationRowMenu({ s, main, leader, builtIn, anchor, at, onCl
     open: false,
   }));
   const movingToDirection = localMoveDirection.epoch === effectiveEpoch && localMoveDirection.open;
+
+  const [localManageDirection, setLocalManageDirection] = useState<{ epoch: number; open: boolean }>(() => ({
+    epoch: effectiveEpoch,
+    open: false,
+  }));
+  const managingDirection = localManageDirection.epoch === effectiveEpoch && localManageDirection.open;
 
   const canDeleteDep = deps?.canDelete;
   const readControlledCanDelete = useCallback((): boolean | undefined => {
@@ -897,6 +992,11 @@ export function ConversationRowMenu({ s, main, leader, builtIn, anchor, at, onCl
     setLocalMoveDirection({ epoch: capturedEpoch, open: true });
   };
 
+  const openManageDirection = () => {
+    if (!isMenuCurrent() || mainRef.current || builtInRef.current) return;
+    setLocalManageDirection({ epoch: capturedEpoch, open: true });
+  };
+
   const p = at ?? { anchor };
   const hasCustomItems = deps?.items !== undefined;
   const publicPlacements = usePublicUIPlacements();
@@ -915,6 +1015,10 @@ export function ConversationRowMenu({ s, main, leader, builtIn, anchor, at, onCl
       s={s}
       main={main}
       leader={leader}
+      pinned={effectivePinned}
+      canPin={canPin}
+      canConvertToPin={canConvertToPin}
+      orthogonalPins={orthogonalPins}
       builtIn={builtIn}
       at={p}
       canDelete={canDelete}
@@ -923,6 +1027,7 @@ export function ConversationRowMenu({ s, main, leader, builtIn, anchor, at, onCl
       deleting={deleting}
       startingNewMain={startingNewMain}
       movingToDirection={movingToDirection}
+      managingDirection={managingDirection}
       hasCustomItems={hasCustomItems}
       controlledItems={controlledItems}
       orderItems={orderItems}
@@ -945,12 +1050,13 @@ export function ConversationRowMenu({ s, main, leader, builtIn, anchor, at, onCl
       openDelete={openDelete}
       openNewMain={openNewMain}
       openMoveToDirection={openMoveToDirection}
+      openManageDirection={openManageDirection}
       canSubmitNewMain={() => isMenuCurrent() && mainRef.current && liveCanNewMain()}
     />
   );
 
   const withMoveDirection = (canDelete: boolean, mainCaps: MainCapabilities) => {
-    if (!main && !builtIn && !leader && !hasCustomItems && deps?.canMoveToDirection === undefined) {
+    if (!orthogonalPins && !main && !builtIn && !leader && !hasCustomItems && deps?.canMoveToDirection === undefined) {
       return <DefaultMoveDirectionBridge s={s} render={(canMove) => renderBody(canDelete, mainCaps, canMove)} />;
     }
     return renderBody(canDelete, mainCaps, Boolean(deps?.canMoveToDirection));
@@ -980,13 +1086,13 @@ function useOrderItems(s: Session, order: readonly Session[] | undefined): MenuI
   if (index < 0) return [];
   const tip = t("conversation-order.hold_hint");
   return [
-    // ui-placement-ok: host-owned keyboard and touch fallback for row reordering
+    // host-owned keyboard and touch fallback for row reordering
     { key: "move-up", label: t("conversation-order.menu_move_up"), icon: "up", tip, disabled: index === 0, onSelect: () => step(s.session_id, -1) },
-    // ui-placement-ok: host-owned keyboard and touch fallback for row reordering
+    // host-owned keyboard and touch fallback for row reordering
     { key: "move-down", label: t("conversation-order.menu_move_down"), icon: "arrowDown", tip, disabled: index === rows.length - 1, onSelect: () => step(s.session_id, 1) },
     ...(saved?.length
       ? [
-          // ui-placement-ok: host-owned reset for manual row ordering
+          // host-owned reset for manual row ordering
           { key: "order-reset", label: t("conversation-order.order_reset"), icon: "clock" as const, onSelect: reset },
         ]
       : []),
@@ -1013,9 +1119,9 @@ function useLeaderOrderItems(
     void getSave()(next).catch(() => {});
   };
   return [
-    // ui-placement-ok: host-owned keyboard and touch fallback for pinned direction reordering
+    // host-owned keyboard and touch fallback for pinned direction reordering
     { key: "leader-move-up", label: t("conversation-order.menu_move_up"), icon: "up", tip, disabled: index === 0, onSelect: () => moveBy(-1) },
-    // ui-placement-ok: host-owned keyboard and touch fallback for pinned direction reordering
+    // host-owned keyboard and touch fallback for pinned direction reordering
     { key: "leader-move-down", label: t("conversation-order.menu_move_down"), icon: "arrowDown", tip, disabled: index === leaderOrder.length - 1, onSelect: () => moveBy(1) },
   ];
 }
