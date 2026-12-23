@@ -556,6 +556,7 @@ func codexItemLines(seq int, ts time.Time, turnID string, it *codexItem, meta *M
 			}
 		}
 		var quoted []proto.QuestionReply
+		eva := evaUseOfParts(parts) // the eva block's counts, before codexUserPart drops it (eva.go)
 		visibleParts := 0
 		for i := range parts {
 			text, replies := codexUserPart(parts[i])
@@ -594,6 +595,7 @@ func codexItemLines(seq int, ts time.Time, turnID string, it *codexItem, meta *M
 		if visibleParts == 1 {
 			u.QuestionReplies = quoted
 		}
+		u.Eva = eva
 		if meta.codexUserID == "" {
 			meta.codexUserID = u.ID
 		}

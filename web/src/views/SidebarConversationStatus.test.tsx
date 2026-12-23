@@ -13,7 +13,7 @@ vi.hoisted(() => {
 
 import { t } from "../i18n";
 import { resetDirectionNames } from "../lib/direction-names";
-import { refresh, reset, upsertSession, viewSession } from "../lib/store";
+import { putTodo, refresh, reset, upsertSession, viewSession } from "../lib/store";
 import type { Session } from "../lib/types";
 import { Sidebar } from "./Sidebar";
 
@@ -355,4 +355,21 @@ describe("an unread Persona chat's sidebar mark (#13425)", () => {
     expect(tallyIn(recentHeading())).toBeNull();
     expect(markOf("notes")!.getAttribute("data-state")).toBe("unread");
   });
+});
+
+
+it.each(["main", "review", "recent"])("shows dispatched work on the %s conversation and clears it on completion", async (origin) => {
+  if (origin === "recent") others = [{ ...conversation, session_id: "recent", title: "Travel" }];
+  await show();
+  const conversationRow = () => origin === "main" ? host.querySelector("[data-main-chat-row]")! : host.querySelector(`a[href="/persona/${origin}"]`)!;
+  const task = { id: "dispatched", title: "Arrange travel", origin, created_at: "", updated_at: "", agents: [{ machine_id: "hub", session_id: "worker", linked_at: "" }] };
+  act(() => {
+    upsertSession({ machine_id: "hub", session_id: "worker", title: task.title, cwd: "", status: "working", state: "working" });
+    putTodo(task, true);
+  });
+  await flush();
+  expect(conversationRow().querySelector('[data-state="working"]')).not.toBeNull();
+  act(() => putTodo({ ...task, done_at: "2026-05-01T10:02:00Z" }));
+  await flush();
+  expect(conversationRow().querySelector('[data-state="working"]')).toBeNull();
 });

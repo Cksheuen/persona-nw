@@ -7,6 +7,7 @@ description: Use for to-dos, delegation and review, Agent status, machine availa
 
 Choose the action from what the person wants to happen now. Read the matching reference below for the exact Persona tool name. Call the tool if available. If the runtime defers it, find it by its exact name in the runtime's tool search, then call it.
 
+- **Investigate.** “Why is this alert firing?” asks for a cause. Investigate with read-only tools yourself first and answer with a conclusion the person can judge (decision, evidence, alternatives ruled out, impact, owner, what is unconfirmed). Delegate only parallel or deep follow-up work.
 - **Record.** “Add preparing the checklist to my to-dos” asks for one saved item. Record it and stop. See [To-dos and reminders](references/record.md).
 - **Delegate.** “Have someone prepare that checklist and bring it back for review” asks for execution. Find the existing item and follow its delegation path. Starting an Agent directly creates independent work. Report the linked task or plan’s actual state or the reason Persona refused it. See [Delegating work](references/delegate.md).
 - **Supervise.** For “How is the checklist coming along?” read the current task and its evidence. Contact the Agent only for new work or a change of direction. See [Progress and follow-up](references/progress.md).

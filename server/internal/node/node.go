@@ -266,6 +266,7 @@ type Node struct {
 	agyParses           *lru[string, *agyParsed]          // agy transcripts as far as agyRead parsed them (agyParse, agypane.go)
 	agyReadLocks        [32]sync.Mutex                    // per-conversation striped lock for agyRead (agypane.go), decoupled from pushLock
 	ttft                turnTTFTTracker
+	eva                 evaShadowNode // Eva shadow metadata, memory only (eva_shadow.go)
 	toolViews           toolViewTracker
 	// profileSeedMu orders a new/empty assistant profile's hook seed across concurrent starts of one launcher.
 	profileSeedMu sync.Mutex
@@ -659,6 +660,7 @@ func (n *Node) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 	// approval it was waiting on is withdrawn, not left to run the call when allowed later (#2597).
 	n.peer.Cancels = map[string]bool{"mcp.call": true, "state.load": true}
 	n.peer.OnRequest = n.handle
+	go n.evaForegroundLoop(ctx, n.peer) // Eva shadow's one foreground reporter, until this connection ends (eva_shadow.go)
 	n.streams = streams.New(n.peer.Notify)
 	n.netTunnels.reset()
 	defer n.netTunnels.reset()

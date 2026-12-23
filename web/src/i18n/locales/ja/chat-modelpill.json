@@ -16,5 +16,11 @@
   "undo_pick": "選択を取り消す",
   "provider_gone": "このプロバイダーはもうこのコンピューターにありません",
   "pick_dropped": "「{launcher}」では Persona のチャットを実行できないため、デフォルトに戻しました",
-  "restore_last_good": "最後に動いた設定に戻す"
+  "restore_last_good": "最後に動いた設定に戻す",
+  "eva_label": "eva メモリ",
+  "eva_on_title": "eva はオンです：ここで送るメッセージに eva の背景メモリ（ローカル、古い可能性あり）を添えます。クリックでオフ。",
+  "eva_off_title": "eva はオフです：eva には何も問い合わせません。クリックすると、ここで送るメッセージに eva の背景メモリを添えます。",
+  "eva_failed": "eva を切り替えられませんでした：{reason}",
+  "eva_mark": "eva · {count}",
+  "eva_mark_title_other": "このメッセージには eva の背景メモリ {count} 件（約 {tokens} トークン）が添えられました"
 }

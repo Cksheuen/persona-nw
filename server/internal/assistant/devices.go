@@ -133,6 +133,10 @@ func (b *BusHub) keepFromSnapshot(s Snapshot) {
 // model a message the node sends a conversation by itself runs on (assistant.model), and the live snapshot before
 // each message (assistant.context).
 func (s *Service) nodeAnswer(ctx context.Context, machine, method string, params json.RawMessage) (any, bool, error) {
+	if method == EvaActivityMethod { // foreground report for the Eva shadow: memory only, no conversation, no DB (eva_shadow.go)
+		s.evaShadowActivity(machine, params)
+		return map[string]any{}, true, nil
+	}
 	if err := s.conversationParamsAvailable(ctx, machine, params); err != nil {
 		return nil, true, err
 	}
@@ -144,6 +148,10 @@ func (s *Service) nodeAnswer(ctx context.Context, machine, method string, params
 		PrepareRecovery bool                             `json:"prepare_recovery"`
 		Query           string                           `json:"query"`
 		Ack             []assistantwire.ViewErrorReceipt `json:"ack"`
+		Source          string                           `json:"source"`
+		Seq             uint64                           `json:"seq"`
+		FgInFlight      int                              `json:"fg_in_flight"`
+		FgLastStartMs   int64                            `json:"fg_last_start_ms"`
 	}
 	switch method {
 	case assistantwire.DecisionRaiseMethod.Name:
@@ -212,7 +220,8 @@ func (s *Service) nodeAnswer(ctx context.Context, machine, method string, params
 		if !s.assistantCaller(ctx, machine, p.SessionID) {
 			return ContextResult{}, true, nil
 		}
-		return s.Context(ctx, ContextParams{SessionID: p.SessionID, MachineID: machine, Cwd: p.Cwd, Ack: p.Ack, RecoveryID: p.RecoveryID, RecoveryOnly: p.RecoveryOnly, PrepareRecovery: p.PrepareRecovery, Query: p.Query}), true, nil
+		return s.Context(ctx, ContextParams{SessionID: p.SessionID, MachineID: machine, Cwd: p.Cwd, Ack: p.Ack, RecoveryID: p.RecoveryID, RecoveryOnly: p.RecoveryOnly, PrepareRecovery: p.PrepareRecovery, Query: p.Query,
+			Source: p.Source, Seq: p.Seq, FgInFlight: p.FgInFlight, FgLastStartMs: p.FgLastStartMs}), true, nil
 	}
 	return nil, false, nil
 }

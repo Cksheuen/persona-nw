@@ -36,6 +36,8 @@ func (s *Service) Context(ctx context.Context, p ContextParams) ContextResult {
 	background := s.isBackgroundSession(ctx, p.SessionID)
 	snapshot := ""
 	cleanRound := s.cleanRoundSession(p.SessionID)
+	// eva on: its compile runs while the rest is assembled, bounded by its own deadline (eva_context.go)
+	eva := s.evaInjectStart(ctx, p, cleanRound, background)
 	if !cleanRound { // a granted schedule's round reads nothing from outside (schedule_grant.go)
 		if track, suppressMain := s.contextTrack(ctx, p, background); track != "" || suppressMain {
 			// a conversation in a track other than the main space: its own short context, not the snapshot (space_context.go)
@@ -48,6 +50,7 @@ func (s *Service) Context(ctx context.Context, p ContextParams) ContextResult {
 					text = s.withStandingMemory(ctx, p.MachineID, p.SessionID, text)
 				}
 			}
+			eva.stop()
 			return s.contextResult(ctx, p, text, "", false)
 		}
 		snapshot = s.contextSnapshot(ctx, s.snapshotScope(ctx, p.SessionID), background, func() string {
@@ -85,7 +88,10 @@ func (s *Service) Context(ctx context.Context, p ContextParams) ContextResult {
 			text = strings.TrimRight(text, "\n") + "\n\n" + q
 		}
 	}
-	return s.contextResult(ctx, p, text, c.BackgroundStarted, cleanRound)
+	s.evaShadowOffer(p, c.Main, cleanRound, background) // Eva shadow: no I/O, never waits, changes nothing here (eva_shadow.go)
+	out := s.contextResult(ctx, p, text, c.BackgroundStarted, cleanRound)
+	out.Eva = eva.wait().Body // "" unless eva is on and answered in time (eva_context.go)
+	return out
 }
 
 // contextResult is Context's answer with text as its <persona-context> text: with the view errors to report, the

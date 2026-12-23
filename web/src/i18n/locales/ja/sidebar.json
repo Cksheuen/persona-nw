@@ -1,4 +1,6 @@
 {
+  "source_from": "{name} から",
+  "source_another": "別の会話",
   "labs_unseen": "新しい試験機能があります",
   "nav_home": "概要",
   "nav_home_short": "概要",

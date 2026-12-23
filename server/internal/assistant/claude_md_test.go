@@ -188,8 +188,8 @@ func TestAssistantClaudeMDDelegationBoundary(t *testing.T) {
 		dispatch string
 		source   string
 	}{
-		{"", "须充分只读取证、次数不限", "改代码或多步工作用 `task_plan`", "到源码所在的电脑和目录查"},
-		{"zh-Hans", "须充分只读取证、次数不限", "改代码或多步工作用 `task_plan`", "到源码所在的电脑和目录查"},
+		{"", "先自己充分只读取证、次数不限", "改代码或多步开发用 `task_plan`", "到源码所在的电脑和目录查"},
+		{"zh-Hans", "先自己充分只读取证、次数不限", "改代码或多步开发用 `task_plan`", "到源码所在的电脑和目录查"},
 		{"en", "no limit on call count", "Use `task_plan` for code changes", "Use the computer and directory with the source checkout"},
 		{"ja", "呼び出し回数に制限なく", "`task_plan` で Agent に任せる", "ソースのチェックアウト先のコンピュータとディレクトリを指定する"},
 	} {

@@ -16,5 +16,11 @@
   "undo_pick": "撤销单独选择",
   "provider_gone": "此电脑上已不存在该模型供应商。",
   "pick_dropped": "「{launcher}」无法运行 Persona 对话，已切换回默认配置。",
-  "restore_last_good": "恢复上次可用"
+  "restore_last_good": "恢复上次可用",
+  "eva_label": "eva 记忆",
+  "eva_on_title": "eva 已开启：你在这里发的消息会带上 eva 的背景记忆（本机，可能过时）。点击关闭。",
+  "eva_off_title": "eva 已关闭：不会调用 eva。点击开启，给你在这里发的消息带上 eva 的背景记忆。",
+  "eva_failed": "没能切换 eva：{reason}",
+  "eva_mark": "eva · {count}",
+  "eva_mark_title_other": "这条消息带了 {count} 条 eva 背景记忆（约 {tokens} tokens）"
 }

@@ -270,6 +270,10 @@ type Item struct {
 	// scheduled run, a wake-up…), not something the user wrote. Set by the hub from the line's text
 	// (prompts.ParseInjected) on its way to the apps; docs/protocol/protocol.md "Messages injected by Persona".
 	Injected *Injected `json:"injected,omitempty"`
+	// Eva: this user message carried eva's background memory block (the owner's eva switch, assistant/eva_context.go):
+	// how many memory lines and about how many tokens. The apps show it on the reply ("eva · N"). Read from the
+	// message's text by the transcript reader (transcript/eva.go).
+	Eva *EvaUse `json:"eva,omitempty"`
 	// Source is the author of an automated input, independent of its model role.
 	// Unknown nonempty kinds are still not user-authored input.
 	Source *MessageSource `json:"source,omitempty"`
@@ -578,6 +582,12 @@ func SourceFromInjected(in *Injected) *MessageSource {
 		return nil
 	}
 	return &MessageSource{Kind: kind, Title: in.Title}
+}
+
+// EvaUse is what eva's memory block in a message held (Item.Eva).
+type EvaUse struct {
+	Items  int `json:"items"`
+	Tokens int `json:"tokens"`
 }
 
 // Injected says what a message Persona wrote for the model is, for the apps to show one line instead of it.

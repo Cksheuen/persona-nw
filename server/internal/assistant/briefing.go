@@ -50,12 +50,22 @@ func briefScheduleRun(r ScheduleRun) modapi.BriefScheduleRun {
 	}
 }
 
+func (s *Service) evaBriefingPersonalSection(ctx context.Context) string {
+	return formatEvaPersonalBriefingSection(s.evaPersonalSnapshot(ctx))
+}
+
 func (s *Service) briefStart(ctx context.Context, t Task, now time.Time) string {
 	r, ok := s.briefingRunner()
 	if !ok {
 		return ""
 	}
-	return r.Start(ctx, s.briefTaskInfo(ctx, t), now)
+	out := r.Start(ctx, s.briefTaskInfo(ctx, t), now)
+	if out != "" {
+		if section := s.evaBriefingPersonalSection(ctx); section != "" {
+			out += "\n\n" + section
+		}
+	}
+	return out
 }
 
 func (s *Service) briefReportStart(ctx context.Context, t Task, now time.Time) string {

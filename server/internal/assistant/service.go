@@ -420,6 +420,7 @@ type Service struct {
 	ownerQuestionMu    sync.Mutex                   // fleet_ix.go: ownerQuestionRings
 	ownerQuestionRings map[string]ownerQuestionRing // machine+"\x00"+session → the owner question already pushed
 	live               contextState                 // context.go
+	evaShadow          evaShadowState               // eva_shadow.go
 	views              rulebookViews                // rulebook_materialize.go: the managed rulebooks' copies on computers
 	todos              todoBook                     // todos.go
 	work               workBook                     // agents_work.go: the Agents business

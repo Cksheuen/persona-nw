@@ -946,7 +946,7 @@ func parseLine(seq int, line []byte, meta *Meta) []proto.Item {
 			}
 			items, paseo := paseoInput(mk, 0, s)
 			if !paseo {
-				items = userText(mk, s, meta)
+				items = userText(mk, s, meta) // one part: never an eva block's counts (eva.go)
 			}
 			if paseo || strings.Contains(s, "<task-notification>") { // a notice that woke the agent
 				markWake(items)
@@ -961,6 +961,7 @@ func parseLine(seq int, line []byte, meta *Meta) []proto.Item {
 			return nil
 		}
 		var out []proto.Item
+		var textParts []string // the eva block comes in the first text part, before the user's words (eva.go)
 		// The line's record of a call (toolUseResult, toolDenialKind) is its result's when it holds only one.
 		record, denial := &noToolResult, ""
 		if oneToolResult(blocks) {
@@ -980,6 +981,7 @@ func parseLine(seq int, line []byte, meta *Meta) []proto.Item {
 				if !paseo {
 					items = userText(func(_ int, role, kind string) proto.Item { return mk(i, role, kind) }, b.Text, meta)
 				}
+				textParts = append(textParts, b.Text)
 				if paseo || strings.Contains(b.Text, "<task-notification>") {
 					markWake(items)
 				}
@@ -1020,6 +1022,7 @@ func parseLine(seq int, line []byte, meta *Meta) []proto.Item {
 				}
 			}
 		}
+		attachEva(out, evaUseOfParts(textParts))
 		return out
 	case "assistant":
 		if e.Message == nil {

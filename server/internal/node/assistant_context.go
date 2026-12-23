@@ -364,6 +364,9 @@ func (n *Node) turnContext(id string, c contextAnswer) (block string, commit fun
 	n.mu.Unlock()
 	block, next := contextDeltaMode(history, full, c.Text)
 	snapshot := block != ""
+	if eva := strings.TrimSpace(c.Eva); eva != "" {
+		block = strings.TrimSpace(block + "\n<persona-context>\n" + eva + "\n</persona-context>")
+	}
 	st, _ := n.state.get(id)
 	if c.RecoveryID == "" || st.RecoveryPending != c.RecoveryID {
 		c.Recovery, c.RecoveryID = "", ""
@@ -470,6 +473,9 @@ type contextAnswer struct {
 	Text                string          `json:"text"`
 	ViewErrors          string          `json:"view_errors"`
 	Receipts            json.RawMessage `json:"view_error_receipts"`
+	// Eva is the body of the main chat's eva memory block (assistant/eva_context.go): its own bare <persona-context>
+	// after the snapshot, outside the snapshot's delta (it is about this message only). "" from an older hub.
+	Eva string `json:"eva,omitempty"`
 }
 
 // assistantContext asks the hub for the live snapshot (prompts.AssistantContext) and the view errors to report. The
@@ -508,6 +514,7 @@ func (n *Node) assistantContextForCwd(id, cwd, query string) contextAnswer {
 		}
 		params["query"] = q
 	}
+	n.evaContextMeta(id, query, params) // Eva shadow metadata only: the hub's answer does not depend on it (eva_shadow.go)
 	if err := n.peer.Call(ctx, "assistant.context", params, &res); err != nil {
 		n.logger.Printf("assistant context: %v", err)
 		return contextAnswer{requested: true, requestedRecoveryID: st.RecoveryPending}

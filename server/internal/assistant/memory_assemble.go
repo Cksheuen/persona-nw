@@ -290,6 +290,15 @@ func (s *Service) memoryEntriesFor(ctx context.Context, p proto.AssistantEntries
 func (s *Service) assembleMemory(ctx context.Context, f assembleFor, p proto.AssistantEntriesParams, personal bool) (assembled, error) {
 	entries, err := s.memoryEntriesFor(ctx, p, personal)
 	ext := s.memoryExtensionEntries(ctx, personal)
+	if personal {
+		if evaBatch := s.evaPersonalMemoryBatch(ctx, f); len(evaBatch.Entries) > 0 {
+			ext.Entries = append(ext.Entries, evaBatch.Entries...)
+			ext.Names = append(ext.Names, evaBatch.Names...)
+			if len(ext.Entries) == len(evaBatch.Entries) {
+				ext.Tagged = true
+			}
+		}
+	}
 	if f.Role == assembleStanding {
 		ext = ext.standingOnly()
 	}

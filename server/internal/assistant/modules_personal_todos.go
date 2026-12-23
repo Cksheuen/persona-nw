@@ -44,7 +44,16 @@ func (p personalTodoPort) List(ctx context.Context) ([]modapi.PersonalTodo, erro
 		rows = append(rows, copyTodoLocked(t))
 	}
 	b.mu.RUnlock()
-	return p.project(ctx, rows)
+	items, err := p.project(ctx, rows)
+	if err != nil {
+		return nil, err
+	}
+	if base, principal, ok := p.s.evaPersonalEndpoint(ctx); ok {
+		if remote, rerr := ListEvaPersonalTodos(ctx, base, principal, "all", 200); rerr == nil && len(remote) > 0 {
+			items = mergeEvaPersonalTodos(items, remote)
+		}
+	}
+	return items, nil
 }
 
 func (p personalTodoPort) Get(ctx context.Context, id modapi.PersonalTodoID) (modapi.PersonalTodo, error) {
@@ -53,6 +62,9 @@ func (p personalTodoPort) Get(ctx context.Context, id modapi.PersonalTodoID) (mo
 	}
 	t, ok := p.s.todoNow(string(id))
 	if !ok {
+		if remote, found := p.s.evaLookupTodo(ctx, id); found {
+			return remote, nil
+		}
 		return modapi.PersonalTodo{}, modapi.ErrPersonalTodoNotFound
 	}
 	return p.projectOne(ctx, t)
@@ -168,7 +180,9 @@ func (p personalTodoPort) Create(ctx context.Context, title, notes string, plan 
 	t := p.s.addTodoRowLocked(row)
 	p.s.todos.mu.Unlock()
 	p.s.todosChanged(ctx)
-	return personalTodoItem(t, false), nil
+	item := personalTodoItem(t, false)
+	p.s.evaMirrorTodoCreate(ctx, item)
+	return item, nil
 }
 
 func (p personalTodoPort) Edit(ctx context.Context, id modapi.PersonalTodoID, in modapi.PersonalTodoEdit) (modapi.PersonalTodo, error) {
@@ -205,6 +219,14 @@ func (p personalTodoPort) Edit(ctx context.Context, id modapi.PersonalTodoID, in
 		return nil
 	}
 	t, err := p.s.editTodoChecked(ctx, string(id), edit, false, nil, check)
+	if errors.Is(err, db.ErrTodoNotFound) {
+		if updated, ok := p.s.evaMirrorTodoEdit(ctx, id, in); ok {
+			return evaPersonalTodoToModAPI(*updated), nil
+		}
+	}
+	if err == nil {
+		_, _ = p.s.evaMirrorTodoEdit(ctx, id, in)
+	}
 	return personalTodoItem(t, scheduleOnly), personalTodoError(err)
 }
 
@@ -219,6 +241,14 @@ func (p personalTodoPort) Delete(ctx context.Context, id modapi.PersonalTodoID) 
 		}
 		return err
 	})
+	if errors.Is(err, db.ErrTodoNotFound) {
+		if _, ok := p.s.evaMirrorTodoStatus(ctx, id, "dismissed", nil); ok {
+			return nil
+		}
+	}
+	if err == nil {
+		_, _ = p.s.evaMirrorTodoStatus(ctx, id, "dismissed", nil)
+	}
 	return personalTodoError(err)
 }
 
@@ -242,7 +272,19 @@ func (p personalTodoPort) setSomeday(ctx context.Context, id modapi.PersonalTodo
 	if err != nil {
 		return modapi.PersonalTodo{}, err
 	}
+	status := "open"
+	if until != nil {
+		status = "snoozed"
+	}
 	t, err := p.s.setTodoSomeday(ctx, string(id), until)
+	if errors.Is(err, db.ErrTodoNotFound) {
+		if updated, ok := p.s.evaMirrorTodoStatus(ctx, id, status, until); ok {
+			return evaPersonalTodoToModAPI(*updated), nil
+		}
+	}
+	if err == nil {
+		_, _ = p.s.evaMirrorTodoStatus(ctx, id, status, until)
+	}
 	return personalTodoItem(t, item.ScheduleOnly), personalTodoError(err)
 }
 
@@ -252,6 +294,14 @@ func (p personalTodoPort) Restore(ctx context.Context, id modapi.PersonalTodoID)
 		return modapi.PersonalTodo{}, err
 	}
 	t, err := p.s.restoreTodo(ctx, string(id))
+	if errors.Is(err, db.ErrTodoNotFound) {
+		if updated, ok := p.s.evaMirrorTodoStatus(ctx, id, "open", nil); ok {
+			return evaPersonalTodoToModAPI(*updated), nil
+		}
+	}
+	if err == nil {
+		_, _ = p.s.evaMirrorTodoStatus(ctx, id, "open", nil)
+	}
 	return personalTodoItem(t, item.ScheduleOnly), personalTodoError(err)
 }
 

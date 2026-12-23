@@ -1,4 +1,6 @@
 {
+  "source_from": "来自 {name}",
+  "source_another": "其他对话",
   "labs_unseen": "有新的实验功能",
   "nav_home": "总览",
   "nav_home_short": "总览",

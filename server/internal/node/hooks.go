@@ -828,6 +828,7 @@ func (n *Node) recordHookTurn(req sockRequest, in hookInput, now time.Time) (sto
 		return ""
 	}
 	n.hooks.agent(in.SessionID, req.AgentPID, req.AgentStart, now) // before counting: a new process starts from zero
+	n.evaHookTurn(in.SessionID, in.HookEventName, now)             // Eva shadow's foreground signal (eva_shadow.go)
 	switch in.HookEventName {
 	case "UserPromptSubmit":
 		n.hooks.prompt(in.SessionID, now)

@@ -16,5 +16,12 @@
   "undo_pick": "Undo pick",
   "provider_gone": "This provider isn't on this computer anymore",
   "pick_dropped": "{launcher} can't run Persona chats, so this chat is back on the default",
-  "restore_last_good": "Restore last working setup"
+  "restore_last_good": "Restore last working setup",
+  "eva_label": "eva memory",
+  "eva_on_title": "eva is on: your messages here carry eva's background memory (local, may be outdated). Click to turn off.",
+  "eva_off_title": "eva is off: nothing is asked of eva. Click to add eva's background memory to your messages here.",
+  "eva_failed": "Couldn't switch eva: {reason}",
+  "eva_mark": "eva · {count}",
+  "eva_mark_title_one": "This message carried {count} line of eva background memory (about {tokens} tokens)",
+  "eva_mark_title_other": "This message carried {count} lines of eva background memory (about {tokens} tokens)"
 }

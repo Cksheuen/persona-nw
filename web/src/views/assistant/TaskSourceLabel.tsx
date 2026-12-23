@@ -1,47 +1,16 @@
-import { useMemo } from "react";
+import { sourceName, useTaskSource } from "../../lib/task-source-name";
 import { t } from "../../i18n";
-import { backgroundSupervisorTitle } from "../../lib/background-supervisor";
 import { conversationPage, conversationRoute } from "../../lib/conversation-page";
-import { conversationTitle } from "../../lib/conversations";
-import { useCachedDirectionNames } from "../../lib/direction-names";
 import { navigate } from "../../lib/router";
 import { useStore } from "../../lib/store";
-import { findTaskSource, shortSourceName, taskSourceId, type TaskSource } from "../../lib/task-source";
+import { shortSourceName, type TaskSource } from "../../lib/task-source";
 import type { Todo } from "../../lib/todos";
 import { cx } from "../../ui/atoms";
-
-/** How the source conversation is called: the main chat's and the background supervisor's own names, a direction's name,
- *  else the conversation's title; "Another conversation" when the page knows nothing of it (the Needs you groups' word). */
-function sourceName(source: TaskSource): string {
-  switch (source.kind) {
-    case "main": return t("sidebar.main_chat");
-    case "background": return backgroundSupervisorTitle(source.row);
-    case "direction": return source.direction!;
-    case "conversation": return conversationTitle(source.row!);
-    default: return t("assistant-tasks.needs_group_another");
-  }
-}
 
 /** Every conversation the page can name opens (one with no row on its computer, as a to-do's origin does: the page
  *  asks the hub for it); an unknown one does not. */
 function canOpen(source: TaskSource): boolean {
   return source.kind !== undefined;
-}
-
-/** The source of `todo` as this conversation's rows see it, or undefined when no label is drawn (see lib/task-source.ts). */
-function useTaskSource(todo: Todo | undefined, conversation: string): TaskSource | undefined {
-  const id = taskSourceId(todo, conversation);
-  const assistant = useStore((s) => s.assistant);
-  const useSummaries = useStore((s) => s.features.includes("sessions_list"));
-  const summaries = useStore((s) => s.sessionSummaries);
-  const byMachine = useStore((s) => s.sessions);
-  const directions = useCachedDirectionNames();
-  return useMemo(() => {
-    if (!id) return undefined;
-    // the paged list's window first, then any full row an earlier page left in the store (an archived one, say)
-    const loaded = Object.values(byMachine).flat();
-    return findTaskSource(id, { main: assistant?.main, backgroundSupervisor: assistant?.background_supervisor, rows: [assistant?.conversations, useSummaries ? summaries : undefined, loaded], directions });
-  }, [id, assistant, useSummaries, summaries, byMachine, directions]);
 }
 
 /** "from <conversation>" on a task row another conversation opened (#18618): an outline pill lighter than the row's
@@ -54,7 +23,7 @@ export function TaskSourceLabel({ todo, conversation, className }: { todo: Todo;
   const assistant = useStore((s) => s.assistant);
   const byMachine = useStore((s) => s.sessions);
   if (!source) return null;
-  const name = sourceName(source);
+  const name = sourceName(source) ?? t("assistant-tasks.needs_group_another");
   // only a conversation's own name is cut; "Another conversation" is the page's word and stays whole
   const label = t("assistant-tasks.source_from", { name: source.kind ? shortSourceName(name) : name });
   const full = t("assistant-tasks.source_from", { name });

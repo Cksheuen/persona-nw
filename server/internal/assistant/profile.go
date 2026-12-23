@@ -63,6 +63,11 @@ type Settings struct {
 	// without `timezone_picked`) leaves it alone. false: it follows the devices again. nil: never said (every write
 	// lands, as before).
 	TimezonePicked *bool `json:"timezone_picked,omitempty"`
+	// EvaMode "on" adds eva's background memory to the main chat's user messages (eva_context.go), at EvaURL (a loopback
+	// URL; empty: http://127.0.0.1:8788); nil, "off" and the retired "shadow" are off: no eva call at all. The web's
+	// switch next to the main chat's model pill writes it; GET /api/v1/assistant always reports "on" or "off".
+	EvaMode *string `json:"eva_mode,omitempty"`
+	EvaURL  *string `json:"eva_url,omitempty"`
 	// Notes, once edited in the app, replace manager.json's assistant.notes.
 	Notes *string `json:"notes,omitempty"`
 	// OwnerAliases are the names the user explicitly adds for kb.owner; an empty list clears them.
@@ -1213,6 +1218,7 @@ func (s *Service) viewWithSettings(ctx context.Context, v Settings, withArchived
 		sp = space[0]
 	}
 	dictationReady := s.dictationReadyNow(v)
+	v.EvaMode = new(evaModeOf(v))       // "on" or "off" as in effect (a stored "shadow" is off): the web's eva switch reads it
 	v.MeetingTranscriptionInstall = nil // the hub's own, never shown
 	v.DictationTranscriptionInstall = nil
 	if sp == "" {

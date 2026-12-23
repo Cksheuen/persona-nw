@@ -568,6 +568,12 @@ export interface Session {
   pending_input?: boolean;
 }
 
+/** What eva's memory block in a message held (proto.EvaUse). */
+export interface EvaUse {
+  items: number;
+  tokens: number;
+}
+
 /** Structured context window occupancy split with exact/estimated honesty marker (proto.ContextBreakdown, #12542).
  *  Omitted categories are unavailable; explicit 0 means genuinely zero. */
 export interface ContextBreakdown {
@@ -856,6 +862,9 @@ export interface Item {
   ttft_ms?: number;
   /** A message Persona typed in for the model (a task's notice, a scheduled run…), not by you (lib/injected.ts). */
   injected?: Injected;
+  /** This message carried eva's background memory (the main chat's eva switch, proto.Item.Eva): how many lines and about
+   *  how many tokens. The exchange's reply shows it (views/chat/EvaMark.tsx). Absent from older hubs. */
+  eva?: EvaUse;
   /** Display provenance, independent of the model-facing role. Unknown kinds remain non-user sources. */
   source?: MessageSource;
   /** Earlier than the latest compaction boundary: cannot be rewound or edited in place (#18238). */
@@ -1333,6 +1342,9 @@ export interface AssistantInfo extends TodoReadMetadata {
   main_background_folded?: boolean;
   /** Opt-in to fold routine relay replies and skip their finished notification in the main conversation. */
   fold_routine_relay_replies?: boolean;
+  /** The main chat's eva switch (lib/eva-mode.ts): "on" adds eva's background memory to the user's main-chat messages;
+   *  "off" calls nothing. Absent from an older hub (no switch); a Phase 0a hub's "shadow" also gets none. */
+  eva_mode?: string;
   /** "Show scheduled task chats" in the sidebar's Recent (#8324, lib/recent-task-chats.ts): one value on the hub for all
    *  of the user's devices, off by default; absent from an older hub (no switch, and Recent leaves them out). */
   recent_task_chats?: boolean;
